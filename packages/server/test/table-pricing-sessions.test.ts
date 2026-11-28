@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { Hono } from "hono";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
+import { announcementKeyOf } from "@prism/core";
 import type { AppBindings, Env } from "../src/bindings.js";
 import { resourceSessionRouter, merchantResourceActionRouter } from "../src/routes/platform/resource-session.js";
 import { clearShopDependenciesCache, getOrCreateShopDependencies } from "../src/middleware/tenant.js";
@@ -140,6 +141,22 @@ describe("table seating through the pricing session orchestrator", () => {
     expect(active("p1").find((s) => s.plan === "normal-play")!.startedAt).toBe(baseStarted);
     expect(active("p1").find((s) => s.plan === "table-eight")!.startedAt)
       .toBe(active("p2").find((s) => s.plan === "table-eight")!.startedAt);
+  });
+
+  it("tells the shop's bots only about the player who moved, not everyone at the table", async () => {
+    const { sqlite, enter, act } = await fixture();
+    await enter("p1");
+    await enter("p2");
+    await act("table.join", 1);
+    await act("table.join", 2);
+    await act("table.leave", 1);
+
+    const heard = (sqlite.query("SELECT player_id, payload_json FROM device_events WHERE name='seat.changed' ORDER BY rowid").all() as Array<{ player_id: string; payload_json: string }>)
+      .flatMap((row) => {
+        const key = announcementKeyOf({ type: "seat.changed", payload: JSON.parse(row.payload_json) });
+        return key ? [[key, row.player_id]] : [];
+      });
+    expect(heard).toEqual([["seat.joined", "p1"], ["seat.joined", "p2"], ["seat.left", "p1"]]);
   });
 
   it("bills a table whose plan is a fixed charge once for each player", async () => {

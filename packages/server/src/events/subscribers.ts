@@ -226,7 +226,7 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
         }
       }
       if (key === "node.online" || key === "node.offline") {
-        values.nodeKind = NODE_KIND_LABELS[String(payload.kind ?? "")] ?? "边缘节点";
+        values.nodeKind = NODE_KIND_LABELS[String(payload.kind ?? "")] ?? "硬件节点";
       }
       // A checkout is told as its bill, worded as the bot words its own checkout's; a refused one
       // by the bill as it stands when the balance fell short of it, otherwise in a line.

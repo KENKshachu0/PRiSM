@@ -14,7 +14,8 @@
  * "the machine came on" listens for the fact; one that wants "this player
  * switched it on" listens for the attempt. Each key is the event's own type
  * (`power.on.sent`, `card.consumed`), or a named slice of one where the shop
- * thinks of it as its own thing (`power.off.idle.sent`, `coin.auto.sent`).
+ * thinks of it as its own thing (`power.off.idle.sent`, `climate.off.idle.sent`,
+ * `coin.auto.sent`).
  *
  * Notices are neither: the platform's own warnings (an idle power-off ahead,
  * a deployment).
@@ -115,7 +116,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   fact("billing", "checkout.settled", "结账", "{bill}"),
   fact("billing", "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}"),
   fact("billing", "gift.purchased", "自助礼物待核账", "{bill}"),
-  fact("billing", "assets.adjusted", "调整物品", "🎒 {player} 物品/资产已调整"),
+  fact("billing", "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
   fact("billing", "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
   fact("billing", "order.created", "商品下单", "🛒 {player} {where}购买了 {item}"),
   fact("billing", "order.fulfilled", "订单交付", "✅ {player} 的订单「{item}」已交付"),
@@ -133,6 +134,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   ...attempt("facility", "climate.set_temperature", "空调调温", {
     sent: "🌡️ {player} {where}调整了 {device} 温度", refused: refused("调整温度"), failed: failed("调整 {device} 温度"),
   }),
+  ...attempt("facility", "climate.off.idle", "闲置自动关空调", { sent: "💤 {device} 空调已自动关闭" }),
   fact("facility", "seat.joined", "桌游上桌", "🎲 {player} {where}加入了 {device}"),
   fact("facility", "seat.left", "桌游下桌", "🎲 {player} {where}离开了 {device}"),
 
@@ -143,18 +145,18 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     sent: "🔁 {player} {where}重启了 {device} 主机", failed: failed("重启 {device} 主机"),
   }),
   ...attempt("host", "host.shutdown", "关闭主机", {
-    sent: "⏻ {player} {where}关闭了 {device} 主机", failed: failed("关闭 {device} 主机"),
+    sent: "📴 {player} {where}关闭了 {device} 主机", failed: failed("关闭 {device} 主机"),
   }),
   fact("host", "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", "PRiSM Launcher"),
-  fact("host", "download.failed", "远程下载失败", "⚠️ {device} 下载失败：{title}：{reason}", "PRiSM Launcher"),
+  fact("host", "download.failed", "远程下载失败", "⚠️ {device} 下载「{title}」失败：{reason}", "PRiSM Launcher"),
   fact("host", "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", "PRiSM Launcher"),
   fact("host", "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", "PRiSM Launcher"),
-  fact("host", "archive.failed", "文件解包失败", "⚠️ {device} 解包失败：{title}：{reason}", "PRiSM Launcher"),
-  fact("host", "game.restarted", "游戏崩溃自动拉起", "🔄 {device} 游戏已退出，Launcher 已自动重新拉起 {program}", "PRiSM Launcher"),
-  fact("host", "reader.connected", "读卡器接入", "🔌 {device} 读卡器已接入", "直连的 HINATA IO"),
-  fact("host", "reader.disconnected", "读卡器断开", "⚠️ {device} 读卡器已断开", "直连的 HINATA IO"),
-  fact("host", "node.online", "边缘节点上线", "🟢 {device}（{nodeKind}）已上线", "直连边缘节点"),
-  fact("host", "node.offline", "边缘节点离线", "🔴 {device}（{nodeKind}）已离线", "直连边缘节点"),
+  fact("host", "archive.failed", "文件解包失败", "⚠️ {device} 解包「{title}」失败：{reason}", "PRiSM Launcher"),
+  fact("host", "game.restarted", "游戏自动重启", "🔄 {device} 的游戏已退出，Launcher 已自动重新启动 {program}", "PRiSM Launcher"),
+  fact("host", "reader.connected", "读卡器接入", "🔌 {device} 的读卡器已接入", "直连的 HINATA IO"),
+  fact("host", "reader.disconnected", "读卡器断开", "⚠️ {device} 的读卡器已断开", "直连的 HINATA IO"),
+  fact("host", "node.online", "硬件节点上线", "🟢 {device} 的 {nodeKind} 已上线", "直连的硬件节点"),
+  fact("host", "node.offline", "硬件节点离线", "🔴 {device} 的 {nodeKind} 已离线", "直连的硬件节点"),
 
   notice("system", "platform.maintenance", "系统维护", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务"),
 ];
@@ -193,6 +195,8 @@ const sampleOverrides: Readonly<Record<string, Readonly<Record<string, string>>>
   "download.failed": { reason: "网络连接超时" },
   "archive.failed": { reason: "压缩包密码错误或文件损坏" },
   "entry.refused": { reason: "当前不在营业时段" },
+  // The real one ends with the receipt picture itself.
+  "gift.purchased": { bill: "自助购买（已发放，待店家核账）\n小明\n礼物：新手礼包\n金额：50 元\n订单：A1B2C3\n（附转账凭证截图）" },
   "checkout.refused": {
     reason: "余额不足",
     bill: "⛔ 结账失败：余额不足\n玩家：小明\n游玩时长：1小时｜计价：20元\n当前余额：5元\n预计结账后余额：余额不足（还差 15元）",
@@ -242,6 +246,8 @@ export function announcementKeyOf(event: { type: string; via?: string | null; pa
     return switched?.to === "on" ? "power.changed.on" : switched?.to === "off" ? "power.changed.off" : null;
   }
   if (type === "seat.changed") {
+    // The others at the table are told of a move too, and it is not their news.
+    if (payload.moved !== true) return null;
     return payload.joined === true ? "seat.joined" : payload.joined === false ? "seat.left" : null;
   }
   if (type === "order.changed") {
@@ -250,12 +256,14 @@ export function announcementKeyOf(event: { type: string; via?: string | null; pa
     if (payload.action === "cancelled") return "order.cancelled";
     return null;
   }
+  // One more restart in the same run of trouble (`MachineRelay` marks it).
+  if (type === "game.restarted" && payload.repeat === true) return null;
   const dot = type.lastIndexOf(".");
   const outcome = OUTCOMES[type.slice(dot + 1)];
   if (outcome) {
     const action = type.slice(0, dot);
     // The platform's own: its idle rule switching off, its coin after a card.
-    if (action === "power.off" && event.via === "system") return outcome === "sent" ? "power.off.idle.sent" : null;
+    if ((action === "power.off" || action === "climate.off") && event.via === "system") return outcome === "sent" ? `${action}.idle.sent` : null;
     if (action === "coin" && payload.cause === "card") return outcome === "sent" ? "coin.auto.sent" : null;
     const key = `${action}.${outcome}`;
     return entries.has(key) ? key : null;

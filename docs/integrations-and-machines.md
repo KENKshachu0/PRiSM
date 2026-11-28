@@ -56,9 +56,14 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
   - 玩家发命令（含 `/bind`）时，命令帧 `from.name` 带他在该平台的名字（插件取 QQ 昵称）。
   - **批量补名**：插件连上后约一分钟、之后每 6 小时，读它所在每个群的成员列表，把每人的昵称（不是群名片，群名片每个群不一样）用 `{"type":"names","names":[{"provider":"onebot","subject":"12345","name":"昵称"}]}` 分批发给平台（每帧至多 500 条，插件每帧发 200 条）。平台只保留本店已绑定身份的人的名字，其他人直接忽略；只接受声明了 `commands` 的 Bot 发来的名单。插件配置 `syncNames: false` 可以关掉。
 - `{"type":"hello","commands":1}`：插件按命令协议工作（见下文「命令协议」），平台替它判断、写话，并按 Bot 的播报组把店内动态和闲置提醒交给它说。没有声明 `commands` 的连接收不到任何店内动态，平台也不为它安排闲置提醒。
-- **店内动态**：发生在店里、Bot 可以播报的事。目录在 `@prism/core` 的 `announcementCatalog`，是唯一定义处，**按事件本身命名**：规则、文案和播报都用事件的类型名（`deviceEventType`），不另起一套播报类型。每项属于一个话题（开关机、刷卡与上机、投币、账单、其他），并且是下面三类之一：
-  - **尝试**：有人（或平台自己的规则）要求做某件事，以及结果如何。每个结果是一项：`<动作>.sent`（已发出：硬件接受了调用，不代表现场真的完成）、`<动作>.refused`（被拒绝：店铺的规则不让做，比如没入场、达到投币上限、余额不足）、`<动作>.failed`（失败：硬件没响应或拒绝了，`unanswered` 也算在这里）。设备尝试有开机 `power.on`、关机 `power.off`、延迟关机 `power.keep`、虚拟刷卡 `aime.scan`、投币 `coin`；店铺尝试有入场 `entry`、结账 `checkout`、调整余额 `wallet.adjust`、兑换 `redeem`，它们成功时由对应的事实说，只有 `refused` 一项。另有两项是平台自己做的，单独成项：闲置自动关机 `power.off.idle.sent`（来源 `system` 的关机）和自动投币 `coin.auto.sent`（刷卡后自动投的币，`payload.cause` 为 `card`），它们不算在「关机」「投币」里。
-  - **事实**：真的发生了的事，来自现场硬件或店铺账目：设备开机／关机 `power.changed.on`／`.off`（Home Assistant 看到电源从关到开或从开到关，首份快照、从 `unavailable` 恢复不算；需要实时连接）、刷卡 `card.consumed`（游戏读到卡，实体卡和虚拟刷卡都算，需要直连的 HINATA IO）、上机 `occupancy.started`、添加卡片 `card.bound`、机台入币 `cabinet.coin`、开局扣币 `cabinet.consumed`、投币计数清零 `cabinet.reset`，以及入场 `session.started`、停止计费 `session.stopped`、结账 `checkout.settled`、调整余额 `wallet.adjusted`、兑换礼物 `gift.redeemed`。
+- **店内动态**：发生在店里、Bot 可以播报的事。目录在 `@prism/core` 的 `announcementCatalog`，是唯一定义处，**按事件本身命名**：规则、文案和播报都用事件的类型名（`deviceEventType`），不另起一套播报类型。每项属于一个话题（开关机、刷卡与上机、投币、账单、门禁与环境、主机与硬件、其他），并且是下面三类之一：
+  - **尝试**：有人（或平台自己的规则）要求做某件事，以及结果如何。每个结果是一项：`<动作>.sent`（已发出：硬件接受了调用，不代表现场真的完成）、`<动作>.refused`（被拒绝：店铺的规则不让做，比如没入场、达到投币上限、余额不足）、`<动作>.failed`（失败：硬件没响应或拒绝了，`unanswered` 也算在这里）。设备尝试有开机 `power.on`、关机 `power.off`、延迟关机 `power.keep`、虚拟刷卡 `aime.scan`、投币 `coin`；店铺尝试有入场 `entry`、结账 `checkout`、调整余额 `wallet.adjust`、兑换 `redeem`，它们成功时由对应的事实说，只有 `refused` 一项。机台按键 `key.press`、开门 `door.open`、空调 `climate.on`／`.off`／`.set_temperature`、主机 `host.switch`／`.reboot`／`.shutdown` 也是尝试（主机三项没有「被拒绝」）。另有三项是平台自己做的，单独成项：闲置自动关机 `power.off.idle.sent`（来源 `system` 的关机）、闲置自动关空调 `climate.off.idle.sent`（来源 `system` 的关空调，失败不播）和自动投币 `coin.auto.sent`（刷卡后自动投的币，`payload.cause` 为 `card`），它们不算在「关机」「投币」里。
+  - **事实**：真的发生了的事，来自现场硬件或店铺账目：设备开机／关机 `power.changed.on`／`.off`（Home Assistant 看到电源从关到开或从开到关，首份快照、从 `unavailable` 恢复不算；需要实时连接）、刷卡 `card.consumed`（游戏读到卡，实体卡和虚拟刷卡都算，需要直连的 HINATA IO）、上机 `occupancy.started`、添加卡片 `card.bound`、机台入币 `cabinet.coin`、开局扣币 `cabinet.consumed`、投币计数清零 `cabinet.reset`，以及入场 `session.started`、停止计费 `session.stopped`、结账 `checkout.settled`、调整余额 `wallet.adjusted`、兑换礼物 `gift.redeemed`、调整资产 `assets.adjusted`、商品订单 `order.created`／`.fulfilled`／`.cancelled`、桌游上下桌 `seat.joined`／`.left`、读卡器插拔 `reader.connected`／`.disconnected`、硬件节点上下线 `node.online`／`.offline`，以及 PRiSM Launcher 上报的 `download.completed`／`.failed`／`.captcha_required`、`archive.completed`／`.failed` 和 `game.restarted`。
+    有几项只在事情确实发生时说：
+    - **上下桌**：一次上下桌会给同桌的每个人各记一条 `seat.changed`（用来刷新他们的页面），只有 `moved: true`（动了的那个人）那条播报。
+    - **订单**：对已交付或已取消的订单再操作一次，订单没有变化，`order.changed` 不带 `action`，不播报。
+    - **游戏自动重启**：同一个游戏两次重启相隔不到 10 分钟算同一轮故障，只播第一次；连续退出时 Launcher 最长每分钟重试一次，每次仍记进操作历史。安静满 10 分钟或换了游戏后，下一次照常播。
+    - **节点上下线**：只在连接状态翻转时记一次，且只有绑定到资源的节点才记。没有缓冲时间，短暂断线重连会各播一次。
   - **提醒**：平台自己的预告，`idle.reminder`（闲置关机预告，由 Hub 在预告时间发出）和 `platform.maintenance`（系统维护：部署新版本前按构建变量 `PRISM_MAINTENANCE_NOTICE_MINUTES` 提前预告，上线后说维护完成；Bot 重连时补发完成通知）。
   **尝试和事实互不绑定**：机台可能没人发起就开了，命令也可能被接受了机台却没开。两条事件各自记录、各自播报；只有事实自己知道它回应的是哪个请求时（比如虚拟刷卡后游戏读到卡），才带上那个操作号。店家想知道「机器真的开了」就听事实，想知道「谁按了开机」就听尝试。
   每条动态交给 Bot 的帧有 `key`（目录里的项）、`resourceId`、`resourceName`、`player`（`playerId`、`displayName`、`identities`，认不出的为 `null`）、`via`（从哪里进入平台）、需要时的 `values`（填进文案的值，比如被拒绝的原因 `reason`、投币数 `coins`、刷卡方式 `verb`、结账账单 `bill`），以及 `at`。
@@ -442,7 +447,7 @@ TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_conn
 - **版本：** `CLIENT_HELLO` 的 `body.io.version`。`hello` 不带读卡器。
 - **读卡器列表：** 每个读卡器有 `chip_id`、`name`、`firmware_timestamp`、`commit_hash`。网页只显示固件版本，格式是 `timestamp-commithash`。`io.heartbeat` 带完整的 `readers`；IO 第一轮扫描完成前不带这个字段，这和空列表（确实没有读卡器）不是一回事。
 - **变化：** IO 看到读卡器变化时发 `event.readersChanged`，带完整的 `readers`。真的插入或拔出时再带 `change: {type: "connected" | "disconnected", reader}`；IO 启动后第一轮扫到的读卡器不算插入，只有列表。
-- **平台：** 收到列表，和存的不同就整个替换（`device_state` 的 `readers`、`version`），相同就不写。插拔记录照 `change` 写进设备日志（`reader.connected`、`reader.disconnected`），不做比较，也不播报给 Bot。
+- **平台：** 收到列表，和存的不同就整个替换（`device_state` 的 `readers`、`version`），相同就不写。插拔记录照 `change` 写进设备日志（`reader.connected`、`reader.disconnected`），不做比较；Bot 的播报组打开这两项时也会播报。
 
 IO 没运行时拔掉的读卡器不会留下“拔出”记录，下次上报时只有列表变了。`GET /api/v1/merchant/machines/:id/cabinet` 的 `io` 字段返回版本、列表和 IO 是否在线；离线时是最后上报的信息。
 

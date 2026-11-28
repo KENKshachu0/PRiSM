@@ -194,7 +194,7 @@ describe("a cabinet's card reports", () => {
     // A card nobody bound here tells nothing.
     await report("event.cardConsumed", CARD_C);
 
-    const logged = sqlite.query("SELECT player_id, payload_json FROM device_events WHERE kind='signal' AND capability='hinata_io'").all() as { player_id: string | null; payload_json: string }[];
+    const logged = sqlite.query("SELECT player_id, payload_json FROM device_events WHERE kind='signal' AND name='card.consumed'").all() as { player_id: string | null; payload_json: string }[];
     expect(logged.map((row) => row.player_id)).toEqual(["p1", null]);
     // The owner starting on the cabinet is kept as a fact of its own, pointing at the card it came of.
     const started = sqlite.query("SELECT device_id, player_id, payload_json FROM device_events WHERE name='occupancy.started'").all() as Array<Record<string, string>>;
@@ -256,7 +256,7 @@ describe("a cabinet's card reports", () => {
       await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "aime.scan", playerId: "p1" } });
       expect((await occupancy.current())[0]!.occupants.map((o) => o.playerId)).toEqual(allowed ? ["p1"] : []);
       // Identity remains in the event log even when billing does not permit a stay.
-      expect(sqlite.query("SELECT player_id FROM device_events WHERE kind='signal'").get()).toEqual({ player_id: "p1" });
+      expect(sqlite.query("SELECT player_id FROM device_events WHERE name='card.consumed'").get()).toEqual({ player_id: "p1" });
       if (allowed) {
         const before = sqlite.query("SELECT expires_at FROM resource_occupancies").get() as { expires_at: string };
         sqlite.run("UPDATE sessions SET status='closed' WHERE id='billing'");
