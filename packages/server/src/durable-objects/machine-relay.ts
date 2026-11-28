@@ -880,6 +880,36 @@ export class MachineRelay extends BaseDurableObject<Env> {
       return;
     }
 
+    // Launcher terminal archive extraction events (completed / failed).
+    if (inbound.kind === "archive_event") {
+      const channel = await this.channel();
+      if (!channel) return;
+      const machineId = await this.resolveMachineId(channel);
+      if (!machineId) return;
+      const ev = inbound.event;
+      const name = ev.status === "completed" ? "archive.completed" : "archive.failed";
+      await this.record(name, (bus, bound) =>
+        bus.signal({
+          device: { id: bound.machineId },
+          capability: "host",
+          name,
+          payload: {
+            taskId: ev.taskId,
+            format: ev.format,
+            name: ev.name,
+            sourcePath: ev.sourcePath,
+            destDir: ev.destDir,
+            extractedFiles: ev.extractedFiles,
+            skippedFiles: ev.skippedFiles,
+            totalBytes: ev.totalBytes,
+            extractedBytes: ev.extractedBytes,
+            ...(ev.error ? { error: ev.error, message: ev.error } : {}),
+          },
+        }),
+      );
+      return;
+    }
+
     // Unified HA state report (`hinata_io` and `iot`).
     if (inbound.kind === "ha_report") {
       const channel = await this.channel();

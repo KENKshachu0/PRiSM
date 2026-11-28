@@ -429,6 +429,22 @@ export type HostDownloadTask = {
   files: HostDownloadTaskFile[];
 };
 
+export type HostArchiveTask = {
+  taskId: string;
+  format: "opt" | "app" | "zip" | "7z";
+  name: string;
+  sourcePath: string;
+  destDir: string;
+  conflict: "skip" | "overwrite";
+  status: "extracting" | "completed" | "failed" | "cancelled";
+  extractedFiles: number;
+  skippedFiles: number;
+  totalBytes: number;
+  extractedBytes: number;
+  currentFile?: string | null;
+  error?: string | null;
+};
+
 export type HostCommandInput =
   | { action: "switch"; name: string }
   | { action: "key"; key: string | number; count?: number }
@@ -455,7 +471,16 @@ export type HostCommandInput =
     }
   | { action: "download.status"; taskId?: string }
   | { action: "download.captcha"; taskId: string; ticket: string; randstr: string }
-  | { action: "download.cancel"; taskId?: string };
+  | { action: "download.cancel"; taskId?: string }
+  | {
+      action: "archive.extract";
+      path: string;
+      destDir?: string;
+      conflict: "skip" | "overwrite";
+      password?: string;
+    }
+  | { action: "archive.status"; taskId?: string }
+  | { action: "archive.cancel"; taskId?: string };
 
 /** What a shop bot offers players and staff; everything else it is told comes from the platform. */
 export type BotSettings = {
@@ -893,6 +918,12 @@ export const Api = {
   hostDownloadStatus: (machineId: string, taskId?: string) =>
     api<{ ok: boolean; task: HostDownloadTask | null }>(
       `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/download${
+        taskId ? `?taskId=${encodeURIComponent(taskId)}` : ""
+      }`,
+    ),
+  hostArchiveStatus: (machineId: string, taskId?: string) =>
+    api<{ ok: boolean; task: HostArchiveTask | null }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/archive${
         taskId ? `?taskId=${encodeURIComponent(taskId)}` : ""
       }`,
     ),

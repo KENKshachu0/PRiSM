@@ -610,6 +610,30 @@ merchantResourceRouter.get("/machines/:id/host/download", async (c) => {
   return c.json({ ok: true, task: result.task ?? null });
 });
 
+merchantResourceRouter.get("/machines/:id/host/archive", async (c) => {
+  const { shopId, device } = await managedHost(c);
+  const host = hostConfigOf(device);
+  if (!host?.nodeId) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
+  const relay = machineRelayNamespace(c.env);
+  if (!relay) jsonError(503, "直连中继尚未配置", "RELAY_UNAVAILABLE");
+  const target = await resolveNodeChannel(c.env.DB, shopId, host.nodeId);
+  if (!target || !target.enabled) jsonError(409, "Launcher 节点不存在或已停用", "NODE_UNAVAILABLE");
+  const taskId = c.req.query("taskId")?.trim();
+  const reply = await relay.getByName(target.channel).callNode(
+    "host.archive.status",
+    taskId ? { taskId } : {},
+    { id: crypto.randomUUID(), expiresAt: Date.now() + 20_000, timeoutMs: 25_000 },
+  );
+  c.header("Cache-Control", "no-store");
+  if (!reply.ok) {
+    return c.json({ ok: false, error: reply.error ?? "Launcher 离线" }, 409);
+  }
+  const result = reply.result && typeof reply.result === "object" && !Array.isArray(reply.result)
+    ? (reply.result as Record<string, unknown>)
+    : {};
+  return c.json({ ok: true, task: result.task ?? null });
+});
+
 merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
   const { user, shopId, device } = await managedHost(c);
   if (!hostConfigOf(device)) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
@@ -652,7 +676,10 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.download.start"
     | "host.download.status"
     | "host.download.captcha"
-    | "host.download.cancel";
+    | "host.download.cancel"
+    | "host.archive.extract"
+    | "host.archive.status"
+    | "host.archive.cancel";
   let payload: Record<string, unknown> = {};
   let transient: Record<string, unknown> | undefined;
   switch (cmd.action) {
@@ -717,6 +744,20 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
       transient = { ticket: cmd.ticket, randstr: cmd.randstr };
       break;
     case "download.cancel":
+      payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
+      break;
+    case "archive.extract":
+      payload = {
+        path: cmd.path,
+        ...(cmd.destDir ? { destDir: cmd.destDir } : {}),
+        conflict: cmd.conflict,
+      };
+      if (cmd.password) transient = { password: cmd.password };
+      break;
+    case "archive.status":
+      payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
+      break;
+    case "archive.cancel":
       payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
       break;
   }

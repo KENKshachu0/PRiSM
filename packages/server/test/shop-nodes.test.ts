@@ -473,6 +473,41 @@ describe("IoT & Launcher server-driven node architecture", () => {
       lnWs as any,
       JSON.stringify({ jsonrpc: "2.0", method: "event.gameRestarted", params: { program: "music" } }),
     );
+    await lnRelay.relay.webSocketMessage(
+      lnWs as any,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event.archive",
+        params: {
+          taskId: "arc_100",
+          status: "completed",
+          format: "opt",
+          sourcePath: "D:\\Games\\TEST_T001_20240101120000_0.opt",
+          destDir: "D:\\Games\\TEST_T001_20240101120000_0",
+          extractedFiles: 12,
+          skippedFiles: 0,
+          extractedBytes: 4096,
+        },
+      }),
+    );
+    await lnRelay.relay.webSocketMessage(
+      lnWs as any,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event.archive",
+        params: {
+          taskId: "arc_101",
+          status: "failed",
+          format: "7z",
+          sourcePath: "D:\\Games\\broken.7z",
+          destDir: "D:\\Games\\broken",
+          extractedFiles: 0,
+          skippedFiles: 0,
+          extractedBytes: 0,
+          error: "密码错误或压缩包损坏",
+        },
+      }),
+    );
     const hostEvents = (
       await db
         .prepare("SELECT name, payload_json FROM device_events WHERE shop_id = 'shop-1' AND device_id = 'pc-1' AND capability = 'host' AND kind = 'signal' ORDER BY rowid")
@@ -482,6 +517,8 @@ describe("IoT & Launcher server-driven node architecture", () => {
     expect(hostEvents.map((e) => e.name)).toContain("node.online");
     expect(hostEvents.map((e) => e.name)).toContain("download.completed");
     expect(hostEvents.map((e) => e.name)).toContain("download.failed");
+    expect(hostEvents.map((e) => e.name)).toContain("archive.completed");
+    expect(hostEvents.map((e) => e.name)).toContain("archive.failed");
     expect(hostEvents.map((e) => e.name)).toContain("game.restarted");
   });
 

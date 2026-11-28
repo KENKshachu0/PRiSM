@@ -50,6 +50,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 - 主机快捷接口（命令经 `DeviceBus` 审计）：
   - `GET /machines/:id/host`
   - `GET /machines/:id/host/download`（静默轮询当前/指定远程下载任务进度，不写入审计表）
+  - `GET /machines/:id/host/archive`（静默轮询当前/指定压缩包解包任务进度，不写入审计表）
   - `PUT /machines/:id/host/config`
   - `POST /machines/:id/host/commands`
 
@@ -157,6 +158,9 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.download.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | Launcher | `host.download.captcha` | `{ "taskId": "...", "ticket": "...", "randstr": "...", "expires_at": ... }` | `{ "task": { ... } }` |
 | Launcher | `host.download.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
+| Launcher | `host.archive.extract` | `{ "path": "...", "destDir"?: "...", "conflict": "skip" \| "overwrite", "password"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "extracting", ... } }` |
+| Launcher | `host.archive.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
+| Launcher | `host.archive.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | IoT | `gpio.pulse` | `{ "pin": 12, "duration_ms": 80, "count": 1, "active_low": true, "expires_at": ... }` | `{}` |
 
 回复格式：
@@ -206,4 +210,4 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 
 商户后台可通过 `download.inspect` 解析 QQ 闪传（支持整段分享文案与递归子目录）或普通 HTTPS 直链的文件列表，并自动检查机台目标目录的同名冲突（严格受 `allowed_roots` 路径沙箱约束）。确认勾选与覆盖/跳过策略后通过 `download.start` 在 Launcher 后台流式落盘（QQ 闪传自动做 SHA-1 校验，先写临时文件再原子替换），进度由 `GET /machines/:id/host/download` 静默轮询。若 QQ 闪传触发 `170019016` 人机风控，任务暂停为 `captcha_required` 并在后台弹出腾讯官方滑块组件，店家亲自完成验证后经 `download.captcha` 将凭证转发给 Launcher 继续下载。
 
-下载完成、失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 JSON-RPC 通知 `event.download`（游戏进程树退出被守护自动拉起时上报 `event.gameRestarted`；断线期间最多缓存在本地队列 16 条并在重连后补发）。`MachineRelay` 将其以及三类边缘节点的 `node.online` / `node.offline` 状态翻转写入 `DeviceBus` 事件流，持久化到操作历史并可供 Bot 播报组订阅监听。
+下载完成、失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 JSON-RPC 通知 `event.download`（压缩包/容器解包完成或失败上报 `event.archive`，游戏进程树退出被守护自动拉起时上报 `event.gameRestarted`；断线期间最多缓存在本地队列 16 条并在重连后补发）。`MachineRelay` 将其以及三类边缘节点的 `node.online` / `node.offline` 状态翻转写入 `DeviceBus` 事件流，持久化到操作历史并可供 Bot 播报组订阅监听。

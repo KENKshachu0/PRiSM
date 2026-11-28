@@ -69,6 +69,9 @@ export type ActionName =
   | "host.download.status"
   | "host.download.captcha"
   | "host.download.cancel"
+  | "host.archive.extract"
+  | "host.archive.status"
+  | "host.archive.cancel"
   | "door.open";
 
 export type ActionSpec = {
@@ -473,11 +476,16 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.download.status": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.download.captcha": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.download.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.extract": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.status": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },
   signals: {
     "download.completed": { activity: false, store: true },
     "download.failed": { activity: false, store: true },
     "download.captcha_required": { activity: false, store: true },
+    "archive.completed": { activity: false, store: true },
+    "archive.failed": { activity: false, store: true },
     "game.restarted": { activity: false, store: true },
     "node.online": { activity: false, store: true },
     "node.offline": { activity: false, store: true },

@@ -449,3 +449,91 @@ describe("Launcher remote downloads", () => {
     expect(callLogs).toHaveLength(0);
   });
 });
+
+describe("Launcher archive extraction", () => {
+  it("relays extract, silent status polling, cancel, and keeps password out of device_events", async () => {
+    const { app, env, sqlite, callLogs, setReply } = fixture();
+    setReply({
+      ok: true,
+      result: {
+        task: {
+          taskId: "arc_1",
+          status: "extracting",
+          format: "opt",
+          sourcePath: "D:\\Games\\TEST_T001_20240101120000_0.opt",
+          destDir: "D:\\Games\\TEST_T001_20240101120000_0",
+          extractedFiles: 0,
+          skippedFiles: 0,
+          extractedBytes: 0,
+        },
+      },
+    });
+    const extractRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "archive.extract",
+          path: "D:\\Games\\pack.7z",
+          destDir: "D:\\Games\\pack",
+          conflict: "overwrite",
+          password: "super-secret-archive-pw",
+        }),
+      }),
+      env,
+    );
+    expect(extractRes.status).toBe(200);
+    expect(callLogs[0]?.method).toBe("host.archive.extract");
+    expect(callLogs[0]?.params).toEqual({
+      path: "D:\\Games\\pack.7z",
+      destDir: "D:\\Games\\pack",
+      conflict: "overwrite",
+      password: "super-secret-archive-pw",
+    });
+
+    const storedEvents = sqlite.query<{ payload_json: string }, []>("SELECT payload_json FROM device_events").all();
+    expect(storedEvents.map((e) => e.payload_json).join("\n")).not.toContain("super-secret-archive-pw");
+
+    const pollRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/archive?taskId=arc_1"),
+      env,
+    );
+    expect(pollRes.status).toBe(200);
+    expect(callLogs[1]?.method).toBe("host.archive.status");
+    expect(callLogs[1]?.params).toEqual({ taskId: "arc_1" });
+    expect(await pollRes.json()).toMatchObject({ ok: true, task: { taskId: "arc_1", status: "extracting" } });
+
+    setReply({ ok: true, result: { task: { taskId: "arc_1", status: "cancelled" } } });
+    const cancelRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "archive.cancel", taskId: "arc_1" }),
+      }),
+      env,
+    );
+    expect(cancelRes.status).toBe(200);
+    expect(callLogs[2]?.method).toBe("host.archive.cancel");
+    expect(callLogs[2]?.params).toEqual({ taskId: "arc_1" });
+  });
+
+  it("rejects archive endpoints for ordinary clerks", async () => {
+    const { app, env, setUser, callLogs } = fixture();
+    setUser({ id: "clerk-1", role: "user", username: "clerk", displayName: "Clerk", bannedAt: null });
+    const pollRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/archive"),
+      env,
+    );
+    expect(pollRes.status).toBe(403);
+    const cmdRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "archive.extract", path: "D:\\Games\\a.opt" }),
+      }),
+      env,
+    );
+    expect(cmdRes.status).toBe(403);
+    expect(callLogs).toHaveLength(0);
+  });
+});

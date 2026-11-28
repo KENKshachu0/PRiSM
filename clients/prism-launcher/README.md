@@ -36,6 +36,11 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
     - 提交人机滑块凭证：`{"action":"download.captcha","taskId":"...","ticket":"...","randstr":"..."}`（当 QQ 闪传触发 `170019016` 风控时，任务暂停为 `captcha_required` 等待商户后台完成滑块验证）
     - 取消下载：`{"action":"download.cancel","taskId":"..."}`
     - 终态主动上报：下载完成、下载失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 `event.download`（离线时缓存至多 16 条，重连后补发）；游戏崩溃自动拉起时同样主动上报 `event.gameRestarted`，平台自动记录到操作历史并支持 Bot 播报订阅。
+  - 压缩包与容器解包（纯 Rust 内置，无需外置 `7z.exe` 或管理员权限，支持 `.opt` / `.app`（内置 0BSD `fsdecrypt`，含增量 `.app` VHD 链自动合并与同目录/启动器目录 `{GAME_ID}.bin` 外置密钥）、`.zip`、`.7z`，目标与每个解压条目严格受 `allowed_roots` 路径沙箱约束，防 Zip-Slip 与符号链接越界）：
+    - 启动异步解包：`{"action":"archive.extract","path":"D:\\Games\\pack.opt","destDir":"D:\\Games\\pack","conflict":"skip","password":""}`（`conflict` 支持 `"skip"` / `"overwrite"`；`.zip`/`.7z` 支持可选 `password`）
+    - 查询解包进度：`GET /api/v1/merchant/machines/{机台ID}/host/archive`（或 `{"action":"archive.status"}`）
+    - 取消解包：`{"action":"archive.cancel","taskId":"..."}`
+    - 终态主动上报：解包完成或失败时主动上报 `event.archive`，持久化至操作历史并支持 Bot 播报订阅。
 
 ## 运行特性
 

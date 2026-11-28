@@ -11,6 +11,7 @@ import {
   Gamepad2,
   Keyboard,
   Monitor,
+  PackageOpen,
   Pencil,
   Play,
   Power,
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 import {
   Api,
+  type HostArchiveTask,
   type HostCommandInput,
   type HostDownloadInspectResult,
   type HostDownloadTask,
@@ -109,6 +111,18 @@ function joinChildPath(dir: string, name: string): string {
   return `${clean}${sep}${name.trim()}`;
 }
 
+function isExtractableArchive(name: string): boolean {
+  return /\.(opt|app|zip|7z)$/i.test(name.trim());
+}
+
+function defaultExtractDir(filePath: string): string {
+  return filePath.replace(/\.(opt|app|zip|7z)$/i, "");
+}
+
+function needsArchivePasswordField(filePath: string): boolean {
+  return /\.(zip|7z)$/i.test(filePath.trim());
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -184,6 +198,15 @@ export function HostControls({
   const [dlTask, setDlTask] = useState<HostDownloadTask | null>(null);
   const [dlCaptchaLoading, setDlCaptchaLoading] = useState(false);
 
+  // Archive / .opt / .app / .zip / .7z extraction state
+  const [arcForm, setArcForm] = useState<{
+    path: string;
+    destDir: string;
+    conflict: "skip" | "overwrite";
+    password: string;
+  } | null>(null);
+  const [arcTask, setArcTask] = useState<HostArchiveTask | null>(null);
+
   const loadStatus = useCallback(async () => {
     setLoading(true);
     try {
@@ -193,10 +216,12 @@ export function HostControls({
       setFsPath((prev) => prev || fallbackDir);
       setDlDestDir((prev) => prev || fallbackDir);
       if (next.online) {
-        const dlRes = await Api.hostDownloadStatus(device.id).catch(() => null);
-        if (dlRes?.ok && dlRes.task) {
-          setDlTask(dlRes.task);
-        }
+        const [dlRes, arcRes] = await Promise.all([
+          Api.hostDownloadStatus(device.id).catch(() => null),
+          Api.hostArchiveStatus(device.id).catch(() => null),
+        ]);
+        if (dlRes?.ok && dlRes.task) setDlTask(dlRes.task);
+        if (arcRes?.ok && arcRes.task) setArcTask(arcRes.task);
       }
     } catch {
       // Keep last known status.
@@ -251,6 +276,7 @@ export function HostControls({
       } else if (
         !command.action.startsWith("fs.") &&
         !command.action.startsWith("download.") &&
+        !command.action.startsWith("archive.") &&
         command.action !== "powershell"
       ) {
         setMessage(t("已发送"));
@@ -414,6 +440,75 @@ export function HostControls({
   }
 
   const dlActive = dlTask?.status === "downloading" || dlTask?.status === "captcha_required";
+  const arcActive = arcTask?.status === "extracting";
+
+  useEffect(() => {
+    if (!arcActive || !arcTask?.taskId || offline) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await Api.hostArchiveStatus(device.id, arcTask.taskId);
+        if (cancelled || !res.ok || !res.task) return;
+        setArcTask(res.task);
+        if (res.task.status === "completed" && fsLoaded && fsPath.trim()) {
+          void listDirectory(fsPath);
+        }
+      } catch {
+        // Keep polling while transient errors clear.
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [arcActive, arcTask?.taskId, device.id, fsLoaded, fsPath, offline]);
+
+  function openArchiveExtract(filePath: string) {
+    setArcForm({
+      path: filePath,
+      destDir: defaultExtractDir(filePath),
+      conflict: "skip",
+      password: "",
+    });
+    setTab("files");
+  }
+
+  async function startArchiveExtract() {
+    if (!arcForm || !arcForm.path.trim()) return;
+    const result = await run("archive.extract", {
+      action: "archive.extract",
+      path: arcForm.path.trim(),
+      ...(arcForm.destDir.trim() ? { destDir: arcForm.destDir.trim() } : {}),
+      conflict: arcForm.conflict,
+      ...(arcForm.password ? { password: arcForm.password } : {}),
+    });
+    if (!result) return;
+    const task = (result.task ?? null) as HostArchiveTask | null;
+    if (task) {
+      setArcTask(task);
+      setArcForm(null);
+      setMessage(t("解包任务已启动"));
+    }
+  }
+
+  async function cancelArchiveExtract() {
+    if (!arcTask) return;
+    const result = await run("archive.cancel", {
+      action: "archive.cancel",
+      taskId: arcTask.taskId,
+    });
+    if (result) {
+      setArcTask((result.task ?? null) as HostArchiveTask | null);
+      setMessage(t("解包任务已取消"));
+    }
+  }
+
+  const arcPercent =
+    arcTask && arcTask.totalBytes > 0
+      ? Math.min(100, Math.round((arcTask.extractedBytes / arcTask.totalBytes) * 100))
+      : arcTask?.status === "completed"
+        ? 100
+        : 0;
 
   useEffect(() => {
     if (!dlActive || !dlTask?.taskId || offline) return;
@@ -618,8 +713,11 @@ export function HostControls({
           >
             <Folder size={14} aria-hidden="true" />
             {t("文件管理")}
-            {openFile?.dirty && (
-              <span className="size-1.5 rounded-full bg-amber-500" aria-label={t("未保存")} />
+            {(openFile?.dirty || arcActive) && (
+              <span
+                className={`size-1.5 rounded-full ${arcActive ? "animate-pulse bg-sky-500" : "bg-amber-500"}`}
+                aria-label={t(arcActive ? "解包中" : "未保存")}
+              />
             )}
           </button>
           <button
@@ -992,8 +1090,172 @@ export function HostControls({
                 {t("新建目录")}
               </button>
             </div>
-            <span className="text-[11px] text-ink/45">{t("单文件上限 512 KB")}</span>
+            <span className="text-[11px] text-ink/45">
+              {t("支持解包 .opt / .app / .zip / .7z · 单文件上传上限 512 KB")}
+            </span>
           </div>
+
+          {arcForm && (
+            <div className="grid gap-2.5 rounded-xl border border-mint/30 bg-mint/[0.04] p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                  <PackageOpen size={14} className="text-mint" aria-hidden="true" />
+                  {t("解包文件")}
+                </span>
+                <button
+                  type="button"
+                  className="rounded p-1 text-ink/55 hover:text-ink"
+                  onClick={() => setArcForm(null)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+              <p className="truncate font-mono text-[11px] text-ink/65">{arcForm.path}</p>
+              <label className="grid gap-1">
+                <span className="text-[11px] text-ink/60">{t("解包输出目录")}</span>
+                <input
+                  className={`${input} min-h-8 font-mono text-xs`}
+                  value={arcForm.destDir}
+                  disabled={disabled || offline || arcActive}
+                  onChange={(e) => setArcForm({ ...arcForm, destDir: e.target.value })}
+                />
+              </label>
+              {needsArchivePasswordField(arcForm.path) && (
+                <label className="grid gap-1">
+                  <span className="text-[11px] text-ink/60">{t("解压密码（无密码留空）")}</span>
+                  <input
+                    type="password"
+                    className={`${input} min-h-8 font-mono text-xs`}
+                    placeholder={t("可选")}
+                    value={arcForm.password}
+                    disabled={disabled || offline || arcActive}
+                    onChange={(e) => setArcForm({ ...arcForm, password: e.target.value })}
+                  />
+                </label>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="radio"
+                      name={`arc-conflict-${device.id}`}
+                      checked={arcForm.conflict === "skip"}
+                      onChange={() => setArcForm({ ...arcForm, conflict: "skip" })}
+                    />
+                    <span>{t("跳过同名文件")}</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="radio"
+                      name={`arc-conflict-${device.id}`}
+                      checked={arcForm.conflict === "overwrite"}
+                      onChange={() => setArcForm({ ...arcForm, conflict: "overwrite" })}
+                    />
+                    <span>{t("覆盖同名文件")}</span>
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className={`${buttonQuiet} min-h-8 px-2.5 text-xs`}
+                    onClick={() => setArcForm(null)}
+                  >
+                    {t("取消")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`${primary} min-h-8 px-3 text-xs`}
+                    disabled={disabled || offline || !!busy || arcActive || !arcForm.destDir.trim()}
+                    onClick={() => void startArchiveExtract()}
+                  >
+                    <PackageOpen size={13} aria-hidden="true" />
+                    {busy === "archive.extract" ? t("启动中…") : t("开始解包")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {arcTask && (
+            <div className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      arcTask.status === "completed"
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : arcTask.status === "failed" || arcTask.status === "cancelled"
+                          ? "bg-coral/10 text-coral"
+                          : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                    }`}
+                  >
+                    {t(
+                      arcTask.status === "extracting"
+                        ? "解包中"
+                        : arcTask.status === "completed"
+                          ? "已完成"
+                          : arcTask.status === "cancelled"
+                            ? "已取消"
+                            : "已失败",
+                    )}
+                  </span>
+                  <span className="font-mono font-medium text-ink">{arcTask.name}</span>
+                </div>
+                {arcActive ? (
+                  <button
+                    type="button"
+                    className={`${buttonQuiet} min-h-7 px-2 text-[11px] text-coral`}
+                    disabled={disabled || offline || !!busy}
+                    onClick={() => void cancelArchiveExtract()}
+                  >
+                    {t("取消解包")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`${buttonQuiet} min-h-7 px-2 text-[11px]`}
+                    onClick={() => setArcTask(null)}
+                  >
+                    {t("清除记录")}
+                  </button>
+                )}
+              </div>
+              <div className="grid gap-1">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
+                  <div
+                    className={`h-full transition-all ${
+                      arcTask.status === "failed" ? "bg-coral" : "bg-emerald-500"
+                    }`}
+                    style={{ width: `${arcPercent}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink/55 tabular-nums">
+                  <span>
+                    {t("已解压 {done} 个文件 · 跳过 {skipped} 个", {
+                      done: arcTask.extractedFiles,
+                      skipped: arcTask.skippedFiles,
+                    })}
+                  </span>
+                  <span>
+                    {`${formatBytes(arcTask.extractedBytes)}${
+                      arcTask.totalBytes > 0 ? ` / ${formatBytes(arcTask.totalBytes)}` : ""
+                    }`}
+                  </span>
+                </div>
+                {arcTask.currentFile && arcTask.status === "extracting" && (
+                  <p className="truncate font-mono text-[11px] text-ink/65">
+                    {t("正在解包：{name}", { name: arcTask.currentFile })}
+                  </p>
+                )}
+                {arcTask.status === "completed" && (
+                  <p className="truncate font-mono text-[11px] text-ink/60">
+                    {t("输出目录：{path}", { path: arcTask.destDir })}
+                  </p>
+                )}
+                {arcTask.error && <p className="text-[11px] text-coral">{arcTask.error}</p>}
+              </div>
+            </div>
+          )}
 
           <div className={openFile ? "grid gap-3 xl:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.15fr)] xl:items-start" : "grid gap-2"}>
             <div className="grid gap-1.5">
@@ -1048,6 +1310,17 @@ export function HostControls({
                           </button>
                           <div className="flex shrink-0 items-center gap-1.5 text-ink/50">
                             {!entry.isDir && <span className="tabular-nums">{formatBytes(entry.size)}</span>}
+                            {!entry.isDir && isExtractableArchive(entry.name) && (
+                              <button
+                                type="button"
+                                className="rounded p-1 text-mint hover:bg-mint/10"
+                                title={t("解包 / 解压")}
+                                disabled={disabled || offline || !!busy || arcActive}
+                                onClick={() => openArchiveExtract(entry.path)}
+                              >
+                                <PackageOpen size={12} aria-hidden="true" />
+                              </button>
+                            )}
                             {!entry.isDir && (
                               <button
                                 type="button"
@@ -1533,6 +1806,21 @@ export function HostControls({
                     >
                       <span className="truncate font-mono text-ink/80">{f.relativePath}</span>
                       <span className="flex shrink-0 items-center gap-1.5">
+                        {f.status === "completed" && isExtractableArchive(f.relativePath) && (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded bg-mint/10 px-1.5 py-0.5 text-[11px] font-medium text-mint hover:bg-mint/20"
+                            disabled={disabled || offline || arcActive}
+                            onClick={() =>
+                              openArchiveExtract(
+                                joinChildPath(dlTask.destDir, f.relativePath.replace(/\//g, "\\")),
+                              )
+                            }
+                          >
+                            <PackageOpen size={11} aria-hidden="true" />
+                            {t("解包")}
+                          </button>
+                        )}
                         {f.error && <span className="text-coral">{f.error}</span>}
                         <span className="text-ink/50">
                           {t(

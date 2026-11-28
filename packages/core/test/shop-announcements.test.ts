@@ -46,6 +46,8 @@ describe("shop announcement catalog", () => {
     expect(announcementKeyOf({ type: "download.completed", via: "relay" })).toBe("download.completed");
     expect(announcementKeyOf({ type: "download.failed", via: "relay" })).toBe("download.failed");
     expect(announcementKeyOf({ type: "download.captcha_required", via: "relay" })).toBe("download.captcha_required");
+    expect(announcementKeyOf({ type: "archive.completed", via: "relay" })).toBe("archive.completed");
+    expect(announcementKeyOf({ type: "archive.failed", via: "relay" })).toBe("archive.failed");
     expect(announcementKeyOf({ type: "game.restarted", via: "relay" })).toBe("game.restarted");
     expect(announcementKeyOf({ type: "node.online", via: "relay" })).toBe("node.online");
     expect(announcementKeyOf({ type: "node.offline", via: "relay" })).toBe("node.offline");

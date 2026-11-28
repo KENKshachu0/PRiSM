@@ -145,6 +145,15 @@ function downloadSummary(payload: Record<string, unknown>): string {
   return parts.join("，");
 }
 
+function archiveSummary(payload: Record<string, unknown>): string {
+  const extracted = typeof payload.extractedFiles === "number" ? payload.extractedFiles : 0;
+  const skipped = typeof payload.skippedFiles === "number" ? payload.skippedFiles : 0;
+  const bytes = typeof payload.extractedBytes === "number" ? payload.extractedBytes : 0;
+  const parts = [`${extracted} 个文件`, formatByteSize(bytes)];
+  if (skipped > 0) parts.push(`跳过 ${skipped} 个`);
+  return parts.join("，");
+}
+
 /**
  * What the shop's bots may announce: every event the catalog in `@prism/core`
  * names (`announcementKeyOf`), attempts and facts alike, told under that key
@@ -199,6 +208,16 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
             (typeof payload.error === "string" && payload.error) ||
             (typeof payload.message === "string" && payload.message) ||
             "下载失败";
+        }
+      }
+      if (key.startsWith("archive.")) {
+        values.title = typeof payload.name === "string" && payload.name ? payload.name : "压缩包";
+        if (key === "archive.completed") values.summary = archiveSummary(payload);
+        if (key === "archive.failed") {
+          values.reason =
+            (typeof payload.error === "string" && payload.error) ||
+            (typeof payload.message === "string" && payload.message) ||
+            "解包失败";
         }
       }
       if (key === "node.online" || key === "node.offline") {

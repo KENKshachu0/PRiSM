@@ -147,6 +147,8 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   fact("host", "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", "PRiSM Launcher"),
   fact("host", "download.failed", "远程下载失败", "⚠️ {device} 下载失败：{title}：{reason}", "PRiSM Launcher"),
   fact("host", "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", "PRiSM Launcher"),
+  fact("host", "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", "PRiSM Launcher"),
+  fact("host", "archive.failed", "文件解包失败", "⚠️ {device} 解包失败：{title}：{reason}", "PRiSM Launcher"),
   fact("host", "game.restarted", "游戏崩溃自动拉起", "🔄 {device} 游戏已退出，Launcher 已自动重新拉起 {program}", "PRiSM Launcher"),
   fact("host", "reader.connected", "读卡器接入", "🔌 {device} 读卡器已接入", "直连的 HINATA IO"),
   fact("host", "reader.disconnected", "读卡器断开", "⚠️ {device} 读卡器已断开", "直连的 HINATA IO"),
@@ -188,6 +190,7 @@ const sampleOverrides: Readonly<Record<string, Readonly<Record<string, string>>>
   "host.reboot.failed": { reason: "Launcher 离线" },
   "host.shutdown.failed": { reason: "Launcher 离线" },
   "download.failed": { reason: "网络连接超时" },
+  "archive.failed": { reason: "压缩包密码错误或文件损坏" },
   "entry.refused": { reason: "当前不在营业时段" },
   "checkout.refused": {
     reason: "余额不足",

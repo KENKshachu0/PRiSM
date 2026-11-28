@@ -151,6 +151,18 @@ pub enum HostAction {
     DownloadCancel {
         task_id: Option<String>,
     },
+    ArchiveExtract {
+        path: String,
+        dest_dir: Option<String>,
+        conflict: DownloadConflict,
+        password: Option<String>,
+    },
+    ArchiveStatus {
+        task_id: Option<String>,
+    },
+    ArchiveCancel {
+        task_id: Option<String>,
+    },
 }
 
 fn required_str<'a>(params: &'a Value, key: &str, err: &str) -> Result<&'a str, String> {
@@ -364,6 +376,47 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
             };
             HostAction::DownloadCancel { task_id }
         }
+        "host.archive.extract" => {
+            let path = required_str(params, "path", "缺少压缩包路径")?.to_string();
+            let dest_dir = match params.get("destDir") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(_) => return Err("无效的目标目录".to_string()),
+            };
+            let conflict = match params.get("conflict").and_then(Value::as_str) {
+                None | Some("skip") => DownloadConflict::Skip,
+                Some("overwrite") => DownloadConflict::Overwrite,
+                Some(_) => return Err("无效的同名文件处理策略".to_string()),
+            };
+            let password = match params.get("password") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(Value::String(_)) => None,
+                Some(_) => return Err("无效的解压密码".to_string()),
+            };
+            HostAction::ArchiveExtract {
+                path,
+                dest_dir,
+                conflict,
+                password,
+            }
+        }
+        "host.archive.status" => {
+            let task_id = match params.get("taskId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return Err("无效的任务 ID".to_string()),
+            };
+            HostAction::ArchiveStatus { task_id }
+        }
+        "host.archive.cancel" => {
+            let task_id = match params.get("taskId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return Err("无效的任务 ID".to_string()),
+            };
+            HostAction::ArchiveCancel { task_id }
+        }
         other => return Err(format!("未知操作: {other}")),
     };
 
@@ -430,6 +483,15 @@ pub fn node_download_event_frame(params: Value) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "method": "event.download",
+        "params": params,
+    })
+    .to_string()
+}
+
+pub fn node_archive_event_frame(params: Value) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "event.archive",
         "params": params,
     })
     .to_string()
@@ -592,6 +654,49 @@ mod tests {
                 task_id: "dl_1".into(),
                 ticket: "t03_abc".into(),
                 randstr: "@xyz".into(),
+            }
+        );
+
+        assert_eq!(
+            parse_host_action(
+                "host.archive.extract",
+                &serde_json::json!({
+                    "path": "D:\\Games\\TEST_T001_20240101120000_0.opt",
+                    "destDir": "D:\\Games\\out",
+                    "conflict": "overwrite",
+                    "password": "secret",
+                    "expires_at": 5
+                })
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveExtract {
+                path: "D:\\Games\\TEST_T001_20240101120000_0.opt".into(),
+                dest_dir: Some("D:\\Games\\out".into()),
+                conflict: DownloadConflict::Overwrite,
+                password: Some("secret".into()),
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.archive.status",
+                &serde_json::json!({"taskId": "arc_1", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveStatus {
+                task_id: Some("arc_1".into()),
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.archive.cancel",
+                &serde_json::json!({"taskId": "arc_1", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveCancel {
+                task_id: Some("arc_1".into()),
             }
         );
     }

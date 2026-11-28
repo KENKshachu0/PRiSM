@@ -223,6 +223,21 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
     action: z.literal("download.cancel"),
     taskId: z.string().min(1).max(128).optional(),
   }),
+  z.object({
+    action: z.literal("archive.extract"),
+    path: z.string().min(1).max(1024),
+    destDir: z.string().min(1).max(1024).optional(),
+    conflict: z.enum(["skip", "overwrite"]).default("skip"),
+    password: z.string().max(256).optional(),
+  }),
+  z.object({
+    action: z.literal("archive.status"),
+    taskId: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    action: z.literal("archive.cancel"),
+    taskId: z.string().min(1).max(128).optional(),
+  }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 
@@ -302,6 +317,20 @@ export type DownloadEventMessage = {
   error?: string | null;
 };
 
+export type ArchiveEventMessage = {
+  taskId: string;
+  status: "completed" | "failed";
+  format: "opt" | "app" | "zip" | "7z";
+  name: string;
+  sourcePath: string;
+  destDir: string;
+  extractedFiles: number;
+  skippedFiles: number;
+  totalBytes: number;
+  extractedBytes: number;
+  error?: string | null;
+};
+
 export type NodeHelloMessage = {
   version: string | null;
   model: string | null;
@@ -324,6 +353,7 @@ export type NodeInbound =
   | { kind: "ha_report"; report: HaReport }
   | { kind: "gpio_event"; event: GpioEventMessage }
   | { kind: "download_event"; event: DownloadEventMessage }
+  | { kind: "archive_event"; event: ArchiveEventMessage }
   | { kind: "game_restarted"; program: string }
   | { kind: "io_event"; event: IoEvent };
 
@@ -457,6 +487,36 @@ export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | nul
     const program = typeof params.program === "string" && params.program.trim() ? params.program.trim().slice(0, 64) : null;
     if (!program) return null;
     return { kind: "game_restarted", program };
+  }
+
+  if (kind === "launcher" && parsed.method === "event.archive") {
+    const params = isRecord(parsed.params) ? parsed.params : {};
+    const status = params.status;
+    if (status !== "completed" && status !== "failed") return null;
+    const taskId = typeof params.taskId === "string" && params.taskId.trim() ? params.taskId.trim().slice(0, 128) : null;
+    if (!taskId) return null;
+    const rawFormat = params.format;
+    const format =
+      rawFormat === "opt" || rawFormat === "app" || rawFormat === "zip" || rawFormat === "7z"
+        ? rawFormat
+        : "zip";
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
+    return {
+      kind: "archive_event",
+      event: {
+        taskId,
+        status,
+        format,
+        name: typeof params.name === "string" && params.name.trim() ? params.name.trim().slice(0, 256) : "压缩包",
+        sourcePath: typeof params.sourcePath === "string" ? params.sourcePath.slice(0, 512) : "",
+        destDir: typeof params.destDir === "string" ? params.destDir.slice(0, 512) : "",
+        extractedFiles: num(params.extractedFiles),
+        skippedFiles: num(params.skippedFiles),
+        totalBytes: num(params.totalBytes),
+        extractedBytes: num(params.extractedBytes),
+        ...(typeof params.error === "string" && params.error.trim() ? { error: params.error.trim().slice(0, 512) } : {}),
+      },
+    };
   }
 
   return null;

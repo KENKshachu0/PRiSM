@@ -266,7 +266,10 @@ type HostRpcMethod =
   | "host.download.start"
   | "host.download.status"
   | "host.download.captcha"
-  | "host.download.cancel";
+  | "host.download.cancel"
+  | "host.archive.extract"
+  | "host.archive.status"
+  | "host.archive.cancel";
 
 /** Managed host (PRiSM Launcher) command runner, audited through DeviceBus. */
 function hostRunner(
@@ -483,6 +486,32 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "host.download.cancel": hostRunner(
       runtime,
       "host.download.cancel",
+      (p) => (typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
+      () => 20_000,
+    ),
+    "host.archive.extract": hostRunner(
+      runtime,
+      "host.archive.extract",
+      (p) =>
+        typeof p.path === "string" && p.path
+          ? {
+              path: p.path,
+              ...(typeof p.destDir === "string" && p.destDir ? { destDir: p.destDir } : {}),
+              conflict: p.conflict === "overwrite" ? "overwrite" : "skip",
+              ...(typeof p.password === "string" && p.password ? { password: p.password } : {}),
+            }
+          : null,
+      () => 30_000,
+    ),
+    "host.archive.status": hostRunner(
+      runtime,
+      "host.archive.status",
+      (p) => (typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
+      () => 20_000,
+    ),
+    "host.archive.cancel": hostRunner(
+      runtime,
+      "host.archive.cancel",
       (p) => (typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
       () => 20_000,
     ),

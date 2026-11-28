@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive;
 mod desktop;
 mod downloader;
+mod fsdecrypt;
 mod host_ops;
 mod log;
 mod protocol;
@@ -12,8 +14,8 @@ use ::log::{error, info, warn};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     HostAction, InboundFrame, LocalConfig, ReplayCache, RuntimeConfig, current_time_millis,
-    is_expired, node_download_event_frame, node_game_restarted_frame, node_heartbeat_frame,
-    node_hello_frame, parse_host_action, rpc_err_frame, rpc_ok_frame,
+    is_expired, node_archive_event_frame, node_download_event_frame, node_game_restarted_frame,
+    node_heartbeat_frame, node_hello_frame, parse_host_action, rpc_err_frame, rpc_ok_frame,
 };
 use reqwest_websocket::Message;
 use sha2::{Digest, Sha256};
@@ -186,7 +188,10 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
         | HostAction::DownloadStart { .. }
         | HostAction::DownloadStatus { .. }
         | HostAction::DownloadCaptcha { .. }
-        | HostAction::DownloadCancel { .. } => unreachable!("async download command"),
+        | HostAction::DownloadCancel { .. }
+        | HostAction::ArchiveExtract { .. }
+        | HostAction::ArchiveStatus { .. }
+        | HostAction::ArchiveCancel { .. } => unreachable!("async download/archive command"),
         HostAction::Screenshot => desktop::screenshot(),
         HostAction::Reboot => {
             desktop::power(true)?;
@@ -499,6 +504,55 @@ fn handle_inbound(
             let _ = tx.try_send(reply);
             return;
         }
+        HostAction::ArchiveExtract {
+            path,
+            dest_dir,
+            conflict,
+            password,
+        } => {
+            let roots = state
+                .lock()
+                .map(|g| g.allowed_roots())
+                .map_err(|_| "内部状态锁定失败".to_string());
+            let tx = out_tx.clone();
+            let app_dir = app_root();
+            let res = match roots {
+                Ok((local_roots, remote_roots)) => archive::start(
+                    &path,
+                    dest_dir.as_deref(),
+                    conflict,
+                    password,
+                    local_roots,
+                    remote_roots,
+                    app_dir,
+                ),
+                Err(e) => Err(e),
+            };
+            let reply = match res {
+                Ok(result) => rpc_ok_frame(&id, result),
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
+        HostAction::ArchiveStatus { task_id } => {
+            let tx = out_tx.clone();
+            let reply = match archive::status(task_id.as_deref()) {
+                Ok(result) => rpc_ok_frame(&id, result),
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
+        HostAction::ArchiveCancel { task_id } => {
+            let tx = out_tx.clone();
+            let reply = match archive::cancel(task_id.as_deref()) {
+                Ok(result) => rpc_ok_frame(&id, result),
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
         _ => {}
     }
 
@@ -559,6 +613,10 @@ async fn main() {
     let dl_events = events.clone();
     downloader::set_event_sink(Arc::new(move |payload| {
         dl_events.emit(node_download_event_frame(payload));
+    }));
+    let arc_events = events.clone();
+    archive::set_event_sink(Arc::new(move |payload| {
+        arc_events.emit(node_archive_event_frame(payload));
     }));
 
     let cache_path = cache_file_for(&dir, &endpoint, &local_cfg.token);
