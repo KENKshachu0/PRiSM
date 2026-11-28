@@ -34,12 +34,15 @@ export type BusinessItemOrderServiceDependencies = {
   now: () => Date;
 };
 
+/** An order after being settled. `unchanged`: it already stood this way, and nothing happened now. */
+export type SettledBusinessItemOrder = BusinessItemOrder & { unchanged?: true };
+
 export type BusinessItemOrderService = {
   purchaseBusinessItem(input: PurchaseBusinessItemInput): Promise<PurchaseBusinessItemResult>;
   listBusinessItemOrders(): Promise<BusinessItemOrder[]>;
   listPlayerBusinessItemOrders(input: { playerId: string }): Promise<BusinessItemOrder[]>;
-  fulfillBusinessItemOrder(input: { orderId: string }): Promise<BusinessItemOrder>;
-  cancelBusinessItemOrder(input: { orderId: string }): Promise<BusinessItemOrder>;
+  fulfillBusinessItemOrder(input: { orderId: string }): Promise<SettledBusinessItemOrder>;
+  cancelBusinessItemOrder(input: { orderId: string }): Promise<SettledBusinessItemOrder>;
 };
 
 export function createBusinessItemOrderService(
@@ -133,7 +136,7 @@ export function createBusinessItemOrderService(
       if (existing.status === "cancelled") {
         throw new PrismDomainError("Cancelled business item order cannot be fulfilled.", "BUSINESS_ITEM_ORDER_CANCELLED");
       }
-      if (existing.status === "fulfilled") return existing;
+      if (existing.status === "fulfilled") return { ...existing, unchanged: true as const };
       const now = dependencies.now();
       const fulfilled: BusinessItemOrder = {
         ...existing,
@@ -150,7 +153,7 @@ export function createBusinessItemOrderService(
       if (existing.status === "fulfilled") {
         throw new PrismDomainError("Fulfilled business item order cannot be cancelled.", "BUSINESS_ITEM_ORDER_FULFILLED");
       }
-      if (existing.status === "cancelled") return existing;
+      if (existing.status === "cancelled") return { ...existing, unchanged: true as const };
       const now = dependencies.now();
       const cancelled: BusinessItemOrder = {
         ...existing,

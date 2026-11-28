@@ -6,9 +6,11 @@ import { MachineRelay } from "../src/durable-objects/machine-relay.js";
 /** Records what the relay sends and keeps its attachment, like a hibernation socket. */
 class FakeSocket {
   readonly sent: string[] = [];
+  /** Open, as the relay reads it; without this it takes the socket for gone. */
+  readyState = 1;
   private attachment: unknown = null;
   send(payload: string) { this.sent.push(payload); }
-  close() {}
+  close() { this.readyState = 3; }
   serializeAttachment(value: unknown) { this.attachment = value; }
   deserializeAttachment() { return this.attachment; }
 }
@@ -23,22 +25,34 @@ afterEach(() => { delete (globalThis as any).WebSocketPair; });
 
 const OP = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 
-/** A relay for one cabinet of a real local schema, whose shop hub only records announcements. */
-async function fixture() {
+type Options = {
+  kind?: "hinata_io" | "launcher";
+  /** The node connects before any resource is bound to it. */
+  unbound?: boolean;
+};
+
+/** A relay for one cabinet of a real local schema, whose shop hub records announcements and watcher calls. */
+async function fixture({ kind = "hinata_io", unbound = false }: Options = {}) {
   const sqlite = new Database(":memory:");
   initializeLocalDatabase(sqlite);
   const shopId = sqlite.query<{ id: string }, []>("SELECT id FROM shops LIMIT 1").get()!.id;
   sqlite.run("INSERT INTO machines(id,public_id,shop_id,name) VALUES ('machine-1','pub-1',?,'舞萌左机')", [shopId]);
-  sqlite.run(
+  const bind = () => sqlite.run(
     `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-     VALUES (?,'machine-1','hinata_io','{"transport":"embedded","channel":"m_test"}','{}','2026-01-01','2026-01-01')`,
-    [shopId],
+     VALUES (?,'machine-1',?,?,'{}','2026-01-01','2026-01-01')`,
+    [shopId, kind === "launcher" ? "host" : "hinata_io",
+      JSON.stringify(kind === "launcher" ? { nodeId: "node-1", programs: [] } : { transport: "embedded", channel: "m_test" })],
   );
+  if (!unbound) bind();
   const told: Array<Record<string, any>> = [];
+  const watchers: Array<[string, string]> = [];
   const hub = new Proxy({}, {
     get: (_, method) => method === "then" ? undefined
       : method === "shopEvent" ? async (event: Record<string, any>) => { told.push(event); }
-      : async () => ({}),
+      : async (_shop: string, key: string) => {
+        if (method === "relayOnline" || method === "relayOffline") watchers.push([method, key]);
+        return {};
+      },
   });
   const state = new Map<string, unknown>();
   const sockets: FakeSocket[] = [];
@@ -47,6 +61,7 @@ async function fixture() {
       async get(key: string) { return state.get(key); },
       async put(key: string, value: unknown) { state.set(key, value); },
       async delete(key: string) { return state.delete(key); },
+      async setAlarm() {},
     },
     acceptWebSocket(ws: FakeSocket) { sockets.push(ws); },
     getWebSockets() { return sockets; },
@@ -54,11 +69,16 @@ async function fixture() {
   const env = { DB: createD1DatabaseFromSqlite(sqlite), SHOP_HUB: { getByName: () => hub } };
   const relay = new MachineRelay(ctx as any, env as any);
   await relay.fetch(new Request("https://prism.test/io/ws", {
-    headers: { Upgrade: "websocket", "x-prism-relay-shop": shopId, "x-prism-relay-machine": "machine-1" },
+    headers: {
+      Upgrade: "websocket", "x-prism-relay-shop": shopId, "x-prism-relay-kind": kind,
+      ...(unbound ? { "x-prism-relay-node": "node-1", "x-prism-relay-channel": "m_test" } : { "x-prism-relay-machine": "machine-1" }),
+    },
   }));
+  // Connecting is news of its own; what each test is told starts after it.
+  const connected = told.splice(0);
   const report = (method: string, params: Record<string, unknown>) =>
     relay.webSocketMessage(sockets[0] as any, JSON.stringify({ jsonrpc: "2.0", method, params }));
-  return { relay, told, report, sqlite, sockets };
+  return { relay, told, report, sqlite, sockets, state, connected, watchers, bind };
 }
 
 const read = (revision: number, credit: number, totalCoin: number, coinCredit: number) => ({
@@ -84,7 +104,7 @@ describe("what a cabinet's books tell the platform", () => {
       { key: "cabinet.consumed", values: { coins: "0", credits: "1", credit: "4" } },
     ]);
     expect(told.every((event) => event.at && event.player === null)).toBe(true);
-    const logged = sqlite.query<{ name: string }, []>("SELECT name FROM device_events WHERE kind='signal' ORDER BY rowid").all();
+    const logged = sqlite.query<{ name: string }, []>("SELECT name FROM device_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY rowid").all();
     expect(logged.map((row) => row.name)).toEqual(["cabinet.coin", "cabinet.coin", "cabinet.consumed"]);
     const state = sqlite.query<{ value_json: string }, []>(
       "SELECT value_json FROM device_state WHERE capability='hinata_io' AND key='cabinet'",
@@ -116,7 +136,7 @@ describe("what a cabinet's books tell the platform", () => {
     await report("event.cabinetSnapshot", decreased);
     await report("event.cabinetSnapshot", read(5, 0, 0, 0));
     const logged = sqlite.query<{ name: string; payload_json: string }, []>(
-      "SELECT name,payload_json FROM device_events WHERE kind='signal' ORDER BY rowid",
+      "SELECT name,payload_json FROM device_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY rowid",
     ).all().map((row) => ({ name: row.name, payload: JSON.parse(row.payload_json) }));
     expect(logged).toEqual([
       { name: "cabinet.credit", payload: { credits: 2, credit: 6, previousCredit: 4, previousTotalCoin: 218, totalCoin: 218 } },
@@ -232,12 +252,15 @@ describe("what an IO says of its readers", () => {
     sqlite.close();
   });
 
-  it("records what the IO says was plugged in and unplugged, and tells no bot", async () => {
+  it("records what the IO says was plugged in and unplugged, and tells the bots", async () => {
     const { sqlite, report, told } = await fixture();
     await changed(report, [reader("usb-1")], "connected", reader("usb-1"));
     await changed(report, [], "disconnected", reader("usb-1"));
     expect(signals(sqlite)).toEqual([["reader.connected", "usb-1"], ["reader.disconnected", "usb-1"]]);
-    expect(told).toEqual([]);
+    expect(told.map(({ key, resourceName }) => ({ key, resourceName }))).toEqual([
+      { key: "reader.connected", resourceName: "舞萌左机" },
+      { key: "reader.disconnected", resourceName: "舞萌左机" },
+    ]);
     sqlite.close();
   });
 
@@ -246,6 +269,51 @@ describe("what an IO says of its readers", () => {
     await changed(report, [reader("usb-1")]);
     await beat(report, []);
     expect(signals(sqlite)).toEqual([]);
+    sqlite.close();
+  });
+});
+
+describe("what a node's link tells the shop's bots", () => {
+  it("says once that it came online and once that it went offline, however much it says in between", async () => {
+    const { relay, connected, told, report, sockets, sqlite } = await fixture();
+    expect(connected.map(({ key, values }) => ({ key, values }))).toEqual([{ key: "node.online", values: { nodeKind: "HINATA IO" } }]);
+    await report("event.cardStateChanged", { interface: "aimeio", unit_no: 0, card: { source: OP } });
+    await report("io.heartbeat", { ha: [] });
+    expect(told).toEqual([]);
+    sockets[0]!.close();
+    await relay.webSocketClose(sockets[0] as any, 1000, "bye");
+    await relay.alarm();
+    expect(told.map(({ key }) => key)).toEqual(["node.offline"]);
+    sqlite.close();
+  });
+
+  it("leaves the shop hub under the name it registered, when its resource is bound only after it connected", async () => {
+    const { relay, sockets, watchers, bind, sqlite } = await fixture({ unbound: true });
+    await relay.webSocketMessage(sockets[0] as any, JSON.stringify({ action: "CLIENT_HELLO", body: { auth: "bearer", events: [], features: ["ha.watch"] } }));
+    bind();
+    sockets[0]!.close();
+    await relay.webSocketClose(sockets[0] as any, 1000, "bye");
+    expect(watchers).toEqual([["relayOnline", "node-1"], ["relayOffline", "node-1"]]);
+    sqlite.close();
+  });
+});
+
+describe("what a launcher says of its game", () => {
+  it("tells the first restart of a game that keeps exiting, and records every one", async () => {
+    const { told, report, state, sqlite } = await fixture({ kind: "launcher" });
+    const restarted = (program: string) => report("event.gameRestarted", { program });
+    await restarted("music");
+    await restarted("music");
+    await restarted("music");
+    await restarted("chunithm");
+    expect(told.map(({ key, values }) => [key, values.program])).toEqual([
+      ["game.restarted", "music"], ["game.restarted", "chunithm"],
+    ]);
+    // Quiet for long enough, the next exit is news again.
+    state.set("last-game-restart", { program: "chunithm", at: Date.now() - 11 * 60_000 });
+    await restarted("chunithm");
+    expect(told).toHaveLength(3);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='game.restarted'").get()).toEqual({ n: 5 });
     sqlite.close();
   });
 });

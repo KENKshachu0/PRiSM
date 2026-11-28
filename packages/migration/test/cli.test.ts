@@ -2,6 +2,9 @@ import { centsOf as moneyFixture, centsOfInteger as integerFixture } from "@pris
 import { yuanOf } from "@prism/core";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBunSqliteExecutor, createSqliteRepositories } from "@prism/adapter-sqlite";
 import { createRuntimeQueries } from "@prism/server";
@@ -347,7 +350,8 @@ describe("migration CLI", () => {
 });
 
 async function createTempDir(): Promise<string> {
-  return await Bun.$`mktemp -d`.text().then((path) => path.trim());
+  // Not `mktemp -d`: under Git Bash it answers a `/tmp/…` path that Bun on Windows cannot open.
+  return mkdtemp(join(tmpdir(), "prism-migration-cli-"));
 }
 
 function createLegacyPrismNeoPostgresDump(): string {

@@ -315,7 +315,8 @@ export async function moveTable(
       // What happened at the table; the listeners move the players' pages and bills and the table's idle timer.
       await publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, input.origin, ids.map((id) => ({
         name: "seat.changed" as const, resourceId: machine.id, playerId: id,
-        payload: { joined: joining, ...(old && old.machineId !== machine.id ? { left: old.machineId } : {}) },
+        // Everyone there is told, to refresh their pages; `moved` marks whose news it is.
+        payload: { joined: joining, moved: id === player.id, ...(old && old.machineId !== machine.id ? { left: old.machineId } : {}) },
       })));
       const remaining = (await deps.pricingSessions.getActive(player.id)).active.map(plan => plan.planName);
       return { table: await tableState(c, machine, viewer), billing: { remaining },
