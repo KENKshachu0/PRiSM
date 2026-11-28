@@ -77,7 +77,7 @@ export function BotReplyEditor({
     definition.samples,
   );
   const presetBtn = `${button} !min-h-8 !rounded-lg !px-3 !py-1 !text-xs`;
-  const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto sm:overscroll-contain";
+  const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto";
   return (
     <section aria-label={t("命令回复")} className="grid gap-3">
       {onGroupsChange && (

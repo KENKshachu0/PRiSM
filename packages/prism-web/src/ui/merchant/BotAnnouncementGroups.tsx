@@ -46,7 +46,7 @@ const items: Item[] = (() => {
 })();
 
 /** Independent scroll bounds for the side-by-side columns in the broadcast group card. */
-const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto sm:overscroll-contain";
+const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto";
 
 const KIND_WORDS: Record<AnnouncementEntry["kind"], string> = { attempt: "尝试", fact: "事实", notice: "提醒" };
 
@@ -224,7 +224,7 @@ export function BotAnnouncementGroups({
                 />
               ) : (
                 <div className="grid min-h-0 min-w-0 flex-1 divide-y divide-ink/10 sm:grid-cols-[11rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-y-0">
-                  <nav aria-label={t("事件")} className="grid min-w-0 grid-cols-1 content-start gap-3 p-3 sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain">
+                  <nav aria-label={t("事件")} className="grid min-w-0 grid-cols-1 content-start gap-3 p-3 sm:min-h-0 sm:overflow-y-auto">
                     {announcementTopics.map(({ topic, label }) => (
                       <div key={topic} className="grid min-w-0 grid-cols-1 gap-0.5">
                         <span className="px-2 text-xs font-semibold text-ink/70">{t(label)}</span>
@@ -260,7 +260,7 @@ export function BotAnnouncementGroups({
                       </div>
                     ))}
                   </nav>
-                  <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain"><ItemEditor group={group} item={item} change={change} /></div>
+                  <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto"><ItemEditor group={group} item={item} change={change} /></div>
                 </div>
               )}
             </div>
@@ -345,7 +345,7 @@ function ScheduleEditor({ rules, onChange }: { rules: AnnouncementSchedule[]; on
             {t("添加")}
           </button>
         </div>
-        <nav aria-label={t("定时播报")} className="grid min-w-0 grid-cols-1 content-start gap-1 p-2.5 sm:min-h-0 sm:flex-1 sm:overflow-y-auto sm:overscroll-contain">
+        <nav aria-label={t("定时播报")} className="grid min-w-0 grid-cols-1 content-start gap-1 p-2.5 sm:min-h-0 sm:flex-1 sm:overflow-y-auto">
           {rules.map((rule) => {
             const selected = rule.id === activeRule.id;
             const invalid = isScheduleRuleInvalid(rule);
@@ -387,7 +387,7 @@ function ScheduleEditor({ rules, onChange }: { rules: AnnouncementSchedule[]; on
           })}
         </nav>
       </div>
-      <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain">
+      <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto">
         <ScheduleRuleEditor
           key={activeRule.id}
           rule={activeRule}
