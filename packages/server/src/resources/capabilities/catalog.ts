@@ -50,9 +50,14 @@ export type ActionName =
   | "aime.scan"
   | "coin"
   | "key.press"
+  | "host.stop"
   | "host.switch"
   | "host.key"
   | "host.text"
+  | "host.tasks.list"
+  | "host.tasks.remove"
+  | "host.tasks.retry"
+  | "host.maintenance.set"
   | "host.update.check"
   | "host.screenshot"
   | "host.reboot"
@@ -457,9 +462,14 @@ export const host: CapabilitySpec<HostConfig> = {
   config: hostConfig,
   secrets: [],
   actions: {
+    "host.stop": { countsAsPlay: false, staffOnly: true },
     "host.switch": { countsAsPlay: false, staffOnly: true },
     "host.key": { countsAsPlay: false, staffOnly: true },
     "host.text": { countsAsPlay: false, staffOnly: true },
+    "host.tasks.list": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.tasks.remove": { countsAsPlay: false, staffOnly: true },
+    "host.tasks.retry": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.maintenance.set": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.update.check": { countsAsPlay: false, staffOnly: true },
     "host.screenshot": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.reboot": { countsAsPlay: false, staffOnly: true },

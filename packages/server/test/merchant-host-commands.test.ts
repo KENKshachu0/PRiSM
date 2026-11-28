@@ -537,3 +537,48 @@ describe("Launcher archive extraction", () => {
     expect(callLogs).toHaveLength(0);
   });
 });
+
+
+describe("Launcher task center and maintenance", () => {
+  it("reads tasks without adding audit noise and relays maintenance/retries", async () => {
+    const { app, env, sqlite, callLogs, setReply } = fixture();
+    setReply({ ok: true, result: { maintenance: true, tasks: [{ kind: "download", task: { taskId: "dl_1", status: "failed" } }] } });
+    const before = (sqlite.query("SELECT count(*) AS n FROM device_events").get() as { n: number }).n;
+    const response = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/tasks"), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, maintenance: true, tasks: [{ kind: "download" }] });
+    expect(callLogs[0]?.method).toBe("host.tasks.list");
+    expect((sqlite.query("SELECT count(*) AS n FROM device_events").get() as { n: number }).n).toBe(before);
+    for (const input of [{ action: "maintenance.set", enabled: true }, { action: "tasks.retry", taskId: "dl_1" }, { action: "tasks.remove", taskId: "dl_1" }, { action: "stop" }]) {
+      const result = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+      }), env);
+      expect(result.status).toBe(200);
+    }
+    expect(callLogs[1]?.method).toBe("host.maintenance.set");
+    expect(callLogs[1]?.params).toEqual({ enabled: true });
+    expect(callLogs[2]?.method).toBe("host.tasks.retry");
+    expect(callLogs[2]?.params).toEqual({ taskId: "dl_1" });
+    expect(callLogs[2]?.options?.timeoutMs).toBe(95_000);
+    expect(callLogs[3]?.method).toBe("host.tasks.remove");
+    expect(callLogs[3]?.params).toEqual({ taskId: "dl_1" });
+    expect(callLogs[4]?.method).toBe("host.stop");
+    expect(callLogs[4]?.params).toEqual({});
+  });
+  it("rejects ordinary clerks and invalid maintenance inputs", async () => {
+    const { app, env, setUser, callLogs } = fixture();
+    setUser({ id: "clerk-1", role: "user", username: "clerk", displayName: "Clerk", bannedAt: null });
+    expect((await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/tasks"), env)).status).toBe(403);
+    for (const input of [{ action: "maintenance.set", enabled: true }, { action: "tasks.retry", taskId: "dl_1" }, { action: "tasks.remove", taskId: "dl_1" }, { action: "stop" }]) {
+      expect((await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+      }), env)).status).toBe(403);
+    }
+    expect(callLogs).toHaveLength(0);
+    setUser({ id: "owner-1", role: "user", username: "owner", displayName: "Owner", bannedAt: null });
+    const invalid = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "maintenance.set", enabled: "false" }),
+    }), env);
+    expect(invalid.status).toBe(422);
+  });
+});

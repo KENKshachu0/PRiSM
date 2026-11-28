@@ -245,6 +245,22 @@ mod win {
             }
         }
 
+        /// Stop the owned tree, retaining its name so supervision can resume after maintenance.
+        pub fn stop(&mut self) -> Result<(), String> {
+            if let Some(job) = self.job {
+                unsafe { TerminateJobObject(job, 1) }.map_err(|e| format!("停止游戏失败: {e}"))?;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Self::active_processes(job)? > 0 {
+                    if Instant::now() >= deadline { return Err("游戏进程树尚未退出".into()); }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                unsafe { let _ = CloseHandle(job); }
+                self.job = None;
+            }
+            self.restart = RestartBackoff::new();
+            Ok(())
+        }
+
         pub fn switch(&mut self, name: &str, programs: &HashMap<String, String>) -> Result<(), String> {
             self.launch(name, programs)?;
             self.restart = RestartBackoff::new();
@@ -562,7 +578,11 @@ mod tests {
         games.switch("other", &programs).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(games.current(), Some("other".into()));
+        games.stop().unwrap();
+        assert_eq!(games.current(), None);
+        games.stop().unwrap(); // Stopping an already-stopped tree is idempotent.
         assert_eq!(games.maintain(now + Duration::from_secs(100), &programs).unwrap(), None);
+        assert_eq!(games.maintain(now + Duration::from_secs(102), &programs).unwrap(), Some("other".into()));
         // Removing configuration must not restore the previous game.
         programs.clear();
         assert_eq!(games.maintain(now + Duration::from_secs(200), &programs).unwrap(), None);
