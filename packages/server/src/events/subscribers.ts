@@ -122,6 +122,38 @@ const signed = (amount: unknown) => (typeof amount === "number" ? `${amount > 0 
 const books = (payload: Record<string, unknown>) =>
   Object.fromEntries(["coins", "credits", "credit"].map((key) => [key, String(typeof payload[key] === "number" ? payload[key] : 0)]));
 
+const NODE_KIND_LABELS: Record<string, string> = {
+  hinata_io: "HINATA IO",
+  launcher: "PRiSM Launcher",
+  iot: "IoT 控制器",
+};
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function downloadSummary(payload: Record<string, unknown>): string {
+  const completed = typeof payload.completedFiles === "number" ? payload.completedFiles : 0;
+  const skipped = typeof payload.skippedFiles === "number" ? payload.skippedFiles : 0;
+  const bytes = typeof payload.downloadedBytes === "number" ? payload.downloadedBytes : 0;
+  const parts = [`${completed} 个文件`, formatByteSize(bytes)];
+  if (skipped > 0) parts.push(`跳过 ${skipped} 个`);
+  return parts.join("，");
+}
+
+function archiveSummary(payload: Record<string, unknown>): string {
+  const extracted = typeof payload.extractedFiles === "number" ? payload.extractedFiles : 0;
+  const skipped = typeof payload.skippedFiles === "number" ? payload.skippedFiles : 0;
+  const bytes = typeof payload.extractedBytes === "number" ? payload.extractedBytes : 0;
+  const parts = [`${extracted} 个文件`, formatByteSize(bytes)];
+  if (skipped > 0) parts.push(`跳过 ${skipped} 个`);
+  return parts.join("，");
+}
+
 /**
  * What the shop's bots may announce: every event the catalog in `@prism/core`
  * names (`announcementKeyOf`), attempts and facts alike, told under that key
@@ -170,6 +202,32 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
       if (key === "wallet.adjusted") values.amount = signed(payload.amount);
       if (key === "card.bound") values.card = CARD_KINDS[String(payload.type)] ?? String(payload.type ?? "");
       if (key === "checkout.settled") values.amount = String(yuanOf(payload.total as Cents));
+      if (key.startsWith("order.")) values.item = typeof payload.itemName === "string" && payload.itemName ? payload.itemName : "商品";
+      if (key.startsWith("host.switch.")) values.program = typeof payload.program === "string" && payload.program ? payload.program : "目标程序";
+      if (key === "game.restarted") values.program = typeof payload.program === "string" && payload.program ? payload.program : "游戏";
+      if (key.startsWith("download.")) {
+        values.title = typeof payload.title === "string" && payload.title ? payload.title : "远程文件";
+        if (key === "download.completed") values.summary = downloadSummary(payload);
+        if (key === "download.failed") {
+          values.reason =
+            (typeof payload.error === "string" && payload.error) ||
+            (typeof payload.message === "string" && payload.message) ||
+            "下载失败";
+        }
+      }
+      if (key.startsWith("archive.")) {
+        values.title = typeof payload.name === "string" && payload.name ? payload.name : "压缩包";
+        if (key === "archive.completed") values.summary = archiveSummary(payload);
+        if (key === "archive.failed") {
+          values.reason =
+            (typeof payload.error === "string" && payload.error) ||
+            (typeof payload.message === "string" && payload.message) ||
+            "解包失败";
+        }
+      }
+      if (key === "node.online" || key === "node.offline") {
+        values.nodeKind = NODE_KIND_LABELS[String(payload.kind ?? "")] ?? "边缘节点";
+      }
       // A checkout is told as its bill, worded as the bot words its own checkout's; a refused one
       // by the bill as it stands when the balance fell short of it, otherwise in a line.
       if (key === "checkout.settled" || key === "checkout.refused") {

@@ -37,6 +37,20 @@ describe("shop announcement catalog", () => {
     expect(announcementKeyOf({ type: "card.consumed" })).toBe("card.consumed");
     expect(announcementKeyOf({ type: "entry.refused" })).toBe("entry.refused");
     expect(announcementKeyOf({ type: "card.state" })).toBeNull();
+    expect(announcementKeyOf({ type: "seat.changed", payload: { joined: true } })).toBe("seat.joined");
+    expect(announcementKeyOf({ type: "seat.changed", payload: { joined: false } })).toBe("seat.left");
+    expect(announcementKeyOf({ type: "order.changed", payload: { action: "created" } })).toBe("order.created");
+    expect(announcementKeyOf({ type: "order.changed", payload: { action: "fulfilled" } })).toBe("order.fulfilled");
+    expect(announcementKeyOf({ type: "order.changed", payload: { action: "cancelled" } })).toBe("order.cancelled");
+    expect(announcementKeyOf({ type: "door.open.sent", via: "page" })).toBe("door.open.sent");
+    expect(announcementKeyOf({ type: "download.completed", via: "relay" })).toBe("download.completed");
+    expect(announcementKeyOf({ type: "download.failed", via: "relay" })).toBe("download.failed");
+    expect(announcementKeyOf({ type: "download.captcha_required", via: "relay" })).toBe("download.captcha_required");
+    expect(announcementKeyOf({ type: "archive.completed", via: "relay" })).toBe("archive.completed");
+    expect(announcementKeyOf({ type: "archive.failed", via: "relay" })).toBe("archive.failed");
+    expect(announcementKeyOf({ type: "game.restarted", via: "relay" })).toBe("game.restarted");
+    expect(announcementKeyOf({ type: "node.online", via: "relay" })).toBe("node.online");
+    expect(announcementKeyOf({ type: "node.offline", via: "relay" })).toBe("node.offline");
   });
 
   it("says where something came from before its verb", () => {

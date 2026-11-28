@@ -20,7 +20,7 @@
  * a deployment).
  */
 
-export type AnnouncementTopic = "power" | "card" | "coin" | "billing" | "system";
+export type AnnouncementTopic = "power" | "card" | "coin" | "billing" | "facility" | "host" | "system";
 export type AnnouncementKind = "attempt" | "fact" | "notice";
 export type AttemptOutcome = "sent" | "refused" | "failed";
 
@@ -30,6 +30,8 @@ export const announcementTopics: ReadonlyArray<{ topic: AnnouncementTopic; label
   { topic: "card", label: "刷卡与上机" },
   { topic: "coin", label: "投币" },
   { topic: "billing", label: "账单" },
+  { topic: "facility", label: "门禁与环境" },
+  { topic: "host", label: "主机与硬件" },
   { topic: "system", label: "其他" },
 ];
 
@@ -97,6 +99,9 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     sent: "🪙 {player} {where}给 {device} 投币", refused: refused("投币"), failed: failed("给 {device} 投币"),
   }),
   ...attempt("coin", "coin.auto", "自动投币", { sent: "🪙 {player} 刷卡后，{device} 自动投了一枚币" }),
+  ...attempt("coin", "key.press", "机台按键", {
+    sent: "⌨️ {player} {where}按下了 {device} 的按键", refused: refused("按机台按键"), failed: failed("按下 {device} 按键"),
+  }),
   fact("coin", "cabinet.coin", "机台入币", "🪙 {device} 投币 {coins} 个，当前 {credit} 币", "直连的 HINATA IO"),
   fact("coin", "cabinet.consumed", "开局扣币", "🎮 {device} 开局消耗 {credits} 币，剩余 {credit} 币", "直连的 HINATA IO"),
   fact("coin", "cabinet.reset", "投币计数清零", "🧾 {device} 投币计数已清零", "直连的 HINATA IO"),
@@ -110,7 +115,46 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   fact("billing", "checkout.settled", "结账", "{bill}"),
   fact("billing", "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}"),
   fact("billing", "gift.purchased", "自助礼物待核账", "{bill}"),
+  fact("billing", "assets.adjusted", "调整物品", "🎒 {player} 物品/资产已调整"),
   fact("billing", "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
+  fact("billing", "order.created", "商品下单", "🛒 {player} {where}购买了 {item}"),
+  fact("billing", "order.fulfilled", "订单交付", "✅ {player} 的订单「{item}」已交付"),
+  fact("billing", "order.cancelled", "订单取消", "❌ {player} 的订单「{item}」已取消"),
+
+  ...attempt("facility", "door.open", "开门", {
+    sent: "🔑 {player} {where}打开了 {device}", refused: refused("开门"), failed: failed("打开 {device} "),
+  }),
+  ...attempt("facility", "climate.on", "开启空调", {
+    sent: "❄️ {player} {where}开启了 {device}", refused: refused("开启空调"), failed: failed("开启 {device} "),
+  }),
+  ...attempt("facility", "climate.off", "关闭空调", {
+    sent: "🛑 {player} {where}关闭了 {device}", refused: refused("关闭空调"), failed: failed("关闭 {device} "),
+  }),
+  ...attempt("facility", "climate.set_temperature", "空调调温", {
+    sent: "🌡️ {player} {where}调整了 {device} 温度", refused: refused("调整温度"), failed: failed("调整 {device} 温度"),
+  }),
+  fact("facility", "seat.joined", "桌游上桌", "🎲 {player} {where}加入了 {device}"),
+  fact("facility", "seat.left", "桌游下桌", "🎲 {player} {where}离开了 {device}"),
+
+  ...attempt("host", "host.switch", "切换游戏", {
+    sent: "🕹️ {player} {where}将 {device} 切换至 {program}", failed: failed("切换 {device} 游戏"),
+  }),
+  ...attempt("host", "host.reboot", "重启主机", {
+    sent: "🔁 {player} {where}重启了 {device} 主机", failed: failed("重启 {device} 主机"),
+  }),
+  ...attempt("host", "host.shutdown", "关闭主机", {
+    sent: "⏻ {player} {where}关闭了 {device} 主机", failed: failed("关闭 {device} 主机"),
+  }),
+  fact("host", "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", "PRiSM Launcher"),
+  fact("host", "download.failed", "远程下载失败", "⚠️ {device} 下载失败：{title}：{reason}", "PRiSM Launcher"),
+  fact("host", "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", "PRiSM Launcher"),
+  fact("host", "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", "PRiSM Launcher"),
+  fact("host", "archive.failed", "文件解包失败", "⚠️ {device} 解包失败：{title}：{reason}", "PRiSM Launcher"),
+  fact("host", "game.restarted", "游戏崩溃自动拉起", "🔄 {device} 游戏已退出，Launcher 已自动重新拉起 {program}", "PRiSM Launcher"),
+  fact("host", "reader.connected", "读卡器接入", "🔌 {device} 读卡器已接入", "直连的 HINATA IO"),
+  fact("host", "reader.disconnected", "读卡器断开", "⚠️ {device} 读卡器已断开", "直连的 HINATA IO"),
+  fact("host", "node.online", "边缘节点上线", "🟢 {device}（{nodeKind}）已上线", "直连边缘节点"),
+  fact("host", "node.offline", "边缘节点离线", "🔴 {device}（{nodeKind}）已离线", "直连边缘节点"),
 
   notice("system", "platform.maintenance", "系统维护", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务"),
 ];
@@ -119,6 +163,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
 export const announcementSamples: Readonly<Record<string, string>> = {
   player: "小明", device: "舞萌", where: "在扫码页", reason: "玩家未入场", amount: "+20", coins: "2", credits: "1", credit: "3",
   card: "Aime", verb: "刷卡", devices: "舞萌、中二", minutes: "5", expected: "3",
+  item: "冰美式", title: "游戏更新包", summary: "2 个文件，128.5 MB", program: "music", nodeKind: "PRiSM Launcher",
   bill: "🧾 结算账单\n玩家：小明\n游玩时长：1小时｜计价：20元",
 };
 
@@ -135,6 +180,18 @@ const sampleOverrides: Readonly<Record<string, Readonly<Record<string, string>>>
   "aime.scan.failed": { reason: "设备没有响应" },
   "coin.refused": { reason: "投币冷却中" },
   "coin.failed": { reason: "设备没有响应" },
+  "key.press.refused": { reason: "权限不足" },
+  "key.press.failed": { reason: "设备没有响应" },
+  "door.open.refused": { reason: "请到店再进行操作" },
+  "door.open.failed": { reason: "门锁连接失败" },
+  "climate.on.failed": { reason: "设备没有响应" },
+  "climate.off.failed": { reason: "设备没有响应" },
+  "climate.set_temperature.failed": { reason: "设备没有响应" },
+  "host.switch.failed": { reason: "Launcher 离线" },
+  "host.reboot.failed": { reason: "Launcher 离线" },
+  "host.shutdown.failed": { reason: "Launcher 离线" },
+  "download.failed": { reason: "网络连接超时" },
+  "archive.failed": { reason: "压缩包密码错误或文件损坏" },
   "entry.refused": { reason: "当前不在营业时段" },
   "checkout.refused": {
     reason: "余额不足",
@@ -183,6 +240,15 @@ export function announcementKeyOf(event: { type: string; via?: string | null; pa
   if (type === "power.changed" || type === "climate.changed") {
     const switched = payload.switched as { to?: unknown } | undefined;
     return switched?.to === "on" ? "power.changed.on" : switched?.to === "off" ? "power.changed.off" : null;
+  }
+  if (type === "seat.changed") {
+    return payload.joined === true ? "seat.joined" : payload.joined === false ? "seat.left" : null;
+  }
+  if (type === "order.changed") {
+    if (payload.action === "created") return "order.created";
+    if (payload.action === "fulfilled") return "order.fulfilled";
+    if (payload.action === "cancelled") return "order.cancelled";
+    return null;
   }
   const dot = type.lastIndexOf(".");
   const outcome = OUTCOMES[type.slice(dot + 1)];

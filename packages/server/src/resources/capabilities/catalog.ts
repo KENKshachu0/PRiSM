@@ -53,6 +53,7 @@ export type ActionName =
   | "host.switch"
   | "host.key"
   | "host.text"
+  | "host.update.check"
   | "host.screenshot"
   | "host.reboot"
   | "host.shutdown"
@@ -63,6 +64,14 @@ export type ActionName =
   | "host.fs.rename"
   | "host.fs.delete"
   | "host.powershell"
+  | "host.download.inspect"
+  | "host.download.start"
+  | "host.download.status"
+  | "host.download.captcha"
+  | "host.download.cancel"
+  | "host.archive.extract"
+  | "host.archive.status"
+  | "host.archive.cancel"
   | "door.open";
 
 export type ActionSpec = {
@@ -381,6 +390,8 @@ export const hinataIo: CapabilitySpec<HinataConfig> = {
     // Told by the IO when it sees a reader come or go.
     "reader.connected": { activity: false, store: true },
     "reader.disconnected": { activity: false, store: true },
+    "node.online": { activity: false, store: true },
+    "node.offline": { activity: false, store: true },
   },
   state: { link: { authority: "owned" }, cabinet: { authority: "external" }, readers: { authority: "external" }, version: { authority: "external" } },
   available(action, config, secrets) {
@@ -449,6 +460,7 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.switch": { countsAsPlay: false, staffOnly: true },
     "host.key": { countsAsPlay: false, staffOnly: true },
     "host.text": { countsAsPlay: false, staffOnly: true },
+    "host.update.check": { countsAsPlay: false, staffOnly: true },
     "host.screenshot": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.reboot": { countsAsPlay: false, staffOnly: true },
     "host.shutdown": { countsAsPlay: false, staffOnly: true },
@@ -459,8 +471,25 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.fs.rename": { countsAsPlay: false, staffOnly: true },
     "host.fs.delete": { countsAsPlay: false, staffOnly: true },
     "host.powershell": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.download.inspect": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.download.start": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.download.status": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.download.captcha": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.download.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.extract": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.status": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },
-  signals: {},
+  signals: {
+    "download.completed": { activity: false, store: true },
+    "download.failed": { activity: false, store: true },
+    "download.captcha_required": { activity: false, store: true },
+    "archive.completed": { activity: false, store: true },
+    "archive.failed": { activity: false, store: true },
+    "game.restarted": { activity: false, store: true },
+    "node.online": { activity: false, store: true },
+    "node.offline": { activity: false, store: true },
+  },
   state: { link: { authority: "owned" }, program: { authority: "external" } },
   available(action, config) {
     if (!config.nodeId) return false;
@@ -479,7 +508,10 @@ export const iot: CapabilitySpec<IotConfig> = {
   config: iotConfig,
   secrets: [],
   actions: {},
-  signals: {},
+  signals: {
+    "node.online": { activity: false, store: true },
+    "node.offline": { activity: false, store: true },
+  },
   state: { link: { authority: "owned" } },
   available: () => false,
 };

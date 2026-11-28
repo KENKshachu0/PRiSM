@@ -1,5 +1,5 @@
 //! Unified PRiSM Node JSON-RPC 2.0 protocol types and replay protection,
-//! reusing `hinata-aimeio-rs`'s bounded replay cache and expiry semantics.
+//! reusing `hinata-io`'s bounded replay cache and expiry semantics.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -15,11 +15,18 @@ pub const MAX_PS_TIMEOUT_MS: u64 = 120_000;
 
 #[derive(Debug, Deserialize)]
 pub struct LocalConfig {
+    #[serde(default = "default_update_url")]
+    pub update_url: String,
+    #[serde(default = "default_auto_update")]
+    pub auto_update: bool,
     pub url: String,
     pub token: String,
     #[serde(default, alias = "allowedRoots")]
     pub allowed_roots: Vec<String>,
 }
+
+fn default_auto_update() -> bool { true }
+fn default_update_url() -> String { "https://github.com/nerimoe/PRiSM/releases/download/launcher-updates/launcher-update.json".into() }
 
 impl LocalConfig {
     /// Parse `launcher.json`, tolerating an optional UTF-8 BOM written by Notepad.
@@ -86,11 +93,18 @@ pub enum PowerShellFlavor {
     Pwsh,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadConflict {
+    Skip,
+    Overwrite,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostAction {
     Switch { name: String },
     Key { key: u16, count: u32 },
     Text { text: String },
+    UpdateCheck,
     Screenshot,
     Reboot,
     Shutdown,
@@ -114,6 +128,40 @@ pub enum HostAction {
         cwd: Option<String>,
         timeout_ms: u64,
         shell: PowerShellFlavor,
+    },
+    DownloadInspect {
+        source: String,
+        dest_dir: String,
+    },
+    DownloadStart {
+        source: String,
+        dest_dir: String,
+        conflict: DownloadConflict,
+        file_ids: Option<Vec<String>>,
+        filename: Option<String>,
+    },
+    DownloadStatus {
+        task_id: Option<String>,
+    },
+    DownloadCaptcha {
+        task_id: String,
+        ticket: String,
+        randstr: String,
+    },
+    DownloadCancel {
+        task_id: Option<String>,
+    },
+    ArchiveExtract {
+        path: String,
+        dest_dir: Option<String>,
+        conflict: DownloadConflict,
+        password: Option<String>,
+    },
+    ArchiveStatus {
+        task_id: Option<String>,
+    },
+    ArchiveCancel {
+        task_id: Option<String>,
     },
 }
 
@@ -176,6 +224,7 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
                 text: text.to_string(),
             }
         }
+        "host.update.check" => HostAction::UpdateCheck,
         "host.screenshot" => HostAction::Screenshot,
         "host.reboot" => HostAction::Reboot,
         "host.shutdown" => HostAction::Shutdown,
@@ -257,6 +306,117 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
                 shell,
             }
         }
+        "host.download.inspect" => HostAction::DownloadInspect {
+            source: required_str(params, "source", "缺少下载链接")?.to_string(),
+            dest_dir: required_str(params, "destDir", "缺少目标目录")?.to_string(),
+        },
+        "host.download.start" => {
+            let source = required_str(params, "source", "缺少下载链接")?.to_string();
+            let dest_dir = required_str(params, "destDir", "缺少目标目录")?.to_string();
+            let conflict = match params.get("conflict").and_then(Value::as_str) {
+                None | Some("skip") => DownloadConflict::Skip,
+                Some("overwrite") => DownloadConflict::Overwrite,
+                Some(_) => return Err("无效的同名文件处理策略".to_string()),
+            };
+            let file_ids = match params.get("fileIds") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(arr)) => {
+                    let mut ids = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        let s = item
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| "文件 ID 列表格式无效".to_string())?;
+                        ids.push(s.to_string());
+                    }
+                    Some(ids)
+                }
+                Some(_) => return Err("文件 ID 列表格式无效".to_string()),
+            };
+            let filename = match params.get("filename") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(_) => return Err("无效的文件名".to_string()),
+            };
+            HostAction::DownloadStart {
+                source,
+                dest_dir,
+                conflict,
+                file_ids,
+                filename,
+            }
+        }
+        "host.download.status" => {
+            let task_id = match params.get("taskId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return Err("无效的任务 ID".to_string()),
+            };
+            HostAction::DownloadStatus { task_id }
+        }
+        "host.download.captcha" => {
+            let task_id = required_str(params, "taskId", "缺少下载任务 ID")?.to_string();
+            let ticket = required_str(params, "ticket", "缺少验证码凭证")?.to_string();
+            let randstr = params
+                .get("randstr")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            HostAction::DownloadCaptcha {
+                task_id,
+                ticket,
+                randstr,
+            }
+        }
+        "host.download.cancel" => {
+            let task_id = match params.get("taskId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return Err("无效的任务 ID".to_string()),
+            };
+            HostAction::DownloadCancel { task_id }
+        }
+        "host.archive.extract" => {
+            let path = required_str(params, "path", "缺少压缩包路径")?.to_string();
+            let dest_dir = match params.get("destDir") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(_) => return Err("无效的目标目录".to_string()),
+            };
+            let conflict = match params.get("conflict").and_then(Value::as_str) {
+                None | Some("skip") => DownloadConflict::Skip,
+                Some("overwrite") => DownloadConflict::Overwrite,
+                Some(_) => return Err("无效的同名文件处理策略".to_string()),
+            };
+            let password = match params.get("password") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(Value::String(_)) => None,
+                Some(_) => return Err("无效的解压密码".to_string()),
+            };
+            HostAction::ArchiveExtract {
+                path,
+                dest_dir,
+                conflict,
+                password,
+            }
+        }
+        "host.archive.status" => {
+            let task_id = match params.get("taskId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return Err("无效的任务 ID".to_string()),
+            };
+            HostAction::ArchiveStatus { task_id }
+        }
+        "host.archive.cancel" => {
+            let task_id = match params.get("taskId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return Err("无效的任务 ID".to_string()),
+            };
+            HostAction::ArchiveCancel { task_id }
+        }
         other => return Err(format!("未知操作: {other}")),
     };
 
@@ -314,6 +474,35 @@ pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64) -> String {
         "params": {
             "program": program,
             "uptime_s": uptime_s,
+        }
+    })
+    .to_string()
+}
+
+pub fn node_download_event_frame(params: Value) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "event.download",
+        "params": params,
+    })
+    .to_string()
+}
+
+pub fn node_archive_event_frame(params: Value) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "event.archive",
+        "params": params,
+    })
+    .to_string()
+}
+
+pub fn node_game_restarted_frame(program: &str) -> String {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "event.gameRestarted",
+        "params": {
+            "program": program,
         }
     })
     .to_string()
@@ -419,5 +608,96 @@ mod tests {
         );
         assert!(parse_host_action("host.powershell", &serde_json::json!({"script": "Get-Date", "timeoutMs": 500, "expires_at": 5})).is_err());
         assert!(parse_host_action("host.powershell", &serde_json::json!({"script": "Get-Date", "timeoutMs": 120001, "expires_at": 5})).is_err());
+
+        assert_eq!(
+            parse_host_action(
+                "host.download.inspect",
+                &serde_json::json!({"source": "https://qfile.qq.com/q/abc123", "destDir": "D:\\Games", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::DownloadInspect {
+                source: "https://qfile.qq.com/q/abc123".into(),
+                dest_dir: "D:\\Games".into(),
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.download.start",
+                &serde_json::json!({
+                    "source": "https://example.com/a.zip",
+                    "destDir": "D:\\Games",
+                    "conflict": "overwrite",
+                    "fileIds": ["https-0"],
+                    "filename": "custom.zip",
+                    "expires_at": 5
+                })
+            )
+            .unwrap()
+            .1,
+            HostAction::DownloadStart {
+                source: "https://example.com/a.zip".into(),
+                dest_dir: "D:\\Games".into(),
+                conflict: DownloadConflict::Overwrite,
+                file_ids: Some(vec!["https-0".into()]),
+                filename: Some("custom.zip".into()),
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.download.captcha",
+                &serde_json::json!({"taskId": "dl_1", "ticket": "t03_abc", "randstr": "@xyz", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::DownloadCaptcha {
+                task_id: "dl_1".into(),
+                ticket: "t03_abc".into(),
+                randstr: "@xyz".into(),
+            }
+        );
+
+        assert_eq!(
+            parse_host_action(
+                "host.archive.extract",
+                &serde_json::json!({
+                    "path": "D:\\Games\\TEST_T001_20240101120000_0.opt",
+                    "destDir": "D:\\Games\\out",
+                    "conflict": "overwrite",
+                    "password": "secret",
+                    "expires_at": 5
+                })
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveExtract {
+                path: "D:\\Games\\TEST_T001_20240101120000_0.opt".into(),
+                dest_dir: Some("D:\\Games\\out".into()),
+                conflict: DownloadConflict::Overwrite,
+                password: Some("secret".into()),
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.archive.status",
+                &serde_json::json!({"taskId": "arc_1", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveStatus {
+                task_id: Some("arc_1".into()),
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.archive.cancel",
+                &serde_json::json!({"taskId": "arc_1", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveCancel {
+                task_id: Some("arc_1".into()),
+            }
+        );
     }
 }

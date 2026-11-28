@@ -11,7 +11,8 @@ import { shopBillsSql } from "../../resources/billed-sql.js";
 import { readRechargeChannels } from "../../resources/recharge-channels.js";
 import { buildRechargeReceipt, type RechargeDone } from "../../resources/recharge-receipt.js";
 import { listSelfServiceGiftOffers, type SelfServiceGiftOrder } from "../../resources/self-service-gifts.js";
-import { readShopLocationSettings, resolveEffectiveLocationPolicy } from "../../resources/location.js";
+import { isLocationCheckRequired, readShopLocationSettings, resolveEffectiveLocationPolicy } from "../../resources/location.js";
+import { listShopBeacons } from "../../resources/nodes.js";
 import { checkoutCelebration, type SettledBillReceipt } from "../../resources/page-blocks/bill.js";
 import { translator } from "../../resources/page-text.js";
 import { listAccountPlatformIdentities } from "../../resources/platform-identities.js";
@@ -164,12 +165,16 @@ async function readShopView(
       c.env.DB.prepare(`SELECT ${shopBillsSql("?")} AS bills`).bind(shop.id).first<{ bills: number }>(),
       readShopLocationSettings(c.env.DB, shop.id),
     ]);
+    const checkoutBeacons = isLocationCheckRequired({ shop, action: "checkout", settings: locationSettings })
+      ? await listShopBeacons(c.env.DB, shop.id)
+      : [];
     const checkoutPolicy = resolveEffectiveLocationPolicy({
       shop,
       action: "checkout",
       settings: locationSettings,
+      beacons: checkoutBeacons,
     });
-    const checkoutGeo = checkoutPolicy.mode === "gps" || checkoutPolicy.mode === "any";
+    const checkoutGeo = checkoutPolicy.mode === "gps";
     const shopBills = !!billsRow?.bills;
 
     let liveBill: LiveBillInput | null = null;
@@ -215,12 +220,16 @@ async function readShopView(
   if (view === "bill") {
     const player = await requireShopPlayer(c, shop);
     const locationSettings = await readShopLocationSettings(c.env.DB, shop.id);
+    const checkoutBeacons = isLocationCheckRequired({ shop, action: "checkout", settings: locationSettings })
+      ? await listShopBeacons(c.env.DB, shop.id)
+      : [];
     const checkoutPolicy = resolveEffectiveLocationPolicy({
       shop,
       action: "checkout",
       settings: locationSettings,
+      beacons: checkoutBeacons,
     });
-    const checkoutGeo = checkoutPolicy.mode === "gps" || checkoutPolicy.mode === "any";
+    const checkoutGeo = checkoutPolicy.mode === "gps";
 
     let liveBill: LiveBillInput | null = null;
     let settledReceipt: SettledBillReceipt | null = opts.settledReceipt ?? null;

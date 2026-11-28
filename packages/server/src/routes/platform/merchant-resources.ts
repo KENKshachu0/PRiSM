@@ -586,6 +586,54 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
   return c.json({ ok: true, config: nextHost.data });
 });
 
+merchantResourceRouter.get("/machines/:id/host/download", async (c) => {
+  const { shopId, device } = await managedHost(c);
+  const host = hostConfigOf(device);
+  if (!host?.nodeId) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
+  const relay = machineRelayNamespace(c.env);
+  if (!relay) jsonError(503, "直连中继尚未配置", "RELAY_UNAVAILABLE");
+  const target = await resolveNodeChannel(c.env.DB, shopId, host.nodeId);
+  if (!target || !target.enabled) jsonError(409, "Launcher 节点不存在或已停用", "NODE_UNAVAILABLE");
+  const taskId = c.req.query("taskId")?.trim();
+  const reply = await relay.getByName(target.channel).callNode(
+    "host.download.status",
+    taskId ? { taskId } : {},
+    { id: crypto.randomUUID(), expiresAt: Date.now() + 20_000, timeoutMs: 25_000 },
+  );
+  c.header("Cache-Control", "no-store");
+  if (!reply.ok) {
+    return c.json({ ok: false, error: reply.error ?? "Launcher 离线" }, 409);
+  }
+  const result = reply.result && typeof reply.result === "object" && !Array.isArray(reply.result)
+    ? (reply.result as Record<string, unknown>)
+    : {};
+  return c.json({ ok: true, task: result.task ?? null });
+});
+
+merchantResourceRouter.get("/machines/:id/host/archive", async (c) => {
+  const { shopId, device } = await managedHost(c);
+  const host = hostConfigOf(device);
+  if (!host?.nodeId) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
+  const relay = machineRelayNamespace(c.env);
+  if (!relay) jsonError(503, "直连中继尚未配置", "RELAY_UNAVAILABLE");
+  const target = await resolveNodeChannel(c.env.DB, shopId, host.nodeId);
+  if (!target || !target.enabled) jsonError(409, "Launcher 节点不存在或已停用", "NODE_UNAVAILABLE");
+  const taskId = c.req.query("taskId")?.trim();
+  const reply = await relay.getByName(target.channel).callNode(
+    "host.archive.status",
+    taskId ? { taskId } : {},
+    { id: crypto.randomUUID(), expiresAt: Date.now() + 20_000, timeoutMs: 25_000 },
+  );
+  c.header("Cache-Control", "no-store");
+  if (!reply.ok) {
+    return c.json({ ok: false, error: reply.error ?? "Launcher 离线" }, 409);
+  }
+  const result = reply.result && typeof reply.result === "object" && !Array.isArray(reply.result)
+    ? (reply.result as Record<string, unknown>)
+    : {};
+  return c.json({ ok: true, task: result.task ?? null });
+});
+
 merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
   const { user, shopId, device } = await managedHost(c);
   if (!hostConfigOf(device)) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
@@ -613,6 +661,7 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.switch"
     | "host.key"
     | "host.text"
+    | "host.update.check"
     | "host.screenshot"
     | "host.reboot"
     | "host.shutdown"
@@ -622,7 +671,15 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.fs.mkdir"
     | "host.fs.rename"
     | "host.fs.delete"
-    | "host.powershell";
+    | "host.powershell"
+    | "host.download.inspect"
+    | "host.download.start"
+    | "host.download.status"
+    | "host.download.captcha"
+    | "host.download.cancel"
+    | "host.archive.extract"
+    | "host.archive.status"
+    | "host.archive.cancel";
   let payload: Record<string, unknown> = {};
   let transient: Record<string, unknown> | undefined;
   switch (cmd.action) {
@@ -662,6 +719,46 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
         scriptPreview: cmd.script.slice(0, 256),
       };
       transient = { script: cmd.script };
+      break;
+    case "download.inspect":
+      payload = { destDir: cmd.destDir };
+      transient = { source: cmd.source };
+      break;
+    case "download.start":
+      payload = {
+        destDir: cmd.destDir,
+        conflict: cmd.conflict,
+        ...(cmd.fileIds ? { fileCount: cmd.fileIds.length } : {}),
+      };
+      transient = {
+        source: cmd.source,
+        ...(cmd.fileIds ? { fileIds: cmd.fileIds } : {}),
+        ...(cmd.filename ? { filename: cmd.filename } : {}),
+      };
+      break;
+    case "download.status":
+      payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
+      break;
+    case "download.captcha":
+      payload = { taskId: cmd.taskId };
+      transient = { ticket: cmd.ticket, randstr: cmd.randstr };
+      break;
+    case "download.cancel":
+      payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
+      break;
+    case "archive.extract":
+      payload = {
+        path: cmd.path,
+        ...(cmd.destDir ? { destDir: cmd.destDir } : {}),
+        conflict: cmd.conflict,
+      };
+      if (cmd.password) transient = { password: cmd.password };
+      break;
+    case "archive.status":
+      payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
+      break;
+    case "archive.cancel":
+      payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
       break;
   }
   const bus = createRuntimeBus({ db: c.env.DB, env: c.env, shopId, via: { channel: "merchant", resourceId: null } });
@@ -951,7 +1048,7 @@ async function findExternalIotReferrers(
   }
   const locSettings = await readShopLocationSettings(c.env.DB, shopId);
   const locReferrerIds = Object.entries(locSettings.resources)
-    .filter(([id, ov]) => id !== ownerDeviceId && ov.mode === "ble" && ov.beaconNodeId === iotNodeId)
+    .filter(([id, ov]) => id !== ownerDeviceId && ov.mode === "require" && ov.beaconNodeId === iotNodeId)
     .map(([id]) => id);
   if (locReferrerIds.length) {
     const rows = (await c.env.DB.prepare(
@@ -1557,7 +1654,7 @@ async function changeResource(c: C, machineId?: string) {
   if (body.locationOverride !== undefined) {
     const existingLoc = await readShopLocationSettings(c.env.DB, shopId);
     let override = body.locationOverride;
-    if (override && override.mode === "ble" && override.beaconNodeId) {
+    if (override && override.mode === "require" && override.beaconNodeId) {
       const resolvedBeacon = override.beaconNodeId === SELF_IOT_REF ? selfIotNodeId : override.beaconNodeId;
       if (!resolvedBeacon) jsonError(422, "请先启用本资源的 IoT 控制器能力", "NODE_NOT_FOUND");
       if (resolvedBeacon !== selfIotNodeId) {
