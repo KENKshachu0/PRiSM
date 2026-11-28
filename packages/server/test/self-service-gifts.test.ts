@@ -42,7 +42,7 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   // A legacy redemption has its own issuance ledger and must be visible after migration.
   sqlite.run("UPDATE asset_transactions SET kind='gift.redeem'");
-  const migration = readFileSync(resolve(import.meta.dir, "../../../migrations/0068_self_service_gifts.sql"), "utf8");
+  const migration = readFileSync(resolve(import.meta.dir, "../../../migrations/0069_self_service_gifts.sql"), "utf8");
   for (let run = 0; run < 2; run++)
     for (const sql of splitD1MigrationStatements(migration)) sqlite.run(sql);
   expect(sqlite.query("SELECT name FROM device_events ORDER BY name").all()).toEqual([

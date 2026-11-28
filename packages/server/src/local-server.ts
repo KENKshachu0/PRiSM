@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { mcpSchema } from "./mcp-schema.js";
 import { applyAllDuePricingChanges } from "./pricing-changes.js";
 import type {
   D1BoundStatementLike,
@@ -28,6 +29,15 @@ FROM shops s
 LEFT JOIN shop_billing_settings b ON b.shop_id = s.id`;
 
 export const platformSchema = [
+  ...mcpSchema,
+  // Shared mutation subscribers query this table on shop and billing changes.
+  `CREATE TABLE IF NOT EXISTS live_activity_tokens (
+    id TEXT PRIMARY KEY,shop_id TEXT NOT NULL REFERENCES shops(id),user_id TEXT NOT NULL REFERENCES users(id),
+    activity_id TEXT NOT NULL,token TEXT NOT NULL,environment TEXT NOT NULL CHECK(environment IN ('sandbox','production')),
+    bundle_id TEXT NOT NULL,session_id TEXT,attributes_json TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+    UNIQUE(shop_id,user_id,activity_id))`,
+  `CREATE INDEX IF NOT EXISTS idx_live_activity_tokens_session ON live_activity_tokens(shop_id,session_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_live_activity_tokens_user ON live_activity_tokens(shop_id,user_id)`,
   `CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     role TEXT NOT NULL DEFAULT 'user',
@@ -240,15 +250,15 @@ export const platformSchema = [
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS player_operations (
+    id TEXT NOT NULL,
     shop_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
-    id TEXT NOT NULL,
     kind TEXT NOT NULL,
     status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','unknown')),
     request_hash TEXT NOT NULL DEFAULT '',
     result_json TEXT,
-    created_at TEXT NOT NULL,
     device_id TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(shop_id,user_id,id)
   )`,
   `CREATE TABLE IF NOT EXISTS qq_binding_codes (
@@ -373,20 +383,30 @@ export function initializeLocalDatabase(
     db.run("ALTER TABLE mahjong_seats RENAME TO table_seats");
   }
 
+  // Upgrade databases created by the initial MCP release before creating family indexes.
+  const mcpGrants = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_grants')").all();
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "scope")) db.run("ALTER TABLE mcp_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'prism:read'");
+  const mcpTokens = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_tokens')").all();
+  if (mcpTokens.length && !mcpTokens.some(column => column.name === "family_id")) db.run("ALTER TABLE mcp_tokens ADD COLUMN family_id TEXT");
+  if (mcpTokens.length && !mcpTokens.some(column => column.name === "scope")) db.run("ALTER TABLE mcp_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'prism:read'");
+  const operations = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_operations')").all();
+  if (operations.length && !operations.some(column => column.name === "kind")) {
+    db.transaction(() => {
+      db.run(`CREATE TABLE player_operations_upgrade (
+        id TEXT NOT NULL,shop_id TEXT NOT NULL,user_id TEXT NOT NULL,kind TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','unknown')),
+        request_hash TEXT NOT NULL DEFAULT '',result_json TEXT,device_id TEXT,
+        created_at TEXT NOT NULL,PRIMARY KEY(shop_id,user_id,id))`);
+      db.run(`INSERT INTO player_operations_upgrade (id,shop_id,user_id,kind,status,device_id,created_at)
+        SELECT id,shop_id,user_id,type,'unknown',${operations.some(column => column.name === "device_id") ? "device_id" : "NULL"},created_at FROM player_operations`);
+      db.run("DROP TABLE player_operations");
+      db.run("ALTER TABLE player_operations_upgrade RENAME TO player_operations");
+    })();
+  }
   for (const statement of platformSchema) {
     db.run(statement);
   }
-  const operationKind = db.query("SELECT name FROM pragma_table_info('player_operations') WHERE name='kind'").get();
-  if (!operationKind) {
-    db.transaction(() => {
-      db.run("ALTER TABLE player_operations RENAME TO player_operations_legacy_local");
-      db.run(platformSchema.find(sql => sql.startsWith("CREATE TABLE IF NOT EXISTS player_operations ("))!);
-      // Legacy rows have no trustworthy result: preserve them as unknown, never replay a grant.
-      db.run(`INSERT INTO player_operations(shop_id,user_id,id,kind,status,request_hash,created_at)
-        SELECT shop_id,user_id,id,type,'unknown','',created_at FROM player_operations_legacy_local`);
-      db.run("DROP TABLE player_operations_legacy_local");
-    })();
-  }
+  db.run("UPDATE mcp_tokens SET family_id=lower(hex(randomblob(16))) WHERE family_id IS NULL");
   const reportExcluded = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='report_excluded'").get();
   if (!reportExcluded) db.run("ALTER TABLE players ADD COLUMN report_excluded INTEGER NOT NULL DEFAULT 0 CHECK (report_excluded IN (0,1))");
   const privacyMode = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='privacy_mode'").get();

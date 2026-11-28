@@ -9,6 +9,7 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
     "@prism/adapter-d1": "workspace:*",
     "@prism/adapter-sqlite": "workspace:*",
     "@prism/application": "workspace:*",

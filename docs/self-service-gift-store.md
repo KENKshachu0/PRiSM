@@ -14,7 +14,7 @@
 
 - 店员 `GET /staff/gift-store` 读取商店；`POST /staff/gift-store` 原子替换 `offers` 列表（最多 100 项），字段为 `presentId, enabled, price, instructions, section, sortOrder`。
 - 玩家端没有单独的读取接口：可选项目和购买渠道由账号面板页 `GET /player/page?view=redeem` 下发。提交走 `POST /player/action` 的 `gift.purchase`（`payload`：`presentId`、`proof` 图片 data URL），平台再转给 `POST /player/self-service-gifts`（`operationId`、`presentId`、`proof`）。
-- 部署前应用 `0068_self_service_gifts.sql`，新增独立商店上架表、订单表，并将旧 `redeem_records` 和礼物资产流水补入统一操作记录。历史回填只写记录，不发 bot 通知、不重复发放；迁移可重复执行。
+- 部署前应用 `0069_self_service_gifts.sql`，新增独立商店上架表、订单表，并将旧 `redeem_records` 和礼物资产流水补入统一操作记录。历史回填只写记录，不发 bot 通知、不重复发放；迁移可重复执行。
 - 项目在玩家端的位置由分区与排序决定；未提供自由拖放坐标布局。
 
 ## 充值面板

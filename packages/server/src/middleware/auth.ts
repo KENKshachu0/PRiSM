@@ -12,6 +12,14 @@ export const attachUser: MiddlewareHandler<AppBindings> = async (c, next) => {
   const bearerToken = authHeader?.match(/^Bearer\s+(.+)$/i)?.[1];
   const token = bearerToken || getCookie(c, cookieName);
 
+  // MCP access tokens are validated against their resource and current membership by the MCP route.
+  if (bearerToken?.startsWith("prism_mcp_")) {
+    c.set("user", null);
+    c.set("sessionId", null);
+    await next();
+    return;
+  }
+
   if (!token) {
     c.set("user", null);
     c.set("sessionId", null);
