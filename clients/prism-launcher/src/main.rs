@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop;
+mod downloader;
 mod host_ops;
 mod log;
 mod protocol;
@@ -11,12 +12,12 @@ use ::log::{error, info, warn};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     HostAction, InboundFrame, LocalConfig, ReplayCache, RuntimeConfig, current_time_millis,
-    is_expired, node_heartbeat_frame, node_hello_frame, parse_host_action, rpc_err_frame,
-    rpc_ok_frame,
+    is_expired, node_download_event_frame, node_game_restarted_frame, node_heartbeat_frame,
+    node_hello_frame, parse_host_action, rpc_err_frame, rpc_ok_frame,
 };
 use reqwest_websocket::Message;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,6 +29,63 @@ use ws::{ConnectError, init_websocket, resolve_endpoint};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_INBOUND_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_PENDING_EVENTS: usize = 16;
+
+/// Bounded outbound event queue so terminal notifications (e.g. download finished,
+/// game auto-restarted) are delivered immediately when online or flushed on reconnect.
+struct NodeEventQueue {
+    inner: Mutex<NodeEventQueueInner>,
+}
+
+struct NodeEventQueueInner {
+    tx: Option<mpsc::Sender<String>>,
+    pending: VecDeque<String>,
+}
+
+impl NodeEventQueue {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(NodeEventQueueInner {
+                tx: None,
+                pending: VecDeque::new(),
+            }),
+        }
+    }
+
+    fn emit(&self, frame: String) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        if let Some(tx) = &guard.tx {
+            if tx.try_send(frame.clone()).is_ok() {
+                return;
+            }
+        }
+        if guard.pending.len() >= MAX_PENDING_EVENTS {
+            guard.pending.pop_front();
+        }
+        guard.pending.push_back(frame);
+    }
+
+    fn attach(&self, tx: mpsc::Sender<String>) {
+        let Ok(mut guard) = self.inner.lock() else {
+            return;
+        };
+        while let Some(frame) = guard.pending.pop_front() {
+            if tx.try_send(frame.clone()).is_err() {
+                guard.pending.push_front(frame);
+                break;
+            }
+        }
+        guard.tx = Some(tx);
+    }
+
+    fn detach(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.tx = None;
+        }
+    }
+}
 
 struct LauncherState {
     cache_path: PathBuf,
@@ -113,7 +171,7 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
             let programs = guard.programs.clone();
             guard.games.switch(&name, &programs)?;
             guard.started = true;
-            Ok(serde_json::json!({}))
+            Ok(serde_json::json!({ "program": name }))
         }
         HostAction::Key { key, count } => {
             desktop::press_key(key, count)?;
@@ -124,6 +182,11 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
             Ok(serde_json::json!({}))
         }
         HostAction::UpdateCheck => unreachable!("async update command"),
+        HostAction::DownloadInspect { .. }
+        | HostAction::DownloadStart { .. }
+        | HostAction::DownloadStatus { .. }
+        | HostAction::DownloadCaptcha { .. }
+        | HostAction::DownloadCancel { .. } => unreachable!("async download command"),
         HostAction::Screenshot => desktop::screenshot(),
         HostAction::Reboot => {
             desktop::power(true)?;
@@ -211,6 +274,7 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
 async fn run_session(
     ws: reqwest_websocket::WebSocket,
     state: Arc<Mutex<LauncherState>>,
+    events: Arc<NodeEventQueue>,
     booted_at: Instant,
 ) {
     let (mut tx, mut rx) = ws.split();
@@ -229,6 +293,8 @@ async fn run_session(
     if tx.send(Message::Text(send_heartbeat(&state))).await.is_err() {
         return;
     }
+
+    events.attach(out_tx.clone());
 
     let mut beat = interval(HEARTBEAT_INTERVAL);
     beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -260,6 +326,8 @@ async fn run_session(
             }
         }
     }
+
+    events.detach();
 }
 
 fn handle_inbound(
@@ -342,6 +410,98 @@ fn handle_inbound(
         return;
     }
 
+    match action {
+        HostAction::DownloadInspect { source, dest_dir } => {
+            let roots = state
+                .lock()
+                .map(|g| g.allowed_roots())
+                .map_err(|_| "内部状态锁定失败".to_string());
+            let tx = out_tx.clone();
+            tokio::spawn(async move {
+                let res = match roots {
+                    Ok((local_roots, remote_roots)) => {
+                        downloader::inspect(&source, &dest_dir, &local_roots, &remote_roots).await
+                    }
+                    Err(e) => Err(e),
+                };
+                let reply = match res {
+                    Ok(result) => rpc_ok_frame(&id, result),
+                    Err(e) => rpc_err_frame(&id, &e),
+                };
+                let _ = tx.send(reply).await;
+            });
+            return;
+        }
+        HostAction::DownloadStart {
+            source,
+            dest_dir,
+            conflict,
+            file_ids,
+            filename,
+        } => {
+            let roots = state
+                .lock()
+                .map(|g| g.allowed_roots())
+                .map_err(|_| "内部状态锁定失败".to_string());
+            let tx = out_tx.clone();
+            tokio::spawn(async move {
+                let res = match roots {
+                    Ok((local_roots, remote_roots)) => {
+                        downloader::start(
+                            &source,
+                            &dest_dir,
+                            conflict,
+                            file_ids,
+                            filename,
+                            local_roots,
+                            remote_roots,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+                let reply = match res {
+                    Ok(result) => rpc_ok_frame(&id, result),
+                    Err(e) => rpc_err_frame(&id, &e),
+                };
+                let _ = tx.send(reply).await;
+            });
+            return;
+        }
+        HostAction::DownloadStatus { task_id } => {
+            let tx = out_tx.clone();
+            let reply = match downloader::status(task_id.as_deref()) {
+                Ok(result) => rpc_ok_frame(&id, result),
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
+        HostAction::DownloadCaptcha {
+            task_id,
+            ticket,
+            randstr,
+        } => {
+            let tx = out_tx.clone();
+            let reply = match downloader::submit_captcha(&task_id, &ticket, &randstr) {
+                Ok(result) => rpc_ok_frame(&id, result),
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
+        HostAction::DownloadCancel { task_id } => {
+            let tx = out_tx.clone();
+            let reply = match downloader::cancel(task_id.as_deref()) {
+                Ok(result) => rpc_ok_frame(&id, result),
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
+        _ => {}
+    }
+
     // Execute desktop / process work on a blocking thread so WebSocket heartbeats keep flowing.
     let state_clone = state.clone();
     let tx = out_tx.clone();
@@ -395,6 +555,12 @@ async fn main() {
 
     updater::start(local_cfg.update_url.clone(), local_cfg.auto_update);
 
+    let events = Arc::new(NodeEventQueue::new());
+    let dl_events = events.clone();
+    downloader::set_event_sink(Arc::new(move |payload| {
+        dl_events.emit(node_download_event_frame(payload));
+    }));
+
     let cache_path = cache_file_for(&dir, &endpoint, &local_cfg.token);
     let state = Arc::new(Mutex::new(LauncherState::new(
         cache_path.clone(),
@@ -417,14 +583,19 @@ async fn main() {
 
     // Independent of the network loop: keep supervising while offline or unauthorized.
     let supervisor_state = state.clone();
+    let supervisor_events = events.clone();
     tokio::spawn(async move {
         loop {
             let state = supervisor_state.clone();
+            let ev = supervisor_events.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 if let Ok(mut guard) = state.lock() {
                     let programs = guard.programs.clone();
                     match guard.games.maintain(Instant::now(), &programs) {
-                        Ok(Some(name)) => warn!("游戏进程树已退出，自动重新启动: {name}"),
+                        Ok(Some(name)) => {
+                            warn!("游戏进程树已退出，自动重新启动: {name}");
+                            ev.emit(node_game_restarted_frame(&name));
+                        }
                         Err(e) => error!("游戏守护失败: {e}"),
                         _ => {}
                     }
@@ -444,7 +615,7 @@ async fn main() {
             Ok(ws) => {
                 info!("已连接到 PRiSM 平台");
                 delay = Duration::from_secs(2);
-                run_session(ws, state.clone(), booted_at).await;
+                run_session(ws, state.clone(), events.clone(), booted_at).await;
                 warn!("平台连接已断开");
             }
             Err(ConnectError::Unauthorized(status)) => {

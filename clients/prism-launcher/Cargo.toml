@@ -1,6 +1,6 @@
 [package]
 name = "prism-launcher"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "Headless Windows host node client for PRiSM Next"
 
@@ -27,6 +27,7 @@ reqwest-websocket = "0.6.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 semver = "1.0"
+sha1 = "0.10.7"
 sha2 = "0.10.9"
 tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "time", "sync"] }
 url = "2.5.8"

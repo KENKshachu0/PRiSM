@@ -566,6 +566,25 @@ export async function findIotMachineForNode(
   return row ? { deviceId: row.device_id, enabled: row.enabled === 1 } : null;
 }
 
+export async function findHostMachineForNode(
+  db: D1DatabaseLike,
+  shopId: string,
+  nodeId: string,
+): Promise<{ deviceId: string; enabled: boolean } | null> {
+  const row = await db
+    .prepare(
+      `SELECT c.device_id, m.enabled
+       FROM device_capabilities c
+       JOIN machines m ON m.shop_id = c.shop_id AND m.id = c.device_id
+       WHERE c.shop_id = ? AND c.capability = 'host'
+         AND json_extract(c.config_json, '$.nodeId') = ?
+       LIMIT 1`,
+    )
+    .bind(shopId, nodeId)
+    .first<{ device_id: string; enabled: number }>();
+  return row ? { deviceId: row.device_id, enabled: row.enabled === 1 } : null;
+}
+
 /** Validate that the requested GPIO pins do not collide with any other resource or with each other. */
 export async function validateNodePinConflicts(
   db: D1DatabaseLike,

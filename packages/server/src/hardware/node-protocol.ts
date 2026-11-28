@@ -196,6 +196,33 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
     timeoutMs: z.number().int().min(1_000).max(MAX_HOST_PS_TIMEOUT_MS).default(DEFAULT_HOST_PS_TIMEOUT_MS),
     shell: z.enum(["powershell", "pwsh"]).default("powershell"),
   }),
+  z.object({
+    action: z.literal("download.inspect"),
+    source: z.string().trim().min(1).max(2048),
+    destDir: z.string().min(1).max(1024),
+  }),
+  z.object({
+    action: z.literal("download.start"),
+    source: z.string().trim().min(1).max(2048),
+    destDir: z.string().min(1).max(1024),
+    conflict: z.enum(["skip", "overwrite"]).default("skip"),
+    fileIds: z.array(z.string().min(1).max(512)).max(2000).optional(),
+    filename: z.string().trim().min(1).max(255).optional(),
+  }),
+  z.object({
+    action: z.literal("download.status"),
+    taskId: z.string().min(1).max(128).optional(),
+  }),
+  z.object({
+    action: z.literal("download.captcha"),
+    taskId: z.string().min(1).max(128),
+    ticket: z.string().min(1).max(2048),
+    randstr: z.string().max(256).default(""),
+  }),
+  z.object({
+    action: z.literal("download.cancel"),
+    taskId: z.string().min(1).max(128).optional(),
+  }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 
@@ -260,6 +287,21 @@ export type GpioEventMessage = {
   value?: number;
 };
 
+export type DownloadEventMessage = {
+  taskId: string;
+  status: "completed" | "failed" | "captcha_required";
+  kind: "qq_flash" | "https";
+  title: string;
+  destDir: string;
+  totalFiles: number;
+  completedFiles: number;
+  skippedFiles: number;
+  failedFiles: number;
+  totalBytes: number;
+  downloadedBytes: number;
+  error?: string | null;
+};
+
 export type NodeHelloMessage = {
   version: string | null;
   model: string | null;
@@ -281,6 +323,8 @@ export type NodeInbound =
   | { kind: "readers"; readers: IoReader[]; change: { signal: string; reader: IoReader } | null }
   | { kind: "ha_report"; report: HaReport }
   | { kind: "gpio_event"; event: GpioEventMessage }
+  | { kind: "download_event"; event: DownloadEventMessage }
+  | { kind: "game_restarted"; program: string }
   | { kind: "io_event"; event: IoEvent };
 
 function parseHaHealthList(raw: unknown): HaHealth[] | undefined {
@@ -380,6 +424,39 @@ export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | nul
         : 1;
     const value = typeof params.value === "number" ? params.value : undefined;
     return { kind: "gpio_event", event: { pin, edge, count, ...(value !== undefined ? { value } : {}) } };
+  }
+
+  if (kind === "launcher" && parsed.method === "event.download") {
+    const params = isRecord(parsed.params) ? parsed.params : {};
+    const status = params.status;
+    if (status !== "completed" && status !== "failed" && status !== "captcha_required") return null;
+    const taskId = typeof params.taskId === "string" && params.taskId.trim() ? params.taskId.trim().slice(0, 128) : null;
+    if (!taskId) return null;
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
+    return {
+      kind: "download_event",
+      event: {
+        taskId,
+        status,
+        kind: params.kind === "https" ? "https" : "qq_flash",
+        title: typeof params.title === "string" && params.title.trim() ? params.title.trim().slice(0, 256) : "远程文件",
+        destDir: typeof params.destDir === "string" ? params.destDir.slice(0, 512) : "",
+        totalFiles: num(params.totalFiles),
+        completedFiles: num(params.completedFiles),
+        skippedFiles: num(params.skippedFiles),
+        failedFiles: num(params.failedFiles),
+        totalBytes: num(params.totalBytes),
+        downloadedBytes: num(params.downloadedBytes),
+        ...(typeof params.error === "string" && params.error.trim() ? { error: params.error.trim().slice(0, 512) } : {}),
+      },
+    };
+  }
+
+  if (kind === "launcher" && parsed.method === "event.gameRestarted") {
+    const params = isRecord(parsed.params) ? parsed.params : {};
+    const program = typeof params.program === "string" && params.program.trim() ? params.program.trim().slice(0, 64) : null;
+    if (!program) return null;
+    return { kind: "game_restarted", program };
   }
 
   return null;

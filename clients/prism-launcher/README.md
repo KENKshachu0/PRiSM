@@ -29,6 +29,13 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
     - 重命名/移动：`{"action":"fs.rename","from":"D:\\Games\\a.txt","to":"D:\\Games\\b.txt","overwrite":false}`
     - 删除文件/目录：`{"action":"fs.delete","path":"D:\\Games\\old.txt","recursive":false}`
   - 执行 PowerShell：`{"action":"powershell","script":"Get-Date","cwd":"D:\\Games","timeoutMs":15000,"shell":"powershell"}`（`timeoutMs` 支持 `1000..120000`，`shell` 支持 `"powershell"` / `"pwsh"`，返回 `{ stdout, stderr, exitCode, timedOut, durationMs }`；省略 `cwd` 时同样经安全路径校验器解析，超时自动终止整个 Windows Job Object 进程树）
+  - 远程下载（支持 QQ 闪传分享链接/文案与普通 HTTPS 直链；目标目录受 `allowed_roots` 严格约束，流式落盘 + SHA-1 校验 + 原子替换）：
+    - 解析文件列表与同名冲突：`{"action":"download.inspect","source":"https://qfile.qq.com/q/...","destDir":"D:\\Games"}`
+    - 启动异步下载任务：`{"action":"download.start","source":"...","destDir":"D:\\Games","conflict":"skip","fileIds":["..."]}`（`conflict` 支持 `"skip"` / `"overwrite"`；HTTPS 直链可传 `filename` 自定义文件名）
+    - 查询下载进度：`GET /api/v1/merchant/machines/{机台ID}/host/download`（或 `{"action":"download.status"}`）
+    - 提交人机滑块凭证：`{"action":"download.captcha","taskId":"...","ticket":"...","randstr":"..."}`（当 QQ 闪传触发 `170019016` 风控时，任务暂停为 `captcha_required` 等待商户后台完成滑块验证）
+    - 取消下载：`{"action":"download.cancel","taskId":"..."}`
+    - 终态主动上报：下载完成、下载失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 `event.download`（离线时缓存至多 16 条，重连后补发）；游戏崩溃自动拉起时同样主动上报 `event.gameRestarted`，平台自动记录到操作历史并支持 Bot 播报订阅。
 
 ## 运行特性
 

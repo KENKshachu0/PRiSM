@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "prism-launcher"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "env_logger",
@@ -702,6 +702,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tokio",
  "url",

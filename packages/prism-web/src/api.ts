@@ -370,6 +370,65 @@ export type HostPowerShellResult = {
   stderrTruncated?: boolean;
 };
 
+export type HostDownloadInspectFile = {
+  id: string;
+  name: string;
+  relativePath: string;
+  size: number;
+  sizeUnknown?: boolean;
+  sha1?: string | null;
+  restricted?: boolean;
+  exists: boolean;
+  existingSize?: number | null;
+  existingIsDir?: boolean;
+};
+
+export type HostDownloadInspectResult = {
+  kind: "qq_flash" | "https";
+  title: string;
+  destDir: string;
+  expiredAt?: number | null;
+  totalFiles: number;
+  totalSize: number;
+  truncated?: boolean;
+  files: HostDownloadInspectFile[];
+};
+
+export type HostDownloadTaskFile = {
+  id: string;
+  name: string;
+  relativePath: string;
+  size: number;
+  sizeUnknown?: boolean;
+  downloadedBytes: number;
+  status: "pending" | "downloading" | "completed" | "skipped" | "failed";
+  error?: string | null;
+};
+
+export type HostDownloadTask = {
+  taskId: string;
+  kind: "qq_flash" | "https";
+  title: string;
+  destDir: string;
+  conflict: "skip" | "overwrite";
+  status: "downloading" | "captcha_required" | "completed" | "failed" | "cancelled";
+  totalFiles: number;
+  completedFiles: number;
+  skippedFiles: number;
+  failedFiles: number;
+  totalBytes: number;
+  downloadedBytes: number;
+  bytesPerSec: number;
+  currentFile?: string | null;
+  captcha?: {
+    appId: string;
+    attempts: number;
+    message: string;
+  } | null;
+  error?: string | null;
+  files: HostDownloadTaskFile[];
+};
+
 export type HostCommandInput =
   | { action: "switch"; name: string }
   | { action: "key"; key: string | number; count?: number }
@@ -384,7 +443,19 @@ export type HostCommandInput =
   | { action: "fs.mkdir"; path: string; recursive?: boolean }
   | { action: "fs.rename"; from: string; to: string; overwrite?: boolean }
   | { action: "fs.delete"; path: string; recursive?: boolean }
-  | { action: "powershell"; script: string; cwd?: string; timeoutMs?: number; shell?: "powershell" | "pwsh" };
+  | { action: "powershell"; script: string; cwd?: string; timeoutMs?: number; shell?: "powershell" | "pwsh" }
+  | { action: "download.inspect"; source: string; destDir: string }
+  | {
+      action: "download.start";
+      source: string;
+      destDir: string;
+      conflict: "skip" | "overwrite";
+      fileIds?: string[];
+      filename?: string;
+    }
+  | { action: "download.status"; taskId?: string }
+  | { action: "download.captcha"; taskId: string; ticket: string; randstr: string }
+  | { action: "download.cancel"; taskId?: string };
 
 /** What a shop bot offers players and staff; everything else it is told comes from the platform. */
 export type BotSettings = {
@@ -819,6 +890,12 @@ export const Api = {
     api<{ beacons: ShopBeacon[] }>(`/api/v1/merchant/beacons?shopId=${encodeURIComponent(shopId)}`),
   hostStatus: (machineId: string) =>
     api<HostStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host`),
+  hostDownloadStatus: (machineId: string, taskId?: string) =>
+    api<{ ok: boolean; task: HostDownloadTask | null }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/download${
+        taskId ? `?taskId=${encodeURIComponent(taskId)}` : ""
+      }`,
+    ),
   hostCommand: (machineId: string, command: HostCommandInput) =>
     api<{ ok: boolean; result?: Record<string, unknown>; error?: string }>(
       `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/commands`,

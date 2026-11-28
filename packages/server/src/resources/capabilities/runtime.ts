@@ -261,7 +261,12 @@ type HostRpcMethod =
   | "host.fs.mkdir"
   | "host.fs.rename"
   | "host.fs.delete"
-  | "host.powershell";
+  | "host.powershell"
+  | "host.download.inspect"
+  | "host.download.start"
+  | "host.download.status"
+  | "host.download.captcha"
+  | "host.download.cancel";
 
 /** Managed host (PRiSM Launcher) command runner, audited through DeviceBus. */
 function hostRunner(
@@ -353,8 +358,14 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "aime.scan": cardRunner(runtime),
     coin: coinRunner(runtime),
     "key.press": keyRunner(runtime),
-    "host.switch": hostRunner(runtime, "host.switch", (p) =>
-      typeof p.name === "string" && p.name ? { name: p.name } : null),
+    "host.switch": async (ctx) => {
+      const outcome = await hostRunner(runtime, "host.switch", (p) =>
+        typeof p.name === "string" && p.name ? { name: p.name } : null)(ctx);
+      if (outcome.outcome === "ok" && typeof ctx.payload.name === "string") {
+        return { ...outcome, result: { ...(outcome.result ?? {}), program: ctx.payload.name } };
+      }
+      return outcome;
+    },
     "host.key": hostRunner(runtime, "key.press", (p) =>
       typeof p.key === "number" ? { key: p.key, count: countOf(p) } : null),
     "host.text": hostRunner(runtime, "host.text", (p) =>
@@ -423,6 +434,57 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
             : 15_000;
         return timeoutMs + PS_TIMEOUT_MARGIN_MS;
       },
+    ),
+    "host.download.inspect": hostRunner(
+      runtime,
+      "host.download.inspect",
+      (p) =>
+        typeof p.source === "string" && p.source && typeof p.destDir === "string" && p.destDir
+          ? { source: p.source, destDir: p.destDir }
+          : null,
+      () => 45_000,
+    ),
+    "host.download.start": hostRunner(
+      runtime,
+      "host.download.start",
+      (p) => {
+        if (typeof p.source !== "string" || !p.source || typeof p.destDir !== "string" || !p.destDir) {
+          return null;
+        }
+        return {
+          source: p.source,
+          destDir: p.destDir,
+          conflict: p.conflict === "overwrite" ? "overwrite" : "skip",
+          ...(Array.isArray(p.fileIds) ? { fileIds: p.fileIds } : {}),
+          ...(typeof p.filename === "string" && p.filename ? { filename: p.filename } : {}),
+        };
+      },
+      () => 45_000,
+    ),
+    "host.download.status": hostRunner(
+      runtime,
+      "host.download.status",
+      (p) => (typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
+      () => 20_000,
+    ),
+    "host.download.captcha": hostRunner(
+      runtime,
+      "host.download.captcha",
+      (p) =>
+        typeof p.taskId === "string" && p.taskId && typeof p.ticket === "string" && p.ticket
+          ? {
+              taskId: p.taskId,
+              ticket: p.ticket,
+              randstr: typeof p.randstr === "string" ? p.randstr : "",
+            }
+          : null,
+      () => 30_000,
+    ),
+    "host.download.cancel": hostRunner(
+      runtime,
+      "host.download.cancel",
+      (p) => (typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
+      () => 20_000,
     ),
     "door.open": doorRunner(runtime),
   };

@@ -33,7 +33,14 @@ import {
   type NodeKind,
   type NodeRuntimeConfig,
 } from "../hardware/node-protocol.js";
-import { deriveNodeRuntimeConfig, getNode, resolveGpioInputTargets } from "../resources/nodes.js";
+import {
+  deriveNodeRuntimeConfig,
+  findHinataMachineForNode,
+  findHostMachineForNode,
+  findIotMachineForNode,
+  getNode,
+  resolveGpioInputTargets,
+} from "../resources/nodes.js";
 import type { NodeLiveStatus } from "../gateway/machine-relay-gateway.js";
 import { logger } from "../log.js";
 
@@ -53,6 +60,7 @@ const READERS_KEY = "readers";
 /** How long an RPC to the IO may take; reading its books takes milliseconds. */
 const RPC_TIMEOUT_MS = 5000;
 const ONLINE_KEY = "online";
+const LAST_LINK_KEY = "last-link";
 const HA_SESSION_KEY = "ha-session";
 /**
  * How long a silent machine is still believed alive.
@@ -317,26 +325,57 @@ export class MachineRelay extends BaseDurableObject<Env> {
     }
   }
 
+  private async resolveMachineId(channel: Channel): Promise<string | null> {
+    if (channel.machineId) return channel.machineId;
+    if (!channel.nodeId) return null;
+    const kind = channelKind(channel);
+    const bound =
+      kind === "launcher"
+        ? await findHostMachineForNode(this.env.DB, channel.shopId, channel.nodeId).catch(() => null)
+        : kind === "iot"
+          ? await findIotMachineForNode(this.env.DB, channel.shopId, channel.nodeId).catch(() => null)
+          : channel.channel
+            ? await findHinataMachineForNode(this.env.DB, channel.shopId, channel.nodeId, channel.channel).catch(() => null)
+            : null;
+    if (!bound?.deviceId) return null;
+    await this.ctx.storage.put<Channel>(CHANNEL_KEY, { ...channel, machineId: bound.deviceId });
+    return bound.deviceId;
+  }
+
   private async setLink(online: boolean) {
     const channel = await this.channel();
-    if (!channel?.machineId) return;
-    const kind = channelKind(channel);
+    if (!channel) return;
+    const machineId = await this.resolveMachineId(channel);
+    if (!machineId) return;
+    const boundChannel: Channel & { machineId: string } = { ...channel, machineId };
+    const kind = channelKind(boundChannel);
+    const capability = kind === "hinata_io" ? "hinata_io" : kind === "iot" ? "iot" : "host";
+    const previousLink = await this.ctx.storage.get<boolean>(LAST_LINK_KEY);
+    const flipped = previousLink !== online;
+    if (flipped) await this.ctx.storage.put(LAST_LINK_KEY, online);
+
+    await this.record("link", async (bus, bound) => {
+      await bus.setOwned({ device: { id: bound.machineId }, capability, key: "link", value: online ? "online" : "offline" });
+      if (flipped) {
+        await bus.signal({
+          device: { id: bound.machineId },
+          capability,
+          name: online ? "node.online" : "node.offline",
+          payload: { kind, ...(bound.nodeId ? { nodeId: bound.nodeId } : {}) },
+        });
+      }
+    });
+
     if (kind === "hinata_io") {
-      await this.record("link", (bus, bound) =>
-        bus.setOwned({ device: { id: bound.machineId }, capability: "hinata_io", key: "link", value: online ? "online" : "offline" }),
-      );
       // Without a link the books no longer count, so the coin button is no longer held by them.
       await this.judgeCoinLimit();
       // A page shows the IO's actions only while it is connected.
-      await pagesChanged(this.env, channel.shopId, { device: channel.machineId }, "link");
+      await pagesChanged(this.env, boundChannel.shopId, { device: boundChannel.machineId }, "link");
       return;
     }
     if (kind === "iot") {
-      await this.record("link", (bus, bound) =>
-        bus.setOwned({ device: { id: bound.machineId }, capability: "iot", key: "link", value: online ? "online" : "offline" }),
-      );
       // Beacon availability can switch shop location checks between BLE and GPS fallback.
-      await pagesChanged(this.env, channel.shopId, { shop: true }, "shop");
+      await pagesChanged(this.env, boundChannel.shopId, { shop: true }, "shop");
     }
   }
 
@@ -416,7 +455,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
 
     if (capabilities.role === "agent") {
       await this.ctx.storage.put(ONLINE_KEY, true);
-      if (kind === "hinata_io" || kind === "iot") await this.setLink(true);
+      await this.setLink(true);
       await this.syncPresence();
     }
 
@@ -785,6 +824,59 @@ export class MachineRelay extends BaseDurableObject<Env> {
             }),
           );
       }
+      return;
+    }
+
+    // Launcher terminal download events (completed / failed / captcha_required).
+    if (inbound.kind === "download_event") {
+      const channel = await this.channel();
+      if (!channel) return;
+      const machineId = await this.resolveMachineId(channel);
+      if (!machineId) return;
+      const ev = inbound.event;
+      const name =
+        ev.status === "completed"
+          ? "download.completed"
+          : ev.status === "captcha_required"
+            ? "download.captcha_required"
+            : "download.failed";
+      await this.record(name, (bus, bound) =>
+        bus.signal({
+          device: { id: bound.machineId },
+          capability: "host",
+          name,
+          payload: {
+            taskId: ev.taskId,
+            kind: ev.kind,
+            title: ev.title,
+            destDir: ev.destDir,
+            totalFiles: ev.totalFiles,
+            completedFiles: ev.completedFiles,
+            skippedFiles: ev.skippedFiles,
+            failedFiles: ev.failedFiles,
+            totalBytes: ev.totalBytes,
+            downloadedBytes: ev.downloadedBytes,
+            ...(ev.error ? { error: ev.error, message: ev.error } : {}),
+          },
+        }),
+      );
+      return;
+    }
+
+    // Launcher game supervisor auto-restart event.
+    if (inbound.kind === "game_restarted") {
+      const channel = await this.channel();
+      if (!channel) return;
+      const machineId = await this.resolveMachineId(channel);
+      if (!machineId) return;
+      await this.record("game.restarted", (bus, bound) =>
+        bus.signal({
+          device: { id: bound.machineId },
+          capability: "host",
+          name: "game.restarted",
+          payload: { program: inbound.program },
+        }),
+      );
       return;
     }
 

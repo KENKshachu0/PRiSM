@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUp,
   Camera,
+  CloudDownload,
   Download,
   FileText,
   Folder,
@@ -16,6 +18,7 @@ import {
   RotateCcw,
   Save,
   Send,
+  ShieldCheck,
   Terminal,
   Trash2,
   Upload,
@@ -24,6 +27,8 @@ import {
 import {
   Api,
   type HostCommandInput,
+  type HostDownloadInspectResult,
+  type HostDownloadTask,
   type HostFsEntry,
   type HostPowerShellResult,
   type HostStatus,
@@ -33,8 +38,59 @@ import { useI18n } from "../../i18n";
 import { button, buttonQuiet, input, primary } from "./shared";
 
 const MAX_UPLOAD_BYTES = 512 * 1024;
+const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
-type HostTab = "control" | "files" | "terminal";
+type HostTab = "control" | "files" | "downloads" | "terminal";
+
+type TencentCaptchaResult = {
+  ret: number;
+  ticket?: string;
+  randstr?: string;
+  errorCode?: number;
+  errorMessage?: string;
+};
+
+type TencentCaptchaWindow = Window & {
+  TencentCaptcha?: new (
+    appId: string,
+    callback: (res: TencentCaptchaResult) => void,
+  ) => { show: () => void };
+};
+
+let tcaptchaPromise: Promise<NonNullable<TencentCaptchaWindow["TencentCaptcha"]>> | null = null;
+
+function loadTencentCaptcha(): Promise<NonNullable<TencentCaptchaWindow["TencentCaptcha"]>> {
+  const win = window as TencentCaptchaWindow;
+  if (win.TencentCaptcha) return Promise.resolve(win.TencentCaptcha);
+  if (tcaptchaPromise) return tcaptchaPromise;
+  tcaptchaPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${TCAPTCHA_SCRIPT_URL}"]`);
+    const onLoad = () => {
+      if (win.TencentCaptcha) {
+        resolve(win.TencentCaptcha);
+      } else {
+        tcaptchaPromise = null;
+        reject(new Error("TCaptcha unavailable"));
+      }
+    };
+    const onError = () => {
+      tcaptchaPromise = null;
+      reject(new Error("TCaptcha script failed"));
+    };
+    if (existing) {
+      existing.addEventListener("load", onLoad, { once: true });
+      existing.addEventListener("error", onError, { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = TCAPTCHA_SCRIPT_URL;
+    script.async = true;
+    script.onload = onLoad;
+    script.onerror = onError;
+    document.head.appendChild(script);
+  });
+  return tcaptchaPromise;
+}
 
 function parentDirOf(raw: string): string | null {
   const trimmed = raw.trim().replace(/[\\/]+$/, "");
@@ -56,7 +112,8 @@ function joinChildPath(dir: string, name: string): string {
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -117,12 +174,30 @@ export function HostControls({
   const [psShell, setPsShell] = useState<"powershell" | "pwsh">("powershell");
   const [psResult, setPsResult] = useState<HostPowerShellResult | null>(null);
 
+  // Remote download state (QQ Flash Transfer + direct HTTPS)
+  const [dlSource, setDlSource] = useState("");
+  const [dlDestDir, setDlDestDir] = useState("");
+  const [dlInspect, setDlInspect] = useState<HostDownloadInspectResult | null>(null);
+  const [dlSelectedIds, setDlSelectedIds] = useState<string[]>([]);
+  const [dlConflict, setDlConflict] = useState<"skip" | "overwrite">("skip");
+  const [dlCustomName, setDlCustomName] = useState("");
+  const [dlTask, setDlTask] = useState<HostDownloadTask | null>(null);
+  const [dlCaptchaLoading, setDlCaptchaLoading] = useState(false);
+
   const loadStatus = useCallback(async () => {
     setLoading(true);
     try {
       const next = await Api.hostStatus(device.id);
       setStatus(next);
-      setFsPath((prev) => prev || next.config?.allowedRoots?.[0] || "C:\\");
+      const fallbackDir = next.config?.allowedRoots?.[0] || "C:\\";
+      setFsPath((prev) => prev || fallbackDir);
+      setDlDestDir((prev) => prev || fallbackDir);
+      if (next.online) {
+        const dlRes = await Api.hostDownloadStatus(device.id).catch(() => null);
+        if (dlRes?.ok && dlRes.task) {
+          setDlTask(dlRes.task);
+        }
+      }
     } catch {
       // Keep last known status.
     } finally {
@@ -173,7 +248,11 @@ export function HostControls({
         } else {
           setError(t("未收到截屏数据"));
         }
-      } else if (!command.action.startsWith("fs.") && command.action !== "powershell") {
+      } else if (
+        !command.action.startsWith("fs.") &&
+        !command.action.startsWith("download.") &&
+        command.action !== "powershell"
+      ) {
         setMessage(t("已发送"));
         if (command.action === "text") setTextInput("");
         if (command.action === "switch") void loadStatus();
@@ -334,6 +413,126 @@ export function HostControls({
     }
   }
 
+  const dlActive = dlTask?.status === "downloading" || dlTask?.status === "captcha_required";
+
+  useEffect(() => {
+    if (!dlActive || !dlTask?.taskId || offline) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await Api.hostDownloadStatus(device.id, dlTask.taskId);
+        if (cancelled || !res.ok || !res.task) return;
+        setDlTask(res.task);
+        if (res.task.status === "completed" && fsLoaded && fsPath.trim()) {
+          void listDirectory(fsPath);
+        }
+      } catch {
+        // Keep polling while transient errors clear.
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [device.id, dlActive, dlTask?.taskId, fsLoaded, fsPath, offline]);
+
+  async function inspectDownload() {
+    const source = dlSource.trim();
+    const destDir = (dlDestDir.trim() || fsPath.trim() || defaultRoot).trim();
+    if (!source || !destDir) return;
+    setDlDestDir(destDir);
+    const result = await run("download.inspect", {
+      action: "download.inspect",
+      source,
+      destDir,
+    });
+    if (!result) return;
+    const parsed = result as unknown as HostDownloadInspectResult;
+    const files = Array.isArray(parsed.files) ? parsed.files : [];
+    setDlInspect({ ...parsed, files });
+    setDlSelectedIds(files.filter((f) => !f.restricted && !f.existingIsDir).map((f) => f.id));
+    setDlConflict("skip");
+    setDlCustomName(parsed.kind === "https" && files[0] ? files[0].name : "");
+  }
+
+  async function startDownload() {
+    if (!dlInspect) return;
+    const source = dlSource.trim();
+    const destDir = (dlDestDir.trim() || dlInspect.destDir).trim();
+    if (!source || !destDir || dlSelectedIds.length === 0) return;
+    const result = await run("download.start", {
+      action: "download.start",
+      source,
+      destDir,
+      conflict: dlConflict,
+      fileIds: dlSelectedIds,
+      ...(dlInspect.kind === "https" && dlCustomName.trim() ? { filename: dlCustomName.trim() } : {}),
+    });
+    if (!result) return;
+    const task = (result.task ?? null) as HostDownloadTask | null;
+    if (task) {
+      setDlTask(task);
+      setMessage(t("下载任务已启动"));
+    }
+  }
+
+  async function solveDownloadCaptcha() {
+    if (!dlTask?.captcha?.appId || dlCaptchaLoading) return;
+    setDlCaptchaLoading(true);
+    setError("");
+    try {
+      const CaptchaCtor = await loadTencentCaptcha();
+      const solved = await new Promise<TencentCaptchaResult>((resolve) => {
+        const instance = new CaptchaCtor(dlTask.captcha!.appId, (res) => resolve(res));
+        instance.show();
+      });
+      if (solved.ret !== 0 || !solved.ticket) {
+        return;
+      }
+      const result = await run("download.captcha", {
+        action: "download.captcha",
+        taskId: dlTask.taskId,
+        ticket: solved.ticket,
+        randstr: solved.randstr ?? "",
+      });
+      if (result?.task) {
+        setDlTask(result.task as HostDownloadTask);
+        setMessage(t("滑块验证已提交，正在继续下载"));
+      }
+    } catch {
+      setError(t("腾讯滑块验证码加载失败，请检查网络或浏览器拦截设置"));
+    } finally {
+      setDlCaptchaLoading(false);
+    }
+  }
+
+  async function cancelDownload() {
+    if (!dlTask) return;
+    const result = await run("download.cancel", {
+      action: "download.cancel",
+      taskId: dlTask.taskId,
+    });
+    if (result) {
+      setDlTask((result.task ?? null) as HostDownloadTask | null);
+      setMessage(t("下载任务已取消"));
+    }
+  }
+
+  const downloadableInspectFiles = dlInspect
+    ? dlInspect.files.filter((f) => !f.restricted && !f.existingIsDir)
+    : [];
+  const selectedInspectFiles = dlInspect
+    ? dlInspect.files.filter((f) => dlSelectedIds.includes(f.id))
+    : [];
+  const selectedConflictCount = selectedInspectFiles.filter((f) => f.exists && !f.existingIsDir).length;
+  const selectedDirConflictCount = selectedInspectFiles.filter((f) => f.existingIsDir).length;
+  const dlPercent =
+    dlTask && dlTask.totalBytes > 0
+      ? Math.min(100, Math.round((dlTask.downloadedBytes / dlTask.totalBytes) * 100))
+      : dlTask && dlTask.totalFiles > 0
+        ? Math.min(100, Math.round(((dlTask.completedFiles + dlTask.skippedFiles) / dlTask.totalFiles) * 100))
+        : 0;
+
   const parentDir = parentDirOf(fsPath);
   const padX = embedded ? "px-5" : "px-4";
   const bodyPad = embedded ? "p-5 pt-3.5" : "p-4 pt-3.5";
@@ -421,6 +620,32 @@ export function HostControls({
             {t("文件管理")}
             {openFile?.dirty && (
               <span className="size-1.5 rounded-full bg-amber-500" aria-label={t("未保存")} />
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "downloads"}
+            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
+              tab === "downloads" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
+            }`}
+            onClick={() => setTab("downloads")}
+          >
+            <CloudDownload size={14} aria-hidden="true" />
+            {t("远程下载")}
+            {dlTask && (
+              <span
+                className={`size-1.5 rounded-full ${
+                  dlTask.status === "captcha_required"
+                    ? "animate-pulse bg-amber-500"
+                    : dlTask.status === "downloading"
+                      ? "bg-sky-500"
+                      : dlTask.status === "completed"
+                        ? "bg-mint"
+                        : "bg-coral"
+                }`}
+                aria-hidden="true"
+              />
             )}
           </button>
           <button
@@ -942,7 +1167,397 @@ export function HostControls({
         </div>
       )}
 
-      {/* Tab 3: PowerShell Terminal */}
+      {/* Tab 3: Remote Download (QQ Flash Transfer + HTTPS direct links) */}
+      {tab === "downloads" && (
+        <div className={`grid gap-3 ${bodyPad}`}>
+          <p className="text-xs text-ink/55">{t("支持 QQ 闪传分享链接与 HTTPS 直链")}</p>
+          <textarea
+            rows={2}
+            className={`${input} w-full font-mono text-xs`}
+            placeholder={t("粘贴 QQ 闪传分享文案/链接，或 HTTPS 直链")}
+            value={dlSource}
+            disabled={disabled || offline}
+            onChange={(e) => setDlSource(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
+              placeholder={t("保存到机台目录")}
+              value={dlDestDir}
+              disabled={disabled || offline}
+              onChange={(e) => setDlDestDir(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && dlSource.trim() && dlDestDir.trim()) {
+                  e.preventDefault();
+                  void inspectDownload();
+                }
+              }}
+            />
+            {fsPath.trim() && fsPath.trim() !== dlDestDir.trim() && (
+              <button
+                type="button"
+                className={`${buttonQuiet} min-h-8 shrink-0 px-2 text-xs`}
+                disabled={disabled || offline}
+                onClick={() => setDlDestDir(fsPath.trim())}
+              >
+                {t("同步当前目录")}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`${button} min-h-8 shrink-0 px-3 text-xs`}
+              disabled={disabled || offline || !dlSource.trim() || !(dlDestDir.trim() || fsPath.trim()) || !!busy}
+              onClick={() => void inspectDownload()}
+            >
+              <RefreshCw size={13} className={busy === "download.inspect" ? "animate-spin" : ""} aria-hidden="true" />
+              {busy === "download.inspect" ? t("解析中…") : t("解析文件")}
+            </button>
+          </div>
+
+          {allowedRoots.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {allowedRoots.map((root) => (
+                <button
+                  key={root}
+                  type="button"
+                  className={`rounded-lg border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                    dlDestDir === root
+                      ? "border-mint/40 bg-mint/10 text-ink"
+                      : "border-ink/10 bg-ink/[0.02] text-ink/60 hover:text-ink"
+                  }`}
+                  disabled={disabled || offline}
+                  onClick={() => setDlDestDir(root)}
+                >
+                  {root}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {dlInspect && (
+            <div className="grid gap-2.5 rounded-xl border border-ink/10 bg-ink/[0.02] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-full bg-ink/[0.08] px-2 py-0.5 text-[11px] font-medium text-ink/75">
+                    {t(dlInspect.kind === "qq_flash" ? "QQ 闪传" : "HTTPS 直链")}
+                  </span>
+                  <span className="font-medium text-ink">{dlInspect.title}</span>
+                  <span className="tabular-nums text-ink/50">
+                    {t("共 {count} 项 · {size}", {
+                      count: dlInspect.totalFiles,
+                      size:
+                        dlInspect.totalSize > 0
+                          ? formatBytes(dlInspect.totalSize)
+                          : t("未知大小"),
+                    })}
+                  </span>
+                </div>
+                {dlInspect.expiredAt && (
+                  <span className="text-[11px] text-ink/45">
+                    {t("有效期至 {time}", { time: new Date(dlInspect.expiredAt).toLocaleString() })}
+                  </span>
+                )}
+              </div>
+
+              {dlInspect.truncated && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {t("文件数量较多，仅列出前 2000 项")}
+                </p>
+              )}
+
+              {dlInspect.kind === "https" && (
+                <label className="flex items-center gap-2 text-xs">
+                  <span className="shrink-0 text-ink/60">{t("保存文件名")}</span>
+                  <input
+                    className={`${input} min-h-7 min-w-0 flex-1 font-mono text-xs`}
+                    value={dlCustomName}
+                    disabled={disabled || offline || dlActive}
+                    onChange={(e) => setDlCustomName(e.target.value)}
+                  />
+                </label>
+              )}
+
+              {downloadableInspectFiles.length > 1 && (
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    className="text-ink/70 underline-offset-2 hover:underline"
+                    onClick={() => setDlSelectedIds(downloadableInspectFiles.map((f) => f.id))}
+                  >
+                    {t("全选")}
+                  </button>
+                  <button
+                    type="button"
+                    className="text-ink/55 underline-offset-2 hover:underline"
+                    onClick={() => setDlSelectedIds([])}
+                  >
+                    {t("取消全选")}
+                  </button>
+                </div>
+              )}
+
+              <div className="max-h-60 overflow-y-auto rounded-lg border border-ink/10 bg-panel">
+                {dlInspect.files.map((file) => {
+                  const checked = dlSelectedIds.includes(file.id);
+                  const unselectable = file.restricted === true || file.existingIsDir === true;
+                  return (
+                    <label
+                      key={file.id}
+                      className={`flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.06] px-2.5 py-1.5 text-xs last:border-b-0 ${
+                        unselectable ? "opacity-60" : "cursor-pointer hover:bg-ink/[0.02]"
+                      }`}
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={unselectable || dlActive}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setDlSelectedIds((prev) => (prev.includes(file.id) ? prev : [...prev, file.id]));
+                            } else {
+                              setDlSelectedIds((prev) => prev.filter((id) => id !== file.id));
+                            }
+                          }}
+                        />
+                        <span className="truncate font-mono">{file.relativePath}</span>
+                      </span>
+                      <span className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11px]">
+                        {file.restricted && (
+                          <span className="rounded bg-coral/10 px-1.5 py-0.5 text-coral">
+                            {t("仅限 QQ 客户端")}
+                          </span>
+                        )}
+                        {file.existingIsDir && (
+                          <span className="rounded bg-coral/10 px-1.5 py-0.5 text-coral">
+                            {t("存在同名目录")}
+                          </span>
+                        )}
+                        {file.exists && !file.existingIsDir && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-800 dark:text-amber-300">
+                            {t("同名已存在（本地 {size}）", {
+                              size: formatBytes(file.existingSize ?? 0),
+                            })}
+                          </span>
+                        )}
+                        <span className="tabular-nums text-ink/50">
+                          {file.sizeUnknown ? t("未知大小") : formatBytes(file.size)}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {selectedConflictCount > 0 && (
+                <div className="grid gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-900 dark:text-amber-200">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+                    <span>
+                      {t("已选文件中有 {count} 个同名文件已存在于目标目录，请选择处理方式：", {
+                        count: selectedConflictCount,
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 pl-5">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name={`dl-conflict-${device.id}`}
+                        checked={dlConflict === "skip"}
+                        onChange={() => setDlConflict("skip")}
+                      />
+                      <span>{t("跳过同名文件")}</span>
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name={`dl-conflict-${device.id}`}
+                        checked={dlConflict === "overwrite"}
+                        onChange={() => setDlConflict("overwrite")}
+                      />
+                      <span>{t("覆盖同名文件")}</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {selectedDirConflictCount > 0 && (
+                <p className="text-[11px] text-coral">
+                  {t("存在同名目录的条目无法覆盖，请取消勾选或更换目录。")}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  className={`${buttonQuiet} min-h-8 px-2.5 text-xs`}
+                  onClick={() => setDlInspect(null)}
+                >
+                  {t("收起")}
+                </button>
+                <button
+                  type="button"
+                  className={`${primary} min-h-8 px-3 text-xs`}
+                  disabled={
+                    disabled ||
+                    offline ||
+                    !!busy ||
+                    dlActive ||
+                    dlSelectedIds.length === 0 ||
+                    selectedDirConflictCount > 0
+                  }
+                  onClick={() => void startDownload()}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  {busy === "download.start"
+                    ? t("启动中…")
+                    : t("开始下载（{count} 项）", { count: dlSelectedIds.length })}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {dlTask && (
+            <div className="grid gap-2.5 rounded-xl border border-ink/10 bg-panel p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      dlTask.status === "completed"
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : dlTask.status === "captcha_required"
+                          ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                          : dlTask.status === "failed" || dlTask.status === "cancelled"
+                            ? "bg-coral/10 text-coral"
+                            : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                    }`}
+                  >
+                    {t(
+                      dlTask.status === "downloading"
+                        ? "下载中"
+                        : dlTask.status === "captcha_required"
+                          ? "需要滑块验证"
+                          : dlTask.status === "completed"
+                            ? "已完成"
+                            : dlTask.status === "cancelled"
+                              ? "已取消"
+                              : "已失败",
+                    )}
+                  </span>
+                  <span className="font-medium text-ink">{dlTask.title}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {dlActive ? (
+                    <button
+                      type="button"
+                      className={`${buttonQuiet} min-h-7 px-2 text-[11px] text-coral`}
+                      disabled={disabled || offline || !!busy}
+                      onClick={() => void cancelDownload()}
+                    >
+                      {t("取消下载")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`${buttonQuiet} min-h-7 px-2 text-[11px]`}
+                      onClick={() => setDlTask(null)}
+                    >
+                      {t("清除记录")}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid gap-1">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
+                  <div
+                    className={`h-full transition-all ${
+                      dlTask.status === "failed" ? "bg-coral" : "bg-emerald-500"
+                    }`}
+                    style={{ width: `${dlPercent}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink/55 tabular-nums">
+                  <span>
+                    {t("已完成 {done} / 跳过 {skipped} / 失败 {failed}（共 {total} 项）", {
+                      done: dlTask.completedFiles,
+                      skipped: dlTask.skippedFiles,
+                      failed: dlTask.failedFiles,
+                      total: dlTask.totalFiles,
+                    })}
+                  </span>
+                  <span>
+                    {`${formatBytes(dlTask.downloadedBytes)}${
+                      dlTask.totalBytes > 0 ? ` / ${formatBytes(dlTask.totalBytes)}` : ""
+                    }${dlTask.bytesPerSec > 0 ? ` · ${formatBytes(dlTask.bytesPerSec)}/s` : ""}`}
+                  </span>
+                </div>
+                {dlTask.currentFile && dlTask.status === "downloading" && (
+                  <p className="truncate font-mono text-[11px] text-ink/65">
+                    {t("正在下载：{name}", { name: dlTask.currentFile })}
+                  </p>
+                )}
+              </div>
+
+              {dlTask.status === "captcha_required" && dlTask.captcha && (
+                <div className="grid gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-xs text-amber-900 dark:text-amber-200">
+                  <p className="font-medium">{dlTask.captcha.message}</p>
+                  <p className="text-[11px] opacity-85">
+                    {t(
+                      "点击下方按钮完成腾讯滑块验证，凭证将转发给机台 Launcher 继续下载（若后台与机台不在同一网络出口可能触发 IP 校验）。",
+                    )}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className={`${primary} min-h-8 px-3 text-xs`}
+                      disabled={disabled || offline || dlCaptchaLoading || !!busy}
+                      onClick={() => void solveDownloadCaptcha()}
+                    >
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      {dlCaptchaLoading ? t("加载验证码中…") : t("完成滑块验证")}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {dlTask.error && <p className="text-[11px] text-coral">{dlTask.error}</p>}
+
+              {dlTask.files.length > 0 && (
+                <div className="max-h-40 overflow-y-auto rounded-lg border border-ink/10">
+                  {dlTask.files.map((f) => (
+                    <div
+                      key={f.id}
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.06] px-2.5 py-1.5 text-[11px] last:border-b-0"
+                    >
+                      <span className="truncate font-mono text-ink/80">{f.relativePath}</span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {f.error && <span className="text-coral">{f.error}</span>}
+                        <span className="text-ink/50">
+                          {t(
+                            f.status === "completed"
+                              ? "已完成"
+                              : f.status === "downloading"
+                                ? "下载中"
+                                : f.status === "skipped"
+                                  ? "已跳过"
+                                  : f.status === "failed"
+                                    ? "已失败"
+                                    : "等待中",
+                          )}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 4: PowerShell Terminal */}
       {tab === "terminal" && (
         <div className={`grid gap-3 ${bodyPad}`}>
           <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">

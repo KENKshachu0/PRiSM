@@ -49,6 +49,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 - 店铺级位置校验（`GET/PUT /api/v1/shops/:code/settings`）：入场（`checkinGeo`）、离场（`checkoutGeo`）与资源操作默认（`machineGeo`）独立开关，搭配默认蓝牙感应距离（`locationRssiThreshold`：近 `-65` / 标准 `-75` / 远 `-85` dBm）；IoT 节点在线状态写入 `device_state`（`capability='iot', key='link'`），`GET /api/v1/merchant/beacons` 返回每个信标的 `online` 状态，信标上下线自动刷新玩家页。
 - 主机快捷接口（命令经 `DeviceBus` 审计）：
   - `GET /machines/:id/host`
+  - `GET /machines/:id/host/download`（静默轮询当前/指定远程下载任务进度，不写入审计表）
   - `PUT /machines/:id/host/config`
   - `POST /machines/:id/host/commands`
 
@@ -151,6 +152,11 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.fs.rename` | `{ "from": "...", "to": "...", "overwrite": false, "expires_at": ... }` | `{ "from": "...", "to": "..." }` |
 | Launcher | `host.fs.delete` | `{ "path": "...", "recursive": false, "expires_at": ... }` | `{ "path": "...", "deleted": true }` |
 | Launcher | `host.powershell` | `{ "script": "...", "cwd"?: "...", "timeoutMs": 15000, "shell": "powershell" \| "pwsh", "expires_at": ... }` | `{ "stdout": "...", "stderr": "...", "exitCode": 0, "timedOut": false, "durationMs": 42 }` |
+| Launcher | `host.download.inspect` | `{ "source": "...", "destDir": "D:\\Games", "expires_at": ... }` | `{ "kind": "qq_flash" \| "https", "title": "...", "destDir": "...", "files": [...] }` |
+| Launcher | `host.download.start` | `{ "source": "...", "destDir": "D:\\Games", "conflict": "skip" \| "overwrite", "fileIds"?: [...], "filename"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "downloading", ... } }` |
+| Launcher | `host.download.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
+| Launcher | `host.download.captcha` | `{ "taskId": "...", "ticket": "...", "randstr": "...", "expires_at": ... }` | `{ "task": { ... } }` |
+| Launcher | `host.download.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | IoT | `gpio.pulse` | `{ "pin": 12, "duration_ms": 80, "count": 1, "active_low": true, "expires_at": ... }` | `{}` |
 
 回复格式：
@@ -195,3 +201,9 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 ### Launcher 游戏守护
 
 Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程退出后延迟拉起，连续退出采用 2–60 秒退避，稳定运行 60 秒后重置。离线仍守护，主动切换后守护新程序，被配置移除的程序不再拉起。仅处理进程树退出（含正常关闭），不检测卡死，具体行为见 Launcher README。
+
+### Launcher 远程下载与滑块验证转发
+
+商户后台可通过 `download.inspect` 解析 QQ 闪传（支持整段分享文案与递归子目录）或普通 HTTPS 直链的文件列表，并自动检查机台目标目录的同名冲突（严格受 `allowed_roots` 路径沙箱约束）。确认勾选与覆盖/跳过策略后通过 `download.start` 在 Launcher 后台流式落盘（QQ 闪传自动做 SHA-1 校验，先写临时文件再原子替换），进度由 `GET /machines/:id/host/download` 静默轮询。若 QQ 闪传触发 `170019016` 人机风控，任务暂停为 `captcha_required` 并在后台弹出腾讯官方滑块组件，店家亲自完成验证后经 `download.captcha` 将凭证转发给 Launcher 继续下载。
+
+下载完成、失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 JSON-RPC 通知 `event.download`（游戏进程树退出被守护自动拉起时上报 `event.gameRestarted`；断线期间最多缓存在本地队列 16 条并在重连后补发）。`MachineRelay` 将其以及三类边缘节点的 `node.online` / `node.offline` 状态翻转写入 `DeviceBus` 事件流，持久化到操作历史并可供 Bot 播报组订阅监听。

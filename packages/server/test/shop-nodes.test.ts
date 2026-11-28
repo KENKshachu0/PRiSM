@@ -426,6 +426,63 @@ describe("IoT & Launcher server-driven node architecture", () => {
     const psOutcome = await psPromise;
     expect(psOutcome.operation.status).toBe("succeeded");
     expect(psOutcome.result).toMatchObject({ stdout: "proc\n", exitCode: 0, timedOut: false });
+
+    // Launcher proactive terminal download & game auto-restart events -> persisted in device_events.
+    await lnRelay.relay.webSocketMessage(
+      lnWs as any,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event.download",
+        params: {
+          taskId: "dl_100",
+          status: "completed",
+          kind: "qq_flash",
+          title: "hinata等2项文件",
+          destDir: "D:\\Games",
+          totalFiles: 2,
+          completedFiles: 2,
+          skippedFiles: 0,
+          failedFiles: 0,
+          totalBytes: 811861,
+          downloadedBytes: 811861,
+        },
+      }),
+    );
+    await lnRelay.relay.webSocketMessage(
+      lnWs as any,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "event.download",
+        params: {
+          taskId: "dl_101",
+          status: "failed",
+          kind: "https",
+          title: "patch.zip",
+          destDir: "D:\\Games",
+          totalFiles: 1,
+          completedFiles: 0,
+          skippedFiles: 0,
+          failedFiles: 1,
+          totalBytes: 1000,
+          downloadedBytes: 0,
+          error: "下载超时",
+        },
+      }),
+    );
+    await lnRelay.relay.webSocketMessage(
+      lnWs as any,
+      JSON.stringify({ jsonrpc: "2.0", method: "event.gameRestarted", params: { program: "music" } }),
+    );
+    const hostEvents = (
+      await db
+        .prepare("SELECT name, payload_json FROM device_events WHERE shop_id = 'shop-1' AND device_id = 'pc-1' AND capability = 'host' AND kind = 'signal' ORDER BY rowid")
+        .bind()
+        .all<{ name: string; payload_json: string }>()
+    ).results;
+    expect(hostEvents.map((e) => e.name)).toContain("node.online");
+    expect(hostEvents.map((e) => e.name)).toContain("download.completed");
+    expect(hostEvents.map((e) => e.name)).toContain("download.failed");
+    expect(hostEvents.map((e) => e.name)).toContain("game.restarted");
   });
 
   it("ranks dedicated IoT hardware ahead of bots and HINATA IOs in ShopHub HA watcher pool", async () => {
