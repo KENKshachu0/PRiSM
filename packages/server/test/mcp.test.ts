@@ -215,28 +215,34 @@ test("a failed refresh batch rolls back its claim and permits a safe retry", asy
   expect((await request("/oauth/mcp/token", form(refresh))).status).toBe(200);
 });
 
-test("local initialization and the D1 migration preserve initial MCP databases", () => {
-  const original = readFileSync(new URL("../../../migrations/0068_mcp_oauth.sql", import.meta.url), "utf8");
-  for (const local of [false, true]) {
-    const previous = new Database(":memory:");
-    try {
-      previous.run(original);
-      previous.run("INSERT INTO mcp_tokens VALUES ('existing','client','owner','shop','resource','2099-01-01')");
-      if (local) {
-        initializeLocalDatabase(previous);
-        initializeLocalDatabase(previous);
-      } else {
-        previous.run(readFileSync(new URL("../../../migrations/0069_mcp_refresh_tokens.sql", import.meta.url), "utf8"));
-        previous.run(readFileSync(new URL("../../../migrations/0070_mcp_authorization_families.sql", import.meta.url), "utf8"));
-        previous.run(readFileSync(new URL("../../../migrations/0071_mcp_write_scope.sql", import.meta.url), "utf8"));
-      }
-      const restored = previous.query<{ token_hash: string; family_id: string }, []>("SELECT token_hash,family_id FROM mcp_tokens").get()!;
-      expect(restored.token_hash).toBe("existing");
-      expect(restored.family_id).toMatch(/^[a-f0-9]{32}$/);
-      expect(previous.query("SELECT * FROM mcp_refresh_tokens").all()).toEqual([]);
-    } finally {
-      previous.close();
-    }
+test("the consolidated D1 migration creates the complete MCP schema", () => {
+  const migrated = new Database(":memory:");
+  try {
+    migrated.run(readFileSync(new URL("../../../migrations/0068_mcp_oauth.sql", import.meta.url), "utf8"));
+    migrated.run("INSERT INTO mcp_tokens (token_hash,client_id,user_id,shop_id,resource,expires_at,family_id) VALUES ('token','client','owner','shop','resource','2099-01-01','family')");
+    expect(migrated.query("SELECT scope,family_id FROM mcp_tokens").get()).toEqual({ scope: "prism:read", family_id: "family" });
+    expect(migrated.query("SELECT * FROM mcp_refresh_tokens").all()).toEqual([]);
+    expect(migrated.query("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('mcp_access_family','mcp_refresh_family') ORDER BY name").all()).toEqual([{ name: "mcp_access_family" }, { name: "mcp_refresh_family" }]);
+    expect(migrated.query("SELECT name FROM pragma_table_info('mcp_grants') WHERE name='scope'").get()).toEqual({ name: "scope" });
+  } finally {
+    migrated.close();
+  }
+});
+
+test("local initialization preserves early test tokens without deployed incremental migrations", () => {
+  const previous = new Database(":memory:");
+  try {
+    previous.run("CREATE TABLE mcp_tokens (token_hash TEXT PRIMARY KEY,client_id TEXT NOT NULL,user_id TEXT NOT NULL,shop_id TEXT NOT NULL,resource TEXT NOT NULL,expires_at TEXT NOT NULL)");
+    previous.run("INSERT INTO mcp_tokens VALUES ('existing','client','owner','shop','resource','2099-01-01')");
+    initializeLocalDatabase(previous);
+    initializeLocalDatabase(previous);
+    const restored = previous.query<{ token_hash: string; family_id: string; scope: string }, []>("SELECT token_hash,family_id,scope FROM mcp_tokens").get()!;
+    expect(restored.token_hash).toBe("existing");
+    expect(restored.family_id).toMatch(/^[a-f0-9]{32}$/);
+    expect(restored.scope).toBe("prism:read");
+    expect(previous.query("SELECT * FROM mcp_refresh_tokens").all()).toEqual([]);
+  } finally {
+    previous.close();
   }
 });
 

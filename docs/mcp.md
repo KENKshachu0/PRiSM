@@ -4,7 +4,7 @@ PRiSM 提供无状态 Streamable HTTP MCP 服务，地址为 `https://你的域�
 
 ## 初始化
 
-Worker 部署前应用 `0068_mcp_oauth.sql`、`0069_mcp_refresh_tokens.sql`、`0070_mcp_authorization_families.sql` 和 `0071_mcp_write_scope.sql`，本地 Bun 初始化会自动创建对应表，并升级已有 MCP 表。运行 `bun run dev:local` 后，在支持 Streamable HTTP、OAuth 授权码与动态客户端注册的 MCP 客户端中添加上述 URL。客户端必须支持授权请求和换取令牌时传递 `resource`，并请求 `prism:read offline_access` 权限以启用自动续期。
+Worker 部署前应用 `0068_mcp_oauth.sql`，本地 Bun 初始化会自动创建对应表，并升级已有 MCP 表。运行 `bun run dev:local` 后，在支持 Streamable HTTP、OAuth 授权码与动态客户端注册的 MCP 客户端中添加上述 URL。客户端必须支持授权请求和换取令牌时传递 `resource`，并请求 `prism:read offline_access` 权限以启用自动续期。
 
 连接后客户端会打开 PRiSM 登录和授权页。店家登录已有平台账户，检查应用名称、回调地址、店铺与权限，再选择允许读取或拒绝。每次调用都会检查令牌、资源地址、店铺、用户禁用状态及当前员工权限，撤销店铺成员资格后立即失效。独立部署仅有旧员工账号时，需先建立平台登录账户与店铺成员关系。
 
