@@ -6,6 +6,8 @@ This is a Bun/TypeScript monorepo for PRiSM Next. Core business rules live in `p
 
 The Koishi plugin lives in the `packages/koishi-plugin` git submodule (standalone repo `koishi-plugin-prism`). The React admin and player client lives in `packages/prism-web`. Native clients live under `clients/`, including the `clients/hinata_go` git submodule (standalone repo `Project-HINATA/hinata_go`, hosting the iOS App Clip and native mobile client), the `clients/hinata-io` git submodule (standalone repo `nerimoe/hinata-io`, HINATA IO machine client), and `clients/prism-launcher`. D1 migrations live in `migrations`, and references belong in `docs`. Most packages keep source in `src/` and tests in `test/`.
 
+Player pages are composed on the server from preset `@prism/page-protocol` blocks; the web client and the App Clip (`hinata_go`) only draw blocks. Do not hand-build a player page or flow in `packages/prism-web`: the App Clip would not get it. If no block can express something, add a generic one and implement it in both clients. See `docs/player-page.md`.
+
 ## Build, Test, and Development Commands
 
 - `bun install`: install workspace dependencies from `bun.lock`.

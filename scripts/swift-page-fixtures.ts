@@ -119,6 +119,15 @@ const sampleReceipt = {
   adjustments: [],
 };
 
+const rechargeOffers = [
+  { id: "p50", name: "50 元余额", price: 5000, instructions: "请向店家收款账户转账 50 元，备注玩家昵称，并上传转账截图。", section: "余额充值" },
+  { id: "p100", name: "100 元余额", price: 10000, instructions: "请向店家收款账户转账 100 元。", section: "余额充值" },
+  { id: "pass", name: "月卡", price: 19900, instructions: "请向店家收款账户转账 199 元。", section: "通行证" },
+];
+const rechargeItems = [{ assetType: "currency", assetCode: "paid", name: "充值余额", quantity: 50, owned: 150 }];
+const rechargeSheet = (recharge: NonNullable<Parameters<typeof renderAccountSheetPage>[0]["recharge"]>) =>
+  renderAccountSheetPage({ locale: "zh", view: "redeem", head: shopHead, checkoutGeo: false, recharge });
+
 const shopPages = {
   shopSignIn: renderShopPage({ locale: "zh", head: shopHead, signedIn: false, needsBinding: false, shopBills: true, checkoutGeo: false, liveBill: null, settledReceipt: null }),
   shopBinding: renderShopPage({ locale: "zh", head: shopHead, signedIn: true, needsBinding: true, shopBills: true, identityBindingRequired: true, checkoutGeo: false, liveBill: null, settledReceipt: null }),
@@ -128,7 +137,11 @@ const shopPages = {
   shopEmpty: renderShopPage({ locale: "zh", head: shopHead, signedIn: true, needsBinding: false, shopBills: true, checkoutGeo: false, liveBill: null, settledReceipt: null }),
   billSheet: renderAccountSheetPage({ locale: "zh", view: "bill", head: shopHead, checkoutGeo: true, liveBill: { preview: { settlementPreview: { total: 12 }, chargeItems: [{ id: "c1", label: "入场费", amount: 12 }], adjustments: [] } } }),
   redeemForm: renderAccountSheetPage({ locale: "zh", view: "redeem", head: shopHead, checkoutGeo: false }),
-  redeemDone: renderAccountSheetPage({ locale: "zh", view: "redeem", head: shopHead, checkoutGeo: false, redeemed: true }),
+  redeemDone: rechargeSheet({ receipt: { source: "redeem", presentName: "50 元余额", items: rechargeItems } }),
+  rechargeCode: rechargeSheet({ offers: rechargeOffers, channels: [{ label: "店家商城", url: "https://example.com/store" }] }),
+  rechargeStore: rechargeSheet({ item: "store", offers: rechargeOffers }),
+  rechargeConfirm: rechargeSheet({ item: "offer:p50", offers: rechargeOffers }),
+  rechargeDone: rechargeSheet({ receipt: { source: "purchase", presentName: "50 元余额", price: 5000, orderId: "6f1c2e0a-0000-4000-8000-000000000001", items: rechargeItems } }),
   historyList: renderAccountSheetPage({
     locale: "zh",
     view: "history",

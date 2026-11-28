@@ -6,7 +6,7 @@ import { useAuth } from "./AuthContext";
 import { operationLocation } from "./BillingPages";
 import { pageReport } from "./page-report";
 import {
-  ACTION_RETRY, FRESH_READ_MS, openPageChannel, pageChannelUrl, pendingOperations, READ_RETRY, RECHECK_MS, StillRunning, withRetries,
+  actionRetry, FRESH_READ_MS, openPageChannel, operationKey, pageChannelUrl, pendingOperations, READ_RETRY, RECHECK_MS, StillRunning, withRetries,
   type ActionAnswer,
 } from "./player-page";
 
@@ -81,7 +81,7 @@ export function usePlayerPage(ticket: string, onExpired: (notice?: import("../ap
   /** Does what the page offered and shows the page it answers with. Throws only what the page cannot answer. */
   const act = useCallback(async (action: string, payload: Record<string, unknown> | undefined, needsLocation: boolean): Promise<ActionAnswer> => {
     const location = await operationLocation(needsLocation);
-    const key = `${action}:${JSON.stringify(payload ?? null)}`;
+    const key = operationKey(action, payload);
     const operationId = unanswered.take(key);
     try {
       const answer = await withRetries(
@@ -93,7 +93,7 @@ export function usePlayerPage(ticket: string, onExpired: (notice?: import("../ap
           if (pending) throw new StillRunning(pending);
           return result;
         },
-        { ...ACTION_RETRY, onRetry: () => setSlow(true) },
+        { ...actionRetry(payload), onRetry: () => setSlow(true) },
       );
       unanswered.settle(key);
       live.current.answers += 1;

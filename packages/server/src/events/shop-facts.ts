@@ -49,6 +49,8 @@ export const SHOP_FACTS = [
   "wallet.adjusted",
   "assets.adjusted",
   "gift.redeemed",
+  "gift.purchased",
+  "gift.granted",
   /** A player's order for something the shop sells was placed, fulfilled or cancelled. */
   "order.changed",
   /** A player's standing at the shop changed: created, enabled or disabled, an identity bound or removed. */
@@ -92,7 +94,9 @@ export type FactRuntime = { db: D1DatabaseLike; env: Env; shopId: string; hub?: 
 export async function publishShopFacts(runtime: FactRuntime, origin: FactOrigin, facts: readonly ShopFact[]): Promise<void> {
   if (!facts.length) return;
   const at = new Date();
-  const events: DeviceEvent[] = facts.map((fact) => ({
+  const expanded: ShopFact[] = facts.flatMap(fact => fact.name === "gift.redeemed" || fact.name === "gift.purchased"
+    ? [fact, { ...fact, name: "gift.granted" as const, payload: { ...fact.payload, proof: undefined } }] : [fact]);
+  const events: DeviceEvent[] = expanded.map((fact) => ({
     id: crypto.randomUUID(),
     deviceId: fact.resourceId ?? null,
     capability: "shop",

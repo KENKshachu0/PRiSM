@@ -1,3 +1,6 @@
+import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
+import { purchaseSelfServiceGift } from "../../resources/self-service-gifts.js";
+import { publishShopFacts } from "../../events/shop-facts.js";
 import { z } from "zod";
 import { activityBill, refreshActivityBill } from "../../durable-objects/live-activity-billing.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
@@ -682,3 +685,22 @@ async function handleLiveActivityRoute(
   // Any other `live-activity/*` path is a client bug; answering 200 would hide it.
   jsonError(404, "未知的实时活动操作");
 }
+
+playerRouter.post("/self-service-gifts", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  await enforceRateLimits(c, [{ key: `gift-purchase:${shop.id}:${player.id}`, limit: 5 }]);
+  const body = z.object({
+    operationId: z.string().uuid(),
+    presentId: z.string().min(1).max(200),
+    // Base64 of at most PROOF_MAX_BYTES, behind the data URL's prefix.
+    proof: z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32)
+      .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
+  }).parse(await c.req.json());
+  return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
+    const order = await purchaseSelfServiceGift(c.env.DB, shop.id, player.id, body);
+    await publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
+      [{ name: "gift.purchased", playerId: player.id, payload: { ...order, proof: body.proof } }]);
+    return c.json({ order }, 201);
+  });
+});

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import {
-  Ban, CircleAlert, Clock, Hourglass, IdCard, Inbox, Nfc, ReceiptText, SlidersHorizontal, Wallet, type LucideIcon,
+  Ban, CheckCircle2, CircleAlert, Clock, Hourglass, IdCard, Inbox, Nfc, ReceiptText, SlidersHorizontal, Wallet, type LucideIcon,
 } from "lucide-react";
 import type { PageStatusIcon } from "@prism/page-protocol";
 
@@ -14,6 +14,7 @@ const STATUS_ICONS: Record<PageStatusIcon, LucideIcon> = {
   wallet: Wallet,
   identity: IdCard,
   options: SlidersHorizontal,
+  success: CheckCircle2,
 };
 
 /** Icons only the client's own states use (no page to come from the server). */
@@ -43,7 +44,7 @@ export function StatusView({
   const Title = heading ? "h1" : "h2";
   return (
     <div className="page-status" data-tone={tone} role={tone === "error" ? "alert" : "status"}>
-      {Icon && <Icon className="page-status-icon" size={44} strokeWidth={1.6} aria-hidden="true" />}
+      {Icon && <Icon className={icon === "success" ? "page-status-icon is-success" : "page-status-icon"} size={44} strokeWidth={1.6} aria-hidden="true" />}
       <Title className="page-status-title">{title}</Title>
       {detail && <p className="page-status-detail">{detail}</p>}
       {children}

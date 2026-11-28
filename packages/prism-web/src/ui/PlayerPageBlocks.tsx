@@ -21,6 +21,8 @@ export function PlayerPageBlocks({
   cardAsks = 0,
   onExpired = () => {},
   openTarget,
+  replaceTarget,
+  closeSheet,
   loadMore,
   loadingMoreId,
   loadMoreError,
@@ -39,6 +41,8 @@ export function PlayerPageBlocks({
   cardAsks?: number;
   onExpired?: () => void;
   openTarget?: (target: PageTarget) => void;
+  replaceTarget?: (target: PageTarget) => void;
+  closeSheet?: () => void;
   loadMore?: (blockId: string, target: PageTarget) => void;
   loadingMoreId?: string | null;
   loadMoreError?: { blockId: string; message: string } | null;
@@ -76,7 +80,7 @@ export function PlayerPageBlocks({
   const contextValue = {
     page, ticket, form, actions, act, refresh, cardAsks, onExpired,
     setCardsBusy, addingCard, setAddingCard, soleBlockId, setSoleBlockId,
-    openTarget, loadMore, loadingMoreId, loadMoreError,
+    openTarget, replaceTarget, closeSheet, loadMore, loadingMoreId, loadMoreError,
   };
 
   const footerBlocks = page.footer && page.footer.length > 0 && (

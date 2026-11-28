@@ -4,6 +4,7 @@ import {
   announcementDeliveries,
   announcementKeyOf,
   announcementLabel,
+  announcementSamplesOf,
   announcementWhere,
   isAnnouncementKey,
   isShopAnnouncementSource,
@@ -61,6 +62,12 @@ describe("shop announcement catalog", () => {
     expect(announcementKeyOf({ type: "game.restarted", via: "relay" })).toBe("game.restarted");
     expect(announcementKeyOf({ type: "node.online", via: "relay" })).toBe("node.online");
     expect(announcementKeyOf({ type: "node.offline", via: "relay" })).toBe("node.offline");
+  });
+
+  it("previews a self-service purchase as the purchase, not as the sample checkout bill", () => {
+    const { bill } = announcementSamplesOf("gift.purchased");
+    expect(bill).toStartWith("自助购买（已发放，待店家核账）");
+    expect(bill).not.toContain("结算账单");
   });
 
   it("says where something came from before its verb", () => {

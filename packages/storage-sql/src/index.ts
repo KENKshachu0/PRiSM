@@ -141,6 +141,8 @@ export const sqliteSchema = [
     FOREIGN KEY (shop_id, asset_type, asset_code) REFERENCES asset_definitions(shop_id, type, code),
     PRIMARY KEY (shop_id, id)
   )`,
+  `CREATE TABLE IF NOT EXISTS self_service_gift_offers (shop_id TEXT NOT NULL, present_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, price INTEGER NOT NULL CHECK(price > 0), instructions TEXT NOT NULL, section TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(shop_id,present_id))`,
+  `CREATE TABLE IF NOT EXISTS self_service_gift_orders (shop_id TEXT NOT NULL, id TEXT NOT NULL, player_id TEXT NOT NULL, present_id TEXT NOT NULL, present_name TEXT NOT NULL, price INTEGER NOT NULL, grants_json TEXT NOT NULL, proof TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(shop_id,id))`,
   `CREATE TABLE IF NOT EXISTS asset_transactions (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
     id TEXT NOT NULL,

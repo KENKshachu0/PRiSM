@@ -165,3 +165,30 @@ describe("page protocol rules", () => {
     expect(allPageBlocks({ blocks: [billBlock] }).map((entry) => entry.id)).toEqual(["bill"]);
   });
 });
+
+describe("upload field", () => {
+  const upload: PageBlock = {
+    kind: "upload", id: "proof:a", name: "proof", label: "上传", required: true, maxBytes: 1024,
+    previewLabel: "预览", replaceLabel: "更换", removeLabel: "移除", closeLabel: "关闭",
+    errors: { unsupported: "格式", tooLarge: "过大", unreadable: "读取失败" },
+  };
+  const send: PageButton = {
+    kind: "button", id: "send", label: "提交", enabled: true, action: "gift.purchase",
+    collect: ["proof:a"], payload: { presentId: "a" }, needsLocation: false,
+  };
+
+  test("starts empty, blocks submit until picked and is sent under its name", () => {
+    const blocks = [upload, send];
+    const empty = reconcileFieldValues(blocks, {});
+    expect(empty).toEqual({ "proof:a": "" });
+    expect(canSubmitButton(send, blocks, empty)).toBe(false);
+    const picked = { "proof:a": "data:image/png;base64,YQ==" };
+    expect(canSubmitButton(send, blocks, picked)).toBe(true);
+    expect(buildButtonPayload(send, blocks, picked)).toEqual({ proof: "data:image/png;base64,YQ==", presentId: "a" });
+  });
+
+  test("does not carry a picture over to another field", () => {
+    expect(reconcileFieldValues([{ ...upload, id: "proof:b" } as PageBlock], { "proof:a": "data:image/png;base64,YQ==" }))
+      .toEqual({ "proof:b": "" });
+  });
+});

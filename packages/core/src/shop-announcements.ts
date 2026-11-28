@@ -115,6 +115,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   fact("billing", "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
   fact("billing", "checkout.settled", "结账", "{bill}"),
   fact("billing", "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}"),
+  fact("billing", "gift.purchased", "自助礼物待核账", "{bill}"),
   fact("billing", "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
   fact("billing", "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
   fact("billing", "order.created", "商品下单", "🛒 {player} {where}购买了 {item}"),
@@ -196,6 +197,8 @@ const sampleOverrides: Readonly<Record<string, Readonly<Record<string, string>>>
   "download.failed": { reason: "网络连接超时" },
   "archive.failed": { reason: "压缩包密码错误或文件损坏" },
   "entry.refused": { reason: "当前不在营业时段" },
+  // The real one ends with the receipt picture itself.
+  "gift.purchased": { bill: "自助购买（已发放，待店家核账）\n小明\n礼物：新手礼包\n金额：50 元\n订单：A1B2C3\n（附转账凭证截图）" },
   "checkout.refused": {
     reason: "余额不足",
     bill: "⛔ 结账失败：余额不足\n玩家：小明\n游玩时长：1小时｜计价：20元\n当前余额：5元\n预计结账后余额：余额不足（还差 15元）",

@@ -3,7 +3,7 @@ import { allPageBlocks, walkPageBlocks, type PageBlock, type PageButtonWait, typ
 import { api, ApiError, type Notice } from "../../api";
 import { operationLocation, shopApi } from "../BillingPages";
 import { useInlineNotice, useNotice } from "../NoticeProvider";
-import { ACTION_RETRY, pendingOperations, StillRunning, withRetries, type ActionAnswer } from "../player-page";
+import { actionRetry, operationKey, pendingOperations, StillRunning, withRetries, type ActionAnswer } from "../player-page";
 import { localNote } from "./notices";
 
 export type Act = (action: string, payload: Record<string, unknown> | undefined, needsLocation: boolean) => Promise<ActionAnswer>;
@@ -122,7 +122,7 @@ export function useShopPageAct(
       latest.current.options?.onBeforeAct?.();
       latest.current.options?.onPendingChange?.(true);
       // The same action is one operation whichever view it was pressed on.
-      const key = `${action}:${JSON.stringify(payload ?? null)}`;
+      const key = operationKey(action, payload);
       const operationId = unanswered.take(key);
       try {
         const location = await operationLocation(needsLocation);
@@ -137,7 +137,7 @@ export function useShopPageAct(
             if (pending) throw new StillRunning(pending);
             return result;
           },
-          { ...ACTION_RETRY },
+          { ...actionRetry(payload) },
         );
         unanswered.settle(key);
         latest.current.onAnswer(answer);

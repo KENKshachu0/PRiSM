@@ -2,6 +2,10 @@
 
 扫码页长什么样只由平台决定。`packages/server/src/resources/page.ts` 是唯一决定页面内容的地方，客户端（网页、App Clip）只负责把它画出来。日常改按钮、文案、表单、布局或显示条件不需要发客户端。
 
+## 页面只在服务端拼
+
+任何玩家页面和流程都在服务端用预设组件组合出来，网页和 App Clip 只实现组件本身。不要在 `prism-web` 里为某个业务手写页面或绕过页面接口直接拼数据：那样 App Clip 看不到它。这样一次服务端改动两端同时生效，App Clip 不需要过 Apple 审核。只有现有组件确实表达不了时才新增组件，新组件应当通用（不绑定某个业务），两端一起实现；新组件本身需要发一次 App Clip。
+
 ## 代码在哪
 
 | 内容 | 位置 |
@@ -93,7 +97,7 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 }
 ```
 
-页面模型同时支持可选的 `title`、`backLabel`（列表下钻详情返回文案；省略或为空时客户端仅显示返回图标）、`footer`（吸底动作区，如结账按钮；表单校验与 `blocks` 通过 `allPageBlocks(page)` 一并收集）和 `accountMenu`（顶部账号菜单的「计费中」徽章、可见页签与退出文案；仅在带有店铺上下文的玩家页面展示：`/m` 扫码页包含「账单」页签，`/t/:shopCode` 店铺主页默认省略「账单」页签；玩家仍有进行中的会话时（即使店铺已无计费方案）照常下发全部页签，保证可以结账；若当前账号在需要绑定的店铺尚未完成平台身份绑定或资格被停用，`accountMenu` 返回空 `tabs: []` 且不返回 `billingBadge`，右上角菜单仅保留语言切换、退出登录等非店铺内容；非店铺页面 `/cards`、`/settings`、`/merchant`、`/admin`、`/m/expired` 同样只保留非店铺内容，不读取也不跨页缓存上次访问店铺；后续新增常规菜单项只需服务端下发新 `tabs` 条目与对应 `view` 页面，无需更新客户端）。
+页面模型同时支持可选的 `title`、`backLabel`（列表下钻详情返回文案；省略或为空时客户端仅显示返回图标）、`hidesBack`（到此为止的页面，如购买回执：账号面板不提供返回上一步，App Clip 同时禁用侧滑返回）、`footer`（吸底动作区，如结账按钮；表单校验与 `blocks` 通过 `allPageBlocks(page)` 一并收集）和 `accountMenu`（顶部账号菜单的「计费中」徽章、可见页签与退出文案；仅在带有店铺上下文的玩家页面展示：`/m` 扫码页包含「账单」页签，`/t/:shopCode` 店铺主页默认省略「账单」页签；玩家仍有进行中的会话时（即使店铺已无计费方案）照常下发全部页签，保证可以结账；若当前账号在需要绑定的店铺尚未完成平台身份绑定或资格被停用，`accountMenu` 返回空 `tabs: []` 且不返回 `billingBadge`，右上角菜单仅保留语言切换、退出登录等非店铺内容；非店铺页面 `/cards`、`/settings`、`/merchant`、`/admin`、`/m/expired` 同样只保留非店铺内容，不读取也不跨页缓存上次访问店铺；后续新增常规菜单项只需服务端下发新 `tabs` 条目与对应 `view` 页面，无需更新客户端）。
 
 被拒绝（投币到上限、位置不对、冷却中、余额不足、无效兑换码）是正常回答，状态码 200，带上最新页面。只有页面答不了的才是错误：登录或票据失效（`notice.flow` 是 `signin` / `expired`），以及 5xx，包括设备连不上时的 502。
 
@@ -118,6 +122,16 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 - `input`: `{ kind: "input", id, name?, label?, placeholder?, inputType?: "text" | "number", defaultValue?, required?, maxLength?, helperText?, enabled? }` — 文本或数字输入；提交值始终为 `string` 以保留前导零，`inputType: "number"` 切换数字键盘。
 - `select`: `{ kind: "select", id, name?, label?, style?: "list" | "segmented", options: Array<{ value, label, detail?, disabled? }>, defaultValue?, required?, enabled? }` — 单选列表或分段选择器。
 - `toggle`: `{ kind: "toggle", id, name?, label, description?, defaultValue?, required?, enabled? }` — 开关控件。
+
+- `upload`: `{ kind: "upload", id, name?, label, hint?, required?, enabled?, maxBytes, previewLabel, replaceLabel, removeLabel, closeLabel, errors: { unsupported, tooLarge, unreadable } }` — 图片字段。值和提交值都是 `image/png`、`image/jpeg` 或 `image/webp` 的 data URL；原图超过 `maxBytes`（或 App Clip 上是 HEIC）时客户端先缩小并转成 JPEG，仍超过才显示 `tooLarge`。网页支持点选和拖入，App Clip 用系统照片选择器 `PhotosPicker`。`required` 时未选图片按钮保持禁用。每个 `id` 各自保存，换一个字段不会带走已选图片。
+
+### 页签、复制与外链
+
+- `segments`: `{ kind: "segments", id, selected, items: Array<{ id, label, open: PageTarget }> }` — 页签。点未选中的项在**当前层级**读取 `open` 替换内容（不下钻、不出现返回按钮），新页到达前保留原页；重新读取也读选中的那一页。App Clip 点下即切换选中项，读取期间原页不变灰、但不响应操作，期间再点别的页签以最后一次为准；读取失败则选中项退回原来的页签。网页端目前仍在读取期间禁用整页，选中项随新页面一起更换。
+- `copy`: `{ kind: "copy", id, title?, text, copyLabel, copiedLabel }` — 可复制的文本。
+- `links`: `{ kind: "links", id, title?, items: Array<{ id, label, url }> }` — 打开平台之外的网页；客户端只打开 `http(s)` 地址。
+- `list` 的 `layout: "grid"` 把列表项画成两列卡片（`trailing` 在标题下方），分组和下钻规则不变；不认识 `layout` 的旧客户端按行显示。
+- `status` 的 `icon` 另有 `success`（绿色对勾）。账号面板里 `status` 下面还有别的组件时（如充值回执），网页端收起它的上下留白，让它只当页头。
 
 ### `button` 扩展能力
 
@@ -149,6 +163,14 @@ const blocks = [
 ];
 ```
 
+## App Clip 的分段控件
+
+`segments`、`select` 的 `style: "segmented"`、空调卡片的模式与风速共用一个组件（`ClipSegmentedControl`，在 `Page/ClipComponents.swift`），页面协议不区分画法：
+
+- 纯文字且不超过 4 项（空调卡片为 6 项）时是系统分段控件 `UISegmentedControl`，iOS 26 起为液态玻璃：选中项滑动切换，可按住拖动。用它而不是分段 `Picker`，是因为后者不能单独禁用某一项（`select` 的 `disabled` 选项）。
+- 带图标（空调模式）或项数更多时自绘：一个玻璃胶囊在整排文字后面滑动。图标款等宽排列、可按住拖动；项数超限时改为横向滚动，选中项滚到中间，滚动版靠点按选择。
+- iOS 26 以下，自绘胶囊是白色实底。
+
 ## 客户端的约定
 
 - 不认识的 `kind`、图标名、子动作（如 `cards` 动作、`signin.methods[].provider`）直接跳过，这样新增块或交互不会弄坏旧版本。
@@ -170,9 +192,10 @@ const blocks = [
 - 操作提示由 `display` 与可选的 `presentation` 分流。系统弹窗用于关键后果、权限和停止重复操作；状态说明常驻；输入反馈留在字段附近；投币和卡片结果留在控件；其他结果通过顶部 Toast 短暂显示。Toast 和投币反馈成功 3 秒、普通 4 秒、错误 5 秒，投币反馈期间禁用。iOS Toast 位于当前页面或弹层顶部，位于 App Clip 系统提示下方，直接覆盖仍可见的顶部控件。
 - 动作返回 `celebration`（如 `checkout.confirm`）时，客户端锁定页面控件并保留动画前的当前页面状态直到成功动效覆盖完成（不提前闪现结账后账单，也不会触发多余的重读闪白），并在动画结束后脱离动效生命周期执行店铺页切换与刷新。
 - 店铺主页 `view=shop`：需要绑定但尚未绑定的玩家若仍在计费，页面先下发 `binding` 块、其下为只读账单，不下发结账按钮（绑定完成后才能结账）；资格被停用的玩家收到带店铺卡片的停用说明页（`disabled` 文本块，与 `/m` 一致），而不是 403。
+- 账号面板的页脚只有在页面含 `bill` 块时才浮在滚动内容上（账单的结账按钮）。其他页脚（确认购买、回执）网页端排在内容下方；App Clip 仍是浮动底栏，所以这类页面一出现就把面板展开到大高度，避免半屏时按钮盖住内容。
 - 账号面板内的下钻（如「记录」→ 账单详情）返回时恢复离开前的页面（已加载的分页与滚动位置），不重新请求第 1 页；「加载更多」失败时错误显示在该列表的按钮下方。
 - `bill` 块本地估算失败时，「重试」会重新读取页面以获取新的 `billingInputs`，而不是用同一份输入重算。
-- 动作的 `operationId` 在收到回答前跨刷新保留（网页存 `sessionStorage`，App Clip 存 `UserDefaults`），同一动作无论在哪个视图按下都复用同一个 id，刷新或重开后重试不会重复执行。
+- 动作的 `operationId` 在收到回答前跨刷新保留（网页存 `sessionStorage`，App Clip 存 `UserDefaults`），同一动作无论在哪个视图按下都复用同一个 id，刷新或重开后重试不会重复执行。区分动作用的是动作名和 `payload`；超过 512 字符（带图片）时只存摘要。带图片的动作单次请求超时放宽到 60 秒。
 - 账号面板（Sheet）不再渲染「绑定身份」引导：直接访问账号面板视图但尚未完成平台身份绑定时返回 `403 PLATFORM_BINDING_REQUIRED`（`flow: "refresh"`），客户端关闭面板并刷新宿主页面（`/t/:shopCode` 与 `/m` 扫码页都会重读）；打开 `bill` 视图时同步将最新 `billingActive` 状态回写给宿主页面。
 - 客户端完全遵循服务端在各个按钮与区块上下发的 `needsLocation`（为 `true` 时才采集并附带 `location`），不自行读取店铺级位置开关。服务端按操作类型独立判断是否校验（入场与门禁看 `checkin_geo`，离场结账看 `checkout_geo`，其余资源操作看 `machine_geo`，单个资源的覆盖设置优先生效），并按「资源限定在线信标 → 全店在线信标池 → 店铺 GPS 围栏」自动选择定位方式；IoT 信标上下线时自动推送 `shop` 刷新页面。
 - `code` 显示在按钮上方直到过期，它只存在于这次回答里，重读页面不会再给。`againLabel` 在此期间替换按钮文字。
@@ -223,6 +246,8 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | `card.swipe` | `POST /api/v1/machines/login` |
 | `checkout.confirm` | `POST /api/v1/shops/:code/player/checkout/confirm` |
 | `redeem.submit` | `POST /api/v1/shops/:code/player/redeem` |
+| `gift.purchase` | `POST /api/v1/shops/:code/player/self-service-gifts`（被拒绝时返回同一项目的确认页） |
+| `sheet.close` | 认识它的客户端不发请求，自己关闭账号面板；旧客户端发来时平台回答重新读取的当前视图 |
 | `page.refresh` | 重新读取当前 `view` |
 | 其他扫码操作 | `POST /api/v1/devices/session/actions` |
 
@@ -243,6 +268,8 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 ## 服务端提示与两端截图检查
 
 页面通过 `clientNotices` 预下发定位、网络和结果不确定等客户端故障的完整提示，按钮 `wait.notice` 下发超时提示。`durationMs` 决定常规展示时长，`controlDurationMs` 决定按钮反馈及禁用时间。明确的 `presentation` 优先于按钮的默认展示位置。首屏尚未取得页面、以及旧服务端缺少新字段时，客户端保留兼容兜底。
+
+充值面板在原生端另有一个连真实本地服务器的 UI 测试（`hinata_go` 的 `test/native/scan-preview`，`testLiveRecharge`）：走完选项目、系统相册选凭证、提交、回执和钱包，再用兑换码兑换一次走到同一张回执，逐步截图，并检查面板展开高度、页脚是否遮挡内容、回执不能返回。兑换码经 `PRISM_PREVIEW_REDEEM_CODE` 传入，它应发放与「50 元余额」相同的内容。它需要 `PRISM_API_ORIGIN`、`PRISM_PREVIEW_SESSION`、`PRISM_PREVIEW_LINK`、`PRISM_PREVIEW_WAIT_FOR`（店铺名）和 `PRISM_PREVIEW_RECHARGE=1`（经 `xcodebuild` 时都加 `TEST_RUNNER_` 前缀），店铺须上架「50 元余额」和「100 元余额」，模拟器相册里最新的一张是测试凭证；缺少 `PRISM_PREVIEW_RECHARGE` 时跳过。
 
 Web 与 iOS 共用服务端生成的截图清单，覆盖玩家适用的目录提示和读卡、页面状态。截图通过实际渲染器展示合成数据。Web Toast 支持向上、向左和向右拖动关闭，向下保留；iOS 使用对应的原生拖动手势。离开页面会取消读卡并使用服务端下发的离开提示。
 

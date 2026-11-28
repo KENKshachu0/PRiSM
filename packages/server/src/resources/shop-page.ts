@@ -1,9 +1,11 @@
 import { formatOffsetTimestamp, timestampDisplayParts, visiblePlayerOptionDefinitions, type PlayerOptionKey } from "@prism/core";
-import type { Page, PageBlock, PageKeyValueIcon, PageKeyValueItem, PageListItem, PageTone } from "@prism/page-protocol";
+import type { Page, PageBlock, PageKeyValueItem, PageListItem } from "@prism/page-protocol";
 import type { CheckoutHistoryRecord } from "@prism/application";
 import { clientNotices, type Locale } from "../notices.js";
 import type { AccountPlatformIdentity } from "./platform-identities.js";
 import { accountMenuFor, bindingBlock, disabledBlock, signInBlock } from "./page-blocks/account.js";
+import { rechargeSheet, type RechargeInput } from "./page-blocks/recharge.js";
+import { walletAssetType, walletAssetVisual } from "./page-blocks/wallet.js";
 import { checkoutButton, liveBillBlock, settledBillBlock, type SettledBillReceipt } from "./page-blocks/bill.js";
 import { translator, type Translate } from "./page-text.js";
 import { pageUi } from "./page-ui.js";
@@ -45,7 +47,7 @@ export type AccountSheetInput = {
   checkoutGeo: boolean;
   liveBill?: LiveBillInput | null;
   settledReceipt?: SettledBillReceipt | null;
-  redeemed?: boolean;
+  recharge?: RechargeInput;
   history?: { records: CheckoutHistoryRecord[]; nextOffset: number | null };
   detailReceipt?: SettledBillReceipt | null;
   now?: Date;
@@ -57,40 +59,13 @@ export type AccountSheetInput = {
 
 type WalletHolding = NonNullable<AccountSheetInput["holdings"]>[number];
 
-function walletHoldingType(holding: WalletHolding): { type: string; code: string } {
-  const code = holding.assetCode.trim().toLowerCase();
-  const inferred = code === "paid" || code === "free" ? "currency" : "";
-  return { type: (holding.assetType ?? inferred).trim().toLowerCase(), code };
-}
-
 function walletHoldingRank(holding: WalletHolding): number {
-  const { type, code } = walletHoldingType(holding);
+  const { type, code } = walletAssetType(holding);
   if (type === "currency") return code === "paid" ? 0 : code === "free" ? 1 : 2;
   if (type === "coupon") return 10;
   if (type === "pass") return 11;
   if (type === "ticket") return 12;
   return 20;
-}
-
-const WALLET_TYPE_STYLES: Record<string, { icon: PageKeyValueIcon; label: string; badgeTone: PageTone }> = {
-  coupon: { icon: "coupon", label: "优惠券", badgeTone: "warning" },
-  pass: { icon: "pass", label: "通行证", badgeTone: "purple" },
-  ticket: { icon: "ticket", label: "票券", badgeTone: "accent" },
-};
-
-function walletHoldingVisual(
-  holding: WalletHolding,
-  t: Translate,
-): Pick<PageKeyValueItem, "icon" | "badge" | "badgeTone"> {
-  const { type, code } = walletHoldingType(holding);
-  if (type === "currency") {
-    if (code === "paid") return { icon: "wallet", badge: t("充值余额"), badgeTone: "success" };
-    if (code === "free") return { icon: "gift", badge: t("赠送余额"), badgeTone: "accent" };
-    return { icon: "coins", badge: t("余额"), badgeTone: "success" };
-  }
-  const style = WALLET_TYPE_STYLES[type];
-  if (style) return { icon: style.icon, badge: t(style.label), badgeTone: style.badgeTone };
-  return type ? { icon: "asset", badge: holding.assetType ?? type, badgeTone: "muted" } : { icon: "asset" };
 }
 
 function walletKeyValueItems(holdings: readonly WalletHolding[], t: Translate): PageKeyValueItem[] {
@@ -100,7 +75,7 @@ function walletKeyValueItems(holdings: readonly WalletHolding[], t: Translate): 
       id: holding.id,
       label: holding.assetName || holding.assetCode,
       value: String(holding.quantity),
-      ...walletHoldingVisual(holding, t),
+      ...walletAssetVisual(holding, t),
     }));
 }
 
@@ -279,6 +254,7 @@ export function renderAccountSheetPage(input: AccountSheetInput): Page {
 
   let title = "";
   let backLabel: string | undefined;
+  let hidesBack: boolean | undefined;
   let blocks: PageBlock[] = [];
   let footer: PageBlock[] | undefined;
   let billingActive = false;
@@ -300,15 +276,12 @@ export function renderAccountSheetPage(input: AccountSheetInput): Page {
       break;
     }
     case "redeem": {
-      title = t("兑换");
-      if (input.redeemed) {
-        blocks = [pageUi.banner("redeem-done", t("兑换成功"), { level: "success" })];
-      } else {
-        blocks = [
-          pageUi.input("code", { name: "code", placeholder: t("兑换码"), required: true }),
-          pageUi.button("redeem-submit", t("兑换"), "redeem.submit", { style: "primary", collect: ["code"] }),
-        ];
-      }
+      const sheet = rechargeSheet(t, input.recharge ?? {});
+      title = sheet.title;
+      backLabel = sheet.backLabel;
+      hidesBack = sheet.hidesBack;
+      blocks = sheet.blocks;
+      footer = sheet.footer;
       break;
     }
     case "history": {
@@ -397,6 +370,7 @@ export function renderAccountSheetPage(input: AccountSheetInput): Page {
     offerPasskeySetup: false,
     title,
     ...(backLabel ? { backLabel } : {}),
+    ...(hidesBack ? { hidesBack } : {}),
     blocks,
     ...(footer ? { footer } : {}),
   };

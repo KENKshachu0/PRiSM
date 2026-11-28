@@ -64,6 +64,34 @@ export function ListBlock({ block }: { block: PageList }) {
     );
   };
 
+  if (block.layout === "grid") {
+    return (
+      <div className="page-grid-list">
+        {groupListItems(block.items).map((group, index) => (
+          <section key={`${index}-${group.label}`}>
+            {group.label && <h3>{group.label}</h3>}
+            <div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="focus-ring"
+                  disabled={!item.open}
+                  onClick={() => openTarget?.(item.open!)}
+                >
+                  <strong>{item.title}</strong>
+                  {item.subtitle && <small>{item.subtitle}</small>}
+                  {item.trailing !== undefined && <span>{item.trailing}</span>}
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+        {block.items.length === 0 && block.emptyText && <p>{block.emptyText}</p>}
+      </div>
+    );
+  }
+
   return (
     <div className="checkout-history">
       {hasGroups ? (

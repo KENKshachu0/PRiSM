@@ -134,6 +134,10 @@ export function PlayerAccountMenu() {
               if (!shopPage) navigate(`/t/${encodeURIComponent(code)}`);
               else window.dispatchEvent(new CustomEvent("prism:shop-refresh"));
             }}
+            onClose={() => {
+              setActiveTab(null);
+              setSheetBack(null);
+            }}
           />
         </PlayerDialog>
       )}

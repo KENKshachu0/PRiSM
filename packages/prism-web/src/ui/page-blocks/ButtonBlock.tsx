@@ -22,7 +22,7 @@ const ICONS: Record<PageButtonIcon, typeof Coins> = {
 };
 
 export function ButtonBlock({ block }: { block: PageButton }) {
-  const { page, form, actions, addingCard, noticeAboveButton } = usePageContext();
+  const { page, form, actions, addingCard, noticeAboveButton, closeSheet } = usePageContext();
   // Asked here, so a button that leaves the page takes its question with it.
   const [confirming, setConfirming] = useState(false);
   const pressRef = useRef<() => void>(() => {});
@@ -45,8 +45,11 @@ export function ButtonBlock({ block }: { block: PageButton }) {
   const style = block.style ? ` ${block.style}` : "";
   const blocks = allPageBlocks(page);
   const ready = canSubmitButton(block, blocks, form.values);
-  const submit = () =>
+  const submit = () => {
+    // The one action the client runs itself.
+    if (block.action === "sheet.close") return closeSheet?.();
     void actions.run(block.id, block.action, buildButtonPayload(block, blocks, form.values), block.needsLocation, block.wait);
+  };
   const pressButton = () => (block.confirm ? setConfirming(true) : submit());
   pressRef.current = pressButton;
 

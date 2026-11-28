@@ -8,6 +8,9 @@ import { getShop, getShopDeps, tenantMiddleware } from "../../middleware/tenant.
 import { notice, requestLocale, type Notice } from "../../notices.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 import { shopBillsSql } from "../../resources/billed-sql.js";
+import { readRechargeChannels } from "../../resources/recharge-channels.js";
+import { buildRechargeReceipt, type RechargeDone } from "../../resources/recharge-receipt.js";
+import { listSelfServiceGiftOffers, type SelfServiceGiftOrder } from "../../resources/self-service-gifts.js";
 import { isLocationCheckRequired, readShopLocationSettings, resolveEffectiveLocationPolicy } from "../../resources/location.js";
 import { listShopBeacons } from "../../resources/nodes.js";
 import { checkoutCelebration, type SettledBillReceipt } from "../../resources/page-blocks/bill.js";
@@ -108,7 +111,7 @@ async function readShopView(
     item?: string;
     cursor?: string;
     settledReceipt?: SettledBillReceipt;
-    redeemed?: boolean;
+    recharged?: RechargeDone;
   } = {},
 ) {
   const shop = getShop(c);
@@ -251,15 +254,25 @@ async function readShopView(
   }
 
   if (view === "redeem") {
-    if (!opts.redeemed) {
-      await requireShopPlayer(c, shop);
+    if (opts.recharged) {
+      const player = await requireShopPlayer(c, shop);
+      const assets = deps.playerQueries.listPlayerAssets
+        ? await deps.playerQueries.listPlayerAssets(player.id)
+        : { holdings: [], ledgerEntries: [] };
+      const { holdings } = toPlayerAssetsView(assets) as { holdings: Array<{ assetType: string; assetCode: string; quantity: number }> };
+      return renderAccountSheetPage({
+        locale, view: "redeem", head, checkoutGeo: false,
+        recharge: { receipt: await buildRechargeReceipt(c.env.DB, shop.id, opts.recharged, holdings) },
+      });
     }
+    await requireShopPlayer(c, shop);
+    const [offers, channels] = await Promise.all([
+      listSelfServiceGiftOffers(c.env.DB, shop.id),
+      readRechargeChannels(c.env.DB, shop.id),
+    ]);
     return renderAccountSheetPage({
-      locale,
-      view: "redeem",
-      head,
-      checkoutGeo: false,
-      redeemed: !!opts.redeemed,
+      locale, view: "redeem", head, checkoutGeo: false,
+      recharge: { item: opts.item, offers, channels },
     });
   }
 
@@ -356,13 +369,17 @@ export function createShopPlayerPageRouter(dispatch: (c: C, request: Request) =>
     const shop = getShop(c);
     const t = translator(requestLocale(c.req.header("accept-language")));
 
-    if (body.action === "page.refresh") {
+    // `sheet.close` is the client's to run. One that predates it sends it here instead, from a receipt's
+    // button: answered with the view read afresh, so it is left on the form rather than an error.
+    if (body.action === "page.refresh" || body.action === "sheet.close") {
       return c.json({ ok: true, page: await readShopView(c, body.view), notices: [] });
     }
 
     let targetPath: string;
     let method: "POST" | "PUT" = "POST";
     let payload: Record<string, unknown>;
+    /** Where in the view the player stays when the action is refused. */
+    let refusedItem: string | undefined;
     if (body.action === "checkout.confirm") {
       targetPath = `/api/v1/shops/${encodeURIComponent(shop.public_id)}/player/checkout/confirm`;
       payload = { operationId: body.operationId, ...(body.location !== undefined ? { location: body.location } : {}) };
@@ -372,6 +389,12 @@ export function createShopPlayerPageRouter(dispatch: (c: C, request: Request) =>
         operationId: body.operationId,
         code: typeof body.payload?.code === "string" ? body.payload.code : "",
       };
+    } else if (body.action === "gift.purchase") {
+      targetPath = `/api/v1/shops/${encodeURIComponent(shop.public_id)}/player/self-service-gifts`;
+      const presentId = typeof body.payload?.presentId === "string" ? body.payload.presentId : "";
+      payload = { operationId: body.operationId, presentId, proof: body.payload?.proof };
+      // The same confirm step, so the receipt already picked stays picked.
+      refusedItem = `offer:${presentId}`;
     } else if (body.action === "options.save") {
       method = "PUT";
       targetPath = `/api/v1/shops/${encodeURIComponent(shop.public_id)}/player/options`;
@@ -399,7 +422,7 @@ export function createShopPlayerPageRouter(dispatch: (c: C, request: Request) =>
       }
       return c.json({
         ok: false,
-        page: await readShopView(c, body.view),
+        page: await readShopView(c, body.view, { item: refusedItem }),
         notices: answer.error?.notice ? [answer.error.notice] : [],
       });
     }
@@ -415,6 +438,20 @@ export function createShopPlayerPageRouter(dispatch: (c: C, request: Request) =>
       });
     }
 
+    if (body.action === "gift.purchase") {
+      const { order } = answer.data as { order: SelfServiceGiftOrder };
+      return c.json({
+        ok: true,
+        page: await readShopView(c, body.view, {
+          recharged: {
+            source: "purchase", presentName: order.presentName, price: order.price, orderId: order.orderId,
+            grants: order.grants ?? [],
+          },
+        }),
+        notices: [],
+      });
+    }
+
     if (body.action === "options.save") {
       return c.json({
         ok: true,
@@ -423,9 +460,21 @@ export function createShopPlayerPageRouter(dispatch: (c: C, request: Request) =>
       });
     }
 
+    const redeemed = answer.data as {
+      redeemRecord: { presentId: string };
+      assetLedgerEntries: Array<{ assetType: string; assetCode: string; delta: number }>;
+    };
+    const present = await c.env.DB.prepare("SELECT name FROM presents WHERE shop_id=? AND id=?")
+      .bind(shop.id, redeemed.redeemRecord.presentId).first<{ name: string }>();
     return c.json({
       ok: true,
-      page: await readShopView(c, body.view, { redeemed: true }),
+      page: await readShopView(c, body.view, {
+        recharged: {
+          source: "redeem", presentName: present?.name ?? "",
+          grants: redeemed.assetLedgerEntries.filter((entry) => entry.delta > 0)
+            .map(({ assetType, assetCode, delta }) => ({ assetType, assetCode, quantity: delta })),
+        },
+      }),
       notices: [],
     });
   });

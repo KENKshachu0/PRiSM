@@ -1375,6 +1375,9 @@ button.credential-row:not(:disabled):active {
 .page-kv-row dt {
   color: rgb(var(--color-ink) / 0.65);
 }
+/* A long value, such as an order number, wraps; its label does not. */
+.page-kv-row:not(.is-rich) dt { flex-shrink: 0; }
+.page-kv-row:not(.is-rich) dd { min-width: 0; overflow-wrap: anywhere; text-align: right; }
 .page-kv-icon,
 .page-kv-badge {
   --kv-accent: rgb(var(--color-ink));
@@ -1735,10 +1738,14 @@ button.credential-row:not(:disabled):active {
 .page-status[data-tone="error"] {
   --status-accent: var(--color-coral);
 }
+/* With more under it in a sheet, such as a receipt, a status heads the page rather than being all of it. */
+.account-scroll .page-status:not(:only-child) { padding: 4px 8px; }
 .page-status-icon {
   color: var(--status-accent);
   margin-bottom: 6px;
 }
+/* The green of the checkout tick; the App Clip draws it green too. */
+.page-status-icon.is-success { color: #23815d; }
 .page-status .page-status-title {
   font-size: 1.375rem;
   line-height: 1.28;
@@ -1774,6 +1781,46 @@ button.credential-row:not(:disabled):active {
   touch-action: none;
 }
 
+/* Player self-service gift store (native card inside sheets and standalone views). */
+/* Preset page blocks: tabs, two-column cards, copyable text, links out and the picture field. */
+.page-segments { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: rgb(var(--color-ink) / .05); overflow-x: auto; scrollbar-width: none; }
+.page-segments button { flex: 1 0 auto; min-height: 40px; padding: 0 14px; border: 0; border-radius: 9px; font-size: 14px; white-space: nowrap; color: rgb(var(--color-ink) / .55); }
+.page-segments button[aria-selected="true"] { background: var(--color-panel); color: rgb(var(--color-ink)); box-shadow: 0 1px 4px #0001; font-weight: 600; }
+.page-grid-list { display: grid; gap: 18px; }
+.page-grid-list section { display: grid; gap: 8px; }
+.page-grid-list h3 { padding: 0 4px; font-size: 12px; font-weight: 600; color: rgb(var(--color-ink) / .5); }
+.page-grid-list section > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.page-grid-list button { display: grid; align-content: space-between; gap: 10px; min-width: 0; min-height: 88px; padding: 14px 12px; text-align: left; border-radius: 16px; background: rgb(var(--color-ink) / .035); box-shadow: inset 0 0 0 1px rgb(var(--color-ink) / .07); }
+.page-grid-list button:hover:not(:disabled) { background: rgb(var(--color-ink) / .06); }
+.page-grid-list strong { font-size: 14px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.page-grid-list small { font-size: 12px; color: rgb(var(--color-ink) / .5); }
+.page-grid-list button > span { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.page-copy { display: grid; gap: 8px; padding: 14px 16px; border-radius: 16px; background: rgb(var(--color-ink) / .04); }
+.page-copy header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.page-copy h3 { font-size: 12px; font-weight: 600; color: rgb(var(--color-ink) / .5); }
+.page-copy button { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: var(--color-panel); box-shadow: 0 1px 3px #0001; }
+.page-copy p { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.page-links { display: grid; gap: 8px; padding-top: 20px; border-top: 1px solid rgb(var(--color-ink) / .08); }
+.page-links h3 { margin-bottom: 4px; font-size: 13px; color: rgb(var(--color-ink) / .5); }
+.page-links a { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; padding: 12px 14px; border: 1px solid rgb(var(--color-ink) / .1); border-radius: 12px; font-size: 14px; }
+.page-links a:hover { background: rgb(var(--color-ink) / .04); }
+.page-upload-drop { display: grid; justify-items: center; gap: 6px; padding: 22px 16px; text-align: center; border: 1px dashed rgb(var(--color-ink) / .2); border-radius: 16px; cursor: pointer; }
+.page-upload-drop:hover:not([data-disabled="true"]), .page-upload-drop[data-dragging="true"] { border-color: var(--color-mint); background: rgb(var(--color-ink) / .025); }
+.page-upload-drop[data-disabled="true"] { cursor: default; opacity: .55; }
+.page-upload-drop strong { font-size: 14px; font-weight: 600; }
+.page-upload-drop small { font-size: 12px; color: rgb(var(--color-ink) / .5); }
+.page-upload-preview { display: grid; gap: 8px; }
+.page-upload-picture { position: relative; display: grid; place-items: center; height: 160px; border-radius: 16px; overflow: hidden; background: rgb(var(--color-ink) / .04); }
+.page-upload-picture img { max-width: 100%; max-height: 160px; object-fit: contain; }
+.page-upload-picture svg { position: absolute; right: 10px; bottom: 10px; opacity: .55; }
+.page-upload-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.page-upload-actions button { display: inline-flex; align-items: center; gap: 4px; min-height: 34px; padding: 0 12px; border-radius: 999px; font-size: 13px; background: rgb(var(--color-ink) / .05); }
+.page-upload-actions button.is-danger { color: var(--color-coral); }
+.page-upload-lightbox { max-width: min(720px, calc(100% - 24px)); max-height: 92dvh; padding: 0; border: 0; border-radius: 16px; overflow: hidden; background: #000; }
+.page-upload-lightbox::backdrop { background: #000a; }
+.page-upload-lightbox img { display: block; max-width: 100%; max-height: 92dvh; object-fit: contain; }
+.page-upload-lightbox button { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: #fff; background: #0008; }
+.account-footer .session-action { width: 100%; }
 .host-task-center { container-type: inline-size; container-name: launcher-tasks; }
 .host-task-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: start; }
 @container launcher-tasks (min-width: 680px) {
