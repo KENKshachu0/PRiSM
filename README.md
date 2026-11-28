@@ -69,11 +69,11 @@ Create a D1 database with `bun run db:create:d1`, then configure `.env` from `.e
 bun run deploy:beta
 ```
 
-This builds `packages/prism-web/dist`, generates the platform configuration, applies remote D1 migrations, and deploys the Worker with React assets and backend version metadata. Migration failures stop the deployment. Open `/merchant` on the deployed origin, sign in and create or choose a shop; its display zone follows its location.
+This builds `packages/prism-web/dist`, generates the platform configuration, uploads the Worker versions with React assets and backend version metadata, then switches to maintenance, applies pending D1 migrations and moves traffic to the new release. Migration failures stop the deployment and keep maintenance active. Open `/merchant` on the deployed origin, sign in and create or choose a shop; its display zone follows its location.
 
 For Cloudflare Workers Builds:
 
-- Build command: `bun run build:web && bun run scripts/generate-wrangler-config.ts --platform`
+- Build command: leave empty for the production branch (`deploy:beta` builds the web app itself)
 - Deploy command: `bun run deploy:beta`
 - Non-production branch deploy command: `bunx wrangler versions upload`
 
