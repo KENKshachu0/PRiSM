@@ -80,7 +80,11 @@ export const corsMiddleware: MiddlewareHandler<AppBindings> = async (
   }
 
   // Mutation requests with invalid origin are strictly rejected
-  if (origin && !isAllowed) {
+  // OAuth user agents can submit consent from an opaque origin. That exact
+  // endpoint validates a secret, one-use request ID bound to the logged-in user.
+  // Keep opaque origins blocked on every other endpoint and do not grant CORS reads.
+  const opaqueMcpConsent = origin === "null" && c.req.method === "POST" && c.req.path === "/oauth/mcp/consent";
+  if (origin && !isAllowed && !opaqueMcpConsent) {
     if (
       c.req.method === "POST" ||
       c.req.method === "PUT" ||
