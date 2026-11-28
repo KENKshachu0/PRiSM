@@ -5,6 +5,8 @@ export type PlatformDeploymentSteps = {
    * is waiting, deploying or deployed, and this run changes nothing.
    */
   queue?(): Promise<"deploy" | "superseded">;
+  /** Do what can be done while the old release still serves (`deploy-versions.ts`). */
+  prepare?(): Promise<void>;
   /** Tell the shops' bots; never fails the deployment. "ahead" also waits the notice time. */
   announce?(stage: "ahead" | "done"): Promise<void>;
   /** Give the turn up: as the newest deployed release, or as nothing. */
@@ -41,6 +43,8 @@ export async function deployPlatform(steps: PlatformDeploymentSteps): Promise<"d
   if (steps.queue && (await step("queue", () => steps.queue!())) === "superseded") return "superseded";
   let maintenanceInstalled = false;
   try {
+    // Before the notice: the shops are never told of a maintenance that a failed upload calls off.
+    if (steps.prepare) await step("prepare", () => steps.prepare!());
     if (steps.announce) await quietly("Maintenance notice", () => steps.announce!("ahead"));
     await step("deploy maintenance", () => steps.deploy("maintenance"));
     maintenanceInstalled = true;

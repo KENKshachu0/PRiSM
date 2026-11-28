@@ -9,6 +9,8 @@ import { deployPlatform, type PlatformDeploymentSteps } from "./deploy-platform-
 import { deployWorker, deploymentCommand as command, tailLines } from "./deploy-worker";
 import { enterDeployQueue, type DeployTurn } from "./deploy-queue";
 import { sendMaintenanceNotice } from "./deployment-control-client";
+import { applyMigrations } from "./deploy-migrations";
+import { deployPhases, prepareRelease, uploadedVersionId, type DeployPhase, type PreparedRelease } from "./deploy-versions";
 
 assertDeploymentBranch(process.env);
 
@@ -60,7 +62,7 @@ if (files.some(name => !/^\d+_[a-z0-9_-]+\.sql$/.test(name))) throw new Error("U
 await mkdir(resolve(root, ".wrangler"), { recursive: true });
 const folder = await mkdtemp(resolve(root, ".wrangler/platform-deploy-"));
 const configs = new Map<string, string>();
-for (const phase of ["maintenance", "verify", "live"] as const) {
+for (const phase of deployPhases) {
   const config = {
     ...base,
     main: resolve(root, phase === "maintenance" ? "packages/server/src/maintenance-worker.ts" : "packages/server/src/worker.ts"),
@@ -72,7 +74,20 @@ for (const phase of ["maintenance", "verify", "live"] as const) {
   await Bun.write(path, JSON.stringify(config, null, 2));
   configs.set(phase, path);
 }
-const deploymentArgs = (phase: string) => ["wrangler", "deploy", "--config", configs.get(phase)!];
+const deploymentArgs = (phase: DeployPhase) => ["wrangler", "deploy", "--config", configs.get(phase)!];
+const triggersArgs = (phase: DeployPhase) => ["wrangler", "triggers", "deploy", "--config", configs.get(phase)!];
+const releaseNote = (phase: DeployPhase) => `prism ${phase} ${revision.slice(0, 12)}`;
+const compile = async (phase: DeployPhase) => { await command([...deploymentArgs(phase), "--dry-run"]); };
+
+/** Upload one phase as a version that takes no traffic yet. */
+async function uploadVersion(phase: DeployPhase): Promise<string> {
+  const report = resolve(folder, `${phase}.upload.ndjson`);
+  await command(["wrangler", "versions", "upload", "--config", configs.get(phase)!, "--message", releaseNote(phase)], false, { WRANGLER_OUTPUT_FILE_PATH: report });
+  return uploadedVersionId(await Bun.file(report).text());
+}
+let prepared: PreparedRelease | null = null;
+/** When the traffic started moving to the maintenance Worker, to say how long requests were paused. */
+let pausedAt = 0;
 
 const controlOptions = { origin, token, revision, sleep: (milliseconds: number) => Bun.sleep(milliseconds) };
 let activePhase: string | undefined;
@@ -84,8 +99,8 @@ let skipNotices = false;
 let beating: ReturnType<typeof setInterval> | null = null;
 const steps: PlatformDeploymentSteps = {
   async preflight() {
-    // Compile every phase before changing the live Worker or database.
-    for (const phase of configs.keys()) await command([...deploymentArgs(phase), "--dry-run"]);
+    // A release that does not compile must not take a turn: older runs would step aside for it.
+    await compile("live");
   },
   async queue() {
     let entered: DeployTurn;
@@ -110,6 +125,13 @@ ${message}`);
     console.log(`Deploy turn taken for ${revision.slice(0, 12)}.`);
     return "deploy";
   },
+  async prepare() {
+    prepared = await prepareRelease({
+      upload: uploadVersion,
+      triggers: () => deployWorker(() => command(triggersArgs("live")), controlOptions.sleep),
+      compile,
+    });
+  },
   async announce(stage) {
     if (skipNotices) return;
     const told = await sendMaintenanceNotice(
@@ -133,13 +155,18 @@ ${message}`);
     await turn?.finish(deployed);
   },
   async deploy(phase) {
-    console.log(`Deploying ${phase} phase for ${base.name} (${revision.slice(0, 12)})`);
-    await deployWorker(
-      (triggersOnly) => command(triggersOnly
-        ? ["wrangler", "triggers", "deploy", "--config", configs.get(phase)!]
-        : deploymentArgs(phase)),
-      controlOptions.sleep,
-    );
+    if (!prepared) throw new Error("The release was not prepared");
+    if (phase === "maintenance") pausedAt = Date.now();
+    if (prepared.mode === "versions") {
+      console.log(`Switching ${base.name} to the ${phase} version (${revision.slice(0, 12)})`);
+      await command(["wrangler", "versions", "deploy", `${prepared.ids[phase]}@100%`, "--yes", "--config", configs.get(phase)!, "--message", releaseNote(phase)]);
+    } else {
+      console.log(`Deploying ${phase} phase for ${base.name} (${revision.slice(0, 12)})`);
+      await deployWorker(
+        (triggersOnly) => command(triggersOnly ? triggersArgs(phase) : deploymentArgs(phase)),
+        controlOptions.sleep,
+      );
+    }
     console.log(`Waiting for authenticated ${phase} phase at ${origin.origin}`);
     await deploymentRequest(controlOptions, { action: "probe" }, phase);
     activePhase = phase;
@@ -164,18 +191,20 @@ ${message}`);
   async migrate() {
     // Use the same ledger/names as Wrangler, but keep SQL and write-fence restoration
     // inside one D1 batch. Direct wrangler migrations apply would bypass this protection.
-    for (const name of files) {
-      await control({ action: "schema", name, sql: await Bun.file(resolve(root, "migrations", name)).text() });
-      console.log(`Migration checked/applied: ${name}`);
-    }
+    await applyMigrations(files, {
+      applied: async () => (await control({ action: "applied" })).applied,
+      async apply(name) {
+        await control({ action: "schema", name, sql: await Bun.file(resolve(root, "migrations", name)).text() });
+      },
+    });
   },
   async health() {
     await deploymentHealth(controlOptions);
-    console.log("Deployment verified; business requests resumed.");
+    console.log(`Deployment verified; business requests resumed after about ${Math.round((Date.now() - pausedAt) / 1000)} s of maintenance.`);
   },
 };
 try {
-  if (Bun.argv.includes("--dry-run")) await steps.preflight();
+  if (Bun.argv.includes("--dry-run")) for (const phase of deployPhases) await compile(phase);
   else await deployPlatform(steps);
   if (beating) clearInterval(beating);
 } catch (error) {

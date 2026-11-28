@@ -30,8 +30,9 @@ export function tailLines(text: string, lines = 12): string {
   return text.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean).slice(-lines).join("\n");
 }
 
-export async function deploymentCommand(args: string[], capture = false): Promise<string> {
-  const process = Bun.spawn(args, { cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: capture ? "pipe" : "inherit", stderr: "pipe", stdin: "ignore" });
+export async function deploymentCommand(args: string[], capture = false, extraEnv?: Record<string, string>): Promise<string> {
+  const env = { ...globalThis.process.env, ...extraEnv };
+  const process = Bun.spawn(args, { cwd: fileURLToPath(new URL("..", import.meta.url)), env, stdout: capture ? "pipe" : "inherit", stderr: "pipe", stdin: "ignore" });
   const errors = (async () => {
     const decoder = new TextDecoder();
     let tail = "";
@@ -47,7 +48,8 @@ export async function deploymentCommand(args: string[], capture = false): Promis
     const ErrorType = isTransientTriggerFailure(stderr) ? TransientTriggerError : Error;
     // A captured command (`--json`) prints its error to stdout, which nothing else shows.
     const said = tailLines([stderr, capture ? output : ""].filter(Boolean).join("\n"));
-    throw new ErrorType(`${args.join(" ")} failed (exit ${status})${said ? `:\n${said}` : ""}`);
+    // `stderr` is kept beyond the lines named in the message, for callers that look for an error code.
+    throw Object.assign(new ErrorType(`${args.join(" ")} failed (exit ${status})${said ? `:\n${said}` : ""}`), { stderr });
   }
   return output;
 }
