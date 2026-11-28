@@ -547,4 +547,4 @@ React `/admin` 账号管理页提供删除入口。`DELETE /api/v1/admin/users/:
 内部的 `DEVICE_RESULT_UNKNOWN`、`OPERATION_PENDING`、`OPERATION_IN_PROGRESS` 和 `COIN_UNKNOWN` 保留错误码供重试与诊断，玩家提示为 `display=none`。兑换码格式校验的玩家文案统一为“兑换码无效”，不暴露接口格式约束。
 ## MCP
 
-店家只读 MCP 使用 `/mcp/:shopCode` 与独立 OAuth 授权码、PKCE S256。提供 38 个只读工具，覆盖玩家资产、场次、账单报表、计费、资源设备、商品与操作记录，并提供本人 MCP 授权查询及撤销。独立 `prism:write` 授权额外提供 51 项操作及操作状态查询，复用既有商家 API、角色和幂等记录。支持动态客户端注册、资源发现、刷新令牌轮换及整条授权撤销。接入流程、权限和有效期见 [MCP 接入](mcp.md)。
+店家 MCP 使用统一入口 `/mcp` 与独立 OAuth 授权码、PKCE S256：用户在 OAuth 确认页可勾选 1 家或多家名下店铺并细粒度选择 10 项权限分类（基础入口 `list_authorized_shops` + 5 项只读/自管理权限覆盖 40 个基础工具，5 项写入/设备控制权限配合 `get_operation_status` 额外提供 52 个工具，共 92 个工具；单店会话可省略工具中的 `shopCode` 默认作用于该店，多店会话必须传入 `shopCode` 并由目标店铺实时核验员工角色），复用既有商家 API、角色和幂等记录。支持动态客户端注册、资源发现（`/.well-known/oauth-protected-resource/mcp` 与 `/.well-known/oauth-protected-resource`）、带风险提示与店铺/权限筛选的双语授权确认 UI、刷新令牌轮换及重放检测撤销；登录用户可在账号页（`/settings`）通过 `/api/v1/account/oauth-authorizations*` 管理活跃/历史 OAuth 会话、在线调整授权店铺或权限范围并随时撤销。接入流程、权限分类和有效期见 [MCP 接入](mcp.md)。

@@ -17,7 +17,11 @@ export function AuthPage() {
   const [munetBusy, setMunetBusy] = useState(false);
   const queryError = new URLSearchParams(location.search).get("error");
   const error = passkeyError || (queryError === "MuNET 授权已取消" ? null : queryError);
-  const redirectTo = new URLSearchParams(location.search).get("next") || "/cards";
+  const rawNext = new URLSearchParams(location.search).get("next");
+  const redirectTo =
+    rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//") && !rawNext.includes("\\")
+      ? rawNext
+      : "/cards";
 
   const loginWithPasskey = async () => {
     setBusy(true);
@@ -26,7 +30,11 @@ export function AuthPage() {
       const response = await startAuthentication({ optionsJSON: await Api.passkeyOptions() });
       await Api.loginWithPasskey(response);
       await refresh();
-      navigate(redirectTo, { replace: true });
+      if (redirectTo.startsWith("/oauth/")) {
+        window.location.assign(redirectTo);
+      } else {
+        navigate(redirectTo, { replace: true });
+      }
     } catch (caught) {
       setPasskeyError(passkeyErrorMessage(caught));
     } finally {

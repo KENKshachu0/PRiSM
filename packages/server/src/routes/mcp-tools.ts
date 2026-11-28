@@ -13,9 +13,15 @@ import { listNodes } from "../resources/nodes.js";
 import { pricingTimeline, pricingChangeDetail } from "../pricing-changes.js";
 import { listShopOperationEvents } from "../events/operation-history.js";
 import {
-  listMcpAuthorizations,
-  revokeMcpAuthorization,
+  listUserMcpAuthorizations,
+  revokeMcpAuthorizationById,
 } from "../mcp-authorizations.js";
+import {
+  MCP_READ_PERMISSIONS,
+  type McpPermission,
+  type McpReadPermission,
+} from "../mcp-permissions.js";
+import { shopCodeSchema, type McpShopContext } from "./mcp.js";
 import { reportExclusions } from "./shops/staff.js";
 import {
   toPlayerAssetsView,
@@ -51,6 +57,12 @@ const range = {
   to: z.string().datetime({ offset: true }),
 };
 
+type ShopToolContext = {
+  shop: TenantShop;
+  deps: PrismAppDependencies;
+  queries: PrismAppDependencies["staffQueries"];
+};
+
 function result(value: Record<string, unknown>) {
   const text = JSON.stringify(value);
   return {
@@ -83,15 +95,84 @@ function dateRange(input: { from: string; to: string }) {
 
 export function registerShopReadTools(
   server: McpServer,
-  shop: TenantShop,
-  deps: PrismAppDependencies,
+  shopContext: McpShopContext,
   c: Context<AppBindings>,
   currentFamilyId: string | null,
+  permissions: ReadonlySet<McpPermission> = new Set<McpPermission>(
+    MCP_READ_PERMISSIONS,
+  ),
 ) {
-  const queries = deps.staffQueries;
   const db = c.env.DB;
-  const userId = c.get("user")!.id;
-  async function player(playerId: string) {
+  const authUser = c.get("user")!;
+  const userId = authUser.id;
+
+  const registerShopTool = <Shape extends z.ZodRawShape>(
+    permission: McpReadPermission,
+    toolName: string,
+    config: {
+      description: string;
+      inputSchema: Shape;
+      annotations: {
+        readOnlyHint: boolean;
+        destructiveHint: boolean;
+        idempotentHint?: boolean;
+        openWorldHint: boolean;
+      };
+    },
+    handler: (
+      input: z.output<z.ZodObject<Shape>>,
+      ctx: ShopToolContext,
+    ) => Promise<ReturnType<typeof result>>,
+  ) => {
+    if (!permissions.has(permission)) return;
+    const inputSchema: z.ZodRawShape = {
+      ...config.inputSchema,
+      shopCode: shopCodeSchema,
+    };
+    server.registerTool(
+      toolName,
+      { ...config, inputSchema },
+      async (args) => {
+        const shopCode = shopCodeSchema.parse(
+          (args as { shopCode?: unknown }).shopCode,
+        );
+        const { shop, deps } = await shopContext.resolveShop(shopCode);
+        const parsed = z.object(config.inputSchema).parse(args);
+        return handler(parsed, { shop, deps, queries: deps.staffQueries });
+      },
+    );
+  };
+
+  const registerUserTool = <Shape extends z.ZodRawShape>(
+    permission: McpReadPermission,
+    toolName: string,
+    config: {
+      description: string;
+      inputSchema: Shape;
+      annotations: {
+        readOnlyHint: boolean;
+        destructiveHint: boolean;
+        idempotentHint?: boolean;
+        openWorldHint: boolean;
+      };
+    },
+    handler: (
+      input: z.output<z.ZodObject<Shape>>,
+    ) => Promise<ReturnType<typeof result>>,
+  ) => {
+    if (!permissions.has(permission)) return;
+    const inputSchema: z.ZodRawShape = config.inputSchema;
+    server.registerTool(
+      toolName,
+      { ...config, inputSchema },
+      async (args) => handler(args as z.output<z.ZodObject<Shape>>),
+    );
+  };
+
+  async function readPlayer(
+    queries: PrismAppDependencies["staffQueries"],
+    playerId: string,
+  ) {
     const [found] = await queries.listPlayers({ playerIds: [playerId] });
     if (!found) throw new Error("PLAYER_NOT_FOUND");
     return {
@@ -105,7 +186,8 @@ export function registerShopReadTools(
     };
   }
 
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "get_shop_info",
     {
       description:
@@ -113,7 +195,7 @@ export function registerShopReadTools(
       inputSchema: {},
       annotations,
     },
-    async () =>
+    async (_input, { shop }) =>
       result({
         id: shop.public_id,
         name: shop.name,
@@ -124,7 +206,8 @@ export function registerShopReadTools(
       }),
   );
 
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "list_players",
     {
       description:
@@ -136,7 +219,7 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async ({ limit, offset, search, status }) => {
+    async ({ limit, offset, search, status }, { queries }) => {
       const needle = search?.toLocaleLowerCase();
       const players = (await queries.listPlayers())
         .filter(
@@ -163,7 +246,8 @@ export function registerShopReadTools(
       );
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "get_player",
     {
       description:
@@ -171,9 +255,10 @@ export function registerShopReadTools(
       inputSchema: { playerId: id },
       annotations,
     },
-    async ({ playerId }) => result(await player(playerId)),
+    async ({ playerId }, { queries }) => result(await readPlayer(queries, playerId)),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "get_player_assets",
     {
       description:
@@ -181,8 +266,8 @@ export function registerShopReadTools(
       inputSchema: { playerId: id, ...pagination },
       annotations,
     },
-    async ({ playerId, limit, offset }) => {
-      await player(playerId);
+    async ({ playerId, limit, offset }, { queries }) => {
+      await readPlayer(queries, playerId);
       const assets = await required(queries.getPlayerAssets)(playerId);
       return result({
         ...toPlayerAssetsView({
@@ -198,7 +283,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "list_player_sessions",
     {
       description:
@@ -206,8 +292,8 @@ export function registerShopReadTools(
       inputSchema: { playerId: id, ...pagination },
       annotations,
     },
-    async ({ playerId, limit, offset }) => {
-      await player(playerId);
+    async ({ playerId, limit, offset }, { queries }) => {
+      await readPlayer(queries, playerId);
       const sessions = await required(queries.getPlayerSessionHistory)(
         playerId,
       );
@@ -222,7 +308,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "get_player_session",
     {
       description:
@@ -230,8 +317,8 @@ export function registerShopReadTools(
       inputSchema: { playerId: id, sessionId: id },
       annotations,
     },
-    async ({ playerId, sessionId }) => {
-      await player(playerId);
+    async ({ playerId, sessionId }, { queries }) => {
+      await readPlayer(queries, playerId);
       const session = await required(queries.getPlayerSessionHistoryDetail)(
         playerId,
         sessionId,
@@ -240,7 +327,8 @@ export function registerShopReadTools(
       return result(toSessionHistoryDetailView(session));
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "list_player_redemptions",
     {
       description:
@@ -248,8 +336,8 @@ export function registerShopReadTools(
       inputSchema: { playerId: id, ...pagination },
       annotations,
     },
-    async ({ playerId, limit, offset }) => {
-      await player(playerId);
+    async ({ playerId, limit, offset }, { queries }) => {
+      await readPlayer(queries, playerId);
       const records = await required(queries.listPlayerRedeemRecords)(playerId);
       return result(
         page(
@@ -265,7 +353,8 @@ export function registerShopReadTools(
       );
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "list_active_sessions",
     {
       description:
@@ -273,7 +362,7 @@ export function registerShopReadTools(
       inputSchema: { ...pagination, playerId: id.optional() },
       annotations,
     },
-    async ({ limit, offset, playerId }) => {
+    async ({ limit, offset, playerId }, { queries }) => {
       const sessions = (await queries.listActiveSessions()).filter(
         (s) => !playerId || s.playerId === playerId,
       );
@@ -295,7 +384,8 @@ export function registerShopReadTools(
       );
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "list_roster",
     {
       description:
@@ -303,7 +393,7 @@ export function registerShopReadTools(
       inputSchema: {},
       annotations,
     },
-    async () => {
+    async (_input, { deps }) => {
       const roster = await deps.roster.list();
       return result({
         total: roster.total,
@@ -318,7 +408,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "list_resource_occupancy",
     {
       description:
@@ -326,10 +417,11 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { deps }) =>
       result(page(await deps.occupancy.current(), limit, offset)),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "list_occupancy_history",
     {
       description:
@@ -341,7 +433,7 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async ({ resourceId, limit, before }) =>
+    async ({ resourceId, limit, before }, { deps }) =>
       result({
         history: await deps.occupancy.history(resourceId, {
           limit,
@@ -349,7 +441,8 @@ export function registerShopReadTools(
         }),
       }),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "list_resources",
     {
       description:
@@ -357,7 +450,7 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) => {
+    async ({ limit, offset }, { shop }) => {
       const rows = await db
         .prepare(
           "SELECT id,public_id AS publicId,name,kind,enabled,resource_group_id AS groupId,pricing_config_override_id AS pricingConfigId,capacity FROM machines WHERE shop_id=? ORDER BY id LIMIT ? OFFSET ?",
@@ -370,17 +463,19 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "list_resource_groups",
     {
       description: "Read resource groups and their default billing plans.",
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { shop }) =>
       result(page(await listResourceGroups(db, shop.id), limit, offset)),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "list_device_states",
     {
       description:
@@ -388,7 +483,7 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { queries }) =>
       result(
         page(
           (await required(queries.listDeviceStates)()).map(toDeviceStateView),
@@ -397,14 +492,15 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "list_machine_connections",
     {
       description: "Read HINATA IO machine connection status and timestamps.",
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { queries }) =>
       result(
         page(
           (await required(queries.listMachineConnections)()).map(
@@ -415,7 +511,8 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:resources",
     "list_nodes",
     {
       description:
@@ -423,7 +520,7 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { shop }) =>
       result(
         page(
           (await listNodes(db, shop.id)).map((node) => ({
@@ -439,7 +536,8 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_asset_definitions",
     {
       description:
@@ -447,7 +545,7 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { deps }) =>
       result(
         page(
           (await deps.staffAssetDefinitionCommands.listAssetDefinitions()).map(
@@ -458,7 +556,8 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_pricing_effects",
     {
       description:
@@ -466,7 +565,7 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { deps }) =>
       result(
         page(
           (await deps.staffPricingEffectCommands.listPricingEffects()).map(
@@ -477,7 +576,8 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_pricing_configs",
     {
       description:
@@ -485,7 +585,7 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { deps }) =>
       result(
         page(
           (await deps.staffPricingCommands.listPricingConfigs()).map(
@@ -496,7 +596,8 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_pricing_changes",
     {
       description:
@@ -507,9 +608,10 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async (input) => result(await pricingTimeline(db, shop.id, input)),
+    async (input, { shop }) => result(await pricingTimeline(db, shop.id, input)),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "get_pricing_change",
     {
       description:
@@ -517,7 +619,7 @@ export function registerShopReadTools(
       inputSchema: { changeId: id },
       annotations,
     },
-    async ({ changeId }) => {
+    async ({ changeId }, { shop }) => {
       const detail = await pricingChangeDetail(db, shop.id, changeId);
       return result({
         entry: detail.entry,
@@ -528,7 +630,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_presents",
     {
       description:
@@ -536,7 +639,7 @@ export function registerShopReadTools(
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { deps }) =>
       result(
         page(
           (await deps.staffRedeemCommands.listPresents()).map(
@@ -547,7 +650,8 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_redemption_codes",
     {
       description:
@@ -560,7 +664,7 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async (input) => {
+    async (input, { deps }) => {
       const codes = await required(
         deps.staffRedeemQueries?.listRedeemCodesPage,
       )(input);
@@ -578,14 +682,15 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_business_items",
     {
       description: "Read shop business items. Prices are CNY yuan.",
       inputSchema: pagination,
       annotations,
     },
-    async ({ limit, offset }) =>
+    async ({ limit, offset }, { deps }) =>
       result(
         page(
           (await deps.staffBusinessItemCommands.listBusinessItems()).map(
@@ -596,7 +701,8 @@ export function registerShopReadTools(
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "list_business_orders",
     {
       description:
@@ -604,14 +710,15 @@ export function registerShopReadTools(
       inputSchema: { ...pagination, playerId: id.optional() },
       annotations,
     },
-    async ({ limit, offset, playerId }) => {
+    async ({ limit, offset, playerId }, { deps }) => {
       const orders = playerId
         ? await deps.repositories.businessItemOrders.listByPlayerId(playerId)
         : await deps.repositories.businessItemOrders.listAll();
       return result(page(orders.map(toBusinessItemOrderView), limit, offset));
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:reports",
     "get_reports_summary",
     {
       description:
@@ -619,14 +726,15 @@ export function registerShopReadTools(
       inputSchema: range,
       annotations,
     },
-    async (input) =>
+    async (input, { queries }) =>
       result(
         toStaffReportsSummaryView(
           await required(queries.getReportsSummary)(dateRange(input)),
         ),
       ),
   );
-  server.registerTool(
+  registerShopTool(
+    "read:reports",
     "get_reports_analytics",
     {
       description:
@@ -638,7 +746,7 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async ({ days, startDate, endDate }) => {
+    async ({ days, startDate, endDate }, { shop, queries }) => {
       if (startDate || endDate) {
         if (!startDate || !endDate) throw new Error("INVALID_REPORT_RANGE");
         const span =
@@ -657,7 +765,8 @@ export function registerShopReadTools(
       );
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:reports",
     "list_checkouts",
     {
       description:
@@ -669,7 +778,7 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async ({ limit, offset, archive, ...dates }) => {
+    async ({ limit, offset, archive, ...dates }, { shop, queries }) => {
       const records = await required(queries.listReportCheckouts)({
         ...dateRange(dates),
         archive,
@@ -684,7 +793,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "list_player_checkouts",
     {
       description:
@@ -692,8 +802,8 @@ export function registerShopReadTools(
       inputSchema: { playerId: id, ...pagination },
       annotations,
     },
-    async ({ playerId, limit, offset }) => {
-      await player(playerId);
+    async ({ playerId, limit, offset }, { queries }) => {
+      await readPlayer(queries, playerId);
       const records = await required(queries.listReportCheckouts)({
         playerId,
         archive: "all",
@@ -706,7 +816,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:reports",
     "get_checkout",
     {
       description:
@@ -714,13 +825,14 @@ export function registerShopReadTools(
       inputSchema: { checkoutId: id },
       annotations,
     },
-    async ({ checkoutId }) => {
+    async ({ checkoutId }, { queries }) => {
       const checkout = await required(queries.getReportCheckout)(checkoutId);
       if (!checkout) throw new Error("CHECKOUT_NOT_FOUND");
       return result(checkout);
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:reports",
     "list_report_players",
     {
       description:
@@ -728,7 +840,7 @@ export function registerShopReadTools(
       inputSchema: { ...range, ...pagination },
       annotations,
     },
-    async ({ limit, offset, ...dates }) => {
+    async ({ limit, offset, ...dates }, { queries }) => {
       const rows = await required(queries.listReportPlayers)({
         ...dateRange(dates),
         limit: limit + 1,
@@ -740,7 +852,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:reports",
     "list_settlements",
     {
       description:
@@ -748,7 +861,7 @@ export function registerShopReadTools(
       inputSchema: { ...range, ...pagination },
       annotations,
     },
-    async ({ limit, offset, ...dates }) => {
+    async ({ limit, offset, ...dates }, { queries }) => {
       const rows = await required(queries.listReportSettlements)({
         ...dateRange(dates),
         limit: limit + 1,
@@ -760,7 +873,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:reports",
     "list_operation_events",
     {
       description:
@@ -784,7 +898,7 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async (input) => {
+    async (input, { shop }) => {
       const history = await listShopOperationEvents(db, shop.id, input);
       return result({
         ...history,
@@ -792,7 +906,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:players",
     "preview_session_change",
     {
       description:
@@ -800,8 +915,8 @@ export function registerShopReadTools(
       inputSchema: { playerId: id, pricingConfigId: id.optional() },
       annotations,
     },
-    async (input) => {
-      await player(input.playerId);
+    async (input, { deps, queries }) => {
+      await readPlayer(queries, input.playerId);
       const preview = await deps.resourceBilling.preview(input);
       return result({
         pricingConfigId: preview.pricingConfigId,
@@ -811,7 +926,8 @@ export function registerShopReadTools(
       });
     },
   );
-  server.registerTool(
+  registerShopTool(
+    "read:billing",
     "simulate_billing",
     {
       description:
@@ -830,7 +946,7 @@ export function registerShopReadTools(
       },
       annotations,
     },
-    async ({ sessions }) =>
+    async ({ sessions }, { shop, deps }) =>
       result(
         await simulateBilling({
           sessions,
@@ -839,26 +955,30 @@ export function registerShopReadTools(
         }),
       ),
   );
-  server.registerTool(
+  registerUserTool(
+    "manage:authorizations",
     "list_mcp_authorizations",
     {
       description:
-        "List your MCP authorizations for this shop and their access/refresh expiration status. No token material or hashes are returned.",
+        "List your active MCP authorizations across your shops and their access/refresh expiration status. No token material or hashes are returned.",
       inputSchema: {},
       annotations,
     },
     async () =>
       result({
-        authorizations: (await listMcpAuthorizations(db, userId, shop.id)).map(
-          (item) => ({ ...item, current: item.id === currentFamilyId }),
-        ),
+        authorizations: (
+          await listUserMcpAuthorizations(db, authUser, {
+            includeInactive: false,
+          })
+        ).map((item) => ({ ...item, current: item.id === currentFamilyId })),
       }),
   );
-  server.registerTool(
+  registerUserTool(
+    "manage:authorizations",
     "revoke_mcp_authorization",
     {
       description:
-        "Revoke one of your MCP authorizations in this shop, including its access and refresh tokens. Revoking the current authorization disconnects this client. Use only when the user asks to disconnect an authorization.",
+        "Revoke one of your MCP authorizations, including its access and refresh tokens. Revoking the current authorization disconnects this client. Use only when the user asks to disconnect an authorization.",
       inputSchema: { authorizationId: id },
       annotations: {
         readOnlyHint: false,
@@ -868,7 +988,12 @@ export function registerShopReadTools(
       },
     },
     async ({ authorizationId }) => {
-      await revokeMcpAuthorization(db, userId, shop.id, authorizationId);
+      await revokeMcpAuthorizationById(
+        db,
+        userId,
+        authorizationId,
+        "user_revoked",
+      );
       return result({
         revoked: true,
         authorizationId,

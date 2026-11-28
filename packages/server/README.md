@@ -85,7 +85,7 @@ packages/server/
 
 ### 4. 自动化任务与数据清理 (`tasks/cron-handlers.ts`)
 
-- `purgeExpiredPlatformState(env)`: 定时清理已过期的临时机台凭证（`machine_tickets`）、登录挑战（`auth_challenges`）、闲置会话（`auth_sessions`）、绑定验证码（`platform_binding_codes`）及操作锁（`operation_locks`）。
+- `purgeExpiredPlatformState(env)`: 定时清理已过期的临时机台凭证（`machine_tickets`）、登录挑战（`auth_challenges`）、闲置会话（`auth_sessions`）、绑定验证码（`platform_binding_codes`）、操作锁（`operation_locks`）以及过期的统一 `/mcp` OAuth 授权码/令牌与超过 30 天的已失效授权会话。
 - 每次批量限制最多 500 行，避免大事务锁表。
 - 维护模式期间自动跳过定时清理。
 

@@ -5,6 +5,18 @@ import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
 import { passkeyNameSchema } from "./passkeys.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
+import {
+  clearInactiveUserMcpAuthorizations,
+  listAccessibleShopsForUser,
+  listUserMcpAuthorizations,
+  revokeAllUserMcpAuthorizations,
+  revokeMcpAuthorizationById,
+  updateMcpAuthorizationPermissions,
+} from "../../mcp-authorizations.js";
+import {
+  ALL_MCP_PERMISSIONS,
+  MCP_PERMISSION_DEFINITIONS,
+} from "../../mcp-permissions.js";
 
 export function publicUser(user: AuthUser) {
   return {
@@ -68,6 +80,72 @@ userRouter.get("/account", async (c) => {
       .all(),
   ]);
   return c.json({ identities: identities.results, passkeys: passkeys.results });
+});
+
+const updateOAuthAuthorizationSchema = z.object({
+  permissions: z.array(z.enum(ALL_MCP_PERMISSIONS)),
+  shopIds: z.array(z.string().min(1).max(200)).optional(),
+  offlineAccess: z.boolean().optional(),
+});
+
+// Cross-shop OAuth authorization & session management for the signed-in user.
+userRouter.get("/account/oauth-authorizations", async (c) => {
+  const user = requireUser(c);
+  const [authorizations, availableShops] = await Promise.all([
+    listUserMcpAuthorizations(c.env.DB, user, {
+      includeInactive: true,
+    }),
+    listAccessibleShopsForUser(c.env.DB, user),
+  ]);
+  return c.json({
+    authorizations,
+    permissionsCatalog: MCP_PERMISSION_DEFINITIONS,
+    availableShops,
+  });
+});
+
+userRouter.post("/account/oauth-authorizations/revoke-all", async (c) => {
+  const user = requireUser(c);
+  const raw = await c.req.json().catch(() => ({}));
+  const body = z
+    .object({ shopId: z.string().min(1).max(200).optional() })
+    .parse(raw ?? {});
+  const result = await revokeAllUserMcpAuthorizations(
+    c.env.DB,
+    user.id,
+    body.shopId,
+    "user_revoked_all",
+  );
+  return c.json({ ok: true, ...result });
+});
+
+userRouter.delete("/account/oauth-authorizations/history", async (c) => {
+  const user = requireUser(c);
+  const result = await clearInactiveUserMcpAuthorizations(c.env.DB, user.id);
+  return c.json({ ok: true, ...result });
+});
+
+userRouter.patch("/account/oauth-authorizations/:id", async (c) => {
+  const user = requireUser(c);
+  const body = updateOAuthAuthorizationSchema.parse(await c.req.json());
+  const authorization = await updateMcpAuthorizationPermissions(
+    c.env.DB,
+    user,
+    c.req.param("id"),
+    body,
+  );
+  return c.json({ authorization });
+});
+
+userRouter.delete("/account/oauth-authorizations/:id", async (c) => {
+  const user = requireUser(c);
+  await revokeMcpAuthorizationById(
+    c.env.DB,
+    user.id,
+    c.req.param("id"),
+    "user_revoked",
+  );
+  return c.json({ ok: true, revoked: true });
 });
 
 // Passkey removal

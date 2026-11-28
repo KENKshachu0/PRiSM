@@ -92,7 +92,7 @@ export function createApp(): Hono<AppBindings> {
   });
 
   // System routes
-  app.route("/mcp/:shopCode", mcpRouter);
+  app.route("/mcp", mcpRouter);
   app.route("/", mcpOAuthRouter);
   app.route("/health", healthRouter);
   app.route("/api/v1/health", healthRouter);

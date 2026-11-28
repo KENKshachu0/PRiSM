@@ -16,6 +16,82 @@ export type User = {
   hasShops?: boolean;
 };
 
+export type McpPermission =
+  | "read:players"
+  | "read:billing"
+  | "read:reports"
+  | "read:resources"
+  | "manage:authorizations"
+  | "write:players"
+  | "write:sessions"
+  | "write:billing"
+  | "write:resources"
+  | "write:devices";
+
+export type McpPermissionRisk = "low" | "medium" | "high" | "critical";
+
+export type McpPermissionDefinition = {
+  id: McpPermission;
+  group: "read" | "write";
+  requiredScope: "prism:read" | "prism:write";
+  risk: McpPermissionRisk;
+  title: { zh: string; en: string };
+  description: { zh: string; en: string };
+  tools: string[];
+};
+
+export type McpAuthorizationStatus =
+  | "active"
+  | "renewable"
+  | "expired"
+  | "revoked";
+
+export type McpAuthorizedShop = {
+  id: string;
+  publicId: string;
+  name: string;
+  staffRole: "owner" | "manager" | "viewer" | null;
+  canWrite: boolean;
+};
+
+export type AccessibleMcpShop = {
+  id: string;
+  publicId: string;
+  name: string;
+  timeZone: string;
+  staffRole: "owner" | "manager" | "viewer";
+  canWrite: boolean;
+};
+
+export type McpAuthorizationSession = {
+  id: string;
+  clientId: string;
+  clientName: string;
+  shopIds: string[];
+  shops: McpAuthorizedShop[];
+  redirectUri: string;
+  requestedScope: string;
+  scope: string;
+  permissions: McpPermission[];
+  offlineAccessRequested: boolean;
+  offlineAccessEnabled: boolean;
+  status: McpAuthorizationStatus;
+  accessActive: boolean;
+  refreshActive: boolean;
+  accessExpiresAt: string | null;
+  refreshExpiresAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+  lastRefreshedAt: string | null;
+  revokedAt: string | null;
+  revokedReason: string | null;
+  userAgent: string | null;
+  canWrite: boolean;
+  hasAccessibleShop: boolean;
+};
+
 export type Card = {
   id: string;
   label: string;
@@ -723,6 +799,45 @@ export const Api = {
       method: "PATCH",
       body: JSON.stringify({ name }),
     }),
+  oauthAuthorizations: () =>
+    api<{
+      authorizations: McpAuthorizationSession[];
+      permissionsCatalog: McpPermissionDefinition[];
+      availableShops: AccessibleMcpShop[];
+    }>("/api/v1/account/oauth-authorizations"),
+  updateOAuthAuthorization: (
+    id: string,
+    input: {
+      permissions: McpPermission[];
+      shopIds?: string[];
+      offlineAccess?: boolean;
+    },
+  ) =>
+    api<{ authorization: McpAuthorizationSession }>(
+      `/api/v1/account/oauth-authorizations/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    ),
+  revokeOAuthAuthorization: (id: string) =>
+    api<{ ok: true; revoked: true }>(
+      `/api/v1/account/oauth-authorizations/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  revokeAllOAuthAuthorizations: (shopId?: string) =>
+    api<{ ok: true; revokedCount: number }>(
+      "/api/v1/account/oauth-authorizations/revoke-all",
+      {
+        method: "POST",
+        body: JSON.stringify(shopId ? { shopId } : {}),
+      },
+    ),
+  clearOAuthAuthorizationHistory: () =>
+    api<{ ok: true; deletedCount: number }>(
+      "/api/v1/account/oauth-authorizations/history",
+      { method: "DELETE" },
+    ),
   cards: () =>
     api<{
       cards: Card[];

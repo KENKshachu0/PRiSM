@@ -5,6 +5,7 @@ import { machineRelayPath, nodeRelayPath } from "../gateway/relay-path.js";
 export function isAssetEligiblePath(path: string): boolean {
   return (
     !path.startsWith("/api/") &&
+    path !== "/mcp" &&
     !path.startsWith("/mcp/") &&
     !path.startsWith("/oauth/mcp/") &&
     !path.startsWith("/rpc") &&

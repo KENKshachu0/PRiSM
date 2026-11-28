@@ -783,6 +783,8 @@ describe("Platform & System Routes", () => {
       expect(isAssetEligiblePath("/index.html")).toBe(true);
       expect(isAssetEligiblePath("/assets/app.js")).toBe(true);
       expect(isAssetEligiblePath("/api/v1/health")).toBe(false);
+      expect(isAssetEligiblePath("/mcp")).toBe(false);
+      expect(isAssetEligiblePath("/oauth/mcp/authorize")).toBe(false);
       expect(isAssetEligiblePath("/callback")).toBe(false);
       expect(isAssetEligiblePath("/.well-known/apple")).toBe(false);
       expect(isAssetEligiblePath("/health")).toBe(false);
@@ -801,7 +803,7 @@ describe("Platform & System Routes", () => {
       const patterns = config.assets.run_worker_first.map((glob) =>
         new RegExp(`^${glob.split("*").map(literal).join(".*")}$`));
       const workerPaths = [
-        "/api/v1/shops/x", "/rpc/integration/bot", "/io/ws", "/node/ws", "/integration/ws", "/.well-known/assetlinks.json",
+        "/api/v1/shops/x", "/mcp", "/oauth/mcp/authorize", "/rpc/integration/bot", "/io/ws", "/node/ws", "/integration/ws", "/.well-known/assetlinks.json",
         "/callback", "/health", "/version", "/t/shop/resource",
       ];
       for (const path of workerPaths) {
