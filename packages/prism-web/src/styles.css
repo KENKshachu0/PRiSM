@@ -1773,3 +1773,9 @@ button.credential-row:not(:disabled):active {
   pointer-events: auto;
   touch-action: none;
 }
+
+.host-task-center { container-type: inline-size; container-name: launcher-tasks; }
+.host-task-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: start; }
+@container launcher-tasks (min-width: 680px) {
+  .host-task-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

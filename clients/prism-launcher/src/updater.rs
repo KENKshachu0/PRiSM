@@ -6,6 +6,7 @@ use std::{fs, path::{Path, PathBuf}, sync::{Arc, OnceLock}, time::Duration};
 use tokio::sync::Mutex;
 
 const MAX_DOWNLOAD: usize = 64 * 1024 * 1024;
+static UPDATE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static UPDATER: OnceLock<Arc<Mutex<Updater>>> = OnceLock::new();
 
 #[derive(Deserialize)]
@@ -35,15 +36,23 @@ pub async fn check() -> Result<Value, String> {
     if let Some(version) = &state.pending {
         return Ok(json!({"status":"pending", "version":version}));
     }
-    let result = state.download().await;
-    result.map_err(|e| e.to_string())
+    let task_id = format!("update-{}", UPDATE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    crate::tasks::record("update", json!({"taskId":task_id, "title":"Launcher", "status":"checking"}));
+    let result = state.download(&task_id).await.map_err(|e| e.to_string());
+    let snapshot = match &result {
+        Ok(value) => json!({"taskId":task_id, "title":"Launcher", "status":value["status"], "version":value["version"]}),
+        Err(e) => json!({"taskId":task_id, "title":"Launcher", "status":"failed", "error":e}),
+    };
+    crate::tasks::record("update", snapshot);
+    crate::tasks::remember(&json!({"taskId":task_id}), crate::protocol::HostAction::UpdateCheck);
+    result
 }
 
 impl Updater {
-    async fn download(&mut self) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+    async fn download(&mut self, task_id: &str) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
         let client = reqwest::Client::builder().https_only(true)
             .timeout(Duration::from_secs(25)).build()?;
-        let raw = limited(&client, &self.url, 16 * 1024).await?;
+        let raw = limited(&client, &self.url, 16 * 1024, None).await?;
         let manifest: Manifest = serde_json::from_slice(&raw)?;
         let remote = semver::Version::parse(manifest.version.trim_start_matches('v'))?;
         let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
@@ -51,7 +60,7 @@ impl Updater {
             return Ok(json!({"status":"current"}));
         }
         if manifest.target != format!("{}-pc-windows-msvc", std::env::consts::ARCH) { return Err("更新架构不匹配".into()); }
-        let bytes = limited(&client, &manifest.url, MAX_DOWNLOAD).await?;
+        let bytes = limited(&client, &manifest.url, MAX_DOWNLOAD, Some(task_id)).await?;
         verify(&bytes, &manifest.sha256)?;
         replace(&self.exe, &bytes)?;
         self.pending = Some(remote.to_string());
@@ -60,12 +69,23 @@ impl Updater {
     }
 }
 
-async fn limited(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+async fn limited(client: &reqwest::Client, url: &str, limit: usize, task_id: Option<&str>) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     let mut response = client.get(url).send().await?.error_for_status()?;
     let mut bytes = Vec::new();
+    let total = response.content_length();
+    let started = std::time::Instant::now();
+    let mut last = started;
     while let Some(chunk) = response.chunk().await? {
         if bytes.len() + chunk.len() > limit { return Err("更新文件过大".into()); }
         bytes.extend_from_slice(&chunk);
+        if let Some(id) = task_id {
+            if last.elapsed() >= Duration::from_millis(400) || total == Some(bytes.len() as u64) {
+                crate::tasks::record("update", json!({"taskId":id,"title":"Launcher","status":"downloading",
+                    "downloadedBytes":bytes.len(),"totalBytes":total,
+                    "bytesPerSec":(bytes.len() as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64}));
+                last = std::time::Instant::now();
+            }
+        }
     }
     Ok(bytes)
 }

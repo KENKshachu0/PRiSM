@@ -9,6 +9,8 @@ mod log;
 mod protocol;
 mod ws;
 mod updater;
+mod tasks;
+mod maintenance;
 
 use ::log::{error, info, warn};
 use futures_util::{SinkExt, StreamExt};
@@ -90,6 +92,8 @@ impl NodeEventQueue {
 }
 
 struct LauncherState {
+    maintenance: maintenance::Maintenance,
+    default_program: Option<String>,
     cache_path: PathBuf,
     games: desktop::Games,
     programs: HashMap<String, String>,
@@ -102,6 +106,8 @@ struct LauncherState {
 impl LauncherState {
     fn new(cache_path: PathBuf, local_allowed_roots: Vec<String>) -> Self {
         Self {
+            maintenance: maintenance::Maintenance::load(cache_path.with_extension("maintenance.json")),
+            default_program: None,
             cache_path,
             games: desktop::Games::new(),
             programs: HashMap::new(),
@@ -125,7 +131,8 @@ impl LauncherState {
         }
         self.programs = programs;
         self.remote_allowed_roots = cfg.allowed_roots.clone();
-        if !self.started {
+        self.default_program = cfg.default.clone();
+        if !self.started && !self.maintenance.enabled {
             if let Some(default_name) = &cfg.default {
                 self.games.switch(default_name, &self.programs)?;
                 self.started = true;
@@ -168,6 +175,35 @@ fn cache_file_for(state_dir: &Path, endpoint: &str, token: &str) -> PathBuf {
 
 fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Result<serde_json::Value, String> {
     match action {
+        HostAction::MaintenanceSet { enabled } => {
+            let mut guard = state.lock().map_err(|_| "内部状态锁定失败")?;
+            guard.maintenance.set(enabled)?;
+            if !enabled && !guard.started {
+                if let Some(name) = guard.default_program.clone() {
+                    let programs = guard.programs.clone();
+                    guard.games.switch(&name, &programs)?;
+                    guard.started = true;
+                }
+            }
+            Ok(serde_json::json!({"maintenance": enabled}))
+        }
+        HostAction::TasksList => {
+            let _ = downloader::status(None)?;
+            let _ = archive::status(None)?;
+            let guard = state.lock().map_err(|_| "内部状态锁定失败")?;
+            Ok(serde_json::json!({"maintenance":guard.maintenance.enabled,"program":guard.current_program(),"tasks":tasks::list()}))
+        }
+        HostAction::TasksRemove { task_id } => {
+            tasks::remove(&task_id)?;
+            Ok(serde_json::json!({"removed":true}))
+        }
+        HostAction::TasksRetry { .. } => unreachable!("retry resolved before dispatch"),
+        HostAction::Stop => {
+            let mut guard = state.lock().map_err(|_| "内部状态锁定失败")?;
+            if !guard.maintenance.enabled { return Err("请先进入维护模式".into()); }
+            guard.games.stop()?;
+            Ok(serde_json::json!({"program": null, "maintenance":true}))
+        }
         HostAction::Switch { name } => {
             let mut guard = state.lock().map_err(|_| "内部状态锁定失败".to_string())?;
             let programs = guard.programs.clone();
@@ -276,6 +312,13 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
     }
 }
 
+fn heartbeat_frame(state: &Arc<Mutex<LauncherState>>, booted_at: Instant) -> String {
+    let guard = state.lock().ok();
+    let program = guard.as_ref().and_then(|s| s.current_program());
+    let maintenance = guard.as_ref().map(|s| s.maintenance.enabled);
+    node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs(), maintenance)
+}
+
 async fn run_session(
     ws: reqwest_websocket::WebSocket,
     state: Arc<Mutex<LauncherState>>,
@@ -291,8 +334,7 @@ async fn run_session(
     }
 
     let send_heartbeat = |state: &Arc<Mutex<LauncherState>>| -> String {
-        let program = state.lock().ok().and_then(|s| s.current_program());
-        node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs())
+        heartbeat_frame(state, booted_at)
     };
 
     if tx.send(Message::Text(send_heartbeat(&state))).await.is_err() {
@@ -370,8 +412,7 @@ fn handle_inbound(
             if let Err(e) = res {
                 error!("应用启动配置失败: {e}");
             }
-            let program = state_clone.lock().ok().and_then(|s| s.current_program());
-            let _ = tx.try_send(node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs()));
+            let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at));
         });
         return;
     }
@@ -403,6 +444,15 @@ fn handle_inbound(
         }
     };
 
+    let action = if let HostAction::TasksRetry { task_id } = &action {
+        let _ = downloader::status(None);
+        let _ = archive::status(None);
+        match tasks::retry(task_id) {
+            Ok(action) => action,
+            Err(e) => { let _ = out_tx.try_send(rpc_err_frame(&id, &e)); return; }
+        }
+    } else { action };
+    let retry_action = action.clone();
     if action == HostAction::UpdateCheck {
         let tx = out_tx.clone();
         tokio::spawn(async move {
@@ -466,7 +516,7 @@ fn handle_inbound(
                     Err(e) => Err(e),
                 };
                 let reply = match res {
-                    Ok(result) => rpc_ok_frame(&id, result),
+                    Ok(result) => { tasks::remember(&result["task"], retry_action); rpc_ok_frame(&id, result) },
                     Err(e) => rpc_err_frame(&id, &e),
                 };
                 let _ = tx.send(reply).await;
@@ -529,7 +579,7 @@ fn handle_inbound(
                 Err(e) => Err(e),
             };
             let reply = match res {
-                Ok(result) => rpc_ok_frame(&id, result),
+                Ok(result) => { tasks::remember(&result["task"], retry_action); rpc_ok_frame(&id, result) },
                 Err(e) => rpc_err_frame(&id, &e),
             };
             let _ = tx.try_send(reply);
@@ -565,8 +615,7 @@ fn handle_inbound(
             Err(err) => rpc_err_frame(&id, &err),
         };
         let _ = tx.try_send(reply);
-        let program = state_clone.lock().ok().and_then(|s| s.current_program());
-        let _ = tx.try_send(node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs()));
+        let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at));
     });
 }
 
@@ -649,6 +698,7 @@ async fn main() {
             let _ = tokio::task::spawn_blocking(move || {
                 if let Ok(mut guard) = state.lock() {
                     let programs = guard.programs.clone();
+                    if guard.maintenance.enabled { return; }
                     match guard.games.maintain(Instant::now(), &programs) {
                         Ok(Some(name)) => {
                             warn!("游戏进程树已退出，自动重新启动: {name}");
@@ -687,5 +737,34 @@ async fn main() {
         }
         sleep(delay).await;
         delay = std::cmp::min(delay * 2, max_delay);
+    }
+}
+
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+    #[test]
+    fn cached_default_is_not_started_during_maintenance_and_reconnect_keeps_pause() {
+        let dir = std::env::temp_dir().join(format!("prism-maint-start-{}", std::process::id()));
+        let state = LauncherState::new(dir.join("cache.json"), vec![]);
+        let shared = Arc::new(Mutex::new(state));
+        assert!(execute_action(&shared, HostAction::Stop).unwrap_err().contains("维护"));
+        execute_action(&shared, HostAction::MaintenanceSet { enabled: true }).unwrap();
+        let result = execute_action(&shared, HostAction::Stop).unwrap();
+        assert_eq!(result["maintenance"], true);
+        let beat: serde_json::Value = serde_json::from_str(&heartbeat_frame(&shared, Instant::now())).unwrap();
+        assert_eq!(beat["params"]["maintenance"], true);
+        assert!(result["program"].is_null());
+        let mut state = Arc::try_unwrap(shared).ok().unwrap().into_inner().unwrap();
+        let cfg = RuntimeConfig { default: Some("game".into()), programs: vec![protocol::ProgramEntry { name: "game".into(), path: "C:\\missing-game.exe".into() }], allowed_roots: vec![] };
+        // An attempted launch would fail. Applying config must succeed without launching.
+        state.apply_config(&cfg, true).unwrap();
+        assert!(!state.started);
+        let mut rebooted = LauncherState::new(dir.join("cache.json"), vec![]);
+        rebooted.apply_config(&cfg, false).unwrap();
+        assert!(rebooted.maintenance.enabled);
+        assert!(!rebooted.started);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

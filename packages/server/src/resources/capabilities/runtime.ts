@@ -248,9 +248,14 @@ function coinRunner(runtime: DeviceRuntime): ActionRunner {
 }
 
 type HostRpcMethod =
+  | "host.stop"
   | "host.switch"
   | "key.press"
   | "host.text"
+  | "host.tasks.list"
+  | "host.tasks.remove"
+  | "host.tasks.retry"
+  | "host.maintenance.set"
   | "host.update.check"
   | "host.screenshot"
   | "host.reboot"
@@ -361,6 +366,7 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "aime.scan": cardRunner(runtime),
     coin: coinRunner(runtime),
     "key.press": keyRunner(runtime),
+    "host.stop": hostRunner(runtime, "host.stop", () => ({}), () => 15_000),
     "host.switch": async (ctx) => {
       const outcome = await hostRunner(runtime, "host.switch", (p) =>
         typeof p.name === "string" && p.name ? { name: p.name } : null)(ctx);
@@ -373,6 +379,10 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
       typeof p.key === "number" ? { key: p.key, count: countOf(p) } : null),
     "host.text": hostRunner(runtime, "host.text", (p) =>
       typeof p.text === "string" && p.text ? { text: p.text } : null),
+    "host.tasks.list": hostRunner(runtime, "host.tasks.list", () => ({})),
+    "host.tasks.remove": hostRunner(runtime, "host.tasks.remove", p => typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : null),
+    "host.tasks.retry": hostRunner(runtime, "host.tasks.retry", p => typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : null, () => 90_000),
+    "host.maintenance.set": hostRunner(runtime, "host.maintenance.set", p => typeof p.enabled === "boolean" ? { enabled: p.enabled } : null),
     "host.update.check": hostRunner(runtime, "host.update.check", () => ({}), () => 90_000),
     "host.screenshot": hostRunner(runtime, "host.screenshot", () => ({})),
     "host.reboot": hostRunner(runtime, "host.reboot", () => ({})),

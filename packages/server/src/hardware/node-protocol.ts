@@ -156,6 +156,11 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("switch"), name: programNameSchema }),
   z.object({ action: z.literal("key"), key: z.number().int().min(1).max(65535), count: z.number().int().min(1).max(20).default(1) }),
   z.object({ action: z.literal("text"), text: z.string().min(1).max(2048) }),
+  z.object({ action: z.literal("tasks.remove"), taskId: z.string().min(1).max(128) }),
+  z.object({ action: z.literal("stop") }),
+  z.object({ action: z.literal("tasks.list") }),
+  z.object({ action: z.literal("tasks.retry"), taskId: z.string().min(1).max(128) }),
+  z.object({ action: z.literal("maintenance.set"), enabled: z.boolean() }),
   z.object({ action: z.literal("update.check") }),
   z.object({ action: z.literal("screenshot") }),
   z.object({ action: z.literal("reboot") }),
@@ -337,6 +342,7 @@ export type NodeHelloMessage = {
 };
 
 export type NodeHeartbeatMessage = {
+  maintenance?: boolean;
   program?: string | null;
   uptimeSec?: number | null;
   ha?: HaHealth[];
@@ -428,6 +434,7 @@ export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | nul
     return {
       kind: "node_heartbeat",
       heartbeat: {
+        ...(kind === "launcher" && typeof params.maintenance === "boolean" ? { maintenance: params.maintenance } : {}),
         ...("program" in params ? { program: typeof params.program === "string" ? params.program.slice(0, 64) : null } : {}),
         ...(typeof params.uptime_s === "number" && Number.isFinite(params.uptime_s) ? { uptimeSec: params.uptime_s } : {}),
         ...(ha !== undefined ? { ha } : {}),

@@ -99,11 +99,16 @@ pub enum DownloadConflict {
     Overwrite,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostAction {
+    Stop,
     Switch { name: String },
     Key { key: u16, count: u32 },
     Text { text: String },
+    TasksList,
+    TasksRetry { task_id: String },
+    TasksRemove { task_id: String },
+    MaintenanceSet { enabled: bool },
     UpdateCheck,
     Screenshot,
     Reboot,
@@ -188,6 +193,11 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
         .ok_or_else(|| "指令缺少有效期".to_string())?;
 
     let action = match method {
+        "host.tasks.remove" => HostAction::TasksRemove { task_id: required_str(params, "taskId", "缺少任务 ID")?.into() },
+        "host.tasks.list" => HostAction::TasksList,
+        "host.tasks.retry" => HostAction::TasksRetry { task_id: required_str(params, "taskId", "缺少任务 ID")?.into() },
+        "host.maintenance.set" => HostAction::MaintenanceSet { enabled: params.get("enabled").and_then(Value::as_bool).ok_or("缺少维护开关")? },
+        "host.stop" => HostAction::Stop,
         "host.switch" => {
             let name = required_str(params, "name", "缺少目标程序名")?;
             HostAction::Switch {
@@ -467,13 +477,14 @@ pub fn node_hello_frame(version: &str, model: &str) -> String {
     .to_string()
 }
 
-pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64) -> String {
+pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64, maintenance: Option<bool>) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "method": "node.heartbeat",
         "params": {
             "program": program,
             "uptime_s": uptime_s,
+            "maintenance": maintenance,
         }
     })
     .to_string()

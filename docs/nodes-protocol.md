@@ -211,3 +211,15 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 商户后台可通过 `download.inspect` 解析 QQ 闪传（支持整段分享文案与递归子目录）或普通 HTTPS 直链的文件列表，并自动检查机台目标目录的同名冲突（严格受 `allowed_roots` 路径沙箱约束）。确认勾选与覆盖/跳过策略后通过 `download.start` 在 Launcher 后台流式落盘（QQ 闪传自动做 SHA-1 校验，先写临时文件再原子替换），进度由 `GET /machines/:id/host/download` 静默轮询。若 QQ 闪传触发 `170019016` 人机风控，任务暂停为 `captcha_required` 并在后台弹出腾讯官方滑块组件，店家亲自完成验证后经 `download.captcha` 将凭证转发给 Launcher 继续下载。
 
 下载完成、失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 JSON-RPC 通知 `event.download`（压缩包/容器解包完成或失败上报 `event.archive`，游戏进程树退出被守护自动拉起时上报 `event.gameRestarted`；断线期间最多缓存在本地队列 16 条并在重连后补发）。`MachineRelay` 将其以及三类边缘节点的 `node.online` / `node.offline` 状态翻转写入 `DeviceBus` 事件流，持久化到操作历史并可供 Bot 播报组订阅监听。同一游戏相隔不到 10 分钟的重启记为同一轮故障（后续事件带 `repeat: true`），只播报第一次，每次仍记录。
+
+### Launcher 任务中心与维护
+
+`GET /api/v1/merchant/machines/:id/host/tasks` 经设备管理权限校验调用 `host.tasks.list`，返回 `{ok,maintenance,program,tasks:[{kind,startedAt,canRetry,task}]}`；只读轮询不写操作审计。下载/解包任务快照沿用现有字段，历史最多 30 项且只保存在 Launcher 当前进程内，重开页面可恢复进度。
+
+主机命令 `maintenance.set {enabled:boolean}`、`tasks.retry {taskId}` 经 DeviceBus 审计，分别转为 `host.maintenance.set` / `host.tasks.retry`。维护开关持久保存到节点本地，暂停自动启动与崩溃守护但不终止当前游戏；结束后恢复。任务重试只接受失败/取消的历史任务，用当前目录限制重新验证；敏感下载参数和解包密码只留在 Launcher 内存，不经列表返回。取消沿用 download.cancel/archive.cancel。详情见 Launcher README。
+
+任务中心按实际面板宽度自适应：内容区宽度至少 680px 时双栏，窄面板/手机单栏。已结束任务提供「删除记录」（`tasks.remove {taskId}` / `host.tasks.remove`，设备管理权限与操作审计）；只清除节点内的记录及重试参数，保留下载/解包文件。进行中任务必须先取消并等待后台线程退出。删除后轮询不恢复已移除记录。
+
+维护状态行在有游戏运行时提供「停止当前游戏」。命令 `stop` / `host.stop` 经设备管理权限和审计，节点再次校验已进入维护后，终止 Launcher 管理的整棵游戏 Job 进程树并等待退出（最多 5 秒），不会影响其它程序。维护期间保持停止；可手动启动测试，结束维护后恢复最后成功启动的游戏守护。没有游戏时重复停止安全返回成功。状态轮询返回当前 `program`，停止后立即刷新顶栏。
+
+Launcher 心跳增加可选布尔字段 `maintenance`，启动/重连及维护操作完成后立即上报，之后随 60 秒心跳同步。平台记录独立状态变化事件 `host.maintenance.changed`（payload.to 为开关值），与操作请求/结果审计分开；D1 按资源状态去重，相同状态、重连与平台休眠恢复不重复发事件。首次正常状态只建基线，首次发现维护开启会记事件。旧 Launcher / 非 Launcher 节点不更新维护状态。Bot「主机与硬件」新增「机台进入维护」「机台结束维护」两项（默认未开启，可分别配置播报组及自定义模板）；这两项与后端系统维护公告不同。
