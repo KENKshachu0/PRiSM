@@ -10,6 +10,7 @@ import {
   FolderPlus,
   Gamepad2,
   Keyboard,
+  ListTodo,
   Monitor,
   PackageOpen,
   Pencil,
@@ -37,12 +38,13 @@ import {
   type Resource,
 } from "../../api";
 import { useI18n } from "../../i18n";
+import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary } from "./shared";
 
 const MAX_UPLOAD_BYTES = 512 * 1024;
 const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
-type HostTab = "control" | "files" | "downloads" | "terminal";
+type HostTab = "tasks" | "control" | "files" | "downloads" | "terminal";
 
 type TencentCaptchaResult = {
   ret: number;
@@ -158,6 +160,7 @@ export function HostControls({
 }) {
   const { t } = useI18n();
   const [tab, setTab] = useState<HostTab>("control");
+  const [maintenanceEntry, setMaintenanceEntry] = useState<HTMLSpanElement | null>(null);
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
@@ -662,6 +665,7 @@ export function HostControls({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          <span ref={setMaintenanceEntry} className="inline-flex" />
           <button
             type="button"
             className={`${buttonQuiet} min-h-8 border border-ink/10 px-2.5 text-xs`}
@@ -764,8 +768,23 @@ export function HostControls({
               />
             )}
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "tasks"}
+            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
+              tab === "tasks" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
+            }`}
+            onClick={() => setTab("tasks")}
+          >
+            <ListTodo size={14} aria-hidden="true" />
+            {t("任务中心")}
+          </button>
         </div>
       </div>
+
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} onStopped={() => void loadStatus()} embedded={embedded} machineId={device.id} visible={tab === "tasks"} disabled={disabled || offline}
+        onDownload={() => { setTab("downloads"); void loadStatus(); }} />
 
       {/* Persistent feedback strip */}
       {(error || message) && (

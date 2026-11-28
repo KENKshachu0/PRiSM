@@ -445,10 +445,25 @@ export type HostArchiveTask = {
   error?: string | null;
 };
 
+export type HostTaskEntry = {
+  kind: "download" | "archive" | "update";
+  startedAt: number;
+  canRetry: boolean;
+  task: {
+    taskId: string; status: string; title?: string; name?: string; destDir?: string;
+    currentFile?: string | null; error?: string | null; version?: string | null;
+    totalBytes?: number; downloadedBytes?: number; extractedBytes?: number; bytesPerSec?: number;
+  };
+};
 export type HostCommandInput =
+  | { action: "stop" }
   | { action: "switch"; name: string }
   | { action: "key"; key: string | number; count?: number }
   | { action: "text"; text: string }
+  | { action: "tasks.remove"; taskId: string }
+  | { action: "tasks.list" }
+  | { action: "tasks.retry"; taskId: string }
+  | { action: "maintenance.set"; enabled: boolean }
   | { action: "update.check" }
   | { action: "screenshot" }
   | { action: "reboot" }
@@ -915,6 +930,7 @@ export const Api = {
     api<{ beacons: ShopBeacon[] }>(`/api/v1/merchant/beacons?shopId=${encodeURIComponent(shopId)}`),
   hostStatus: (machineId: string) =>
     api<HostStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host`),
+  hostTasks: (machineId: string) => api<{ ok: boolean; tasks: HostTaskEntry[]; maintenance: boolean; program: string | null; error?: string }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/tasks`),
   hostDownloadStatus: (machineId: string, taskId?: string) =>
     api<{ ok: boolean; task: HostDownloadTask | null }>(
       `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/download${

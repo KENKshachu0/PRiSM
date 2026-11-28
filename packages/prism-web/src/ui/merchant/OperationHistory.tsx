@@ -28,6 +28,7 @@ export function timeline(events: DeviceEvent[]) {
 
 function changeLabel(event: DeviceEvent, t: (message: string, values?: Record<string, string | number>) => string): string {
   const to = event.payload.to;
+  if (event.capability === "host" && event.name === "maintenance") return t(to === true ? "机台进入维护" : "机台结束维护");
   if (event.name === "power") return t(to === "on" ? "电源已开启" : "电源已关闭");
   if (event.name === "link") return t(to === "online" ? "机台已连接" : "机台已断开");
   if (event.name === "idle") return t(to === true ? "已闲置" : "恢复使用");
@@ -86,9 +87,14 @@ export const actionLabels: Record<string, string> = {
   "cabinet.consumed": "机内扣币",
   "cabinet.activity": "机台活动",
   "cabinet.reset": "投币计数清零",
+  "host.stop": "停止当前游戏",
   "host.switch": "切换游戏",
   "host.key": "远程按键",
   "host.text": "文字输入",
+  "host.tasks.list": "任务中心",
+  "host.tasks.remove": "删除任务记录",
+  "host.tasks.retry": "重试任务",
+  "host.maintenance.set": "维护模式",
   "host.update.check": "检查更新",
   "host.screenshot": "截取画面",
   "host.reboot": "重启主机",

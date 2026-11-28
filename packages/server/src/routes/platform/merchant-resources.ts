@@ -634,6 +634,29 @@ merchantResourceRouter.get("/machines/:id/host/archive", async (c) => {
   return c.json({ ok: true, task: result.task ?? null });
 });
 
+merchantResourceRouter.get("/machines/:id/host/tasks", async (c) => {
+  const { shopId, device } = await managedHost(c);
+  const host = hostConfigOf(device);
+  if (!host?.nodeId) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
+  const relay = machineRelayNamespace(c.env);
+  if (!relay) jsonError(503, "直连中继尚未配置", "RELAY_UNAVAILABLE");
+  const target = await resolveNodeChannel(c.env.DB, shopId, host.nodeId);
+  if (!target || !target.enabled) jsonError(409, "Launcher 节点不存在或已停用", "NODE_UNAVAILABLE");
+  const reply = await relay.getByName(target.channel).callNode(
+    "host.tasks.list",
+    {},
+    { id: crypto.randomUUID(), expiresAt: Date.now() + 20_000, timeoutMs: 25_000 },
+  );
+  c.header("Cache-Control", "no-store");
+  if (!reply.ok) {
+    return c.json({ ok: false, error: reply.error ?? "Launcher 离线" }, 409);
+  }
+  const result = reply.result && typeof reply.result === "object" && !Array.isArray(reply.result)
+    ? (reply.result as Record<string, unknown>)
+    : {};
+  return c.json({ ok: true, tasks: result.tasks ?? [], maintenance: result.maintenance === true, program: typeof result.program === "string" ? result.program : null });
+});
+
 merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
   const { user, shopId, device } = await managedHost(c);
   if (!hostConfigOf(device)) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
@@ -658,9 +681,14 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     }
   }
   const action = `host.${cmd.action}` as
+    | "host.stop"
     | "host.switch"
     | "host.key"
     | "host.text"
+    | "host.tasks.list"
+    | "host.tasks.remove"
+    | "host.tasks.retry"
+    | "host.maintenance.set"
     | "host.update.check"
     | "host.screenshot"
     | "host.reboot"
@@ -735,6 +763,13 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
         ...(cmd.fileIds ? { fileIds: cmd.fileIds } : {}),
         ...(cmd.filename ? { filename: cmd.filename } : {}),
       };
+      break;
+    case "tasks.remove":
+    case "tasks.retry":
+      payload = { taskId: cmd.taskId };
+      break;
+    case "maintenance.set":
+      payload = { enabled: cmd.enabled };
       break;
     case "download.status":
       payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };

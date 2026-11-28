@@ -47,6 +47,9 @@ describe("shop announcement catalog", () => {
     expect(announcementKeyOf({ type: "climate.off.failed", via: "system" })).toBeNull();
     expect(announcementKeyOf({ type: "climate.off.sent", via: "page" })).toBe("climate.off.sent");
     expect(announcementKeyOf({ type: "game.restarted", payload: { repeat: true } })).toBeNull();
+    expect(announcementKeyOf({type:"host.maintenance.changed",payload:{to:true}})).toBe("host.maintenance.entered");
+    expect(announcementKeyOf({type:"host.maintenance.changed",payload:{to:false}})).toBe("host.maintenance.exited");
+    expect(announcementKeyOf({type:"host.maintenance.changed",payload:{to:"true"}})).toBeNull();
     expect(announcementKeyOf({ type: "order.changed", payload: { action: "created" } })).toBe("order.created");
     expect(announcementKeyOf({ type: "order.changed", payload: { action: "fulfilled" } })).toBe("order.fulfilled");
     expect(announcementKeyOf({ type: "order.changed", payload: { action: "cancelled" } })).toBe("order.cancelled");

@@ -152,6 +152,8 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   fact("host", "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", "PRiSM Launcher"),
   fact("host", "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", "PRiSM Launcher"),
   fact("host", "archive.failed", "文件解包失败", "⚠️ {device} 解包「{title}」失败：{reason}", "PRiSM Launcher"),
+  fact("host", "host.maintenance.entered", "机台进入维护", "🛠 {device} 已进入维护模式，自动启动与崩溃拉起已暂停", "PRiSM Launcher"),
+  fact("host", "host.maintenance.exited", "机台结束维护", "✅ {device} 已结束维护，游戏自动守护已恢复", "PRiSM Launcher"),
   fact("host", "game.restarted", "游戏自动重启", "🔄 {device} 的游戏已退出，Launcher 已自动重新启动 {program}", "PRiSM Launcher"),
   fact("host", "reader.connected", "读卡器接入", "🔌 {device} 的读卡器已接入", "直连的 HINATA IO"),
   fact("host", "reader.disconnected", "读卡器断开", "⚠️ {device} 的读卡器已断开", "直连的 HINATA IO"),
@@ -240,6 +242,9 @@ const OUTCOMES: Record<string, AttemptOutcome> = { sent: "sent", failed: "failed
 export function announcementKeyOf(event: { type: string; via?: string | null; payload?: Record<string, unknown> }): string | null {
   const { type } = event;
   const payload = event.payload ?? {};
+  if (type === "host.maintenance.changed") {
+    return payload.to === true ? "host.maintenance.entered" : payload.to === false ? "host.maintenance.exited" : null;
+  }
   // A machine's power or an air conditioner switching, as a current watcher saw it happen.
   if (type === "power.changed" || type === "climate.changed") {
     const switched = payload.switched as { to?: unknown } | undefined;

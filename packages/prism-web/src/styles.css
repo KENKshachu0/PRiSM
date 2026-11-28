@@ -1821,3 +1821,8 @@ button.credential-row:not(:disabled):active {
 .page-upload-lightbox img { display: block; max-width: 100%; max-height: 92dvh; object-fit: contain; }
 .page-upload-lightbox button { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: #fff; background: #0008; }
 .account-footer .session-action { width: 100%; }
+.host-task-center { container-type: inline-size; container-name: launcher-tasks; }
+.host-task-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: start; }
+@container launcher-tasks (min-width: 680px) {
+  .host-task-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

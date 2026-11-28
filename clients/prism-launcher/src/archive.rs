@@ -116,7 +116,7 @@ struct ArchiveTaskRecord {
 
 impl ArchiveTaskRecord {
     fn snapshot(&self) -> Value {
-        json!({
+        let snapshot = json!({
             "taskId": self.task_id,
             "format": self.format.as_str(),
             "name": self.name,
@@ -133,7 +133,9 @@ impl ArchiveTaskRecord {
             "extractedBytes": self.extracted_bytes,
             "currentFile": self.current_file,
             "error": self.error,
-        })
+        });
+        crate::tasks::record("archive", snapshot.clone());
+        snapshot
     }
 
     fn event_payload(&self, status: &str, error: Option<&str>) -> Value {
@@ -154,12 +156,14 @@ impl ArchiveTaskRecord {
 }
 
 struct ArchiveManager {
+    worker_busy: AtomicBool,
     current: StdMutex<Option<ArchiveTaskRecord>>,
 }
 
 impl ArchiveManager {
     fn new() -> Self {
         Self {
+            worker_busy: AtomicBool::new(false),
             current: StdMutex::new(None),
         }
     }
@@ -207,7 +211,7 @@ pub fn start(
             .lock()
             .map_err(|_| "解包管理器状态锁定失败".to_string())?;
         if let Some(cur) = guard.as_ref() {
-            if cur.status.is_active() {
+            if cur.status.is_active() || mgr.worker_busy.load(Ordering::Acquire) {
                 return Err("已有进行中的解包任务，请先等待完成或取消".to_string());
             }
         }
@@ -228,6 +232,8 @@ pub fn start(
             cancel_flag: cancel_flag.clone(),
         };
         let snap = rec.snapshot();
+        if let Some(old) = guard.as_ref() { let _ = old.snapshot(); }
+        mgr.worker_busy.store(true, Ordering::Release);
         *guard = Some(rec);
         snap
     };
@@ -249,6 +255,19 @@ pub fn start(
     });
 
     Ok(json!({ "task": snapshot }))
+}
+
+/// Remove only a terminal task snapshot, never its downloaded/extracted files.
+pub fn forget(task_id: &str) -> Result<(), String> {
+    let mgr = manager();
+    let mut guard = mgr.current.lock().map_err(|_| "任务状态锁定失败")?;
+    if let Some(cur) = guard.as_ref() {
+        if cur.task_id == task_id {
+            if cur.status.is_active() || mgr.worker_busy.load(Ordering::Acquire) { return Err("任务仍在执行，请先取消并等待结束".into()); }
+            *guard = None;
+        }
+    }
+    Ok(())
 }
 
 pub fn status(task_id: Option<&str>) -> Result<Value, String> {
@@ -299,6 +318,7 @@ fn run_extract_task(
     app_dir: PathBuf,
     cancel_flag: Arc<AtomicBool>,
 ) {
+    let _worker = crate::tasks::WorkerGuard(&mgr.worker_busy);
     let mut sink = SandboxSink {
         mgr: mgr.clone(),
         task_id: task_id.clone(),
@@ -690,6 +710,37 @@ fn next_archive_task_id() -> String {
 mod tests {
     use super::*;
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn removing_task_does_not_delete_files_or_resurrect_on_poll() {
+        let dir = std::env::temp_dir().join(format!("prism-remove-task-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("retained.txt");
+        fs::write(&file, b"keep").unwrap();
+        let mgr = manager();
+        {
+            let mut guard = mgr.current.lock().unwrap();
+            *guard = Some(ArchiveTaskRecord {
+                task_id: "arc-remove-test".into(), format: ArchiveFormat::Zip, name: "sample.zip".into(),
+                source_path: "sample.zip".into(), dest_dir: dir.to_string_lossy().into_owned(),
+                conflict: DownloadConflict::Skip, status: ArchiveStatus::Extracting,
+                extracted_files: 0, skipped_files: 0, total_bytes: 0, extracted_bytes: 0,
+                current_file: None, error: None, cancel_flag: Arc::new(AtomicBool::new(false)),
+            });
+            guard.as_ref().unwrap().snapshot();
+        }
+        assert!(crate::tasks::remove("arc-remove-test").is_err());
+        mgr.current.lock().unwrap().as_mut().unwrap().status = ArchiveStatus::Cancelled;
+        mgr.worker_busy.store(true, Ordering::Release);
+        assert!(crate::tasks::remove("arc-remove-test").is_err());
+        mgr.worker_busy.store(false, Ordering::Release);
+        status(None).unwrap();
+        crate::tasks::remove("arc-remove-test").unwrap();
+        assert!(status(None).unwrap()["task"].is_null());
+        assert!(!crate::tasks::list().to_string().contains("arc-remove-test"));
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn recognizes_supported_archive_extensions_and_blocks_traversal() {
