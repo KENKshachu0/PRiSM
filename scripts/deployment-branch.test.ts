@@ -2,9 +2,12 @@ import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { assertDeploymentBranch } from "./deployment-branch";
 
 const source = new URL("../", import.meta.url);
+/** Starts several Bun processes in turn, which can outlast the default 5 s. */
+const SPAWNS_BUN_MS = 120_000;
 
 test("Workers Builds only permits the configured production branch", () => {
   for (const env of [ {}, { WORKERS_CI: "0" }, { WORKERS_CI: "1", WORKERS_CI_BRANCH: "main" },
@@ -48,11 +51,12 @@ test("the real deploy:beta entry rejects PR builds before any child command and 
     expect(run("main", { TEST_BUILD_FAILURE: "1" }).exitCode).not.toBe(0);
     expect(await Bun.file(join(root, "calls.json")).json()).toEqual(["build"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, SPAWNS_BUN_MS);
 
 test("direct platform deployment also rejects a PR branch before loading generated configuration", () => {
   const result = Bun.spawnSync([process.execPath, "run", "scripts/deploy-platform.ts"], {
-    cwd: source.pathname, env: { PATH: process.env.PATH!, WORKERS_CI: "1", WORKERS_CI_BRANCH: "fix/preview" }, stdout: "pipe", stderr: "pipe",
+    // Not `source.pathname`: on Windows that is `/C:/…`, which no directory is.
+    cwd: fileURLToPath(source), env: { PATH: process.env.PATH!, WORKERS_CI: "1", WORKERS_CI_BRANCH: "fix/preview" }, stdout: "pipe", stderr: "pipe",
   });
   expect(result.exitCode).not.toBe(0);
   expect(new TextDecoder().decode(result.stderr)).toContain("Refusing live deployment");

@@ -283,14 +283,15 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
   const { staffAssetDefinitionCommands: definitions, staffPricingEffectCommands: effects, staffPricingCommands: pricing } = deps;
   const ordered = (
     order: { id: string; playerId: string; businessItemName?: string; status?: string },
-    action: "created" | "fulfilled" | "cancelled",
+    /** What just happened to it; absent when nothing did. */
+    action?: "created" | "fulfilled" | "cancelled",
   ): ShopFact[] => [
     {
       name: "order.changed",
       playerId: order.playerId,
       payload: {
         orderId: order.id,
-        action,
+        ...(action ? { action } : {}),
         ...(order.businessItemName ? { itemName: order.businessItemName } : {}),
         ...(order.status ? { status: order.status } : {}),
       },
@@ -343,8 +344,8 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     businessItemOrderCommands: {
       ...orders,
       purchaseBusinessItem: after(orders.purchaseBusinessItem.bind(orders), (result) => ordered(result.order, "created")),
-      fulfillBusinessItemOrder: after(orders.fulfillBusinessItemOrder.bind(orders), (order) => ordered(order, "fulfilled")),
-      cancelBusinessItemOrder: after(orders.cancelBusinessItemOrder.bind(orders), (order) => ordered(order, "cancelled")),
+      fulfillBusinessItemOrder: after(orders.fulfillBusinessItemOrder.bind(orders), (order) => ordered(order, order.unchanged ? undefined : "fulfilled")),
+      cancelBusinessItemOrder: after(orders.cancelBusinessItemOrder.bind(orders), (order) => ordered(order, order.unchanged ? undefined : "cancelled")),
     },
     staffPlayerCommands: {
       ...players,

@@ -62,6 +62,14 @@ const RPC_TIMEOUT_MS = 5000;
 const ONLINE_KEY = "online";
 const LAST_LINK_KEY = "last-link";
 const HA_SESSION_KEY = "ha-session";
+/** The last game a launcher restarted, and when. */
+const LAST_RESTART_KEY = "last-game-restart";
+/**
+ * Restarts of one game closer together than this are one run of trouble. The
+ * launcher retries a game that keeps exiting at most a minute apart, for as
+ * long as it keeps exiting.
+ */
+const RESTART_RUN_MS = 10 * 60_000;
 /**
  * How long a silent machine is still believed alive.
  *
@@ -553,12 +561,14 @@ export class MachineRelay extends BaseDurableObject<Env> {
   private async offline(): Promise<void> {
     if ((await this.ctx.storage.get<boolean>(ONLINE_KEY)) === false) return;
     const session = await this.ctx.storage.get<string>(HA_SESSION_KEY);
+    // Read first: writing the link may find an unbound node's resource, and the
+    // shop hub knows the node by the name it registered under.
+    const channel = await this.channel();
     await this.setLink(false);
     if (this.liveAgents().length) {
       await this.setLink(true);
       return;
     }
-    const channel = await this.channel();
     const key = channel ? watcherKeyOf(channel) : "";
     if (channel && key) await shopHub(this.env, channel.shopId)?.relayOffline(channel.shopId, key, { session });
     if (!this.liveAgents().length) await this.ctx.storage.put(ONLINE_KEY, false);
@@ -869,12 +879,16 @@ export class MachineRelay extends BaseDurableObject<Env> {
       if (!channel) return;
       const machineId = await this.resolveMachineId(channel);
       if (!machineId) return;
+      const at = Date.now();
+      const last = await this.ctx.storage.get<{ program: string; at: number }>(LAST_RESTART_KEY);
+      await this.ctx.storage.put(LAST_RESTART_KEY, { program: inbound.program, at });
+      const repeat = last?.program === inbound.program && at - last.at < RESTART_RUN_MS;
       await this.record("game.restarted", (bus, bound) =>
         bus.signal({
           device: { id: bound.machineId },
           capability: "host",
           name: "game.restarted",
-          payload: { program: inbound.program },
+          payload: { program: inbound.program, ...(repeat ? { repeat: true } : {}) },
         }),
       );
       return;

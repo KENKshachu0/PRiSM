@@ -155,6 +155,30 @@ describe("shop facts", () => {
     sqlite.close();
   });
 
+  it("names what happened to an order only when something did", async () => {
+    const { sqlite, runtime, origin, facts } = fixture();
+    const merchant = origin({ channel: "merchant", resourceId: null });
+    const base = services([]);
+    const order = { id: "o3", playerId: "p3", businessItemName: "冰美式", status: "fulfilled" };
+    let settled = false;
+    const deps = withOrigin({
+      ...base,
+      businessItemOrderCommands: {
+        ...base.businessItemOrderCommands,
+        // As the service answers a second tap on "delivered": the order as it already stood.
+        fulfillBusinessItemOrder: async () => (settled ? { ...order, unchanged: true } : (settled = true, order)),
+      },
+    } as never, runtime, merchant);
+    await deps.businessItemOrderCommands.fulfillBusinessItemOrder({ orderId: "o3" });
+    await deps.businessItemOrderCommands.fulfillBusinessItemOrder({ orderId: "o3" });
+    expect(facts().map((row) => JSON.parse(row.payload_json!))).toEqual([
+      { orderId: "o3", action: "fulfilled", itemName: "冰美式", status: "fulfilled" },
+      { orderId: "o3", itemName: "冰美式", status: "fulfilled" },
+    ]);
+    await Promise.all(merchant.deferred);
+    sqlite.close();
+  });
+
   it("says an order, a player's standing and the shop's own rules changed, and nothing for a read", async () => {
     const { sqlite, runtime, origin, facts } = fixture();
     const calls: string[] = [];
@@ -171,8 +195,8 @@ describe("shop facts", () => {
     await deps.staffAssetDefinitionCommands.listAssetDefinitions();
     expect(calls).toEqual(["orders", "plans", "definitions"]);
     expect(facts().map((row) => [row.name, row.player_id, row.via, JSON.parse(row.payload_json!)])).toEqual([
-      ["order.changed", "p1", "merchant", { orderId: "o1" }],
-      ["order.changed", "p3", "merchant", { orderId: "o2" }],
+      ["order.changed", "p1", "merchant", { orderId: "o1", action: "created" }],
+      ["order.changed", "p3", "merchant", { orderId: "o2", action: "cancelled" }],
       ["player.changed", "p4", "merchant", { status: "disabled" }],
       ["player.changed", "p4", "merchant", {}],
       // The shop's rules are nobody's in particular.

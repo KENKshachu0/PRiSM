@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const source = new URL("../", import.meta.url);
+/** Starts several Bun processes in turn, which takes some 20 s on Windows. */
+const SPAWNS_BUN_MS = 120_000;
 
 test("Workers Builds prepares platform bindings before the existing Web build command", async () => {
   const root = mkdtempSync(join(tmpdir(), "prism-workers-build-"));
@@ -54,4 +56,4 @@ test("Workers Builds prepares platform bindings before the existing Web build co
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, SPAWNS_BUN_MS);

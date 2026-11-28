@@ -64,17 +64,22 @@ function fixture() {
   };
   const env = { DB: createD1DatabaseFromSqlite(sqlite) };
   const relay = new MachineRelay(ctx as any, env as any);
+  /** What the IO reported; the node's own coming and going is `signals`' to see. */
   const events = () =>
     sqlite.query<{ name: string; operation_id: string | null; sequence: number | null }, []>(
       `SELECT name, operation_id, json_extract(payload_json,'$.sequence') AS sequence
-       FROM device_events WHERE kind='signal' ORDER BY occurred_at, rowid`,
+       FROM device_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY occurred_at, rowid`,
     ).all();
+  const nodeSignals = () =>
+    sqlite.query<{ name: string }, []>(
+      "SELECT name FROM device_events WHERE kind='signal' AND name LIKE 'node.%' ORDER BY occurred_at, rowid",
+    ).all().map((row) => row.name);
   const link = () =>
     sqlite.query<{ to: string }, []>(
       `SELECT json_extract(payload_json,'$.to') AS "to" FROM device_events
        WHERE kind='change' AND name='link' ORDER BY occurred_at, rowid`,
     ).all().map((row) => row.to);
-  return { relay, ctx, sockets, sqlite, state, events, link, env, alarm: () => alarm, clearAlarm: () => { alarm = null; } };
+  return { relay, ctx, sockets, sqlite, state, events, nodeSignals, link, env, alarm: () => alarm, clearAlarm: () => { alarm = null; } };
 }
 
 /** Attach an agent socket the way an authenticated upgrade would. */
@@ -331,8 +336,8 @@ describe("MachineRelay link state", () => {
       headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-machine": "machine-1" },
     });
 
-  it("records the IO coming online and going offline as state changes", async () => {
-    const { relay, sockets, link } = fixture();
+  it("records the IO coming online and going offline, as state changes and as news", async () => {
+    const { relay, sockets, link, nodeSignals } = fixture();
     await relay.fetch(upgrade());
     // A second connection while already online is not a change.
     await relay.fetch(upgrade());
@@ -343,6 +348,7 @@ describe("MachineRelay link state", () => {
     sockets.splice(0, 1);
     await relay.webSocketClose(sockets[0] as any, 1006, "");
     expect(link()).toEqual(["online", "offline"]);
+    expect(nodeSignals()).toEqual(["node.online", "node.offline"]);
   });
 
   it("remembers that a socket announced E2EE across hibernation", async () => {

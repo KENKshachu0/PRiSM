@@ -118,9 +118,9 @@ export const actionLabels: Record<string, string> = {
   "download.captcha_required": "下载需要滑块验证",
   "archive.completed": "文件解包完成",
   "archive.failed": "文件解包失败",
-  "game.restarted": "游戏崩溃自动拉起",
-  "node.online": "边缘节点上线",
-  "node.offline": "边缘节点离线",
+  "game.restarted": "游戏自动重启",
+  "node.online": "硬件节点上线",
+  "node.offline": "硬件节点离线",
   "reader.connected": "读卡器插入",
   "reader.disconnected": "读卡器拔出",
   // What happened at the shop without a device doing anything (capability `shop`).
