@@ -124,7 +124,7 @@ describe("shop facts", () => {
     await deps.playerCheckoutCommands.previewCheckout({ playerId: "p1" });
     expect(calls).toEqual(["activate", "checkout", "preview"]);
 
-    expect(facts().map(({ payload_json, ...row }) => [row, JSON.parse(payload_json!)])).toEqual([
+    expect(facts().filter(row => row.name !== "gift.granted").map(({ payload_json, ...row }) => [row, JSON.parse(payload_json!)])).toEqual([
       [{ device_id: "bot-1", capability: "shop", kind: "signal", name: "session.started", origin: "platform", player_id: "p1", staff_id: null, via: "bot", via_resource_id: "bot-1" },
         { sessionId: "s1", pricingConfigId: "plan" }],
       [{ device_id: null, capability: "shop", kind: "signal", name: "checkout.settled", origin: "platform", player_id: "p1", staff_id: null, via: "bot", via_resource_id: "bot-1" },

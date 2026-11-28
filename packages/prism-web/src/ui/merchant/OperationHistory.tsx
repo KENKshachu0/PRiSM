@@ -113,6 +113,8 @@ export const actionLabels: Record<string, string> = {
   "wallet.adjusted": "调整余额",
   "assets.adjusted": "调整资产",
   "gift.redeemed": "兑换礼物",
+  "gift.purchased": "自助购买（已发放，待核账）",
+  "gift.granted": "礼物发放",
   "order.changed": "商品订单",
   "player.changed": "玩家档案",
   "shop.changed": "店铺配置",
@@ -211,6 +213,9 @@ function OperationEventRow({
   if (e.name === "assets.adjusted" && typeof e.payload.reason === "string" && e.payload.reason) {
     detail.push(t("原因：{reason}", { reason: e.payload.reason }));
   }
+  if (typeof e.payload.presentName === "string") detail.push(e.payload.presentName);
+  if (typeof e.payload.price === "number") detail.push(`¥${(e.payload.price / 100).toFixed(2)}`);
+  if (typeof e.payload.orderId === "string") detail.push(`订单：${e.payload.orderId}`);
   if (e.name === "gift.redeemed" && Array.isArray(e.payload.granted)) {
     const items = (e.payload.granted as Array<{ name?: unknown; quantity?: unknown }>)
       .filter((item) => typeof item.name === "string")
@@ -315,6 +320,8 @@ function OperationEventRow({
     </span>
   );
 
+  const receipt = e.name === "gift.purchased" && typeof e.payload.proof === "string"
+    ? <img src={e.payload.proof} alt="转账凭证" className="mt-2 max-h-48 max-w-full object-contain" /> : null;
   if (timeZone !== undefined) {
     const statusBadgeTone = isBad
       ? "bg-coral/10 text-coral"
@@ -328,6 +335,7 @@ function OperationEventRow({
           {detail.length > 0 && (
             <p className="mt-0.5 break-words text-xs text-ink/65">{detail.join(" · ")}</p>
           )}
+          {receipt}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
           <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadgeTone}`}>
@@ -347,6 +355,7 @@ function OperationEventRow({
       <div className="min-w-0">
         {titleNode}
         {detail.length > 0 && <p className="mt-1 break-words text-xs text-ink/70">{detail.join(" · ")}</p>}
+        {receipt}
         <p className="mt-1 text-xs text-ink/50 tabular-nums">{date(e.at)}</p>
       </div>
       <span className={`shrink-0 text-xs font-medium ${statusTone}`}>

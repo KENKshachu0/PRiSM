@@ -159,6 +159,11 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
       // Somebody starting on a resource is news only when the shop knows who.
       if (key === "occupancy.started" && !who) continue;
       const values: Record<string, string | BotMessage> = {};
+      if (key === "gift.purchased") values.bill = [
+        ...botMessage("自助购买（已发放，待店家核账）\n", ...(who ? [who] : []),
+          `\n礼物：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n订单：${payload.orderId}\n`),
+        { image: String(payload.proof) },
+      ];
       if (key.endsWith(".refused") || key.endsWith(".failed")) values.reason = attemptReason(payload);
       if (key === "card.consumed") values.verb = cardVerb(event);
       if (key.startsWith("cabinet.")) Object.assign(values, books(payload));
@@ -300,7 +305,7 @@ export const billingSubscriber: AfterSubscriber<EventContext> = {
   name: "billing-pages",
   when: "after",
   wants: [
-    "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed",
+    "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed", "gift.purchased",
     "order.changed", "player.changed", "seat.changed", ...SENT,
   ],
   async run(context, heard) {

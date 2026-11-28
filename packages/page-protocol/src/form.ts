@@ -1,12 +1,13 @@
-import type { PageBlock, PageButton, PageConsent, PageInputField, PageSelectField, PageToggleField } from "./blocks";
+import type { PageBlock, PageButton, PageConsent, PageInputField, PageSelectField, PageToggleField, PageUploadField } from "./blocks";
 import { walkPageBlocks } from "./tree";
 
 export type PageFieldValue = string | boolean;
 
-export type PageFieldBlock = PageInputField | PageSelectField | PageToggleField | PageConsent;
+export type PageFieldBlock = PageInputField | PageSelectField | PageToggleField | PageUploadField | PageConsent;
 
 export function isFieldBlock(block: PageBlock): block is PageFieldBlock {
-  return block.kind === "input" || block.kind === "select" || block.kind === "toggle" || block.kind === "consent";
+  return block.kind === "input" || block.kind === "select" || block.kind === "toggle" || block.kind === "upload"
+    || block.kind === "consent";
 }
 
 function defaultFieldValue(field: PageFieldBlock): PageFieldValue {
@@ -14,6 +15,8 @@ function defaultFieldValue(field: PageFieldBlock): PageFieldValue {
     case "input":
     case "select":
       return typeof field.defaultValue === "string" ? field.defaultValue : "";
+    case "upload":
+      return "";
     case "toggle":
       return typeof field.defaultValue === "boolean" ? field.defaultValue : false;
     case "consent":
@@ -66,6 +69,9 @@ export function canSubmitButton(
         break;
       case "input":
         if (field.required && (typeof value !== "string" || value.trim().length === 0)) return false;
+        break;
+      case "upload":
+        if (field.required && !value) return false;
         break;
       case "select":
         if (field.required) {

@@ -55,7 +55,7 @@ export function accountMenuFor(
     tabs: opts.shopBills || opts.billingActive
       ? [
           ...(opts.includeBillTab ? [{ id: "bill", label: t("账单") }] : []),
-          { id: "redeem", label: t("兑换") },
+          { id: "redeem", label: t("充值") },
           { id: "history", label: t("记录") },
           { id: "wallet", label: t("钱包") },
           { id: "bindings", label: t("身份") },

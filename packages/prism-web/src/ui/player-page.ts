@@ -174,6 +174,27 @@ export function openPageChannel(
   };
 }
 
+/** What a pending action is known by. A payload carrying a picture is too long to be a storage key, so it is digested. */
+export function operationKey(action: string, payload: Record<string, unknown> | undefined): string {
+  const text = JSON.stringify(payload ?? null);
+  if (text.length <= 512) return `${action}:${text}`;
+  // Two FNV-style lanes: enough to tell one picture from another, and available outside secure contexts.
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    a = Math.imul(a ^ code, 0x01000193);
+    b = Math.imul(b ^ code, 0x5bd1e995);
+  }
+  return `${action}:${text.length}:${(a >>> 0).toString(16)}-${(b >>> 0).toString(16)}`;
+}
+
+/** An action uploading a picture is given long enough to send it. */
+export function actionRetry(payload: Record<string, unknown> | undefined) {
+  const uploads = Object.values(payload ?? {}).some((value) => typeof value === "string" && value.length > 64_000);
+  return uploads ? { ...ACTION_RETRY, timeoutMs: 60_000 } : ACTION_RETRY;
+}
+
 /**
  * Operation ids of actions that got no answer, kept for the tab's life so a
  * retry after a reload is the same operation and cannot be done twice.

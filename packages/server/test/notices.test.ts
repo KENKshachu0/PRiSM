@@ -75,9 +75,9 @@ describe("player notices", () => {
   });
 
   it("explains redeemed gifts and exhausted public codes without suggesting a retry", () => {
-    expect(notice("PRESENT_ONCE_PER_PLAYER_REDEEMED", "zh")).toMatchObject({ body: "您已经领取过这份礼物", display: "dialog" });
+    expect(notice("PRESENT_ONCE_PER_PLAYER_REDEEMED", "zh")).toMatchObject({ body: "您已经领取过了", display: "dialog" });
     expect(notice("REDEEM_CODE_MAX_USE_REACHED", "zh")).toMatchObject({ body: "兑换码已被领完", display: "dialog" });
-    expect(notice("PRESENT_GRANT_LIMIT_REACHED", "en")).toMatchObject({ body: "You have reached this gift's per-player limit.", display: "dialog" });
+    expect(notice("PRESENT_GRANT_LIMIT_REACHED", "en")).toMatchObject({ body: "You have reached the per-player limit.", display: "dialog" });
   });
 
   it("tells an operator why the cabinet could not be read", () => {

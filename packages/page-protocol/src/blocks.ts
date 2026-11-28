@@ -55,7 +55,8 @@ export type PageStatusIcon =
   | "receipt"
   | "wallet"
   | "identity"
-  | "options";
+  | "options"
+  | "success";
 
 export type PageButtonIcon =
   | "coin"
@@ -102,7 +103,7 @@ export type PageButton = {
   collect?: string[];
   /** Confirmation modal shown before dispatching the action. */
   confirm?: PageButtonConfirm;
-  /** Sent back as they are with the action. */
+  /** Sent back as they are with the action. `sheet.close` is the one action a client runs itself: it closes the sheet. */
   payload?: Record<string, unknown>;
   /** The block that must be agreed to first; the action then carries `consent: true`. */
   requires?: string;
@@ -226,6 +227,54 @@ export type PageToggleField = {
   defaultValue?: boolean;
   required?: boolean;
   enabled?: boolean;
+};
+
+/**
+ * A picture the player picks from their device. Its value, and what a button collects, is an image
+ * data URL (`image/png`, `image/jpeg` or `image/webp`). A client shrinks a larger picture to fit
+ * `maxBytes` before refusing it.
+ */
+export type PageUploadField = {
+  kind: "upload";
+  id: string;
+  name?: string;
+  label: string;
+  hint?: string;
+  required?: boolean;
+  enabled?: boolean;
+  /** Largest decoded image the value may carry. */
+  maxBytes: number;
+  previewLabel: string;
+  replaceLabel: string;
+  removeLabel: string;
+  closeLabel: string;
+  errors: { unsupported: string; tooLarge: string; unreadable: string };
+};
+
+/** Text the player takes elsewhere, such as where to pay. */
+export type PageCopy = {
+  kind: "copy";
+  id: string;
+  title?: string;
+  text: string;
+  copyLabel: string;
+  copiedLabel: string;
+};
+
+/** Pages outside the platform, opened in the browser. Clients open only `http(s)` addresses. */
+export type PageLinks = {
+  kind: "links";
+  id: string;
+  title?: string;
+  items: Array<{ id: string; label: string; url: string }>;
+};
+
+/** Tabs over what is shown: picking one reads `open` in place of the current view, without drilling into it. */
+export type PageSegments = {
+  kind: "segments";
+  id: string;
+  selected: string;
+  items: Array<{ id: string; label: string; open: PageTarget }>;
 };
 
 export type PageSignInMethod = {
@@ -427,6 +476,8 @@ export type PageList = {
   kind: "list";
   id: string;
   items: PageListItem[];
+  /** `grid` draws the items as two columns of cards, `trailing` under the title. Rows otherwise. */
+  layout?: "grid";
   timeZone?: string;
   emptyText?: string;
   emptyIcon?: "receipt" | "inbox";
@@ -461,6 +512,10 @@ export type PageBlock =
   | PageInputField
   | PageSelectField
   | PageToggleField
+  | PageUploadField
+  | PageCopy
+  | PageLinks
+  | PageSegments
   | PageSignIn
   | PageBinding
   | PagePricing
@@ -482,6 +537,8 @@ export type Page = {
   offerPasskeySetup: boolean;
   title?: string;
   backLabel?: string;
+  /** This ends what led here, such as a receipt: no way back to the step before it is offered. */
+  hidesBack?: boolean;
   accountMenu?: PageAccountMenu;
   clientNotices?: Record<string, PageNotice>;
   blocks: PageBlock[];

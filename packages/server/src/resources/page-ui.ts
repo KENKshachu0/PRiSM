@@ -1,7 +1,7 @@
 import type {
-  PageBanner, PageBill, PageBlock, PageButton, PageConsent, PageDivider, PageImage, PageInputField, PageKeyValue,
-  PageKeyValueItem, PageList, PageListItem, PageRow, PageSection, PageSelectField, PageSelectOption, PageStatusIcon, PageText,
-  PageToggleField,
+  PageBanner, PageBill, PageBlock, PageButton, PageConsent, PageCopy, PageDivider, PageImage, PageInputField, PageKeyValue,
+  PageKeyValueItem, PageLinks, PageList, PageListItem, PageRow, PageSection, PageSegments, PageSelectField, PageSelectOption,
+  PageStatusIcon, PageText, PageToggleField, PageUploadField,
 } from "@prism/page-protocol";
 
 /** Builds page blocks, leaving out what was not given. The platform's own pages are made with these too. */
@@ -98,6 +98,22 @@ export const pageUi = {
     opts: Omit<PageToggleField, "kind" | "id" | "label"> = {},
   ): PageToggleField {
     return compact({ kind: "toggle", id, label, ...opts });
+  },
+
+  upload(id: string, opts: Omit<PageUploadField, "kind" | "id">): PageUploadField {
+    return compact({ kind: "upload", id, ...opts });
+  },
+
+  copy(id: string, text: string, opts: Omit<PageCopy, "kind" | "id" | "text">): PageCopy {
+    return compact({ kind: "copy", id, text, ...opts });
+  },
+
+  links(id: string, items: PageLinks["items"], opts: Omit<PageLinks, "kind" | "id" | "items"> = {}): PageLinks {
+    return compact({ kind: "links", id, items, ...opts });
+  },
+
+  segments(id: string, selected: string, items: PageSegments["items"]): PageSegments {
+    return { kind: "segments", id, selected, items };
   },
 
   consent(id: string, text: string): PageConsent {

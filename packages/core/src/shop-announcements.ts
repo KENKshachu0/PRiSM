@@ -109,6 +109,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   fact("billing", "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
   fact("billing", "checkout.settled", "结账", "{bill}"),
   fact("billing", "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}"),
+  fact("billing", "gift.purchased", "自助礼物待核账", "{bill}"),
   fact("billing", "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
 
   notice("system", "platform.maintenance", "系统维护", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务"),

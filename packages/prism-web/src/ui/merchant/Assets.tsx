@@ -1,3 +1,4 @@
+import { GiftStoreEditor } from "./GiftStoreEditor";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Plus } from "lucide-react";
@@ -82,7 +83,7 @@ export function AssetsPage() {
   const [codesRevision, setCodesRevision] = useState(0);
   // The tab is in the URL so other pages can link straight to gifts or codes.
   const [params, setParams] = useSearchParams();
-  const tabs = ["assets", "effects", "gifts", "codes"];
+  const tabs = ["assets", "effects", "gifts", "codes", "store"];
   const tab = tabs.includes(params.get("tab") ?? "") ? params.get("tab")! : "assets";
   const setTab = (next: string) => {
     const query = new URLSearchParams(params);
@@ -167,7 +168,7 @@ export function AssetsPage() {
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <h2 className="text-xl font-semibold">{t("资产与兑换")}</h2>
-        {canWrite && (
+        {canWrite && tab !== "store" && (
           <button
             data-tour="assets-create-btn"
             className={primary}
@@ -191,6 +192,7 @@ export function AssetsPage() {
               ["effects", "优惠"],
               ["gifts", "礼物"],
               ["codes", "兑换码"],
+              ["store", "商店"],
             ].map(([key, label]) => (
               <button
                 key={key}
@@ -203,7 +205,7 @@ export function AssetsPage() {
             ))}
           </nav>
         </div>
-        {tab !== "codes" && (
+        {tab !== "codes" && tab !== "store" && (
           <label className="flex shrink-0 items-center gap-2 pb-1 text-sm">
             <input
               type="checkbox"
@@ -420,6 +422,13 @@ export function AssetsPage() {
               ))}
           </Table>
         ))}
+      {tab === "store" && (
+        <GiftStoreEditor
+          presents={presents.data?.presents ?? []}
+          assets={assets.data?.assetDefinitions ?? []}
+          onOpenGifts={() => setTab("gifts")}
+        />
+      )}
       {tab === "codes" && (
         <RedeemCodesTab
           presents={presents.data?.presents ?? []}

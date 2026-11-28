@@ -240,11 +240,16 @@ export const platformSchema = [
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS player_operations (
-    id TEXT PRIMARY KEY,
     shop_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
-    type TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','unknown')),
+    request_hash TEXT NOT NULL DEFAULT '',
+    result_json TEXT,
+    created_at TEXT NOT NULL,
+    device_id TEXT,
+    PRIMARY KEY(shop_id,user_id,id)
   )`,
   `CREATE TABLE IF NOT EXISTS qq_binding_codes (
     id TEXT PRIMARY KEY,
@@ -370,6 +375,17 @@ export function initializeLocalDatabase(
 
   for (const statement of platformSchema) {
     db.run(statement);
+  }
+  const operationKind = db.query("SELECT name FROM pragma_table_info('player_operations') WHERE name='kind'").get();
+  if (!operationKind) {
+    db.transaction(() => {
+      db.run("ALTER TABLE player_operations RENAME TO player_operations_legacy_local");
+      db.run(platformSchema.find(sql => sql.startsWith("CREATE TABLE IF NOT EXISTS player_operations ("))!);
+      // Legacy rows have no trustworthy result: preserve them as unknown, never replay a grant.
+      db.run(`INSERT INTO player_operations(shop_id,user_id,id,kind,status,request_hash,created_at)
+        SELECT shop_id,user_id,id,type,'unknown','',created_at FROM player_operations_legacy_local`);
+      db.run("DROP TABLE player_operations_legacy_local");
+    })();
   }
   const reportExcluded = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='report_excluded'").get();
   if (!reportExcluded) db.run("ALTER TABLE players ADD COLUMN report_excluded INTEGER NOT NULL DEFAULT 0 CHECK (report_excluded IN (0,1))");

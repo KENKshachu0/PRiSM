@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, Loader2, X } from "lucide-react";
-import { allPageBlocks, type Page, type PageCelebration, type PageTarget } from "@prism/page-protocol";
+import { allPageBlocks, walkPageBlocks, type Page, type PageCelebration, type PageTarget } from "@prism/page-protocol";
 import { api, ApiError } from "../api";
 import { useI18n } from "../i18n";
 import { useAuth } from "./AuthContext";
@@ -87,6 +87,7 @@ export function AccountSheetPage({
   onRefreshHost,
   onCheckout,
   onCheckoutPending,
+  onClose,
 }: {
   shopCode: string;
   initialView: string;
@@ -95,6 +96,7 @@ export function AccountSheetPage({
   onRefreshHost?: () => void;
   onCheckout: () => void;
   onCheckoutPending: (pending: boolean) => void;
+  onClose?: () => void;
 }) {
   const { t, errorText, locale } = useI18n();
   const { setBillingActive } = useAuth();
@@ -200,6 +202,13 @@ export function AccountSheetPage({
     ]);
   };
 
+  /** The page on screen stays until the one picked arrives. */
+  const replaceTarget = (target: PageTarget) => {
+    setError("");
+    setLoadMoreError(null);
+    setStack((prev) => [...prev.slice(0, -1), { target }]);
+  };
+
   const loadMore = async (blockId: string, target: PageTarget) => {
     if (loadingMoreId) return;
     setLoadingMoreId(blockId);
@@ -225,7 +234,7 @@ export function AccountSheetPage({
   };
 
   useEffect(() => {
-    if (stack.length > 1) {
+    if (stack.length > 1 && !page?.hidesBack) {
       latestBackChange.current?.({
         ...(page?.backLabel ? { label: page.backLabel } : {}),
         onBack: () => {
@@ -237,11 +246,13 @@ export function AccountSheetPage({
     } else {
       latestBackChange.current?.(null);
     }
-  }, [stack.length, page?.backLabel]);
+  }, [stack.length, page?.backLabel, page?.hidesBack]);
 
   useEffect(() => () => latestBackChange.current?.(null), []);
 
-  const hasFooter = !!page?.footer?.length && !celebration;
+  // A bill's checkout button floats over the scrolling bill; any other footer sits under its content.
+  const floatingFooter = !!page?.footer?.length && !celebration
+    && walkPageBlocks(page.blocks).some((block) => block.kind === "bill");
   const prefix = (
     <>
       {error && (
@@ -257,17 +268,19 @@ export function AccountSheetPage({
   );
 
   return (
-    <div ref={container} className={`account-content ${hasFooter ? "account-bill" : ""}`}>
+    <div ref={container} className={`account-content ${floatingFooter ? "account-bill" : ""}`}>
       {page ? (
         <PlayerPageBlocks
           page={page}
           act={act}
           read={async () => setAttempt((v) => v + 1)}
           openTarget={openTarget}
+          replaceTarget={replaceTarget}
+          closeSheet={onClose}
           loadMore={loadMore}
           loadingMoreId={loadingMoreId}
           loadMoreError={loadMoreError}
-          disabled={celebration !== null}
+          disabled={celebration !== null || busy}
           onCelebrate={(next) => setCelebration(next)}
           onBusyChange={setActionBusy}
           bodyClassName="account-scroll"

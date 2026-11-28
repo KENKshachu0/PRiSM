@@ -1,3 +1,5 @@
+import { readRechargeChannels, rechargeChannelsSchema, RECHARGE_CHANNELS_KEY } from "../../resources/recharge-channels.js";
+import { z } from "zod";
 import { Hono } from "hono";
 import { PrismDomainError } from "@prism/core";
 import type { StaffRedeemCodeUsageFilter, StaffRedeemCodeValidityFilter } from "@prism/application";
@@ -32,6 +34,26 @@ redeemRouter.get("/presents", async (c) => {
   const deps = getShopDeps(c);
   const presents = await deps.staffRedeemCommands.listPresents();
   return c.json({ presents: presents.map(toPresentManagementView) });
+});
+
+redeemRouter.get("/gift-store", async (c) => {
+ const shop = getShop(c); await staffPrincipal(c, shop, true);
+ const offers = await c.env.DB.prepare("SELECT present_id AS presentId,enabled,price,instructions,section,sort_order AS sortOrder FROM self_service_gift_offers WHERE shop_id=? ORDER BY sort_order,present_id")
+ .bind(shop.id).all(); return c.json({ offers: offers.results, purchaseChannels: await readRechargeChannels(c.env.DB, shop.id) });
+});
+redeemRouter.post("/gift-store", async (c) => {
+ const shop = getShop(c); await staffPrincipal(c, shop);
+ const body = z.object({ purchaseChannels: rechargeChannelsSchema.optional(), offers: z.array(z.object({ presentId: z.string().min(1).max(200), enabled: z.boolean(), price: z.number().int().positive().max(100000000), instructions: z.string().min(1).max(4000), section: z.string().max(100), sortOrder: z.number().int().min(0).max(10000) })).max(100) }).parse(await c.req.json());
+ const presents = await getShopDeps(c).staffRedeemCommands.listPresents();
+ if (new Set(body.offers.map(o => o.presentId)).size !== body.offers.length || body.offers.some(o => !presents.some(p => p.id === o.presentId))) jsonError(400,"礼物不存在或重复上架");
+ await c.env.DB.batch([
+ ...(body.purchaseChannels === undefined ? [] : [c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
+ ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
+ .bind(shop.id,RECHARGE_CHANNELS_KEY,JSON.stringify(body.purchaseChannels),new Date().toISOString())]),
+ c.env.DB.prepare("DELETE FROM self_service_gift_offers WHERE shop_id=?").bind(shop.id),
+ ...body.offers.map(o => c.env.DB.prepare(`INSERT INTO self_service_gift_offers (shop_id,present_id,enabled,price,instructions,section,sort_order) VALUES (?,?,?,?,?,?,?)`)
+ .bind(shop.id,o.presentId,o.enabled ? 1 : 0,o.price,o.instructions,o.section,o.sortOrder))]);
+ return c.json({ ok: true });
 });
 
 // Create Present

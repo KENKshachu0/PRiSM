@@ -44,7 +44,7 @@ describe("shop page renderers", () => {
       billingBadge: "计费中",
       tabs: [
         { id: "bill", label: "账单" },
-        { id: "redeem", label: "兑换" },
+        { id: "redeem", label: "充值" },
         { id: "history", label: "记录" },
         { id: "wallet", label: "钱包" },
         { id: "bindings", label: "身份" },
@@ -224,7 +224,7 @@ describe("shop page renderers", () => {
       head: HEAD,
       checkoutGeo: false,
     });
-    expect(redeemForm.title).toBe("Redeem");
+    expect(redeemForm.title).toBe("Top up");
     expect(redeemForm.blocks[0]).toMatchObject({ kind: "input", id: "code", placeholder: "Redemption code", required: true });
     expect((redeemForm.blocks[0] as { label?: string }).label).toBeUndefined();
     expect(redeemForm.blocks[1]).toMatchObject({ kind: "button", action: "redeem.submit", collect: ["code"] });
@@ -234,9 +234,9 @@ describe("shop page renderers", () => {
       view: "redeem",
       head: HEAD,
       checkoutGeo: false,
-      redeemed: true,
+      recharge: { receipt: { source: "redeem", presentName: "Gift", items: [] } },
     });
-    expect(redeemDone.blocks[0]).toMatchObject({ kind: "banner", body: "Redeemed successfully", level: "success" });
+    expect(redeemDone.blocks[0]).toMatchObject({ icon: "success", text: "Redeemed successfully", detail: "Added to your account" });
 
     const historyList = renderAccountSheetPage({
       locale: "en",
@@ -613,7 +613,12 @@ describe("shop player page routes", () => {
       expect(goodRedeem.status).toBe(200);
       const goodRedeemBody = ((await goodRedeem.json()) as { data: { ok: boolean; page: Page } }).data;
       expect(goodRedeemBody.ok).toBe(true);
-      expect(goodRedeemBody.page.blocks[0]).toMatchObject({ kind: "banner", body: "兑换成功", level: "success" });
+      expect(goodRedeemBody.page.blocks[0]).toMatchObject({ icon: "success", text: "兑换成功" });
+      // 500 cents granted on top of the 10000 yuan held.
+      expect(goodRedeemBody.page.blocks[1]).toMatchObject({
+        blocks: [{ items: [{ label: "猫粮", value: "+5", badge: "现有 10005" }] }],
+      });
+      expect(goodRedeemBody.page.blocks[2]).toMatchObject({ items: [{ id: "item", value: "充值礼" }] });
 
       // Checkout confirm -> returns celebration + receipt + settled shop page without footer
       const checkoutRes = await app.fetch(
@@ -753,6 +758,136 @@ describe("shop player page routes", () => {
       expect(unbound.blocks.map((b) => b.kind)).toEqual(["binding", "bill"]);
       expect(unbound.footer).toBeUndefined();
       expect(unbound.accountMenu).toEqual({ tabs: [], logoutLabel: "退出登录" });
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe("recharge sheet", () => {
+  const offers = [
+    { id: "p50", name: "50 元余额", price: 5000, instructions: "转账 50 元", section: "余额" },
+    { id: "pass", name: "月卡", price: 19900, instructions: "转账 199 元", section: "通行证" },
+    { id: "p100", name: "100 元余额", price: 10000, instructions: "转账 100 元", section: "余额" },
+  ];
+  const channels = [{ label: "店家商城", url: "https://example.com/store" }];
+  const sheet = (recharge: Parameters<typeof renderAccountSheetPage>[0]["recharge"]) =>
+    renderAccountSheetPage({ locale: "zh", view: "redeem", head: HEAD, checkoutGeo: false, recharge });
+  const kinds = (page: Page) => page.blocks.map((block) => block.kind);
+
+  it("keeps code redemption first, with tabs only when the shop sells something", () => {
+    expect(kinds(sheet({}))).toEqual(["input", "button"]);
+    const page = sheet({ offers, channels });
+    expect(page.title).toBe("充值");
+    expect(kinds(page)).toEqual(["segments", "input", "button", "links"]);
+    expect(page.blocks[0]).toMatchObject({ selected: "code", items: [{ label: "兑换码" }, { label: "自助购买", open: { view: "redeem", item: "store" } }] });
+    expect(page.blocks[3]).toMatchObject({ title: "购买兑换码", items: [channels[0]] });
+  });
+
+  it("lays products out in two columns, grouped and filterable by section", () => {
+    const all = sheet({ item: "store", offers });
+    expect(kinds(all)).toEqual(["segments", "segments", "list"]);
+    expect(all.blocks[2]).toMatchObject({
+      layout: "grid",
+      items: [
+        { id: "p50", group: "余额", trailing: "¥50.00", open: { view: "redeem", item: "offer:p50" } },
+        { id: "p100", group: "余额" },
+        { id: "pass", group: "通行证" },
+      ],
+    });
+    const filtered = sheet({ item: "store:通行证", offers });
+    expect(filtered.blocks[1]).toMatchObject({ selected: "section:通行证" });
+    expect((filtered.blocks[2] as { items: Array<{ id: string }> }).items.map((item) => item.id)).toEqual(["pass"]);
+    expect(sheet({ item: "store", offers: [] }).blocks[1]).toMatchObject({ style: "status", text: "暂无可选项目" });
+  });
+
+  it("confirms one product on its own step, with the receipt required to submit", () => {
+    const page = sheet({ item: "offer:p50", offers });
+    expect(page.title).toBe("确认购买");
+    expect(page.backLabel).toBe("返回选择项目");
+    expect(kinds(page)).toEqual(["kv", "copy", "upload"]);
+    expect(page.blocks[1]).toMatchObject({ text: "转账 50 元", copyLabel: "复制" });
+    expect(page.blocks[2]).toMatchObject({ id: "proof:p50", name: "proof", required: true });
+    expect(page.footer).toMatchObject([{ kind: "button", action: "gift.purchase", collect: ["proof:p50"], payload: { presentId: "p50" } }]);
+    expect(sheet({ item: "offer:gone", offers }).blocks[0]).toMatchObject({ style: "status", text: "该项目已停止开放" });
+  });
+
+  it("ends redeeming and buying on one receipt that says what came in and what is held now", () => {
+    const items = [
+      { assetType: "currency", assetCode: "paid", name: "充值余额", quantity: 50, owned: 150 },
+      { assetType: "pass", assetCode: "night", name: "夜场月卡", quantity: 1, owned: null },
+    ];
+    const bought = sheet({ receipt: { source: "purchase", presentName: "50 元余额", price: 5000, orderId: "o1", items } });
+    const redeemed = sheet({ receipt: { source: "redeem", presentName: "50 元余额", items } });
+    for (const page of [bought, redeemed]) {
+      expect(page.blocks.map((block) => block.id)).toEqual(["receipt-status", "receipt-grants", "receipt-details"]);
+      expect(page.blocks[1]).toMatchObject({
+        title: "本次到账",
+        blocks: [{ items: [
+          { label: "充值余额", value: "+50", badge: "现有 150", icon: "wallet" },
+          { label: "夜场月卡", value: "+1", badge: "尚未生效", icon: "pass" },
+        ] }],
+      });
+      expect(page.footer).toMatchObject([{ kind: "button", action: "sheet.close", label: "完成" }]);
+      expect(page.hidesBack).toBe(true);
+    }
+    expect(bought.blocks[0]).toMatchObject({ style: "status", icon: "success", text: "充值成功" });
+    expect(redeemed.blocks[0]).toMatchObject({ style: "status", icon: "success", text: "兑换成功" });
+    expect(bought.blocks[2]).toMatchObject({ items: [{ value: "50 元余额" }, { value: "¥50.00" }, { value: "o1" }] });
+    expect(redeemed.blocks[2]).toMatchObject({ items: [{ value: "50 元余额" }] });
+    expect((redeemed.blocks[2] as { items: unknown[] }).items).toHaveLength(1);
+  });
+});
+
+describe("self-service purchase through the page action", () => {
+  beforeEach(() => {
+    clearShopDependenciesCache();
+    clearRateLimitMemory();
+  });
+
+  it("serves the store, grants on submit and keeps the confirm step when refused", async () => {
+    const { sqlite, env, app } = await createShopPageFixture();
+    try {
+      sqlite.run(
+        "INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,instructions,section,sort_order) VALUES ('shop','gift',1,5000,'转账 50 元','余额',0)",
+      );
+      const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+      const read = async (query: string) =>
+        ((await (await app.fetch(new Request(`https://prism.test/api/v1/shops/shop-code/player/page?${query}`, { headers }), env)).json()) as { data: Page }).data;
+      const press = async (payload: Record<string, unknown>, operationId: string = crypto.randomUUID()) => {
+        const response = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/player/action", {
+          method: "POST", headers,
+          body: JSON.stringify({ view: "redeem", operationId, action: "gift.purchase", payload }),
+        }), env);
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { data: { ok: boolean; page: Page; notices: Array<{ code: string }> } }).data;
+      };
+
+      expect((await read("view=redeem&item=store")).blocks.map((block) => block.kind)).toEqual(["segments", "list"]);
+      expect((await read("view=redeem&item=offer%3Agift")).blocks.map((block) => block.kind)).toEqual(["kv", "copy", "upload"]);
+
+      const payload = { presentId: "gift", proof: "data:image/png;base64,YQ==" };
+      const operationId = crypto.randomUUID();
+      const granted = await press(payload, operationId);
+      expect(granted.ok).toBe(true);
+      expect(granted.page.blocks[0]).toMatchObject({ icon: "success", text: "充值成功" });
+      expect(granted.page.blocks[1]).toMatchObject({ blocks: [{ items: [{ value: "+5", badge: "现有 10005" }] }] });
+      // The same operation again answers the same receipt without granting twice.
+      expect((await press(payload, operationId)).page.blocks).toEqual(granted.page.blocks);
+      // A client that does not know `sheet.close` sends it: it gets the form back, not an error.
+      const closed = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/player/action", {
+        method: "POST", headers,
+        body: JSON.stringify({ view: "redeem", operationId: crypto.randomUUID(), action: "sheet.close" }),
+      }), env);
+      expect(((await closed.json()) as { data: { ok: boolean; page: Page } }).data.page.blocks.map((block) => block.kind))
+        .toEqual(["segments", "input", "button"]);
+      expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 1 });
+
+      sqlite.run("UPDATE presents SET once_per_player=1 WHERE id='gift'");
+      const refused = await press(payload);
+      expect(refused.ok).toBe(false);
+      expect(refused.notices.map((item) => item.code)).toEqual(["PRESENT_ONCE_PER_PLAYER_REDEEMED"]);
+      expect(refused.page.blocks.map((block) => block.kind)).toEqual(["kv", "copy", "upload"]);
     } finally {
       sqlite.close();
     }

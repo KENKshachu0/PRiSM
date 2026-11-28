@@ -8,7 +8,9 @@ import { ClimateBlock } from "./ClimateBlock";
 import { BannerBlock, ImageBlock, KeyValueBlock, RowBlock, SectionBlock, TableBlock, TextBlock } from "./ContentBlocks";
 import { ConsentBlock, InputBlock, SelectBlock, ToggleBlock } from "./FieldBlocks";
 import { ListBlock } from "./ListBlock";
+import { CopyBlock, LinksBlock, SegmentsBlock } from "./NavigationBlocks";
 import { usePageContext } from "./page-context";
+import { UploadBlock } from "./UploadBlock";
 
 export function BlockList({ blocks, depth }: { blocks: PageBlock[]; depth: number }) {
   return <>{blocks.map((block) => <BlockView key={block.id} block={block} depth={depth} />)}</>;
@@ -30,6 +32,10 @@ function BlockView({ block, depth }: { block: PageBlock; depth: number }) {
     case "select": return <SelectBlock block={block} />;
     case "toggle": return <ToggleBlock block={block} />;
     case "consent": return <ConsentBlock block={block} />;
+    case "upload": return <UploadBlock key={block.id} block={block} />;
+    case "copy": return <CopyBlock block={block} />;
+    case "links": return <LinksBlock block={block} />;
+    case "segments": return <SegmentsBlock block={block} />;
     case "button": return <ButtonBlock block={block} />;
     case "signin": return <SessionSignIn methods={block.methods} />;
     case "binding": return <PlatformBinding code={page.shopCode} labels={block} />;

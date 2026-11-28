@@ -15,7 +15,7 @@ export type BotMessagePlayer = {
   identities: Array<{ provider: string; subject: string; name?: string }>;
 };
 
-export type BotMessageSegment = { text: string } | { player: BotMessagePlayer };
+export type BotMessageSegment = { text: string } | { player: BotMessagePlayer } | { image: string };
 
 export type BotMessage = BotMessageSegment[];
 
@@ -48,12 +48,12 @@ export function maskBotMessagePlayers(
     ...message.map((segment) =>
       "player" in segment
         ? (shouldMask(segment.player) ? replacement : segment.player)
-        : segment.text,
+        : "text" in segment ? segment.text : [segment],
     ),
   );
 }
 
 /** The message as plain text, players by their platform names; for logs and tests. */
 export function botMessageText(message: BotMessage): string {
-  return message.map((segment) => ("text" in segment ? segment.text : segment.player.displayName ?? segment.player.playerId)).join("");
+  return message.map((segment) => ("text" in segment ? segment.text : "player" in segment ? segment.player.displayName ?? segment.player.playerId : "[图片]")).join("");
 }
