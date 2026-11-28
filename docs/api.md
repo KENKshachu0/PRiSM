@@ -2,7 +2,7 @@
 
 API 由 `packages/server-hono` 提供实现，本文档和服务端路由是客户端集成的接口依据。
 
-所有成功的响应均返回 JSON 格式的视图模型（View Model），而非原始的数据库行数据。发生异常时，错误响应的格式如下：
+REST API 成功响应返回 JSON 格式的视图模型（View Model）。MCP 使用独立 JSON-RPC 协议，参见本文末尾的 MCP 接入说明。REST API 发生异常时，错误响应的格式如下：
 
 ```json
 {
@@ -545,3 +545,6 @@ React `/admin` 账号管理页提供删除入口。`DELETE /api/v1/admin/users/:
 玩家提示扩展支持 `presentation=page` 替换操作区，`fieldId` 标识校验对应字段，Alert 的 `actions.kind` 支持 `refresh`（只读刷新）及 `settings`（平台支持时打开应用权限设置）。详见玩家扫码页文档。
 
 内部的 `DEVICE_RESULT_UNKNOWN`、`OPERATION_PENDING`、`OPERATION_IN_PROGRESS` 和 `COIN_UNKNOWN` 保留错误码供重试与诊断，玩家提示为 `display=none`。兑换码格式校验的玩家文案统一为“兑换码无效”，不暴露接口格式约束。
+## MCP
+
+店家只读 MCP 使用 `/mcp/:shopCode` 与独立 OAuth 授权码、PKCE S256。提供 38 个只读工具，覆盖玩家资产、场次、账单报表、计费、资源设备、商品与操作记录，并提供本人 MCP 授权查询及撤销。独立 `prism:write` 授权额外提供 51 项操作及操作状态查询，复用既有商家 API、角色和幂等记录。支持动态客户端注册、资源发现、刷新令牌轮换及整条授权撤销。接入流程、权限和有效期见 [MCP 接入](mcp.md)。

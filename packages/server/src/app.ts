@@ -30,6 +30,8 @@ import { pageReportRouter } from "./routes/platform/page-report.js";
 import { appleAppSiteAssociationResponse, androidAssetLinksResponse } from "./routes/platform/apple.js";
 import { munetAuthRouter, appclipAuthRouter, munetCallbackRouter } from "./routes/platform/munet-routes.js";
 import { healthRouter } from "./routes/system/health.js";
+import { mcpRouter } from "./routes/mcp.js";
+import { mcpOAuthRouter } from "./routes/mcp-oauth.js";
 import { versionRouter } from "./routes/system/version.js";
 
 // Multi-tenant shop router
@@ -90,6 +92,8 @@ export function createApp(): Hono<AppBindings> {
   });
 
   // System routes
+  app.route("/mcp/:shopCode", mcpRouter);
+  app.route("/", mcpOAuthRouter);
   app.route("/health", healthRouter);
   app.route("/api/v1/health", healthRouter);
   app.route("/version", versionRouter);

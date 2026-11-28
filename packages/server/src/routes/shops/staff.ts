@@ -66,7 +66,7 @@ async function reportPlayerFlags(db: import("@prism/adapter-d1").D1DatabaseLike,
     .bind(shopId, ...(playerId ? [playerId] : [])).all<{ id: string; displayName: string; isStaff: number; excluded: number; privacyMode: number }>();
   return result.results.map(p => ({ ...p, isStaff: Boolean(p.isStaff), excluded: Boolean(p.excluded), privacyMode: Boolean(p.privacyMode) }));
 }
-async function reportExclusions(db: import("@prism/adapter-d1").D1DatabaseLike, shopId: string) {
+export async function reportExclusions(db: import("@prism/adapter-d1").D1DatabaseLike, shopId: string) {
   return (await reportPlayerFlags(db, shopId)).filter(p => p.isStaff || p.excluded).map(p => p.id);
 }
 staffRouter.get("/reports/player-options", async c => {

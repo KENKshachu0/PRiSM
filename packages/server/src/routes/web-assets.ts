@@ -5,6 +5,8 @@ import { machineRelayPath, nodeRelayPath } from "../gateway/relay-path.js";
 export function isAssetEligiblePath(path: string): boolean {
   return (
     !path.startsWith("/api/") &&
+    !path.startsWith("/mcp/") &&
+    !path.startsWith("/oauth/mcp/") &&
     !path.startsWith("/rpc") &&
     // Relay upgrades are GETs, so without this they are served as static assets
     // and the WebSocket handshake never happens.
