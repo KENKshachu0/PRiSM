@@ -342,6 +342,7 @@ export type NodeHelloMessage = {
 };
 
 export type NodeHeartbeatMessage = {
+  maintenance?: boolean;
   program?: string | null;
   uptimeSec?: number | null;
   ha?: HaHealth[];
@@ -433,6 +434,7 @@ export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | nul
     return {
       kind: "node_heartbeat",
       heartbeat: {
+        ...(kind === "launcher" && typeof params.maintenance === "boolean" ? { maintenance: params.maintenance } : {}),
         ...("program" in params ? { program: typeof params.program === "string" ? params.program.slice(0, 64) : null } : {}),
         ...(typeof params.uptime_s === "number" && Number.isFinite(params.uptime_s) ? { uptimeSec: params.uptime_s } : {}),
         ...(ha !== undefined ? { ha } : {}),

@@ -312,6 +312,13 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
     }
 }
 
+fn heartbeat_frame(state: &Arc<Mutex<LauncherState>>, booted_at: Instant) -> String {
+    let guard = state.lock().ok();
+    let program = guard.as_ref().and_then(|s| s.current_program());
+    let maintenance = guard.as_ref().map(|s| s.maintenance.enabled);
+    node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs(), maintenance)
+}
+
 async fn run_session(
     ws: reqwest_websocket::WebSocket,
     state: Arc<Mutex<LauncherState>>,
@@ -327,8 +334,7 @@ async fn run_session(
     }
 
     let send_heartbeat = |state: &Arc<Mutex<LauncherState>>| -> String {
-        let program = state.lock().ok().and_then(|s| s.current_program());
-        node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs())
+        heartbeat_frame(state, booted_at)
     };
 
     if tx.send(Message::Text(send_heartbeat(&state))).await.is_err() {
@@ -406,8 +412,7 @@ fn handle_inbound(
             if let Err(e) = res {
                 error!("应用启动配置失败: {e}");
             }
-            let program = state_clone.lock().ok().and_then(|s| s.current_program());
-            let _ = tx.try_send(node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs()));
+            let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at));
         });
         return;
     }
@@ -610,8 +615,7 @@ fn handle_inbound(
             Err(err) => rpc_err_frame(&id, &err),
         };
         let _ = tx.try_send(reply);
-        let program = state_clone.lock().ok().and_then(|s| s.current_program());
-        let _ = tx.try_send(node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs()));
+        let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at));
     });
 }
 
@@ -749,6 +753,8 @@ mod maintenance_tests {
         execute_action(&shared, HostAction::MaintenanceSet { enabled: true }).unwrap();
         let result = execute_action(&shared, HostAction::Stop).unwrap();
         assert_eq!(result["maintenance"], true);
+        let beat: serde_json::Value = serde_json::from_str(&heartbeat_frame(&shared, Instant::now())).unwrap();
+        assert_eq!(beat["params"]["maintenance"], true);
         assert!(result["program"].is_null());
         let mut state = Arc::try_unwrap(shared).ok().unwrap().into_inner().unwrap();
         let cfg = RuntimeConfig { default: Some("game".into()), programs: vec![protocol::ProgramEntry { name: "game".into(), path: "C:\\missing-game.exe".into() }], allowed_roots: vec![] };

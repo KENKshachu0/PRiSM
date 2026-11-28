@@ -3482,5 +3482,9 @@
   "删除记录": "Delete record",
   "仅删除记录，保留机台文件": "Remove the record only; keep files on the cabinet",
   "停止当前游戏": "Stop current game",
-  "请先进入维护模式": "Enter maintenance mode first"
+  "请先进入维护模式": "Enter maintenance mode first",
+  "机台进入维护": "Cabinet entered maintenance",
+  "机台结束维护": "Cabinet left maintenance",
+  "🛠 {device} 已进入维护模式，自动启动与崩溃拉起已暂停": "🛠 {device} entered maintenance. Automatic launch and recovery are paused.",
+  "✅ {device} 已结束维护，游戏自动守护已恢复": "✅ {device} left maintenance. Game supervision has resumed."
 }

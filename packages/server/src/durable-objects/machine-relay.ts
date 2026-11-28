@@ -776,6 +776,19 @@ export class MachineRelay extends BaseDurableObject<Env> {
         seenAt: Date.now(),
       } satisfies Attachment);
       const channel = await this.channel();
+      if (kind === "launcher" && typeof inbound.heartbeat.maintenance === "boolean" && channel) {
+        const machineId = await this.resolveMachineId(channel);
+        if (machineId) {
+          const enabled = inbound.heartbeat.maintenance;
+          await this.record("host.maintenance.changed", async (bus, bound) => {
+            // An initial normal startup is a baseline, not an exit from maintenance.
+            const initialOff = !enabled && !(await this.env.DB.prepare(
+              "SELECT 1 AS present FROM device_state WHERE shop_id=? AND device_id=? AND capability='host' AND key='maintenance'",
+            ).bind(bound.shopId, bound.machineId).first());
+            await bus.reportMany([{ device: { id: bound.machineId }, capability: "host", key: "maintenance", value: enabled, quiet: initialOff }]);
+          });
+        }
+      }
       if (channel?.channel && previous.ha && inbound.heartbeat.ha !== undefined) {
         const key = watcherKeyOf(channel);
         const session = await this.ctx.storage.get<string>(HA_SESSION_KEY);

@@ -78,7 +78,7 @@ async function fixture({ kind = "hinata_io", unbound = false }: Options = {}) {
   const connected = told.splice(0);
   const report = (method: string, params: Record<string, unknown>) =>
     relay.webSocketMessage(sockets[0] as any, JSON.stringify({ jsonrpc: "2.0", method, params }));
-  return { relay, told, report, sqlite, sockets, state, connected, watchers, bind };
+  return { relay, told, report, sqlite, sockets, state, connected, watchers, bind, restore: () => new MachineRelay(ctx as any, env as any) };
 }
 
 const read = (revision: number, credit: number, totalCoin: number, coinCredit: number) => ({
@@ -315,5 +315,36 @@ describe("what a launcher says of its game", () => {
     expect(told).toHaveLength(3);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='game.restarted'").get()).toEqual({ n: 5 });
     sqlite.close();
+  });
+});
+
+
+describe("Launcher maintenance facts", () => {
+  it("announces real transitions once, keeps the state across relay restoration, and ignores old clients", async () => {
+    const { told, report, sqlite, restore, sockets, bind } = await fixture({ kind: "launcher", unbound: true });
+    bind();
+    await report("node.heartbeat", { maintenance: false });
+    expect(told).toEqual([]);
+    await report("node.heartbeat", { maintenance: true });
+    await report("node.heartbeat", { maintenance: true });
+    const restored = restore();
+    await restored.webSocketMessage(sockets[0] as any, JSON.stringify({ jsonrpc:"2.0", method:"node.heartbeat", params:{maintenance:true} }));
+    await report("node.heartbeat", {});
+    await report("node.heartbeat", { maintenance: "false" });
+    expect(told.map(event => event.key)).toEqual(["host.maintenance.entered"]);
+    await report("node.heartbeat", { maintenance: false });
+    await report("node.heartbeat", { maintenance: false });
+    expect(told.map(event => event.key)).toEqual(["host.maintenance.entered", "host.maintenance.exited"]);
+    expect(told.every(event => event.resourceName === "舞萌左机" && event.via === "relay")).toBe(true);
+    const events = sqlite.query<{payload_json:string},[]>("SELECT payload_json FROM device_events WHERE capability='host' AND name='maintenance' AND kind='change' ORDER BY rowid").all();
+    expect(events.map(event => JSON.parse(event.payload_json).to)).toEqual([true,false]);
+  });
+  it("records restored maintenance on first contact but accepts no maintenance state from an IO", async () => {
+    const launcher = await fixture({kind:"launcher"});
+    await launcher.report("node.heartbeat", {maintenance:true});
+    expect(launcher.told.map(event => event.key)).toEqual(["host.maintenance.entered"]);
+    const io = await fixture();
+    await io.report("node.heartbeat", {maintenance:true});
+    expect(io.told).toEqual([]);
   });
 });

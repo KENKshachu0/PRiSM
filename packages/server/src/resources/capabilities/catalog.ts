@@ -500,7 +500,7 @@ export const host: CapabilitySpec<HostConfig> = {
     "node.online": { activity: false, store: true },
     "node.offline": { activity: false, store: true },
   },
-  state: { link: { authority: "owned" }, program: { authority: "external" } },
+  state: { link: { authority: "owned" }, program: { authority: "external" }, maintenance: { authority: "external" } },
   available(action, config) {
     if (!config.nodeId) return false;
     if (action === "host.switch") return config.programs.length > 0;

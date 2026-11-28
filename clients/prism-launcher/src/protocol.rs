@@ -477,13 +477,14 @@ pub fn node_hello_frame(version: &str, model: &str) -> String {
     .to_string()
 }
 
-pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64) -> String {
+pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64, maintenance: Option<bool>) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "method": "node.heartbeat",
         "params": {
             "program": program,
             "uptime_s": uptime_s,
+            "maintenance": maintenance,
         }
     })
     .to_string()

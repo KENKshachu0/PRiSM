@@ -28,6 +28,7 @@ export function timeline(events: DeviceEvent[]) {
 
 function changeLabel(event: DeviceEvent, t: (message: string, values?: Record<string, string | number>) => string): string {
   const to = event.payload.to;
+  if (event.capability === "host" && event.name === "maintenance") return t(to === true ? "机台进入维护" : "机台结束维护");
   if (event.name === "power") return t(to === "on" ? "电源已开启" : "电源已关闭");
   if (event.name === "link") return t(to === "online" ? "机台已连接" : "机台已断开");
   if (event.name === "idle") return t(to === true ? "已闲置" : "恢复使用");
