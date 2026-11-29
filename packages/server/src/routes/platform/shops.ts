@@ -544,6 +544,10 @@ shopsRouter.delete("/:id", async (c) => {
     ).bind(shopId),
     c.env.DB.prepare("DELETE FROM machines WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM resource_groups WHERE shop_id = ?").bind(shopId),
+    c.env.DB.prepare("DELETE FROM identity_groups WHERE shop_id = ?").bind(shopId),
+    // A node row holds a device token: it must not outlive its shop.
+    c.env.DB.prepare("DELETE FROM shop_nodes WHERE shop_id = ?").bind(shopId),
+    c.env.DB.prepare("DELETE FROM self_service_gift_offers WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM shop_members WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM app_settings WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM api_tokens WHERE shop_id = ?").bind(shopId),

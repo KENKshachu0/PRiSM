@@ -233,6 +233,14 @@ async function previewJob(
   if (partState?.n !== manifest.parts || (manifest.parts && partState.last !== manifest.parts - 1))
     errors.push("备份分片不完整");
   if (header.version === 2 && actual.shop_billing_settings! > 1) errors.push("计费设置记录重复");
+  // A configuration copy merges identity groups by id, and a shop cannot have two with one name.
+  if (header.scope === "configuration" && actual.identity_groups) {
+    const taken = await (c.env.DB as LegacyD1Database).prepare(
+      `SELECT g.name FROM shop_data_rows r JOIN identity_groups g ON g.shop_id=? AND g.name=json_extract(r.payload_json,'$.name')
+       AND g.id!=json_extract(r.payload_json,'$.id') WHERE r.job_id=? AND r.table_name='identity_groups' LIMIT 5`,
+    ).bind(shop.id, job.id).all<{ name: string }>();
+    for (const row of taken.results) errors.push(`目标店铺已有同名身份组「${row.name}」，请先改名或删除后再导入`);
+  }
   // Indexed staged keys validate relationships without loading the backup into Worker memory.
   const checks: string[] = [],
     messages: string[] = [];
@@ -653,7 +661,8 @@ async function applyJob(
   statements.push(...triggers.map((t) => db.prepare(`DROP TRIGGER ${t.name}`)));
   // A partial file replaces business data only; a full one restores the whole shop.
   const partial = header.partial === true;
-  if (header.scope === "business") statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2 && !partial));
+  if (header.scope === "business")
+    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2 && !partial, header.version));
   // Machines have global IDs. The preflight stores collision mappings in D1, not Worker memory.
   if (rowsCount.machines) {
     const cols = sourceColumns("machines"),
@@ -747,6 +756,18 @@ async function applyJob(
         `CASE WHEN EXISTS(SELECT 1 FROM device_capabilities x WHERE x.shop_id!=? AND x.credential_hash=json_extract(payload_json,'$.credential_hash'))
         THEN NULL ELSE json_extract(payload_json,'$.credential_hash') END`;
     }
+    if (table === "shop_nodes") {
+      // A node's channel and token are platform-wide too. A restore keeps both, so deployed
+      // machines stay connected; a copy beside the source shop gets its own channel and no token.
+      expressions[cols.indexOf("channel")] =
+        `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.channel=json_extract(payload_json,'$.channel'))
+          OR EXISTS(SELECT 1 FROM device_capabilities x WHERE x.shop_id!=? AND json_extract(x.config_json,'$.channel')=json_extract(payload_json,'$.channel'))
+        THEN CASE json_extract(payload_json,'$.kind') WHEN 'launcher' THEN 'ln_' WHEN 'iot' THEN 'iot_' ELSE 'm_' END||lower(hex(randomblob(16)))
+        ELSE json_extract(payload_json,'$.channel') END`;
+      expressions[cols.indexOf("credential_hash")] =
+        `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.credential_hash=json_extract(payload_json,'$.credential_hash'))
+        THEN NULL ELSE json_extract(payload_json,'$.credential_hash') END`;
+    }
     // The relay link of a restored device is whatever it is now, not what it was.
     if (table === "device_state")
       expressions[cols.indexOf("value_json")] =
@@ -758,7 +779,9 @@ async function applyJob(
     if (table === "shop_billing_settings")
       conflict =
         " ON CONFLICT(shop_id) DO UPDATE SET " + cols.map((col) => `${col}=excluded.${col}`).join(",");
-    const params: (string | number)[] = table === "device_capabilities" ? [shop.id, shop.id, shop.id, job.id, table] : [shop.id, job.id, table];
+    // The inserted row's shop, then one for each other-shop check in the expressions above.
+    const otherShopChecks = table === "device_capabilities" ? 2 : table === "shop_nodes" ? 3 : 0;
+    const params: (string | number)[] = [shop.id, ...Array<string>(otherShopChecks).fill(shop.id), job.id, table];
     if (table === "staff_users") params.push(shop.id);
     statements.push(
       db
@@ -770,6 +793,26 @@ async function applyJob(
     );
   }
   if (v2Devices) statements.push(...v2Devices.history);
+  // An embedded HINATA IO repeats its node's channel, which a copy may just have renamed.
+  if (rowsCount.shop_nodes) {
+    const nodeOf = `FROM shop_nodes n WHERE n.shop_id=device_capabilities.shop_id
+      AND n.id=json_extract(device_capabilities.config_json,'$.nodeId')`;
+    statements.push(db.prepare(
+      `UPDATE device_capabilities SET config_json=json_set(config_json,'$.channel',(SELECT n.channel ${nodeOf}))
+       WHERE shop_id=? AND capability='hinata_io' AND json_extract(config_json,'$.channel') IS NOT NULL AND EXISTS(SELECT 1 ${nodeOf})`,
+    ).bind(shop.id));
+  }
+  // A price change records which plan each resource and table uses, keyed by device id.
+  if (rowsCount.pricing_changes) {
+    const renamed = await db.prepare("SELECT source_id,id FROM shop_data_device_ids WHERE job_id=? AND source_id!=id")
+      .bind(job.id)
+      .all<{ source_id: string; id: string }>();
+    for (const device of renamed.results)
+      statements.push(db.prepare(
+        `UPDATE pricing_changes SET bindings_json=replace(bindings_json,?1,?2),target_json=replace(target_json,?1,?2),
+         notes_json=replace(notes_json,?1,?2) WHERE shop_id=?3`,
+      ).bind(JSON.stringify(device.source_id), JSON.stringify(device.id), shop.id));
+  }
   // A table's size used to live in its capability; it is the resource's capacity now.
   statements.push(db.prepare(
     `UPDATE machines SET capacity=(SELECT json_extract(c.config_json,'$.capacity') FROM device_capabilities c

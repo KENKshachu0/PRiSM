@@ -543,3 +543,55 @@ describe("MachineRelay capabilities", () => {
     expect((await relay.getCapabilities()).online).toBe(true);
   });
 });
+
+describe("MachineRelay launcher pages", () => {
+  const upgrade = () =>
+    new Request("https://prism.test/node/ws", {
+      headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-machine": "machine-1", "x-prism-relay-kind": "launcher" },
+    });
+  const beat = (program: string | null, maintenance = false) =>
+    JSON.stringify({ jsonrpc: "2.0", method: "node.heartbeat", params: { program, uptime: 1, maintenance } });
+  const connected = async () => {
+    const made = fixture();
+    const told: Array<[unknown, string]> = [];
+    (made.env as any).SHOP_HUB = { getByName: () => new Proxy({}, {
+      get: (_, name) => async (...args: unknown[]) => { if (name === "pagesChanged") told.push(args as [unknown, string]); },
+    }) };
+    await made.relay.fetch(upgrade());
+    const ws = made.sockets[0] as any;
+    /** The page pushes since the last look. */
+    const pushed = () => told.splice(0).map(([scope, reason]) => `${JSON.stringify(scope)} ${reason}`);
+    return { ...made, ws, pushed };
+  };
+  const PAGE = '{"device":"machine-1"}';
+
+  it("tells the pages when it connects, changes game or enters maintenance, and not on a beat that changes nothing", async () => {
+    const { relay, ws, pushed } = await connected();
+    expect(pushed()).toEqual([`${PAGE} link`]);
+    await relay.webSocketMessage(ws, beat("maimai"));
+    expect(pushed()).toEqual([`${PAGE} device`]);
+    await relay.webSocketMessage(ws, beat("maimai"));
+    expect(pushed()).toEqual([]);
+    await relay.webSocketMessage(ws, beat("maimai", true));
+    expect(pushed()).toEqual([`${PAGE} device`]);
+    await relay.webSocketMessage(ws, beat(null, true));
+    expect(pushed()).toEqual([`${PAGE} device`]);
+  });
+
+  it("knows the game a switch started before the next beat, and keeps it after a failed one", async () => {
+    const { relay, ws, pushed } = await connected();
+    await relay.webSocketMessage(ws, beat("maimai"));
+    pushed();
+    const switchTo = async (id: string, name: string, outcome: Record<string, unknown>) => {
+      const reply = relay.callNode("host.switch", { name }, { id });
+      await relay.webSocketMessage(ws, JSON.stringify({ jsonrpc: "2.0", id, ...outcome }));
+      return reply;
+    };
+    expect((await switchTo("a", "chat", { result: {} })).ok).toBe(true);
+    expect((await relay.nodeStatus()).program).toBe("chat");
+    expect(pushed()).toEqual([`${PAGE} device`]);
+    expect((await switchTo("b", "vip", { error: { code: 1, message: "启动失败" } })).ok).toBe(false);
+    expect((await relay.nodeStatus()).program).toBe("chat");
+    expect(pushed()).toEqual([]);
+  });
+});

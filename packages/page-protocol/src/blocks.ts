@@ -64,6 +64,7 @@ export type PageButtonIcon =
   | "door"
   | "plus"
   | "refresh"
+  | "game"
   | "check"
   | "lock"
   | "info"
@@ -71,7 +72,8 @@ export type PageButtonIcon =
   | "close"
   | "arrow-right";
 
-export type PageButtonStyle = "primary" | "destructive";
+/** `capsule` is a small centred button sized to its label, for what the page does not push. */
+export type PageButtonStyle = "primary" | "destructive" | "capsule";
 
 export type PageButtonConfirm = {
   title: string;
@@ -79,6 +81,20 @@ export type PageButtonConfirm = {
   confirmLabel: string;
   cancelLabel: string;
   destructive?: boolean;
+};
+
+/**
+ * Pressing the button lists these choices, and picking one sends the button's action with that
+ * value. It does not say how the button looks: that is `style`.
+ */
+export type PageButtonMenu = {
+  title: string;
+  /** Payload key the picked value is sent under. */
+  field: string;
+  /** The current choice: marked, and picking it again does nothing. */
+  selected?: string;
+  /** An option's `confirm` is asked after picking it, instead of the button's. */
+  options: Array<PageSelectOption & { confirm?: PageButtonConfirm }>;
 };
 
 export type PageButtonWait = { ms: number; timeoutMessage: string; notice?: PageNotice };
@@ -103,6 +119,7 @@ export type PageButton = {
   collect?: string[];
   /** Confirmation modal shown before dispatching the action. */
   confirm?: PageButtonConfirm;
+  menu?: PageButtonMenu;
   /** Sent back as they are with the action. `sheet.close` is the one action a client runs itself: it closes the sheet. */
   payload?: Record<string, unknown>;
   /** The block that must be agreed to first; the action then carries `consent: true`. */

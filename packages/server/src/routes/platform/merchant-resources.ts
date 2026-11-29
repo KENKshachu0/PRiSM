@@ -76,7 +76,8 @@ import {
   type KeysConfig,
   type ResourceButton,
 } from "../../resources/capabilities/catalog.js";
-import { connectedBots, idleSchedule, notifyBotsChangedAfter, refreshShopHub } from "../../durable-objects/shop-hub-client.js";
+import { connectedBots, idleSchedule, notifyBotsChangedAfter, pagesChangedAfter, refreshShopHub } from "../../durable-objects/shop-hub-client.js";
+import { programGroupsExist } from "../../resources/identity-groups.js";
 import {
   getHaConnection,
   normalizeHaUrl,
@@ -585,6 +586,7 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
     ...(allowedRoots !== undefined ? { allowedRoots } : {}),
   });
   if (!nextHost.success) jsonError(422, "默认程序必须存在于程序列表中且程序名必须唯一", "INVALID_HOST_CONFIG");
+  if (!await programGroupsExist(c.env.DB, shopId, nextHost.data.programs)) jsonError(422, "所选身份组不存在", "IDENTITY_GROUP_NOT_FOUND");
   const stored = await storedCapabilities(c.env.DB, shopId, device.id);
   stored.set("host", { config: nextHost.data, secrets: {}, credentialHash: null });
   await c.env.DB.batch(capabilityWrites(c.env.DB, { shopId, deviceId: device.id, next: stored, now: new Date() }));
@@ -592,6 +594,8 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
   if (existing?.nodeId && existing.nodeId !== nodeId) {
     await syncNodeConfig(c.env.DB, c.env, shopId, existing.nodeId);
   }
+  // The scanned page shows what the launcher's games offer.
+  pagesChangedAfter(c, shopId, { device: device.id }, "shop");
   return c.json({ ok: true, config: nextHost.data });
 });
 
@@ -1309,6 +1313,7 @@ async function nextCapabilities(
       ...(allowedRoots !== undefined ? { allowedRoots } : {}),
     });
     if (!parsedHost.success) jsonError(422, "主机启动配置无效", "INVALID_HOST_CONFIG");
+    if (!await programGroupsExist(c.env.DB, shopId, parsedHost.data.programs)) jsonError(422, "所选身份组不存在", "IDENTITY_GROUP_NOT_FOUND");
     let credentialHash: string | null = null;
     if (body.rotateHostToken) {
       hostToken = mintNodeToken("launcher");
@@ -1708,6 +1713,7 @@ async function changeResource(c: C, machineId?: string) {
     await write();
   }
   for (const nodeId of syncNodes) await syncNodeConfig(c.env.DB, c.env, shopId, nodeId);
+  if (current) pagesChangedAfter(c, shopId, { device: id }, "shop");
   if (iotChanged) await refreshShopHub(c.env, shopId).catch(() => {});
   // Bots are told the shop's tables and doors, and each its own settings.
   notifyBotsChangedAfter(c, shopId);

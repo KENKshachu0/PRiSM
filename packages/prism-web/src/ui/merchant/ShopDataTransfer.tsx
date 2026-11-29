@@ -68,6 +68,11 @@ const labels: Record<string, string> = {
   device_states: "设备状态记录",
   machine_connections: "设备连接记录",
   account_links: "账号关联",
+  identity_groups: "身份组",
+  shop_nodes: "直连节点",
+  self_service_gift_offers: "自助礼物上架",
+  self_service_gift_orders: "自助礼物订单",
+  pricing_changes: "调价记录",
 };
 export function ShopDataTransfer() {
   const { shopCode, timeZone } = useMerchant();

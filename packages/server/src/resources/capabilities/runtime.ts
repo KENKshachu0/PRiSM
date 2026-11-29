@@ -19,7 +19,7 @@ import { TTLockApiError, type TTLockClient, type TTLockPassageModeConfig } from 
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import { createDeviceBus, type ActionRunner, type PerformInput, type PerformResult, type RunOutcome } from "./bus.js";
 import { ioCanPress, type ResourceButton } from "./catalog.js";
-import { coinKeyOf, doorConfigOf, hinataConfigOf, hostConfigOf, keysConfigOf, readSecret } from "../resource.js";
+import { coinKeyOf, doorConfigOf, hinataConfigOf, hostConfigOf, programLabel, keysConfigOf, readSecret } from "../resource.js";
 import { resolveNodeChannel } from "../nodes.js";
 import { deviceRead, type HubCalls } from "../../durable-objects/shop-hub-client.js";
 import { climateSetting, deviceView, haBinding, readAfterAction, readClimate, readPower, type DeviceView } from "./device-state.js";
@@ -435,7 +435,7 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
       const outcome = await hostRunner(runtime, "host.switch", (p) =>
         typeof p.name === "string" && p.name ? { name: p.name } : null)(ctx);
       if (outcome.outcome === "ok" && typeof ctx.payload.name === "string") {
-        return { ...outcome, result: { ...(outcome.result ?? {}), program: ctx.payload.name } };
+        return { ...outcome, result: { ...(outcome.result ?? {}), program: programLabel(ctx.device, ctx.payload.name) } };
       }
       return outcome;
     },
