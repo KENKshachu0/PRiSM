@@ -6,11 +6,20 @@ import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createApp } from "../src/app.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { decryptSecret, encryptSecret, sha256 } from "../src/crypto.js";
+import { fullBusinessTables } from "../src/routes/shops/data/shop-data-v2-format.js";
+import { applyPricingChange } from "../src/pricing-changes.js";
 import type { Env } from "../src/bindings.js";
 
 const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
+const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders","pricing_changes"];
+/** The tables of a v7 export of the same shop: v8 added some, and one column to seats. */
+function v7Tables(current:Tables):Tables{
+  const tables=Object.fromEntries(Object.entries(current).filter(([table])=>!newInV8.includes(table)));
+  if(tables.table_seats)tables.table_seats=tables.table_seats.map(({entry_owned:_owned,...row})=>row);
+  return tables;
+}
 
 async function transferFixture() {
   const sqlite=new Database(":memory:");
@@ -121,9 +130,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(7);
+    expect(current.version).toBe(8);
 
-    const {table_seats:tableSeats,...restTables}=current.tables;
+    const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
       ...current,
       version:6,
@@ -189,7 +198,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(7);
+    expect(backup.version).toBe(8);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -226,7 +235,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(7);
+    expect(backup.version).toBe(8);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -306,7 +315,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     // What a v4 export of the same shop looked like: one more column per operation and `mahjong_seats`.
     backup.version=4;
     backup.tables.device_operations=backup.tables.device_operations!.map((row)=>({...row,confirmed_at:"2026-01-01T00:00:02.000Z"}));
-    const {table_seats:v4Seats,...v4Tables}=backup.tables;
+    const {table_seats:v4Seats,...v4Tables}=v7Tables(backup.tables);
     backup.tables={...v4Tables,mahjong_seats:v4Seats??[]};
     expect(backup.tables.device_operations).toHaveLength(1);
     const {tables,...header}=backup;
@@ -347,7 +356,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
         // What a v5 export of the same shop looked like: events without the two columns and `mahjong_seats`.
         backup.version=5;
         backup.tables.device_events=backup.tables.device_events!.map(({via:_via,via_resource_id:_resource,...row})=>row);
-        const {table_seats:v5Seats,...v5Tables}=backup.tables;
+        const {table_seats:v5Seats,...v5Tables}=v7Tables(backup.tables);
         backup.tables={...v5Tables,mahjong_seats:v5Seats??[]};
       }
       const {tables,...header}=backup;
@@ -392,7 +401,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(7);
+    expect(backup.version).toBe(8);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -489,6 +498,190 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     expect(repeated.status).toBe(200);
     expect(sqlite.query("SELECT id FROM players WHERE shop_id='destination' ORDER BY id").all()).toEqual(records);
     sqlite.close();
+  });
+
+  it("accounts for every shop table: in the backup, or left out for a stated reason",async()=>{
+    const {sqlite}=await transferFixture();
+    // A new table with shop data must join the backup, or say here why it does not.
+    const leftOut:Record<string,string>={
+      admin_sessions:"login sessions",
+      device_commands:"retired by migration 0037",
+      device_states:"retired by migration 0037",
+      machine_connections:"retired by migration 0037",
+      ha_event_connections:"which Home Assistant connections are watched right now",
+      live_activity_tokens:"push tokens of players' phones",
+      mcp_grants:"authorised clients",
+      mcp_refresh_tokens:"authorised clients",
+      mcp_tokens:"authorised clients",
+      operation_locks:"short-lived locks",
+      page_reports:"network diagnostics of scanned pages",
+      platform_binding_codes:"short-lived binding codes",
+      player_cards:"sealed with the platform key; bound again at the next swipe",
+      player_operations:"request deduplication",
+      player_sessions:"login sessions",
+      resource_occupancies:"who is on a resource right now",
+      shop_data_export_allowances:"the transfer's own records",
+      shop_data_exports:"the transfer's own records",
+      shop_data_import_attempts:"the transfer's own records",
+      shop_data_jobs:"the transfer's own records",
+      shop_imported_accounts:"carried as account_links",
+      shop_members:"carried as account_links",
+      shop_staff_accounts:"carried as account_links",
+    };
+    const tables=(sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as {name:string}[])
+      .map(row=>row.name)
+      .filter(name=>(sqlite.query(`PRAGMA table_info(${name})`).all() as {name:string}[]).some(column=>column.name==="shop_id"));
+    const carried=new Set<string>(fullBusinessTables);
+    expect(tables.filter(name=>!carried.has(name)&&!(name in leftOut))).toEqual([]);
+    expect(Object.keys(leftOut).filter(name=>carried.has(name)||!tables.includes(name))).toEqual([]);
+    // Every table in the backup is locked while exporting, and a change to it voids a checked import.
+    const triggers=new Set((sqlite.query("SELECT name FROM sqlite_master WHERE type='trigger'").all() as {name:string}[]).map(row=>row.name));
+    const missing=fullBusinessTables.filter(name=>name!=="account_links").flatMap(name=>["insert","update","delete"]
+      .flatMap(event=>[`shop_export_${name}_${event}`,`shop_import_target_${name}_${event}`]).filter(trigger=>!triggers.has(trigger)));
+    expect(missing).toEqual([]);
+    sqlite.close();
+  });
+
+  /** A launcher whose games open to a group, its nodes, the gift store and an open table seat. */
+  async function gamesAndGifts(sqlite:Database){
+    const now="2026-01-01T00:00:00.000Z";
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','Alice','active',?)",[now]);
+    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled,created_at,updated_at,kind,aliases_json) VALUES ('source','m1','pub-m1','Cabinet','',1,?,?,'machine','[]')",[now,now]);
+    for(const [id,kind,channel,hash] of [["io_m1","hinata_io","m_source","hash-io"],["ln_m1","launcher","ln_source","hash-ln"],["spare","iot","iot_source","hash-iot"]])
+      sqlite.run("INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES ('source',?,?,?,1,?,?,'{}',?,?)",[id!,kind!,`node ${id}`,channel!,hash!,now,now]);
+    const host={nodeId:"ln_m1",defaultProgram:null,programs:[{name:"g-1",path:"C:/maimai.exe",title:"maimai",access:{mode:"groups",groupIds:["staff"]}},{name:"g-2",path:"C:/chat.exe",title:"Chat",controls:"text"}]};
+    for(const [capability,config] of [["host",host],["hinata_io",{transport:"embedded",nodeId:"io_m1",channel:"m_source",keys:[]}]] as const)
+      sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at) VALUES ('source','m1',?,?,'{}',NULL,?,?)",[capability,JSON.stringify(config),now,now]);
+    sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','staff','员工',?,?,?)",[JSON.stringify([{type:"item",code:"staff-card"}]),now,now]);
+    sqlite.run("INSERT INTO presents(shop_id,id,name,grants_json,status) VALUES ('source','gift-1','Gift','[]','active')");
+    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,instructions,section,sort_order) VALUES ('source','gift-1',1,500,'Pay at the desk','Top up',2)");
+    sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,present_id,present_name,price,grants_json,proof,created_at) VALUES ('source','order-1','p1','gift-1','Gift',500,'[]','proof',?)",[now]);
+    sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status) VALUES ('source','s1','p1',?,'closed','[]','paid')",[now]);
+    sqlite.run("INSERT INTO table_seats(shop_id,player_id,machine_id,session_id,entry_session_id,entry_owned,joined_at) VALUES ('source','p1','m1','s1','s1',1,?)",[now]);
+    return host;
+  }
+  const newTables=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders"] as const;
+  const exportBackup=async(app:ReturnType<typeof createApp>,env:Env,headers:Record<string,string>,scope:"business"|"configuration"="business")=>{
+    const response=await app.fetch(new Request(`https://prism.test/api/v1/shops/source/data/export?scope=${scope}`,{headers}),env);
+    expect(response.status).toBe(200);
+    return await response.json() as {version:number;scope:string;tables:Tables;[key:string]:unknown};
+  };
+  const rowsOf=(sqlite:Database,table:string,shop:string)=>
+    (sqlite.query(`SELECT * FROM ${table} WHERE shop_id=? ORDER BY 2`).all(shop) as Record<string,unknown>[]).map(({shop_id:_shop,...row})=>row);
+
+  it("restores identity groups, game lists, nodes, the gift store and seat ownership into another database",async()=>{
+    const from=await transferFixture(),to=await transferFixture();
+    const host=await gamesAndGifts(from.sqlite);
+    const backup=await exportBackup(from.app,from.env,from.headers);
+    expect(backup.version).toBe(8);
+    await restore(to.app,to.env,to.headers,"destination",backup);
+    for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
+    // The same nodes with the same channels and tokens: deployed machines connect without new ones.
+    expect(rowsOf(to.sqlite,"shop_nodes","destination").map(node=>[node.id,node.channel,node.credential_hash]))
+      .toEqual([["io_m1","m_source","hash-io"],["ln_m1","ln_source","hash-ln"],["spare","iot_source","hash-iot"]]);
+    const restored=to.sqlite.query("SELECT config_json FROM device_capabilities WHERE shop_id='destination' AND capability='host'").get() as {config_json:string};
+    expect(JSON.parse(restored.config_json)).toEqual(host);
+    expect(to.sqlite.query("SELECT entry_owned FROM table_seats WHERE shop_id='destination'").get()).toEqual({entry_owned:1});
+    from.sqlite.close();to.sqlite.close();
+  });
+
+  it("gives nodes copied beside their source shop channels of their own and no tokens",async()=>{
+    const {sqlite,env,app,headers}=await transferFixture();
+    await gamesAndGifts(sqlite);
+    await restore(app,env,headers,"destination",await exportBackup(app,env,headers));
+    const nodes=rowsOf(sqlite,"shop_nodes","destination");
+    expect(nodes.map(node=>node.id)).toEqual(["io_m1","ln_m1","spare"]);
+    expect(nodes.map(node=>node.credential_hash)).toEqual([null,null,null]);
+    expect(nodes.map(node=>String(node.channel).split("_")[0])).toEqual(["m","ln","iot"]);
+    for(const node of nodes)expect(String(node.channel)).not.toContain("source");
+    const io=sqlite.query("SELECT config_json FROM device_capabilities WHERE shop_id='destination' AND capability='hinata_io'").get() as {config_json:string};
+    expect(JSON.parse(io.config_json)).toMatchObject({nodeId:"io_m1",channel:nodes[0]!.channel});
+    // The source shop keeps what it had.
+    expect(rowsOf(sqlite,"shop_nodes","source").map(node=>node.credential_hash)).toEqual(["hash-io","hash-ln","hash-iot"]);
+    sqlite.close();
+  });
+
+  it("replaces what a new backup carries, and keeps it for a file from before it did",async()=>{
+    const from=await transferFixture(),to=await transferFixture();
+    await gamesAndGifts(from.sqlite);
+    const backup=await exportBackup(from.app,from.env,from.headers);
+    const seed=(sqlite:Database)=>{
+      const now="2026-01-01T00:00:00.000Z";
+      sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','old','旧身份组','[]',?,?)",[now,now]);
+      sqlite.run("INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES ('destination','old','iot','Old',1,'iot_old',NULL,'{}',?,?)",[now,now]);
+      sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,instructions) VALUES ('destination','old-gift',1,1,'')");
+      sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,present_id,present_name,price,grants_json,proof,created_at) VALUES ('destination','old-order','old','old-gift','Old',1,'[]','',?)",[now]);
+    };
+    seed(to.sqlite);
+    await restore(to.app,to.env,to.headers,"destination",backup);
+    for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
+
+    // A v7 file knows none of these tables, nor who a seat's entry belongs to.
+    const old=await transferFixture();
+    seed(old.sqlite);
+    await restore(old.app,old.env,old.headers,"destination",{...backup,version:7,tables:v7Tables(backup.tables)});
+    for(const table of newTables)expect(rowsOf(old.sqlite,table,"destination")).toHaveLength(1);
+    expect(old.sqlite.query("SELECT entry_owned FROM table_seats WHERE shop_id='destination'").get()).toEqual({entry_owned:0});
+    from.sqlite.close();to.sqlite.close();old.sqlite.close();
+  });
+
+  it("carries the price history, and a scheduled change still applies to resources a copy renumbered",async()=>{
+    const {sqlite,env,app,headers}=await transferFixture();
+    const now="2026-01-01T00:00:00.000Z";
+    const provider=JSON.stringify({id:"night",timeZone:"UTC",rules:[{id:"night-rule",label:"全天",priority:0,timeRange:{start:"00:00",end:"00:00"},pricing:{unitMinutes:60,unitPrice:8,roundGraceMinutes:0,priceCap:0}}]});
+    sqlite.run("INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at) VALUES ('source','night','time.priority','夜场',1,'active',?,?,?)",[provider,now,now]);
+    for(const code of ["paid","free"])sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('source','currency',?,?,1,'active')",[code,code]);
+    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled,created_at,updated_at,kind,aliases_json) VALUES ('source','m1','pub-m1','Cabinet','',1,?,?,'machine','[]')",[now,now]);
+    const bindings={groups:{},resources:{m1:null},tables:{}};
+    const target={configs:[{id:"night",kind:"time.priority",name:"夜场",enabled:1,status:"active",provider_json:provider,created_at:now,updated_at:now}],bindings:{groups:{},resources:{m1:"night"},tables:{}}};
+    sqlite.run("INSERT INTO pricing_changes(shop_id,id,status,source,applied_at,bindings_json,created_at,updated_at) VALUES ('source','past','applied','edit',?,?,?,?)",[now,JSON.stringify(bindings),now,now]);
+    sqlite.run("INSERT INTO pricing_changes(shop_id,id,status,source,effective_at,target_json,note,actor_id,actor_name,created_at,updated_at) VALUES ('source','next','pending','schedule','2999-01-01T00:00:00.000Z',?,'涨价','user:transfer-owner','店长',?,?)",[JSON.stringify(target),now,now]);
+    const backup=await exportBackup(app,env,headers);
+    expect(backup.tables.pricing_changes!.map(row=>row.id).sort()).toEqual(["next","past"]);
+
+    // Into another database the records arrive as they were.
+    const to=await transferFixture();
+    await restore(to.app,to.env,to.headers,"destination",backup);
+    expect(rowsOf(to.sqlite,"pricing_changes","destination")).toEqual(rowsOf(sqlite,"pricing_changes","source"));
+
+    // Beside the source shop the resource gets a new id, and the records follow it.
+    await restore(app,env,headers,"destination",backup);
+    const copy=(sqlite.query("SELECT id FROM machines WHERE shop_id='destination' AND name='Cabinet'").get() as {id:string}).id;
+    expect(copy).not.toBe("m1");
+    const stored=sqlite.query("SELECT id,bindings_json,target_json FROM pricing_changes WHERE shop_id='destination' ORDER BY id").all() as {id:string;bindings_json:string|null;target_json:string|null}[];
+    expect(JSON.parse(stored.find(row=>row.id==="past")!.bindings_json!).resources).toEqual({[copy]:null});
+    expect(JSON.parse(stored.find(row=>row.id==="next")!.target_json!).bindings.resources).toEqual({[copy]:"night"});
+    expect(await applyPricingChange(env.DB,"destination","next")).toBe("applied");
+    expect(sqlite.query("SELECT pricing_config_override_id AS plan FROM machines WHERE shop_id='destination' AND id=?").get(copy)).toEqual({plan:"night"});
+    expect(sqlite.query("SELECT status FROM pricing_changes WHERE shop_id='source' AND id='next'").get()).toEqual({status:"pending"});
+
+    // A v7 file has no history to bring, and the history it replaces would point at nothing.
+    const old=await transferFixture();
+    old.sqlite.run("INSERT INTO pricing_changes(shop_id,id,status,source,applied_at,created_at,updated_at) VALUES ('destination','stale','applied','edit',?,?,?)",[now,now,now]);
+    await restore(old.app,old.env,old.headers,"destination",{...backup,version:7,tables:v7Tables(backup.tables)});
+    expect(rowsOf(old.sqlite,"pricing_changes","destination")).toEqual([]);
+    sqlite.close();to.sqlite.close();old.sqlite.close();
+  });
+
+  it("copies identity groups, nodes and gift offers with the configuration, but no orders",async()=>{
+    const from=await transferFixture(),to=await transferFixture();
+    await gamesAndGifts(from.sqlite);
+    const backup=await exportBackup(from.app,from.env,from.headers,"configuration");
+    expect(Object.keys(backup.tables)).not.toContain("self_service_gift_orders");
+    // Nor the source shop's price history: its scheduled changes are whole price lists of that shop.
+    expect(Object.keys(backup.tables)).not.toContain("pricing_changes");
+    await restore(to.app,to.env,to.headers,"destination",backup);
+    expect(rowsOf(to.sqlite,"identity_groups","destination")).toHaveLength(1);
+    expect(rowsOf(to.sqlite,"shop_nodes","destination")).toHaveLength(3);
+    expect(rowsOf(to.sqlite,"self_service_gift_offers","destination")).toHaveLength(1);
+    expect(rowsOf(to.sqlite,"self_service_gift_orders","destination")).toEqual([]);
+
+    // A group of the same name under another id cannot be merged: say which, before applying.
+    const clash=await transferFixture();
+    const now="2026-01-01T00:00:00.000Z";
+    clash.sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','other','员工','[]',?,?)",[now,now]);
+    await expect(restore(clash.app,clash.env,clash.headers,"destination",backup)).rejects.toThrow("员工");
+    from.sqlite.close();to.sqlite.close();clash.sqlite.close();
   });
 
   /** Upload a backup through the staged job API and apply it. */
@@ -659,7 +852,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted) VALUES ('m3','m3-pub','source','Cabinet','')");
     const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
     const current=await exported.json() as {tables:Tables;[key:string]:unknown};
-    const {resource_groups:_g,table_seats:v3Seats,...tables}=current.tables;
+    const {resource_groups:_g,table_seats:v3Seats,...tables}=v7Tables(current.tables);
     const v3={...current,version:3,tables:{
       ...tables,
       mahjong_seats:v3Seats??[],
@@ -677,7 +870,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','P','active',?)",[now]);
     const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
     const current=await exported.json() as {tables:Tables;[key:string]:unknown};
-    const {device_capabilities:_c,device_operations:_o,device_events:_e,device_state:_s,resource_groups:_g,table_seats:v2Seats,...tables}=current.tables;
+    const {device_capabilities:_c,device_operations:_o,device_events:_e,device_state:_s,resource_groups:_g,table_seats:v2Seats,...tables}=v7Tables(current.tables);
     const v2={
       ...current,
       version:2,

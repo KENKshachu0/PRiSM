@@ -7,7 +7,7 @@
 - 只算当前生效的持有：数量大于 0、持有与资产定义都在有效期内、资产定义未归档。设置了「对玩家隐藏」的资产照样算数（隐藏只影响背包展示）。
 - 只有本店状态为 `active` 的玩家属于任何身份组。
 - 规则本身是纯函数 `identityGroupIdsOf`（`packages/core/src/identity-groups.ts`）。服务端唯一的查询入口是 `playerIdentityGroupIds(db, shopId, playerId)`（`packages/server/src/resources/identity-groups.ts`）。**新功能要「只对部分玩家开放」时，存身份组 id，调用这个入口，不要自己查背包。**
-- 数据表 `identity_groups`（迁移 `0071`）。身份组目前不在店铺数据导出里：引用它的启动器配置同样不导出。
+- 数据表 `identity_groups`（迁移 `0071`）。身份组随[店铺数据导出](shop-data-transfer.md)（v8 起，业务备份与仅配置都包含），启动器游戏里引用的组编号在导入后继续有效。
 
 管理界面在商户后台「资产与兑换 → 身份组」。接口（店员权限；只读账号只能读）：
 

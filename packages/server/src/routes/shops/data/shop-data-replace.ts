@@ -1,6 +1,6 @@
 import type { LegacyD1Database as D1Database, LegacyD1PreparedStatement as D1PreparedStatement } from "./compat.js";
 import { businessTables } from "./shop-data-format.js";
-import { schemas, type FullTable } from "./shop-data-v2-format.js";
+import { addedInV8, schemas, type FormatVersion, type FullTable } from "./shop-data-v2-format.js";
 
 // Suspended only inside the same atomic batch that replaces a shop and restores the triggers.
 export const restoreTriggerNames = [
@@ -17,6 +17,7 @@ export function replaceBusinessStatements(
   shopId: string,
   userId: string,
   full: boolean,
+  version: FormatVersion,
 ) {
   const statements: D1PreparedStatement[] = [];
   const remove = (table: string) =>
@@ -39,6 +40,8 @@ export function replaceBusinessStatements(
   ])
     remove(table);
   if (full) {
+    // A file from before v8 cannot say what these hold, so the shop keeps its own.
+    if (version >= 8) for (const table of addedInV8) remove(table);
     statements.push(
       db
         .prepare(
@@ -83,8 +86,9 @@ export function replaceBusinessStatements(
     );
   }
   // The price list history points at the versions being replaced, and its
-  // scheduled changes at the plans being replaced: it starts again from the
-  // imported price list (see pricing-changes.ts, ensurePricingBaseline).
+  // scheduled changes at the plans being replaced. A v8 file brings its own; after
+  // an older one it starts again from the imported price list (see
+  // pricing-changes.ts, ensurePricingBaseline).
   remove("pricing_changes");
   for (const table of [...businessTables].reverse()) remove(table);
   if (full) {
