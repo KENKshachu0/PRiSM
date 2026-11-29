@@ -527,6 +527,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       shop_imported_accounts:"carried as account_links",
       shop_members:"carried as account_links",
       shop_staff_accounts:"carried as account_links",
+      verified_payment_receipts:"replay guard for transfer receipts, which pass only within 30 minutes of payment",
     };
     const tables=(sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as {name:string}[])
       .map(row=>row.name)
@@ -554,7 +555,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at) VALUES ('source','m1',?,?,'{}',NULL,?,?)",[capability,JSON.stringify(config),now,now]);
     sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','staff','员工',?,?,?)",[JSON.stringify([{type:"item",code:"staff-card"}]),now,now]);
     sqlite.run("INSERT INTO presents(shop_id,id,name,grants_json,status) VALUES ('source','gift-1','Gift','[]','active')");
-    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,instructions,section,sort_order) VALUES ('source','gift-1',1,500,'Pay at the desk','Top up',2)");
+    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json,section,sort_order) VALUES ('source','gift-1',1,500,'[\"https://qr.alipay.com/fkx1\"]','Top up',2)");
     sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,present_id,present_name,price,grants_json,proof,created_at) VALUES ('source','order-1','p1','gift-1','Gift',500,'[]','proof',?)",[now]);
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status) VALUES ('source','s1','p1',?,'closed','[]','paid')",[now]);
     sqlite.run("INSERT INTO table_seats(shop_id,player_id,machine_id,session_id,entry_session_id,entry_owned,joined_at) VALUES ('source','p1','m1','s1','s1',1,?)",[now]);
@@ -609,7 +610,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       const now="2026-01-01T00:00:00.000Z";
       sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','old','旧身份组','[]',?,?)",[now,now]);
       sqlite.run("INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES ('destination','old','iot','Old',1,'iot_old',NULL,'{}',?,?)",[now,now]);
-      sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,instructions) VALUES ('destination','old-gift',1,1,'')");
+      sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json) VALUES ('destination','old-gift',1,1,'[]')");
       sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,present_id,present_name,price,grants_json,proof,created_at) VALUES ('destination','old-order','old','old-gift','Old',1,'[]','',?)",[now]);
     };
     seed(to.sqlite);

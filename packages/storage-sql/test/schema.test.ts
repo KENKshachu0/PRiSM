@@ -85,6 +85,7 @@ describe("sqliteSchema", () => {
       "settlements",
       "shop_nodes",
       "staff_users",
+      "verified_payment_receipts",
     ]);
   });
 

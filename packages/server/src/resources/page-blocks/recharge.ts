@@ -76,6 +76,30 @@ function storeTab(t: Translate, input: RechargeInput, section: string | undefine
   ];
 }
 
+/** Which app a receiving link is paid with, when the link itself says so. */
+function paymentApp(link: string): "微信" | "支付宝" | null {
+  const url = new URL(link);
+  const on = (domain: string) => url.hostname === domain || url.hostname.endsWith(`.${domain}`);
+  if (["wxp:", "weixin:"].includes(url.protocol) || on("weixin.qq.com") || on("tenpay.com")) return "微信";
+  if (["alipay:", "alipays:"].includes(url.protocol) || on("alipay.com")) return "支付宝";
+  return null;
+}
+
+const PAYMENT_APP_COLOR = { 微信: "#07c160", 支付宝: "#1677ff" } as const;
+
+/** The tabs over the receiving codes, in the app's colour when it is known: the app's name, numbered when two share one or the link names none. */
+function paymentCodes(t: Translate, links: string[]) {
+  const apps = links.map(paymentApp);
+  return links.map((value, index) => {
+    const app = apps[index];
+    const same = apps.filter((other) => other === app).length;
+    const label = app
+      ? `${t(app)}${same > 1 ? ` ${apps.slice(0, index + 1).filter((other) => other === app).length}` : ""}`
+      : links.length > 1 ? `${t("收款码")} ${index + 1}` : t("收款码");
+    return { id: `code-${index}`, label, value, ...(app && { color: PAYMENT_APP_COLOR[app] }) };
+  });
+}
+
 function confirmStep(t: Translate, offer: SelfServiceGiftOffer): RechargeSheet {
   // One field per product: a receipt picked for one product never follows the player to another.
   const proof = `proof:${offer.id}`;
@@ -87,11 +111,14 @@ function confirmStep(t: Translate, offer: SelfServiceGiftOffer): RechargeSheet {
         { id: "item", label: t("已选项目"), value: offer.name },
         { id: "price", label: t("金额"), value: price(offer.price) },
       ]),
-      pageUi.copy("payment-instructions", offer.instructions, { title: t("收款说明"), copyLabel: t("复制"), copiedLabel: t("已复制") }),
+      // One block per product too: the code picked for one product never follows the player to another.
+      pageUi.qr(`payment-qr:${offer.id}`, paymentCodes(t, offer.paymentQrLinks), {
+        caption: t("截图保存收款码，扫码付款后上传支付详情"),
+      }),
       pageUi.upload(proof, {
         name: "proof",
         label: t("上传转账凭证"),
-        hint: "PNG / JPEG / WebP · ≤ 1 MB",
+        hint: t("需含金额、完整订单号和支付时间"),
         required: true,
         maxBytes: PROOF_MAX_BYTES,
         previewLabel: t("转账凭证预览"),
@@ -100,7 +127,7 @@ function confirmStep(t: Translate, offer: SelfServiceGiftOffer): RechargeSheet {
         closeLabel: t("关闭"),
         errors: {
           unsupported: t("仅支持 PNG、JPEG 或 WebP 格式图片"),
-          tooLarge: t("图片不能超过 1 MB"),
+          tooLarge: t("图片过大，无法压缩上传，请换一张截图"),
           unreadable: t("读取图片失败，请重新选择"),
         },
       }),
