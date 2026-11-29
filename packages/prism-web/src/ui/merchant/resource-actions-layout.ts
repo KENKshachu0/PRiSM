@@ -29,6 +29,7 @@ const SECTION_WEIGHT: Record<CapabilityId, number> = {
   iot: 1,
   host: 4,
   bot: 1,
+  shop: 1,
 };
 
 /**

@@ -81,6 +81,7 @@ const capabilityLabels: Record<CapabilityId, string> = {
   door: "门锁",
   table: "桌游",
   bot: "Bot",
+  shop: "小卖铺",
 };
 
 /**

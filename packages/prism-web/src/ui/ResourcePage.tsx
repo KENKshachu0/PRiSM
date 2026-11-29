@@ -45,7 +45,7 @@ function ResourceSession({ ticket, onExpired }: { ticket: string; onExpired: (no
   return (
     <section className="machine-session">
       <ShopHero name={page.shop} heroUrl={page.heroUrl} subtitle={page.resource} />
-      <PlayerPageBlocks page={page} ticket={ticket} act={act} read={read} cardAsks={cardAsks} onExpired={onExpired} />
+      <PlayerPageBlocks page={page} ticket={ticket} act={act} read={read} cardAsks={cardAsks} onExpired={onExpired} footerClassName="resource-footer" />
     </section>
   );
 }

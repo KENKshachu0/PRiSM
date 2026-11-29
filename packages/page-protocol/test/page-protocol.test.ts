@@ -59,6 +59,11 @@ describe("page protocol rules", () => {
     expect(walkPageBlocks([node]).map((b) => b.id)).toEqual(["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7"]);
   });
 
+  test("walks a row's swiped-for action like any other button", () => {
+    const row: PageBlock = { kind: "row", id: "line", blocks: [], swipe: { kind: "button", id: "swipe-line", label: "删除", action: "remove", enabled: true, needsLocation: false } };
+    expect(walkPageBlocks([row]).map((b) => b.id)).toEqual(["line", "swipe-line"]);
+  });
+
   test("reconciles form defaults, preserves user edits, resets mismatched types, and prunes removed IDs", () => {
     const initial = reconcileFieldValues(blocks, { stale: "drop-me", code: false as unknown as string, slot: "a" });
     expect(initial).toEqual({ code: "0042", slot: "a", notify: true, agree: false });

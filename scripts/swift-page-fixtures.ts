@@ -52,6 +52,10 @@ const seat = (name: string, mine: boolean) => ({ name, mine, playing: false });
 
 const scenes: Record<string, Partial<PageInput>> = {
   signin: { capabilities: on("card"), signedIn: false },
+  shop: { capabilities: { ...none, shop: true }, shop: { products: [
+    { id: "water", name: "水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }], delivery: { kind: "physical", instructions: "冰箱自取" } },
+    { id: "coupon", name: "券", costs: [{ assetType: "currency", assetCode: "balance", quantity: 2 }], delivery: { kind: "virtual", assets: [{ assetType: "item", assetCode: "coupon", quantity: 1 }] } },
+  ] } },
   empty: {},
   disabled: { capabilities: on("coin"), gate: "disabled" },
   binding: { capabilities: on("card", "door"), gate: "binding" },
@@ -72,6 +76,14 @@ const scenes: Record<string, Partial<PageInput>> = {
   powerOn: { capabilities: on("power"), power: "on" },
 };
 
+const shopCart = [{ productId: "water", quantity: 2 }, { productId: "coupon", quantity: 1 }];
+scenes.shopPicked = { ...scenes.shop, shopCart };
+scenes.shopCart = { ...scenes.shop, shopView: "cart", shopCart, shopQuote: "fixture-quote" };
+scenes.shopCartGone = { ...scenes.shop, shopView: "cart", shopCart: [{ productId: "gone", quantity: 1 }] };
+scenes.shopReceipt = { ...scenes.shop, shopView: "receipt", shopOrder: [
+  { quantity: 2, product: { id: "water", name: "水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 2 }], delivery: { kind: "physical", instructions: "请从右侧冰箱自行取走" } } },
+  { quantity: 1, product: { id: "coupon", name: "优惠券", costs: [{ assetType: "currency", assetCode: "paid", quantity: 10 }], delivery: { kind: "virtual", assets: [{ assetType: "item", assetCode: "coupon", quantity: 1 }] } } },
+] };
 const pages = Object.fromEntries(Object.entries(scenes).map(([name, input]) => [name, renderPage({ ...base, ...input })]));
 
 // No page of the platform's own uses every component yet, so this one does.

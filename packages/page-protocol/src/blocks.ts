@@ -69,7 +69,11 @@ export type PageButtonIcon =
   | "info"
   | "warning"
   | "close"
-  | "arrow-right";
+  | "arrow-right"
+  | "minus"
+  | "trash"
+  /** Going back, drawn as the platform draws it. */
+  | "back";
 
 export type PageButtonStyle = "primary" | "destructive";
 
@@ -91,10 +95,21 @@ export type PageButton = {
   againLabel?: string;
   icon?: PageButtonIcon;
   style?: PageButtonStyle;
+  /**
+   * `compact` is a small pill as wide as its content, such as the action at the end of a bar.
+   * `icon` is a small round button that draws `icon` alone; `label` is its accessible name.
+   * Neither dims while some other action is running, only when it is not `enabled`.
+   */
+  size?: "compact" | "icon";
   enabled: boolean;
   action: string;
   /** The answer shows on the button for a moment instead of under it. */
   answerOnButton?: boolean;
+  /**
+   * What the action answers, and what stops it, shows as a toast instead of beside the button, such as
+   * where there is no room there. A notice for the whole page or for a field keeps its own place.
+   */
+  answerAsToast?: boolean;
   /** Hides this button while adding a card on the reader. */
   hideDuringCapture?: boolean;
   /** Waits for the page to move off this button before reporting a timeout. */
@@ -119,7 +134,8 @@ export type PageText = {
    * scan to start, nothing here yet): a centred icon, `text` as its title and an optional `detail`.
    * Clients that predate it draw `text` alone as a centred subtitle.
    */
-  style?: "heading" | "body" | "caption" | "status";
+  /** `count` is a number that changes in place: heavier, centred, in digits of one width. */
+  style?: "heading" | "body" | "caption" | "status" | "count";
   level?: "error" | "muted";
   /** With `style: "status"`. */
   icon?: PageStatusIcon;
@@ -138,13 +154,31 @@ export type PageSection = {
   id: string;
   title?: string;
   subtitle?: string;
-  style?: "card" | "plain";
+  /** `item` is the text of one entry, such as a product and its price: a smaller title, the rest close under it. */
+  style?: "card" | "plain" | "item";
+  /** `large` makes `title` the heading of what is on screen, such as the cart's. */
+  titleSize?: "large";
   blocks: PageBlock[];
 };
 
 export type PageRow = {
   kind: "row";
   id: string;
+  /**
+   * Without it the blocks share the width equally. Both layouts centre them vertically and never wrap:
+   * `trailing` gives the last block only the width it needs and the others the rest;
+   * `inline` gives every block only the width it needs, close together, such as a count between two buttons.
+   * A layout only places blocks; how each looks is its own `style`.
+   */
+  layout?: "trailing" | "inline";
+  /**
+   * An action on the whole row, such as deleting it, which stays out of sight until the row is swiped
+   * towards its start. A short swipe leaves the button showing, with its `icon`, `label` and `style`;
+   * swiping far across runs it at once, so it takes no `confirm`. There is nowhere beside a hidden
+   * button to show what it answers, so give it `answerAsToast`.
+   * A client that predates it draws the row alone: do not make it the only way to do something.
+   */
+  swipe?: PageButton;
   blocks: PageBlock[];
 };
 

@@ -35,7 +35,8 @@ export type CapabilityId =
   | "iot"
   | "door"
   | "table"
-  | "bot";
+  | "bot"
+  | "shop";
 
 /** What a player or staff member asks a device to do. Names are the public action names. */
 export type ActionName =
@@ -651,7 +652,26 @@ export const bot: CapabilitySpec<BotConfig> = {
   available: () => false,
 };
 
+const shopAsset = z.object({ assetType: z.string().min(1), assetCode: z.string().min(1), quantity: z.number().finite().positive() });
+export const shopConfig = z.object({
+  products: z.array(z.object({
+    id: z.string().min(1).max(80), name: z.string().min(1).max(120),
+    costs: z.array(shopAsset).min(1).max(20),
+    delivery: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("physical"), instructions: z.string().max(500) }),
+      z.object({ kind: z.literal("virtual"), assets: z.array(shopAsset).min(1).max(20) }),
+    ]),
+  })).max(100).refine(items => new Set(items.map(item => item.id)).size === items.length, "商品编号不能重复"),
+});
+export type ShopConfig = z.infer<typeof shopConfig>;
+export const shop: CapabilitySpec<ShopConfig> = {
+  id: "shop", label: "小卖铺", needsLink: true,
+  legacyExecutor: "machine_ws", legacyTargetKind: "facility",
+  config: shopConfig, secrets: [], actions: {}, signals: {}, state: {}, available: () => false,
+};
+
 export const capabilities = {
+  shop,
   power,
   climate,
   hinata_io: hinataIo,

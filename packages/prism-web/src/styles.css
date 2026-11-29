@@ -1309,11 +1309,22 @@ button.credential-row:not(:disabled):active {
   background: var(--color-panel);
   box-shadow: inset 0 0 0 1px rgb(var(--color-ink) / 0.06);
 }
+/* One entry's text: its parts stay close. */
+.page-section.is-item {
+  gap: 4px;
+}
 .page-section-head h2 {
   margin: 0;
   font-size: 1.125rem;
   font-weight: 600;
   text-align: left;
+}
+.page-section.has-large-title > .page-section-head h2 {
+  /* Pulled up by the room a large line carries above its glyphs, so top and side margins look alike. */
+  margin-top: -2px;
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.15;
 }
 .page-section-head p {
   margin: 4px 0 0;
@@ -1338,6 +1349,142 @@ button.credential-row:not(:disabled):active {
 .page-row .session-action {
   width: 100%;
 }
+.page-row:is([data-layout="trailing"], [data-layout="inline"]) {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.page-row[data-layout="trailing"] > * {
+  flex: 1 1 0;
+}
+.page-row[data-layout="trailing"] > :last-child,
+.page-row[data-layout="inline"] > * {
+  flex: 0 0 auto;
+}
+.page-row[data-layout="inline"] {
+  gap: 6px;
+}
+.session-action:is(.is-compact, .is-icon),
+.page-row .session-action:is(.is-compact, .is-icon) {
+  width: auto;
+  justify-self: end;
+  gap: 6px;
+  min-height: 44px;
+  padding: 10px 18px;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.session-action.is-icon,
+.page-row .session-action.is-icon {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  position: relative;
+}
+/* A 36px circle with a 44px touch target. */
+.session-action.is-icon::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+/* A small control dims only when it cannot be used, not while another one is working. */
+.session-action:is(.is-compact, .is-icon):disabled:not([data-off]):not([data-level]) {
+  opacity: 1;
+}
+.session-action.primary:is(.is-compact, .is-icon):disabled:not([data-off]):not([data-level]) {
+  background: var(--color-mint);
+  color: #fff;
+}
+/* A row with an action behind it: the row slides, and the action grows into the room it leaves. */
+.page-swipe {
+  position: relative;
+  overflow: hidden;
+  /* Room above and below, so the uncovered action is taller than the text. */
+  margin-block: -6px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.page-swipe-content {
+  padding-block: 6px;
+  /* Vertical drags still scroll the page. */
+  touch-action: pan-y;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* Out to the card's edges, so the row leaves the card rather than stopping short of it. */
+.page-section.is-card .page-swipe {
+  margin-inline: -20px;
+}
+.page-section.is-card .page-swipe-content {
+  padding-inline: 20px;
+}
+.page-swipe-action {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  background: var(--color-mint);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.page-swipe-action[data-style="destructive"] {
+  background: var(--color-coral);
+}
+/* Letting go now runs it: the picture moves to where the pull came from. */
+.page-swipe[data-armed] .page-swipe-action {
+  align-items: flex-start;
+  padding-left: 24px;
+}
+/* Short enough to follow the finger, long enough to smooth the catching up. */
+.page-swipe[data-dragging] :is(.page-swipe-content, .page-swipe-action) {
+  transition-duration: 0.1s;
+  transition-timing-function: ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-swipe-content,
+  .page-swipe-action {
+    transition: none;
+  }
+}
+/* A scanned page's footer sits at the bottom of the screen; what is in it brings its own surface. */
+.machine-session:has(> .resource-footer) {
+  display: flex;
+  flex-direction: column;
+  /* The screen less `.session-main`'s padding, so a short page still reaches the bottom. */
+  min-height: calc(
+    100dvh - 168px - env(safe-area-inset-top) - env(safe-area-inset-bottom)
+  );
+}
+.machine-session:has(> .resource-footer) > :nth-last-child(2) {
+  margin-bottom: 16px;
+}
+.resource-footer {
+  position: sticky;
+  z-index: 5;
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  display: grid;
+  gap: 12px;
+  margin-top: auto;
+  /* Rests where it sticks: 12px off the edge, not `.session-main`'s 28px. */
+  margin-bottom: -16px;
+}
+.resource-footer .page-section.is-card {
+  padding: 16px 20px;
+  box-shadow:
+    inset 0 0 0 1px rgb(var(--color-ink) / 0.07),
+    0 10px 30px rgb(0 0 0 / 0.14);
+}
 .page-text-body {
   margin: 0;
   font-size: 15px;
@@ -1346,6 +1493,16 @@ button.credential-row:not(:disabled):active {
 }
 .page-text-body.is-muted {
   color: rgb(var(--color-ink) / 0.65);
+}
+.page-text-count {
+  margin: 0;
+  min-width: 28px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: rgb(var(--color-ink));
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .page-text-caption {
   margin: 0;
@@ -1516,6 +1673,7 @@ button.credential-row:not(:disabled):active {
 }
 .page-banner-copy p {
   margin: 0;
+  white-space: pre-line;
   color: rgb(var(--color-ink) / 0.82);
 }
 .page-divider {

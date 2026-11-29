@@ -384,5 +384,6 @@ export function publicCapabilities(device: Resource) {
     coin: can(device, "coin"),
     door: can(device, "door.open"),
     table: has(device, "table"),
+    shop: has(device, "shop"),
   };
 }

@@ -1,3 +1,11 @@
+import { readShopCart, readShopScreen, setShopCartView, changeShopCart, shopCartQuote, SHOP_CART_LIMIT, type ShopScreen } from "../../resources/shop-cart.js";
+import { checkResourceLocation } from "../../middleware/geo.js";
+import { pageUi } from "../../resources/page-ui.js";
+import { exchangeShopProduct, exchangeShopCart } from "../../resources/shop-exchange.js";
+import { getShopForMachine, requireShopPlayer } from "./machine-login.js";
+import { runPlayerOperation } from "../shops/player-operation.js";
+import { jsonError } from "../../http.js";
+import type { ShopConfig } from "../../resources/capabilities/catalog.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppBindings } from "../../bindings.js";
@@ -29,7 +37,7 @@ const NO_CAPABILITIES = { power: false, climate: false, card: false, coin: false
  * show: a player still confirming costs no device reads, and the books are read
  * only when a coin button is on the page. Only a direct-connected IO has a link to read.
  */
-export function readPage(c: C, machine: ScannedResource): Promise<Page> {
+export function readPage(c: C, machine: ScannedResource, shopView?: "catalog" | "cart"): Promise<Page> {
   return withReadScope(async () => {
     const shopId = machine.shop_id;
     const device = await loadResource(c.env.DB, shopId, machine.id);
@@ -78,6 +86,12 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
     const machinePolicy = gated?.shop
       ? resolveEffectiveLocationPolicy({ shop: gated.shop, action: "machine", settings: locationSettings, beacons, deviceId: machine.id })
       : null;
+    const shopDefinitions = device?.capabilities.has("shop")
+      ? await c.env.DB.prepare("SELECT type,code,name FROM asset_definitions WHERE shop_id=?").bind(shopId).all<{ type: string; code: string; name: string }>() : null;
+    const shopConfig = device?.capabilities.get("shop")?.config as ShopConfig | undefined;
+    const [cart, screen]: [Awaited<ReturnType<typeof readShopCart>>, ShopScreen] = shopConfig && user ? await Promise.all([
+      readShopCart(c.env.DB, shopId, machine.id, user.id), readShopScreen(c.env.DB, shopId, machine.id, user.id),
+    ]) : [[], { view: "catalog" }];
     return renderPage({
       locale: requestLocale(c.req.header("accept-language")),
       head: {
@@ -90,6 +104,10 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
       needsBinding: !!billing?.bindingRequired && !billing?.identityBound,
       privacyModeEnabled: !!machine.privacy_mode_enabled,
       capabilities,
+      shop: shopConfig,
+      shopCart: [...cart], shopView: shopView ?? screen.view, shopOrder: screen.order,
+      shopQuote: shopConfig ? await shopCartQuote(shopConfig, [...cart]) : undefined,
+      shopAssetNames: Object.fromEntries((shopDefinitions?.results ?? []).map(a => [JSON.stringify([a.type, a.code]), a.name])),
       billed: !!machine.billed,
       cardCapture: capabilities.card && io?.transport === "embedded" && !!io.channel,
       geo: {
@@ -163,6 +181,53 @@ export function createResourcePageRouter(
   router.post("/session/action", async (c) => {
     const body = actionBody.parse(await c.req.json());
     const machine = await resolveResourceTicket(c, body.ticket);
+    if (["shop.catalog", "shop.cart", "shop.cart.add", "shop.cart.remove", "shop.checkout"].includes(body.action)) {
+      const shop = await getShopForMachine(c, machine.shop_public_id);
+      const player = await requireShopPlayer(c, shop);
+      const user = optionalUser(c)!;
+      const device = await loadResource(c.env.DB, shop.id, machine.id);
+      const gate = await readGate(c, machine, device);
+      if (gate.gate !== "ready" || !device?.enabled) jsonError(403, "当前不可兑换", "FORBIDDEN");
+      const config = device?.capabilities.get("shop")?.config as ShopConfig | undefined;
+      if (!config) jsonError(404, "小卖铺不存在", "NOT_FOUND");
+      if (body.action === "shop.cart" || body.action === "shop.catalog") {
+        const view = body.action === "shop.cart" ? "cart" : "catalog";
+        await setShopCartView(c.env.DB, shop.id, machine.id, user.id, view);
+        return c.json({ ok: true, page: await readPage(c, machine, view), notices: [] });
+      }
+      return runPlayerOperation(c, shop.id, body.action, body, async () => {
+        if (body.action === "shop.cart.add" || body.action === "shop.cart.remove") {
+          const { productId, all } = z.object({ productId: z.string(), all: z.boolean().optional() }).parse(body.payload ?? {});
+          const adding = body.action === "shop.cart.add";
+          // A product taken off sale can still be taken out of a cart.
+          if (adding && !config.products.some(p => p.id === productId)) jsonError(404, "商品不存在", "NOT_FOUND");
+          await changeShopCart(c.env.DB, shop.id, machine.id, user.id, player.id, productId, adding ? 1 : all ? -SHOP_CART_LIMIT : -1);
+          return c.json({ ok: true, page: await readPage(c, machine), notices: [] });
+        }
+        await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
+        await exchangeShopCart(c.env.DB, shop.id, player.id, body.operationId, machine.id, config, user.id, z.string().parse(body.payload?.quote));
+        return c.json({ ok: true, page: await readPage(c, machine), notices: [] });
+      });
+    }
+    if (body.action === "shop.exchange") {
+      const shop = await getShopForMachine(c, machine.shop_public_id);
+      const player = await requireShopPlayer(c, shop);
+      const device = await loadResource(c.env.DB, shop.id, machine.id);
+      const gate = await readGate(c, machine, device);
+      if (gate.gate !== "ready" || !device?.enabled) jsonError(403, "当前不可兑换", "FORBIDDEN");
+      const config = device?.capabilities.get("shop")?.config as ShopConfig | undefined;
+      const product = config?.products.find(p => p.id === body.payload?.productId);
+      if (!product) jsonError(404, "商品不存在", "NOT_FOUND");
+      return runPlayerOperation(c, shop.id, "shop.exchange", body, async () => {
+        await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
+        await exchangeShopProduct(c.env.DB, shop.id, player.id, body.operationId, machine.id, product);
+        const page = await readPage(c, machine);
+        page.blocks.unshift(pageUi.text("exchange-success", product.delivery.kind === "physical"
+          ? `兑换成功，请自行取走「${product.name}」。${product.delivery.instructions}`
+          : `兑换成功，「${product.name}」已发放至背包。`));
+        return c.json({ ok: true, page, notices: [] });
+      });
+    }
     const { path, json } = routeOf(machine, body);
     const headers = new Headers(c.req.raw.headers);
     headers.delete("content-length");
