@@ -8,6 +8,8 @@ import { localNote } from "./notices";
 
 export type Act = (action: string, payload: Record<string, unknown> | undefined, needsLocation: boolean) => Promise<ActionAnswer>;
 
+const answersAsToast = (blocks: PageBlock[], id: string) =>
+  walkPageBlocks(blocks).some((block) => block.kind === "button" && block.id === id && !!block.answerAsToast);
 const hasButton = (blocks: PageBlock[], id: string) =>
   walkPageBlocks(blocks).some((block) => block.kind === "button" && block.id === id);
 /** A button that answers on its own label, which has to come back. */
@@ -35,7 +37,9 @@ export function usePageActions({ blocks, act, onExpired, onRefresh, onCelebrate,
   const press = useCallback((id: string) => setPressRequest((prev) => ({ id, n: (prev?.n ?? 0) + 1 })), []);
   const latestBlocks = useRef(blocks);
   latestBlocks.current = blocks;
-  const showAt = useCallback((id: string, next: Notice) => {
+  const showAt = useCallback((id: string, given: Notice) => {
+    const toasted = answersAsToast(latestBlocks.current, id) && given.presentation !== "page" && given.presentation !== "field";
+    const next: Notice = toasted ? { ...given, presentation: "toast" } : given;
     const onControl = answersOnButton(latestBlocks.current, id) && (!next.presentation || next.presentation === "control");
     if (next.presentation === "toast" && !onControl) {
       showNote(null);

@@ -108,7 +108,7 @@ export async function readGate(c:C,machine:ScannedResource,device:Resource|null)
   // Undefined when the resource's binding cannot be read; `billing.error` says why.
   const planId=await billingRead(()=>resourceBilling.planOf(machine.id));
   const bills=planId!==null;
-  if(bills||bound("door")||bound("table")){
+  if(bills||bound("door")||bound("table")||bound("shop")){
     const player=await c.env.DB.prepare(
       `SELECT a.player_id AS playerId,p.status,
        ${ACCOUNT_HAS_PLATFORM_IDENTITY_SQL} AS identityBound

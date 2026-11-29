@@ -76,6 +76,8 @@ describe("sqliteSchema", () => {
       "redeem_codes",
       "redeem_records",
       "resource_occupancies",
+      "resource_shop_cart_items",
+      "resource_shop_cart_views",
       "self_service_gift_offers",
       "self_service_gift_orders",
       "session_pricing_releases",

@@ -63,6 +63,7 @@ describe("device capability view", () => {
       door: false,
       table: false,
       bot: false,
+      shop: false,
     });
     expect(
       resourceCapabilities(
@@ -89,6 +90,7 @@ describe("device capability view", () => {
       door: true,
       table: true,
       bot: false,
+      shop: false,
     });
   });
 

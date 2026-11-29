@@ -22,8 +22,9 @@ export const pageUi = {
     return compact({ kind: "section", id, ...opts, blocks });
   },
 
-  row(id: string, blocks: PageBlock[]): PageRow {
-    return { kind: "row", id, blocks };
+  row(id: string, blocks: PageBlock[], layout?: PageRow["layout"], swipe?: PageButton): PageRow {
+    // Out of sight, a swiped-for button has nowhere beside it to show what it answers.
+    return compact({ kind: "row", id, blocks, layout, swipe: swipe && { ...swipe, answerAsToast: true } });
   },
 
   text(

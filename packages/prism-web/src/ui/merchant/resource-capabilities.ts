@@ -15,7 +15,8 @@ export type CapabilityId =
   | "iot"
   | "door"
   | "table"
-  | "bot";
+  | "bot"
+  | "shop";
 
 export const capabilityOrder: CapabilityId[] = [
   "power",
@@ -28,6 +29,7 @@ export const capabilityOrder: CapabilityId[] = [
   "door",
   "table",
   "bot",
+  "shop",
 ];
 
 type CapabilityRule = {
@@ -38,6 +40,7 @@ type CapabilityRule = {
 };
 
 export const capabilityRules: Record<CapabilityId, CapabilityRule> = {
+  shop: { needsLink: true },
   power: { needsLink: true },
   climate: { needsLink: true },
   hinata_io: { needsLink: true },
@@ -109,7 +112,7 @@ export function resourceCapabilities(
     | "relayConnection"
     | "coinEnabled"
     | "hasPassword"
-  > & Partial<Pick<Resource, "bot" | "coin" | "host" | "iot" | "keys" | "hasKeys">>,
+  > & Partial<Pick<Resource, "shop" | "bot" | "coin" | "host" | "iot" | "keys" | "hasKeys">>,
 ): Record<CapabilityId, boolean> {
   return {
     power: !!machine.homeAssistant,
@@ -123,6 +126,7 @@ export function resourceCapabilities(
     door: !!machine.ttlockLockId,
     table: !!machine.table,
     bot: !!machine.bot,
+    shop: !!machine.shop,
   };
 }
 
@@ -190,7 +194,7 @@ export function deviceActionGroups(
     | "relayConnection"
     | "coinKey"
     | "hasPassword"
-  > & Partial<Pick<Resource, "bot" | "coin" | "host" | "iot" | "keys" | "hasKeys">> & { actions?: ResourceAction[] },
+  > & Partial<Pick<Resource, "shop" | "bot" | "coin" | "host" | "iot" | "keys" | "hasKeys">> & { actions?: ResourceAction[] },
 ): { capability: CapabilityId; actions: string[] }[] {
   const groups = new Map<CapabilityId, string[]>();
   const add = (capability: CapabilityId | null, action: string) => {

@@ -6,6 +6,7 @@ import {
 import { BlockList } from "./BlockView";
 import { NoticeIcon } from "./notices";
 import { StatusView } from "./StatusView";
+import { SwipeRow } from "./SwipeRow";
 
 const KV_ICONS: Record<PageKeyValueIcon, typeof Wallet> = {
   wallet: Wallet,
@@ -31,27 +32,31 @@ export function TextBlock({ block }: { block: PageText }) {
   }
   if (block.style === "body") return <p className={`page-text-body${block.level === "muted" ? " is-muted" : ""}`}>{block.text}</p>;
   if (block.style === "caption") return <p className="page-text-caption">{block.text}</p>;
+  if (block.style === "count") return <p className="page-text-count">{block.text}</p>;
   return <p className={`session-subtitle text-center${block.level === "muted" ? " opacity-60" : ""}`}>{block.text}</p>;
 }
 
 export function SectionBlock({ block, depth }: { block: PageSection; depth: number }) {
   return (
-    <section className={`page-section${block.style === "card" ? " is-card" : ""}`}>
+    <section className={`page-section${block.style === "card" || block.style === "item" ? ` is-${block.style}` : ""}${block.titleSize === "large" ? " has-large-title" : ""}`}>
       {(block.title || block.subtitle) && (
         <header className="page-section-head">
           {block.title && <h2>{block.title}</h2>}
           {block.subtitle && <p>{block.subtitle}</p>}
         </header>
       )}
-      <div className="page-section-body">
-        <BlockList blocks={block.blocks} depth={depth + 1} />
-      </div>
+      {block.blocks.length > 0 && (
+        <div className="page-section-body">
+          <BlockList blocks={block.blocks} depth={depth + 1} />
+        </div>
+      )}
     </section>
   );
 }
 
 export function RowBlock({ block, depth }: { block: PageRow; depth: number }) {
-  return <div className="page-row"><BlockList blocks={block.blocks} depth={depth + 1} /></div>;
+  const row = <div className="page-row" data-layout={block.layout}><BlockList blocks={block.blocks} depth={depth + 1} /></div>;
+  return block.swipe ? <SwipeRow action={block.swipe}>{row}</SwipeRow> : row;
 }
 
 export function KeyValueBlock({ block }: { block: PageKeyValue }) {

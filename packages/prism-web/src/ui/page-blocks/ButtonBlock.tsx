@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, ArrowRight, Check, ChevronsUpDown, Coins, DoorOpen, Gamepad2, Info, Loader2, Lock, Plus, Power, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, ChevronLeft, ChevronsUpDown, Coins, DoorOpen, Gamepad2, Info, Loader2, Lock, Minus, Plus, Power, RefreshCw, Trash2, X } from "lucide-react";
 import { allPageBlocks, buildButtonPayload, canSubmitButton, type PageButton, type PageButtonConfirm, type PageButtonIcon } from "@prism/page-protocol";
 import { billTime } from "../bill-time";
 import { PlayerDialog } from "../PlayerAccount";
 import { InlineNoticeLine, NoticeIcon } from "./notices";
 import { usePageContext } from "./page-context";
 
-const ICONS: Record<PageButtonIcon, typeof Coins> = {
+export const BUTTON_ICONS: Record<PageButtonIcon, typeof Coins> = {
   coin: Coins,
   power: Power,
   door: DoorOpen,
@@ -20,6 +20,9 @@ const ICONS: Record<PageButtonIcon, typeof Coins> = {
   warning: AlertTriangle,
   close: X,
   "arrow-right": ArrowRight,
+  minus: Minus,
+  trash: Trash2,
+  back: ChevronLeft,
 };
 
 export function ButtonBlock({ block }: { block: PageButton }) {
@@ -37,18 +40,19 @@ export function ButtonBlock({ block }: { block: PageButton }) {
   }, [actions.pressRequest, block.id]);
   if (addingCard && block.hideDuringCapture) return null;
 
-  const Icon = block.icon ? ICONS[block.icon] : null;
+  const Icon = block.icon ? BUTTON_ICONS[block.icon] : null;
   const pressing = actions.busy?.id === block.id || actions.waitingId === block.id;
   const anchored = actions.noteFor(block.id);
   const note = anchored?.presentation === "field" && anchored.fieldId ? null : anchored;
   const onButton = block.answerOnButton && (!note?.presentation || note.presentation === "control") ? note : null;
   const { code } = actions;
   const label = block.enabled && onButton ? onButton.body : code && block.againLabel ? block.againLabel : block.label;
-  const style = block.style ? ` ${block.style}` : "";
+  const iconOnly = block.size === "icon" && !!Icon;
+  const style = `${block.style ? ` ${block.style}` : ""}${block.size ? ` is-${block.size}` : ""}`;
   const blocks = allPageBlocks(page);
   const ready = canSubmitButton(block, blocks, form.values);
   const capsule = block.style === "capsule";
-  const iconSize = capsule ? 18 : 22;
+  const iconSize = capsule || block.size ? 18 : 22;
   const submit = (picked?: string) => {
     // The one action the client runs itself.
     if (block.action === "sheet.close") return closeSheet?.();
@@ -81,6 +85,8 @@ export function ButtonBlock({ block }: { block: PageButton }) {
       <button
         className={capsule ? "page-capsule" : `session-action${style}`}
         data-level={onButton?.level}
+        data-off={!ready || undefined}
+        aria-label={iconOnly ? label : undefined}
         disabled={actions.blocked || pressing || !ready || !!onButton}
         aria-live={block.answerOnButton ? "polite" : undefined}
         aria-haspopup={block.menu ? "dialog" : undefined}
@@ -88,8 +94,8 @@ export function ButtonBlock({ block }: { block: PageButton }) {
       >
         {pressing ? <Loader2 size={iconSize} className="animate-spin" />
           : onButton ? <NoticeIcon level={onButton.level} size={iconSize} />
-          : Icon ? <Icon size={iconSize} /> : null}{" "}
-        {capsule ? <span>{label}</span> : label}
+          : Icon ? <Icon size={iconSize} aria-hidden="true" /> : null}
+        {capsule ? <>{" "}<span>{label}</span></> : iconOnly ? null : <>{" "}{label}</>}
         {block.menu && <ChevronsUpDown size={16} className="page-menu-chevron" aria-hidden="true" />}
       </button>
       {!onButton && !noticeAboveButton && note && <InlineNoticeLine note={note} />}

@@ -1,3 +1,5 @@
+import { ShopProductsEditor } from "./ShopProductsEditor";
+import type { ShopProduct } from "../../api";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -319,6 +321,7 @@ export function ResourceEditor({
     }
     void loadDiscoveredLocks();
   }, [pane, caps.door, ttLockMissing, locksAttempted, locksLoading, shopId]);
+  const [products, setProducts] = useState<ShopProduct[]>(value?.shop?.products ?? []);
   const [tableStart, setTableStart] = useState<"full" | "seated">(value?.table?.startWhen ?? "full");
   const [tablePricing, setTablePricing] = useState<string[]>(value?.table?.pricingConfigIds ?? []);
   const [pricing, setPricing] = useState<{ id: string; name: string; enabled: boolean }[]>([]);
@@ -433,6 +436,13 @@ export function ResourceEditor({
           if (error) return `${group.name} · ${key}：${error}`;
         }
       }
+    }
+    if (id === "shop") {
+      if (products.some(p => !p.name.trim())) return t("请填写商品名称");
+      if (products.some(p => !p.costs.length)) return t("请为每件商品添加消耗资产");
+      if (products.some(p => p.delivery.kind === "virtual" && !p.delivery.assets.length)) return t("请为虚拟商品添加发放资产");
+      if (products.some(p => [...p.costs, ...(p.delivery.kind === "virtual" ? p.delivery.assets : [])]
+        .some(a => !a.assetType || !a.assetCode || !Number.isFinite(a.quantity) || a.quantity <= 0))) return t("请选择资产并填写有效数量");
     }
     if (id === "table" && billed && !tablePricing.length) return t("请选择一条桌游计费规则");
     return null;
@@ -686,6 +696,7 @@ export function ResourceEditor({
                   rssiThreshold: locMode === "require" ? locRssiThreshold : null,
                 }
               : null,
+            shop: caps.shop ? { products } : null,
             bot: caps.bot ? bot : null,
             ...(caps.bot && intent === "rotate-bot" ? { rotateBotToken: true } : {}),
             resourceGroupId: groupId,
@@ -1742,6 +1753,11 @@ export function ResourceEditor({
           </CapabilityPane>
         );
       })()}
+      {pane === "shop" && caps.shop && (
+        <CapabilityPane meta={capabilityMeta.shop} problem={incomplete("shop")}>
+          <ShopProductsEditor products={products} onChange={setProducts} />
+        </CapabilityPane>
+      )}
       {pane === "table" && caps.table && (
         <CapabilityPane meta={capabilityMeta.table} problem={incomplete("table")}>
           <div className="grid gap-4">
@@ -2051,6 +2067,7 @@ const capabilityList = [
   "door",
   "table",
   "bot",
+  "shop",
 ] as const satisfies readonly CapabilityId[];
 
 const capabilityMeta: Record<CapabilityId, { icon: LucideIcon; label: string; description: string; seats?: true }> = {
@@ -2064,6 +2081,7 @@ const capabilityMeta: Record<CapabilityId, { icon: LucideIcon; label: string; de
   door: { icon: DoorOpen, label: "门锁", description: "通过 TTLock 生成临时密码、远程开关门锁、配置常开及查看开锁记录。" },
   table: { icon: Ungroup, label: "桌游", description: "按座位开桌计费，适用麻将、桌游等多人同桌场景。", seats: true },
   bot: { icon: Bot, label: "店铺 Bot", description: "Koishi 等聊天机器人。" },
+  shop: { icon: Coins, label: "小卖铺", description: "消耗背包资产兑换实体或虚拟商品。" },
 };
 
 function PaneHeader({

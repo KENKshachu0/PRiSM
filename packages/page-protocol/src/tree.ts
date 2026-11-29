@@ -10,6 +10,7 @@ export function walkPageBlocks(blocks: readonly PageBlock[], maxDepth = MAX_PAGE
     if (depth >= maxDepth) return;
     for (const item of items) {
       out.push(item);
+      if (item.kind === "row" && item.swipe) out.push(item.swipe);
       if (item.kind === "section" || item.kind === "row") {
         visit(item.blocks, depth + 1);
       }

@@ -1,3 +1,6 @@
+import { shopBlocks } from "./page-blocks/shop.js";
+import type { ShopCartItem, ShopCartView, ShopOrder } from "./shop-cart.js";
+import type { ShopConfig } from "./capabilities/catalog.js";
 import type { ClimateState, Page, PageBlock, PageCode } from "@prism/page-protocol";
 import { clientNotices, type Locale } from "../notices.js";
 import { accountMenuFor, bindingBlock, disabledBlock, signInBlock } from "./page-blocks/account.js";
@@ -26,7 +29,14 @@ export type PageInput = {
   privacyModeEnabled?: boolean;
   needsBinding?: boolean;
   /** What the resource can do, as players are shown it. */
-  capabilities: { power: boolean; climate: boolean; card: boolean; coin: boolean; door: boolean; table: boolean };
+  capabilities: { power: boolean; climate: boolean; card: boolean; coin: boolean; door: boolean; table: boolean; shop?: boolean };
+  shop?: ShopConfig;
+  shopAssetNames?: Record<string, string>;
+  shopCart?: ShopCartItem[];
+  shopView?: ShopCartView;
+  /** What `receipt` shows. */
+  shopOrder?: ShopOrder;
+  shopQuote?: string;
   billed: boolean;
   cardCapture: boolean;
   /** Which of the shop's location checks apply: the door and entry are "checkin", the rest "machine". */
@@ -68,7 +78,8 @@ export function renderPage(input: PageInput): Page {
   // Only someone already using the resource switches its game, and not while it is off.
   const using = input.signedIn && input.gate === "ready" && !(input.capabilities.power && input.power === "off");
   const picker = using ? gamePicker(input, translator(input.locale)) : null;
-  return { ...head, clientNotices: clientNotices(input.locale), billingActive, offerPasskeySetup, ...(accountMenu ? { accountMenu } : {}),
+  const shopFooter = input.shop && input.signedIn && input.gate === "ready" ? shopBlocks(input).footer : undefined;
+  return { ...head, ...(shopFooter ? { footer: shopFooter } : {}), clientNotices: clientNotices(input.locale), billingActive, offerPasskeySetup, ...(accountMenu ? { accountMenu } : {}),
     blocks: picker ? [...blocks, picker] : blocks };
 }
 
@@ -83,6 +94,7 @@ function pageBlocks(input: PageInput): PageBlock[] {
   if (input.gate === "entry") return entryBlocks(input, t);
 
   const blocks: PageBlock[] = [];
+  if (input.shop) blocks.push(...shopBlocks(input).blocks);
   if (cap.door) blocks.push(doorButton(t, geo.checkin));
   if (cap.climate) blocks.push(climateBlock(input.climate, geo.machine, input.locale, t));
   if (cap.power && input.power === "off") return [...blocks, ...powerOffBlocks(t, geo.machine, input.locale)];

@@ -172,6 +172,7 @@ const capabilityMeta: Record<
   door: { icon: DoorOpen, title: "门锁" },
   table: { icon: Ungroup, title: "桌游" },
   bot: { icon: Bot, title: "Bot" },
+  shop: { icon: Bot, title: "小卖铺" },
 };
 
 /**

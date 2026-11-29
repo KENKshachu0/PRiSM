@@ -1,3 +1,4 @@
+import { shopConfig } from "../../resources/capabilities/catalog.js";
 import { Hono, type Context } from "hono";
 import { recordBindingEdit } from "../../pricing-changes.js";
 import { createD1Executor, type D1BoundStatementLike } from "@prism/adapter-d1";
@@ -229,6 +230,7 @@ async function presentResource(
     climate: climate ? { connectionId: climate.connectionId, url: canConfigure ? climate.url : "", entityId: climate.entityId } : null,
     ttlockLockId: doorConfigOf(device)?.lockId ?? null,
     table: tableConfigOf(device),
+    shop: device.capabilities.get("shop")?.config ?? null,
     // Unified cabinet buttons (`keys` capability): keyboard (Launcher/IO) or GPIO pulse (IoT).
     hasKeys: device.capabilities.has("keys"),
     keys: keys?.buttons ?? [],
@@ -1042,6 +1044,7 @@ const machineInput = z.object({
   pricingConfigOverrideId: z.string().min(1).nullable().optional(),
   capacity: z.number().int().min(0).max(16).optional(),
   occupancyMinutes: z.number().int().min(1).max(1440).optional(),
+  shop: shopConfig.nullable().optional(),
   table: z.object({
     pricingConfigIds: z.array(z.string().min(1)).max(1, "桌游桌只能选择一个计费方案"),
     startWhen: z.enum(["full", "seated"]).optional(),
@@ -1180,6 +1183,9 @@ async function nextCapabilities(
   if (body.ttlockLockId === null) next.delete("door");
   else if (body.ttlockLockId !== undefined)
     next.set("door", { config: { lockId: body.ttlockLockId }, secrets: {}, credentialHash: null });
+
+  if (body.shop === null) next.delete("shop");
+  else if (body.shop) next.set("shop", { config: body.shop, secrets: {}, credentialHash: null });
 
   if (body.table === null) next.delete("table");
   else if (body.table) next.set("table", {
