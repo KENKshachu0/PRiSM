@@ -154,7 +154,7 @@ bun run deploy:beta
 1. 把流量切到独立维护 Worker，网页、API、OAuth 回调及新设备连接均返回不可缓存的 HTTP 503 和 `Retry-After: 30`；页面显示「正在升级，请稍后重试」。不依赖旧 stable 认识维护开关。
 2. 通过仅部署脚本可认证的控制接口，原子安装 D1 写入屏障。旧版本已进入执行阶段的请求和后台任务也不能继续修改业务表；无需把固定等待时长当作排空证明。LiveBilling Durable Object 的名称、存储和待处理 visit 保留，alarm 延后 30 秒，不读取业务库或推送状态。店铺 Hub（ShopHub）的 alarm 同样不处理、每分钟往后推一次，所以维护期间到期的闲置关机不会丢，部署结束后执行。
 3. 屏障生效后获取 D1 Time Travel 恢复书签，并在构建日志及 `.wrangler/platform-deploy-*/recovery.json` 记录。请保留构建日志。没有获取到书签则停止，不开始迁移。
-4. 先向维护 Worker 一次性查询已应用的迁移名单（控制动作 `applied`，只在维护阶段回答），只发送名单里没有的文件，耗时不随历史迁移数量增长；日志写明已应用和待执行的数量。按文件名和数字前缀顺序执行未应用 SQL，Worker 执行每个文件前仍会再查一次记录。沿用 Wrangler 的 `d1_migrations` 表和完整文件名，因此两个 0029 都会执行，已执行的文件跳过。SQL、重建表的屏障及迁移记录在同一个 D1 batch 内提交；失败整批回滚，之前成功的文件仍保留。部署流水线不再直接运行 `wrangler d1 migrations apply`，避免绕过屏障。
+4. 先向维护 Worker 一次性查询已应用的迁移名单（控制动作 `applied`，只在维护阶段回答），只发送名单里没有的文件，耗时不随历史迁移数量增长；日志写明已应用和待执行的数量。按文件名开头的数字顺序执行未应用 SQL（命名规则见下文「迁移命名」），Worker 执行每个文件前仍会再查一次记录。沿用 Wrangler 的 `d1_migrations` 表和完整文件名，因此两个 0029 都会执行，已执行的文件跳过。SQL、重建表的屏障及迁移记录在同一个 D1 batch 内提交；失败整批回滚，之前成功的文件仍保留。部署流水线不再直接运行 `wrangler d1 migrations apply`，避免绕过屏障。
 5. 切到处于 verify 阶段的正式 Worker，继续返回维护响应。执行一次性 UTC 计费转换和位置时区补齐，检查完成标记、当前及历史方案的 UTC 状态、外键及真实 API 健康响应。数据转换失败保持屏障，重复部署不会再次偏移。
 6. 切到 live 阶段的正式 Worker，数据库仍关闭业务写入；仅在此前验证成功时解除屏障，再检查公开健康接口及预期提交号，成功后日志写明本次维护持续约多少秒。公开 GET 与已确认的控制 POST 可能暂时命中不同部署阶段，因此每 2 秒重试、最多等待 180 秒；只有 HTTP 成功、`data.ok=true` 且 `x-prism-revision` 等于本次完整提交号才确认恢复。超时日志显示最后 HTTP 状态和提交号是否匹配，不记录响应内容。计时方案同时有 UTC 写入约束，迟到的旧代码不能重新发布本地时钟。
 
@@ -175,6 +175,8 @@ Cloudflare 构建身份需有当前 Worker 的部署权限、目标 D1 权限及
 Cloudflare Workers Builds 的生产构建 Build command 留空，Deploy command 使用 `bun run deploy:beta`：它自己会构建 React 并生成配置，再填 `bun run build:web` 只会把网页构建两遍（约多花半分钟以上）。如果某个触发器要用默认预览命令 `bunx wrangler versions upload`，它的 Build command 才需要 `bun run build:web`（检测到官方 `WORKERS_CI=1` 时，先验证构建变量并生成统一配置，再构建 React）。日常亦可使用统一指令 `bun run deploy:worker` 构建前端并发布统一 Worker。
 
 推送到 `main` 就会触发这次部署，其中包括迁移。新迁移在推送前先用本地 D1 跑一遍（`bun run db:migrate:local`）：仓库里的测试用的是 Bun 自带的 SQLite，它比 D1 宽松，测试和 GitHub CI 通过不代表迁移能在 D1 上执行。已知的差别：D1 的复合 SELECT 最多 5 段，第 6 个 `UNION`／`UNION ALL` 会报 `too many terms in compound SELECT`，迁移失败后站点停在维护状态（`0051` 曾因此失败，改为用 `json_each` 读一张列表）。
+
+**迁移命名**：新迁移用 `bun run db:migration:new <简短描述>` 创建，文件名是创建时的 UTC 时间，精确到秒，如 `20261130081504_resource_shop_carts.sql`。`0001`–`0074` 是旧的顺序编号，几个分支并行开发时会抢同一个号（`0029`、`0071` 都撞过），所以停在 `0074` 不再往后编。旧文件永远不改名：`d1_migrations` 按完整文件名记录已执行的迁移，改名会让已经执行过的文件再跑一遍。时间戳的数字总比四位编号大，部署脚本、Wrangler 和测试按开头数字或字符串排序结果一致，新迁移总在旧迁移之后执行。`scripts/migration-names.test.ts` 和部署脚本都会拒绝不合规的文件名，包括 `0074` 以后的编号和重复的时间戳。分支合并前若别人的迁移时间戳更晚、但需要先执行你的，把你的文件改到更晚的一秒即可，前提是它还没部署过。不要用 `wrangler d1 migrations create`，它会在最大数字上加一。
 
 **部署排队**（`scripts/deploy-queue.ts`）：连续推送几个提交会同时触发几次构建。它们若同时部署，会互相覆盖对方的维护 Worker 和控制令牌，可能让旧版本上线并卡在维护状态。所以每次部署在编译检查之后、上传版本和改动任何东西之前，先在目标 D1 的 `prism_deploy_queue` 表里排队：
 

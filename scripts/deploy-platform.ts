@@ -11,6 +11,7 @@ import { enterDeployQueue, type DeployTurn } from "./deploy-queue";
 import { sendMaintenanceNotice } from "./deployment-control-client";
 import { applyMigrations } from "./deploy-migrations";
 import { deployPhases, prepareRelease, uploadedVersionId, type DeployPhase, type PreparedRelease } from "./deploy-versions";
+import { migrationNameProblems } from "./migration-names";
 
 assertDeploymentBranch(process.env);
 
@@ -58,7 +59,8 @@ async function sql(statement: string): Promise<Array<Record<string, unknown>>> {
 }
 const files = (await readdir(resolve(root, "migrations"))).filter(name => name.endsWith(".sql"))
   .sort((a, b) => parseInt(a) - parseInt(b) || (a < b ? -1 : a > b ? 1 : 0));
-if (files.some(name => !/^\d+_[a-z0-9_-]+\.sql$/.test(name))) throw new Error("Unsupported migration filename");
+const badNames = migrationNameProblems(files);
+if (badNames.length) throw new Error(`Unsupported migration filename:\n${badNames.join("\n")}`);
 await mkdir(resolve(root, ".wrangler"), { recursive: true });
 const folder = await mkdtemp(resolve(root, ".wrangler/platform-deploy-"));
 const configs = new Map<string, string>();
