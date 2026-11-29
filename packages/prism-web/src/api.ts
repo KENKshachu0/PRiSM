@@ -342,7 +342,20 @@ export type ResourceButton =
       activeLow: boolean;
     };
 
-export type HostProgram = { name: string; path: string };
+/** The cabinet's card and coin, or typing. */
+export type GameControls = "cabinet" | "text";
+export type GameAccess = { mode: "none" } | { mode: "everyone" } | { mode: "groups"; groupIds: string[] };
+export type HostProgram = {
+  /** How the platform and the launcher refer to the program. Never typed or shown. */
+  name: string;
+  path: string;
+  /** The game's name; the identifier stands in without one. */
+  title?: string;
+  /** Absent is `cabinet`. */
+  controls?: GameControls;
+  /** Absent is `none`. */
+  access?: GameAccess;
+};
 
 export type HostConfig = {
   nodeId: string;

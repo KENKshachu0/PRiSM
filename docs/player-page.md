@@ -2,9 +2,11 @@
 
 扫码页长什么样只由平台决定。`packages/server/src/resources/page.ts` 是唯一决定页面内容的地方，客户端（网页、App Clip）只负责把它画出来。日常改按钮、文案、表单、布局或显示条件不需要发客户端。
 
+启动器游戏（切换、文字输入、开放范围与身份组）的规则见 `docs/identity-groups.md`。
+
 ## 页面只在服务端拼
 
-任何玩家页面和流程都在服务端用预设组件组合出来，网页和 App Clip 只实现组件本身。不要在 `prism-web` 里为某个业务手写页面或绕过页面接口直接拼数据：那样 App Clip 看不到它。这样一次服务端改动两端同时生效，App Clip 不需要过 Apple 审核。只有现有组件确实表达不了时才新增组件，新组件应当通用（不绑定某个业务），两端一起实现；新组件本身需要发一次 App Clip。
+任何玩家页面和流程都在服务端用预设组件组合出来，网页和 App Clip 只实现组件本身。不要在 `prism-web` 里为某个业务手写页面或绕过页面接口直接拼数据：那样 App Clip 看不到它。这样一次服务端改动两端同时生效，App Clip 不需要过 Apple 审核。只有现有组件确实表达不了时才新增组件，新组件应当通用（不绑定某个业务），两端一起实现；新组件本身需要发一次 App Clip。新增的字段同样要由服务端说了算：放在哪由区块顺序（或 `footer`）决定，长什么样由 `style` 等字段决定，按下做什么由动作与能力字段决定。客户端不按内容猜布局或样式，也不为某一端单独加规则；各端只决定用本平台的什么控件画出同一个意思。
 
 ## 代码在哪
 
@@ -135,8 +137,9 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 
 ### `button` 扩展能力
 
-- `icon`: 支持语义图标 `coin` | `power` | `door` | `plus` | `refresh` | `check` | `lock` | `info` | `warning` | `close` | `arrow-right`。
-- `style`: `"primary"` | `"destructive"`（危险/取消动作样式）。
+- `icon`: 支持语义图标 `coin` | `power` | `door` | `plus` | `refresh` | `game` | `check` | `lock` | `info` | `warning` | `close` | `arrow-right`。
+- `style`: `"primary"` | `"destructive"`（危险/取消动作样式）| `"capsule"`（按标签宽度居中的小胶囊，用于页面不鼓励的次要操作；网页与 App Clip 各用本平台的材质绘制）。
+- `menu?: { title, field, selected?, options: Array<{ value, label, detail?, disabled?, confirm? }> }`: 按下后列出选项，按钮带上下箭头；它只决定按下后做什么，长什么样仍由 `style` 决定。网页用 `PlayerDialog` 底部弹层列出，App Clip 用系统 `Menu`，`selected` 打勾，选它不做任何事。选其他项时弹该项的 `confirm`（没有则用按钮的 `confirm`，都没有则直接发送），所选值以 `field` 为键放进 `payload`（静态 `payload` 仍覆盖它）。不认识 `menu` 的旧客户端会画成普通按钮且不带所选值，服务端须拒绝缺少该值的请求。扫码页的游戏切换是 `style: "capsule"` 加 `menu` 的按钮，作为 `blocks` 的最后一块下发（`docs/identity-groups.md`）。
 - `collect?: string[]`: 声明提交时需要校验并采集的表单块 `id` 列表（支持 `input`、`select`、`toggle`、`consent`）。
 - `confirm?: { title, body, confirmLabel, cancelLabel, destructive? }`: 点击后先弹出原生确认弹窗（Web 使用 `PlayerDialog`，iOS 使用 `.alert`），用户确认后才发送 `/session/action`。
 
@@ -222,6 +225,7 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | 设备 | 机台到达或离开投币上限，包括 IO 掉线 | `coin` |
 | 设备 | 直连 IO 连上或断开，页面在「等待机台连接」和刷卡、投币之间切换 | `link` |
 | 设备 | 电源、空调状态变化 | `device` |
+| 设备 | 启动器上线、离线、换游戏、进出维护模式 | `link` / `device` |
 | 全店 | 改资源、资源组、定价方案、店铺设置 | `shop` |
 
 不发的情况：单纯投币且没有跨过上限（币数不在页面上）、账单金额变化、时间流逝。
@@ -249,7 +253,7 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | `gift.purchase` | `POST /api/v1/shops/:code/player/self-service-gifts`（被拒绝时返回同一项目的确认页） |
 | `sheet.close` | 认识它的客户端不发请求，自己关闭账号面板；旧客户端发来时平台回答重新读取的当前视图 |
 | `page.refresh` | 重新读取当前 `view` |
-| 其他扫码操作 | `POST /api/v1/devices/session/actions` |
+| `game.switch`、`game.text`、`game.key` 等其他扫码操作 | `POST /api/v1/devices/session/actions` |
 
 这样挂在旧路由上的东西都不会漏：`operationId` 防重复、限流、实时活动、闲置倒计时、位置校验。玩家能做什么也和直接调旧路由完全一样。
 
@@ -304,7 +308,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 已通过审核的 `(shop_id, platform, order_number)` 唯一，凭证记录（含完整支付时间）与发货在同一数据库事务提交，防止不同玩家并发复用。
 
-部署前应用 `0071_payment_proof_verification.sql`，本地 SQLite schema 同步建表。模型连接直接保存为店铺级 `ai.model`，不保留本轮开发过程中的中间配置格式或字段。未显式设置审核开关时，配置模型默认启用审核；显式关闭后不影响其他模型功能。启用审核但连接缺失时拒绝购买，不降级直接发货。截图来自玩家，模型识别不能证明转账真实到账。
+部署前应用 `0073_payment_proof_verification.sql`，本地 SQLite schema 同步建表。模型连接直接保存为店铺级 `ai.model`，不保留本轮开发过程中的中间配置格式或字段。未显式设置审核开关时，配置模型默认启用审核；显式关闭后不影响其他模型功能。启用审核但连接缺失时拒绝购买，不降级直接发货。截图来自玩家，模型识别不能证明转账真实到账。
 
 
 店铺级模型接口为 `GET /staff/model` 与 `PUT /staff/model`（店主权限），读接口只返回地址、模型名和空密钥；写接口接受 `{ model: { endpoint, model, apiKey } | null }`。密钥留空保留已保存密钥，首次保存必须提供密钥。各功能在服务端调用 `readShopModel(db, shopId)`、`completeShopModel(config, messages)` 共用连接，保持各功能自己的系统提示词和输出校验。在线商店接口使用独立的 `proofVerificationEnabled` 布尔值，不再读写连接密钥。
@@ -327,6 +331,6 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 ### 自助购买收款码
 
-商品使用 `paymentQrLinks: string[]` 配置最多 4 个收款链接（HTTP(S)、wxp、weixin、alipay、alipays 协议），每个最多 2048 字符和 UTF-8 字节。后台可批量上传收款码图片（PNG/JPEG/WebP，每张最多 20 MB），在浏览器本地解析二维码，或逐条填写链接；原图不上传、不存储，重复链接去重。数据库 `payment_qr_links_json` 仅存链接数组。迁移 0072 将旧说明列改名并清空、下架旧商品，店家配置收款链接后重新上架；不兼容此前尚未发布的图片配置。
+商品使用 `paymentQrLinks: string[]` 配置最多 4 个收款链接（HTTP(S)、wxp、weixin、alipay、alipays 协议），每个最多 2048 字符和 UTF-8 字节。后台可批量上传收款码图片（PNG/JPEG/WebP，每张最多 20 MB），在浏览器本地解析二维码，或逐条填写链接；原图不上传、不存储，重复链接去重。数据库 `payment_qr_links_json` 仅存链接数组。迁移 0074 将旧说明列改名并清空、下架旧商品，店家配置收款链接后重新上架；不兼容此前尚未发布的图片配置。
 
 玩家确认购买页用一个通用 `qr` 块（`id`、`items: [{ id, label, value, color? }]`、可选 `caption`）绘制收款码。一次只显示一个码，宽度上限 176px；有多个码时用竖排胶囊按钮切换，放在二维码左侧（最宽 144px），整组居中，默认第一个。按钮固定 40px 高、间距 6px，在列内垂直居中，整列高度不超过二维码卡片，按钮放不下时在这一列内上下滚动（后面还有按钮的那一侧边缘做渐隐过渡，到头后恢复）（点选中项会滚到可见处）。选中项用该码的 `color`（`#RRGGBB`）填色、白字，未选中项为描边，每个按钮前有一个同色小圆点（选中时为白）；没有 `color` 的用灰色。二维码是方的，竖排利用左右空白，不再另占一行高度。选中项只由客户端保存，切换不请求服务器，已选的凭证图片保留；块 `id` 按商品区分（`payment-qr:<presentId>`），选择不会带到别的商品。只有一个码时不画分段按钮，改为在码上方显示其名称。分段名称由服务端按链接判断：`wxp:`、`weixin:` 协议或 `weixin.qq.com`、`tenpay.com` 域名为「微信」，`alipay:`、`alipays:` 协议或 `alipay.com` 域名为「支付宝」，同一应用有多个码时编号；判断不出的显示「收款码 N」（只有一个码时为「收款码」）。服务端同时给微信的码 `color: "#07c160"`、支付宝的码 `color: "#1677ff"`，判断不出的不带 `color`。Web 用 qrcode.react，App Clip 用 Core Image 本地绘制，两端在深色模式下也保持白底并保留留白。码下方一行说明提示截图保存、扫码付款后上传支付详情，无单独的提示框和收款说明复制按钮。通用图片块继续只接受允许的网络地址，不接受图片数据 URL。

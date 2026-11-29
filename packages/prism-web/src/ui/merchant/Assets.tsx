@@ -1,4 +1,5 @@
 import { GiftStoreEditor } from "./GiftStoreEditor";
+import { IdentityGroupsTab } from "./IdentityGroups";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Plus } from "lucide-react";
@@ -83,7 +84,7 @@ export function AssetsPage() {
   const [codesRevision, setCodesRevision] = useState(0);
   // The tab is in the URL so other pages can link straight to gifts or codes.
   const [params, setParams] = useSearchParams();
-  const tabs = ["assets", "effects", "gifts", "codes", "store"];
+  const tabs = ["assets", "effects", "gifts", "codes", "store", "identities"];
   const tab = tabs.includes(params.get("tab") ?? "") ? params.get("tab")! : "assets";
   const setTab = (next: string) => {
     const query = new URLSearchParams(params);
@@ -97,6 +98,7 @@ export function AssetsPage() {
   const [effect, setEffect] = useState<Effect | null>(null);
   const [gift, setGift] = useState(false);
   const [code, setCode] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [detail, setDetail] = useState<
     | { kind: "asset"; item: Asset }
@@ -136,7 +138,9 @@ export function AssetsPage() {
         ? "新建优惠"
         : tab === "gifts"
           ? "新建礼物"
-          : "新建兑换码";
+          : tab === "identities"
+            ? "新建身份组"
+            : "新建兑换码";
   function startCreate() {
     if (tab === "assets") {
       setCreatingAsset(true);
@@ -162,6 +166,7 @@ export function AssetsPage() {
         config: null,
       });
     else if (tab === "gifts") setGift(true);
+    else if (tab === "identities") setCreatingGroup(true);
     else setCode(true);
   }
   return (
@@ -193,6 +198,7 @@ export function AssetsPage() {
               ["gifts", "礼物"],
               ["codes", "兑换码"],
               ["store", "商店"],
+              ["identities", "身份组"],
             ].map(([key, label]) => (
               <button
                 key={key}
@@ -205,7 +211,7 @@ export function AssetsPage() {
             ))}
           </nav>
         </div>
-        {tab !== "codes" && tab !== "store" && (
+        {tab !== "codes" && tab !== "store" && tab !== "identities" && (
           <label className="flex shrink-0 items-center gap-2 pb-1 text-sm">
             <input
               type="checkbox"
@@ -422,6 +428,14 @@ export function AssetsPage() {
               ))}
           </Table>
         ))}
+      {tab === "identities" && (
+        <IdentityGroupsTab
+          assets={assets.data?.assetDefinitions ?? []}
+          creating={creatingGroup}
+          onCreate={() => setCreatingGroup(true)}
+          onCloseCreate={() => setCreatingGroup(false)}
+        />
+      )}
       {tab === "store" && (
         <GiftStoreEditor
           presents={presents.data?.presents ?? []}

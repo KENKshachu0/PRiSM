@@ -480,6 +480,31 @@ input::placeholder {
   background: var(--color-coral);
   color: #fff;
 }
+/* `style: "capsule"`: a small centred button, matching the account control. */
+.page-capsule {
+  display: inline-flex;
+  align-items: center;
+  justify-self: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 10px 16px 10px 18px;
+  border: 1px solid rgb(var(--color-ink) / 0.08);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-panel) 78%, transparent);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.08);
+  font-size: 15px;
+  font-weight: 600;
+}
+.page-capsule > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.page-capsule > svg { flex-shrink: 0; }
+.page-menu-chevron { flex-shrink: 0; opacity: 0.4; }
+.page-capsule:disabled { opacity: 0.5; cursor: not-allowed; }
+.page-capsule:not(:disabled):active { transform: scale(0.97); }
+.page-capsule:focus-visible { outline: 3px solid var(--color-mint); outline-offset: 2px; }
+.page-menu-list { flex-shrink: 1; min-height: 0; margin-top: 16px; overflow-y: auto; }
 .session-action:disabled {
   opacity: 0.5;
   cursor: not-allowed;

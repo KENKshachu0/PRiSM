@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS identity_groups (shop_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, assets_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(shop_id,id), UNIQUE(shop_id,name));

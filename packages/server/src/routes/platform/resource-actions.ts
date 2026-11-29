@@ -18,6 +18,8 @@ import { createCardStore } from "../../resources/cards.js";
 import { notice, requestLocale } from "../../notices.js";
 import { claimCoin } from "../../resources/capabilities/cabinet.js";
 import { logger } from "../../log.js";
+import { programNameSchema } from "../../hardware/node-protocol.js";
+import { activePlayerId, playerLauncherOf, readGames } from "../../resources/games.js";
 
 const log = logger("devices");
 
@@ -31,7 +33,15 @@ export const actionSchema=z.object({
     "door.open","door.unlock","door.lock","door.passage_mode",
     "climate.on","climate.off","climate.set_mode","climate.set_temperature","climate.set_fan_mode",
     "table.join","table.leave","table.seat","table.unseat",
+    "game.switch","game.text","game.key",
   ]),
+  /** The game picked to start (`game.switch`). */
+  game: programNameSchema.optional(),
+  /** The program the player's page showed as running; empty when nothing was. */
+  program: z.string().max(64).optional(),
+  /** What to type into the running game (`game.text`). */
+  text: z.string().min(1).max(100).optional(),
+  gameKey: z.enum(["enter","escape"]).optional(),
   /** Staff act on behalf of a chosen player for table seats, or send a raw card. */
   playerId:z.string().min(1).optional(),
   /** A card number staff typed in: 20 digits, sent to the machine as-is. */
@@ -94,6 +104,49 @@ function climatePayload(body: z.infer<typeof actionSchema>): Record<string, unkn
   return {};
 }
 
+/** A player's game actions, and the launcher command each is carried out by. */
+const GAME_ACTIONS = { "game.switch": "host.switch", "game.text": "host.text", "game.key": "host.key" } as const;
+type GameAction = keyof typeof GAME_ACTIONS;
+const isGameAction = (action: string): action is GameAction => action in GAME_ACTIONS;
+
+/** The device action a request asks for. */
+const deviceActionOf = (action: string) => (isGameAction(action) ? GAME_ACTIONS[action] : action) as ActionName;
+
+const VK = { enter: 13, escape: 27 } as const;
+
+/**
+ * What a player's game action sends to the launcher, refused unless it still
+ * holds now: the page may be stale. Starting a game takes the right to start it;
+ * playing the running one takes only that the game offers the control.
+ */
+async function gameCommand(
+  c: C,
+  device: NonNullable<Awaited<ReturnType<typeof loadResource>>>,
+  playerId: string | null,
+  body: z.infer<typeof actionSchema>,
+): Promise<{ payload: Record<string, unknown>; transient?: Record<string, unknown> }> {
+  const launcher = playerLauncherOf(device);
+  if (!launcher) jsonError(409, "这里不支持此操作", "DEVICE_ACTION_UNSUPPORTED");
+  if (device.capabilities.has("power") && (await readPower({ db: c.env.DB, env: c.env, shopId: device.shopId }, device)) === "off")
+    jsonError(409, "请先开机", "DEVICE_POWER_OFF");
+  const games = await readGames({ db: c.env.DB, env: c.env, shopId: device.shopId, device, host: launcher, playerId });
+  if (!games.ready) jsonError(409, "启动器现在无法操作", "GAME_CONTROL_UNAVAILABLE");
+  if (body.program !== (games.program ?? "")) jsonError(409, "机台上的游戏已经变了", "GAME_CHANGED");
+  if (body.action === "game.switch") {
+    if (!games.others.some((game) => game.name === body.game)) jsonError(409, "现在无法启动这个游戏", "GAME_NOT_AVAILABLE");
+    return { payload: { name: body.game } };
+  }
+  if (games.running?.controls !== "text") jsonError(409, "当前游戏不支持文字输入", "GAME_CONTROL_UNAVAILABLE");
+  if (body.action === "game.key") {
+    if (!body.gameKey) jsonError(400, "请选择按键", "INVALID_REQUEST");
+    return { payload: { key: VK[body.gameKey], count: 1 } };
+  }
+  const text = body.text?.trim() ? body.text : null;
+  if (!text) jsonError(400, "请输入文字", "INVALID_REQUEST");
+  // What a player types reaches the machine and is not kept.
+  return { payload: { length: text.length }, transient: { text } };
+}
+
 /** Refusals that are a question to the player or a guard against repeats, not someone being turned away. */
 const NOT_A_REFUSAL = new Set(["CHECKIN_CONSENT_REQUIRED", "OPERATION_CONFLICT", "OPERATION_PENDING", "RATE_LIMITED", "DEVICE_UNAVAILABLE"]);
 
@@ -121,7 +174,7 @@ export async function executeResourceAction(
       via: { channel: staff ? "merchant" : "page", resourceId: null },
     }).refuse({
       device: { id: machine.id },
-      action: body.action as ActionName,
+      action: deviceActionOf(body.action),
       actor: staff ? { type: "staff", staffId: `user:${user.id}` } : seen.playerId ? { type: "player", playerId: seen.playerId } : { type: "system" },
       code,
       ...(typeof error?.message === "string" && error.message ? { message: error.message } : {}),
@@ -132,8 +185,11 @@ export async function executeResourceAction(
     if (!response.ok) await refused(response.status, () => response.clone().json());
     return response;
   } catch (error) {
-    if (error instanceof HTTPException) await refused(error.status, () => error.getResponse().clone().json());
-    throw error;
+    if (!(error instanceof HTTPException)) throw error;
+    // The error's body can be read once, so what is thrown on carries the copy this did not read.
+    const answer = error.getResponse();
+    await refused(error.status, () => answer.clone().json());
+    throw new HTTPException(error.status, { res: answer, message: error.message });
   }
 }
 
@@ -151,11 +207,16 @@ async function performResourceAction(
     ["ip", clientIp(c.req.raw)],
     ["machine", machine.id],
   ]);
-  const action = body.action as ActionName;
+  const action = deviceActionOf(body.action);
+  const game = isGameAction(body.action);
+  // Staff control the launcher through its own commands.
+  if (game && staff) jsonError(400, "请用启动器操作", "DEVICE_ACTION_UNSUPPORTED");
   const device = await loadResource(c.env.DB, shop.id, machine.id);
   if (!device || !can(device, action))
     jsonError(409, "这里不支持此操作", "DEVICE_ACTION_UNSUPPORTED");
-  if (!staff && actionSpec(action)?.staffOnly)
+  // The launcher's commands are staff's. A player's game action carries one out only
+  // after its own checks (`gameCommand`), with parameters the platform builds.
+  if (!staff && !game && actionSpec(action)?.staffOnly)
     jsonError(403, "此操作需要店员权限", "FORBIDDEN");
   const isDoor =
     action === "door.open" ||
@@ -197,12 +258,15 @@ async function performResourceAction(
         : device.capabilities.has("door")
           ? await requireShopPlayer(c, shop)
           : null;
+  // Where nothing bills, a game action is still the shop's player's, whose groups decide what they may start.
+  const gamePlayerId = game ? player?.id ?? await activePlayerId(c.env.DB, shop.id, user.id) : null;
   if (action === "coin") {
     // Only an explicit "off" blocks: an unreadable switch must not lock players out.
     if (device.capabilities.has("power") && (await readPower({ db: c.env.DB, env: c.env, shopId: shop.id }, device)) === "off")
       jsonError(409, "请先开机", "DEVICE_POWER_OFF");
   }
-  if (player) seen.playerId = player.id;
+  const actingPlayerId = player?.id ?? gamePlayerId;
+  if (actingPlayerId) seen.playerId = actingPlayerId;
   // Opening a door may start its plan: that is an entry made here, on this page or board.
   const deps = shopServices(c, shop, requestOrigin(c, staff ? "merchant" : "page"));
   // A card scan sends a card to the machine. Staff either type the 20-digit
@@ -261,6 +325,7 @@ async function performResourceAction(
           playerId: player!.id,
         });
       }
+      const command = isGameAction(body.action) ? await gameCommand(c, device, gamePlayerId, body) : null;
       await c.env.DB.prepare(
         "UPDATE player_operations SET device_id=? WHERE shop_id=? AND user_id=? AND id=?",
       )
@@ -271,11 +336,12 @@ async function performResourceAction(
       const done = await bus.perform({
         device,
         action,
-        actor: player ? { type: "player", playerId: player.id } : { type: "staff", staffId: `user:${user.id}` },
+        actor: actingPlayerId ? { type: "player", playerId: actingPlayerId } : { type: "staff", staffId: `user:${user.id}` },
         operationId: body.operationId,
         // Which button staff pressed is kept with the event; a card number is not.
         payload: {
-          holder: player?.id ?? user.id,
+          holder: actingPlayerId ?? user.id,
+          ...command?.payload,
           ...climate,
           ...passagePayload,
           ...(pressed
@@ -287,6 +353,7 @@ async function performResourceAction(
         // Staff swiping or coining for a named player act for them.
         ...(staff && body.playerId ? { forPlayerId: body.playerId } : {}),
         ...(accessCode ? { transient: { accessCode } } : {}),
+        ...(command?.transient ? { transient: command.transient } : {}),
       });
       if (done.operation.status !== "succeeded") {
         const message = !staff
@@ -307,7 +374,8 @@ async function performResourceAction(
       // the page shows it without knowing where it came from. The player's bill on their phone
       // and the idle rule follow from the request's own events (`events/subscribers.ts`).
       // A coin leaves no state to show, so the player is told it went in.
-      const notices = action === "coin" ? [notice("COIN_SENT", requestLocale(c.req.header("accept-language")))] : undefined;
+      const told = action === "coin" ? "COIN_SENT" : body.action === "game.switch" ? "GAME_SWITCHING" : body.action === "game.text" ? "GAME_TEXT_SENT" : null;
+      const notices = told ? [notice(told, requestLocale(c.req.header("accept-language")))] : undefined;
       return c.json({ operationId: body.operationId, ...done.result, ...(done.device ? { device: done.device } : {}), ...(notices ? { notices } : {}) });
     },
   );

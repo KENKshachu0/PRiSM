@@ -55,6 +55,7 @@ describe("sqliteSchema", () => {
       "device_state",
       "device_states",
       "ha_event_connections",
+      "identity_groups",
       "machine_connections",
       "operation_locks",
       "player_cards",

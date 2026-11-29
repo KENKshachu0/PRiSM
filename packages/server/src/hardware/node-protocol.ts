@@ -105,9 +105,32 @@ export function safeParseNodeConfig(kind: NodeKind, raw: unknown) {
 export const programNameSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 export const launcherRootSchema = z.string().trim().min(1).max(512);
 
+/**
+ * What a running game takes from a player's phone: the cabinet's card and coin
+ * (whichever the resource has), or typing. A game that wants one does not want
+ * the other on the same page.
+ */
+export const gameControlsSchema = z.enum(["cabinet", "text"]);
+export type GameControls = z.infer<typeof gameControlsSchema>;
+
+/** Who may start a game from the scanned page. Playing one that is already running is not decided here. */
+export const gameAccessSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("none") }),
+  z.object({ mode: z.literal("everyone") }),
+  z.object({ mode: z.literal("groups"), groupIds: z.array(z.string().min(1).max(64)).min(1).max(20) }),
+]);
+export type GameAccess = z.infer<typeof gameAccessSchema>;
+
 export const launcherProgramSchema = z.object({
+  /** How the platform and the launcher refer to the program. Nobody is shown it. */
   name: programNameSchema,
   path: z.string().min(1).max(512),
+  /** The game's name wherever it is shown; the identifier stands in without one. */
+  title: z.string().trim().max(40).optional(),
+  /** Absent is `cabinet`. */
+  controls: gameControlsSchema.optional(),
+  /** Absent is `none`. */
+  access: gameAccessSchema.optional(),
 });
 export type LauncherProgram = z.infer<typeof launcherProgramSchema>;
 

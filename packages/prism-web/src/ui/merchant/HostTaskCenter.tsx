@@ -17,8 +17,8 @@ function bytes(value: number) {
   return `${Math.round(value / 1024)} KB`;
 }
 
-export function HostTaskCenter({ machineId, visible, disabled, embedded = false, entryTarget, program, onStopped, onDownload }: {
-  machineId: string; visible: boolean; disabled: boolean; embedded?: boolean; entryTarget?: HTMLElement | null; program?: string | null; onStopped?: () => void; onDownload: () => void;
+export function HostTaskCenter({ machineId, visible, disabled, embedded = false, entryTarget, program, programLabel = (name) => name, onStopped, onDownload }: {
+  machineId: string; visible: boolean; disabled: boolean; embedded?: boolean; entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void;
 }) {
   const { t } = useI18n();
   const samples = useRef(new Map<string, { bytes: number; at: number }>());
@@ -96,7 +96,7 @@ export function HostTaskCenter({ machineId, visible, disabled, embedded = false,
         <p className="mt-0.5 text-[11px] leading-relaxed text-ink/50">{t(maintenance ? "已暂停自动启动与崩溃拉起，当前游戏不受影响。" : "维护时暂停自动拉起，结束后恢复游戏守护。")}</p>
       </div>
       {maintenance && currentProgram && <button type="button" className={`${smallButton} shrink-0 bg-coral/[0.07] text-coral hover:bg-coral/10`}
-        disabled={disabled || busy} title={currentProgram}
+        disabled={disabled || busy} title={programLabel(currentProgram)}
         onClick={() => void command({ action: "stop" })}>
         <Square size={12} aria-hidden="true" />{t("停止当前游戏")}
       </button>}

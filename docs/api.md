@@ -548,7 +548,7 @@ React `/admin` 账号管理页提供删除入口。`DELETE /api/v1/admin/users/:
   - `GET /api/v1/shops/:shopCode/player/options/:key`、`PUT/PATCH /api/v1/shops/:shopCode/player/options`：校验选项必须存在且 `playerVisible: true`，否则拒绝（`excludeFromReports` 返回 `403 PLAYER_OPTION_FORBIDDEN`；店铺关闭隐私模式时写 `privacyMode` 返回 `403 PRIVACY_MODE_DISABLED`；无效键名或非布尔值返回 `400`）。
   - 服务端驱动页 `GET /api/v1/shops/:shopCode/player/page` 在店铺关闭 `privacyModeEnabled`（即 0 个玩家可见选项）时不向 `accountMenu.tabs` 下发 `options` 页签，菜单隐藏「选项」入口；且 `view=options` 也不返回 `privacyMode` 开关块。店铺开启隐私模式时下发 `options` 页签与开关，并通过 `POST /player/action`（`action: "options.save"`）保存。
 - **店员接口**：`GET/PUT /api/v1/shops/:shopCode/staff/players/:playerId/options` 统一返回和更新 `{ options: { excludeFromReports, privacyMode }, meta: { isStaff, privacyModeEnabled } }`（原 `staff/players/:playerId/report-settings` 兼容保留）。
-- **数据备份**：v1/v7 备份导出与导入保留 `players.privacy_mode` 与 `app_settings` 中的 `player.privacy`；导入缺少 `privacy_mode` 的旧备份时默认回退为 `0`。
+- **数据备份**：v1 与当前版本备份导出与导入保留 `players.privacy_mode` 与 `app_settings` 中的 `player.privacy`；导入缺少 `privacy_mode` 的旧备份时默认回退为 `0`。
 
 玩家提示扩展支持 `presentation=page` 替换操作区，`fieldId` 标识校验对应字段，Alert 的 `actions.kind` 支持 `refresh`（只读刷新）及 `settings`（平台支持时打开应用权限设置）。详见玩家扫码页文档。
 
