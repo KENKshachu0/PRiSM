@@ -17,6 +17,7 @@ Player pages are composed on the server from preset `@prism/page-protocol` block
 - `bun run dev:worker`: run the Cloudflare Worker through Wrangler.
 - `bun run deploy:worker`: deploy the Worker.
 - `bun run db:migrate:local` / `bun run db:migrate:remote`: apply D1 migrations locally or remotely.
+- `bun run db:migration:new <description>`: create a migration named after the current UTC second (`YYYYMMDDHHmmss_description.sql`). Numbered names stop at `0074`; never rename an existing migration.
 - `bun run dev:all`: start the local platform Worker, React Vite server and optional AstrBot.
 - `bun run build:web`: build the React admin and player UI.
 - `bun run check:server` / `bun run check:platform`: build React and check the Worker bundle without deploying.
