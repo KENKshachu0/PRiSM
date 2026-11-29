@@ -101,51 +101,6 @@ export type Card = {
   disabledAt?: string | null;
 };
 
-export type PublicResource = {
-  /** A card can be added at this cabinet's reader. */
-  cardCapture?: boolean;
-  kind: "machine" | "door";
-  capabilities: { power: boolean; climate?: boolean; coin: boolean; card: boolean; door: boolean; table?: boolean };
-  webOnly?: boolean;
-  /** Using it needs its pricing plan running; a free resource needs nothing. */
-  billed?: boolean;
-  publicId: string;
-  name: string;
-  shop: {
-    name: string;
-    publicId?: string;
-    locationEnabled?: boolean;
-    machineGeo?: boolean;
-    webUrl?: string;
-    heroUrl?: string | null;
-    latitude: number;
-    longitude: number;
-    radiusMeters: number;
-  };
-};
-
-export type MachineLoginResult = {
-  ok: true;
-  /**
-   * Direct-connect machines report whether the game took the card or never
-   * read it. Others only say sent.
-   */
-  card?: "read" | "not_read" | "sent";
-  /** What to show: inline ones on the card row, dialogs only when something went wrong. */
-  notices?: Notice[];
-  coin?: {
-    status: "sent" | "skipped" | "failed" | "unknown";
-    operationId: string;
-    reason?: string;
-  };
-};
-
-export type ResourceSession = {
-  ticket: string;
-  expiresIn: number;
-  machine: PublicResource;
-};
-
 export type Shop = {
   id: string;
   publicId: string;
@@ -242,6 +197,8 @@ export type Resource = {
   /** A Home Assistant `climate.*` entity, such as an air conditioner. */
   climate?: { connectionId?: string | null; url: string; entityId: string } | null;
   ttlockLockId: number | null;
+  /** Cached TTLock cloud/webhook state (`door/summary` in device_state). */
+  door?: DoorSummary | null;
   /** Unified cabinet buttons (`keys` capability): keyboard (Launcher/IO) or GPIO pulse (IoT). */
   hasKeys?: boolean;
   keys?: ResourceButton[];
@@ -618,20 +575,6 @@ export type ShopMember = {
   createdAt: string;
 };
 
-export type LoginEvent = {
-  id: string;
-  createdAt: string;
-  result: string;
-  riskResult: string;
-  responseCode?: number | null;
-  errorMessage?: string | null;
-  distanceMeters?: number | null;
-  machineName?: string | null;
-  shopName?: string | null;
-  userName?: string | null;
-  cardLabel?: string | null;
-};
-
 export type Ban = {
   id: string;
   subjectType: "user" | "ip" | "card" | "machine";
@@ -794,11 +737,6 @@ export const Api = {
     api<{ ok: true }>(`/api/v1/account/passkeys/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  renamePasskey: (id: string, name: string) =>
-    api<{ ok: true }>(`/api/v1/account/passkeys/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ name }),
-    }),
   oauthAuthorizations: () =>
     api<{
       authorizations: McpAuthorizationSession[];
@@ -859,11 +797,6 @@ export const Api = {
     api<{ status: "waiting" | "expired" | "added" | "bound" | "exists" | "taken" | "unsupported"; cardType?: string }>(
       `/api/v1/devices/session/cards/capture/${encodeURIComponent(captureId)}?ticket=${encodeURIComponent(ticket)}`,
     ),
-  startResourceSession: (shopCode: string, publicId: string) =>
-    api<ResourceSession>("/api/v1/machines/session/start", {
-      method: "POST",
-      body: JSON.stringify({ shopCode, publicId }),
-    }),
   syncCards: () =>
     api<{
       cards: Card[];
@@ -879,53 +812,6 @@ export const Api = {
     }),
   deleteCard: (id: string) =>
     api<{ ok: true }>(`/api/v1/cards/${id}`, { method: "DELETE" }),
-  publicResource: (ticketOrPublicId: string, ticket?: string) => {
-    const url = ticket
-      ? `/api/v1/machines/${encodeURIComponent(ticketOrPublicId)}?ticket=${encodeURIComponent(ticket)}`
-      : `/api/v1/machines/session?ticket=${encodeURIComponent(ticketOrPublicId)}`;
-    return api<{ machine: PublicResource }>(url);
-  },
-  /**
-   * The machine and, for a signed-in player, the page state in one request: what
-   * the page needs before it can show anything. `state` is the device page's
-   * state shape, which the page that reads it defines.
-   */
-  bootstrap: <S>(ticket: string) =>
-    api<{ machine: PublicResource; state: S | null }>(
-      `/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(ticket)}`,
-    ),
-  loginMachine: (
-    inputOrPublicId:
-      | {
-          cardId: string;
-          lat?: number;
-          lng?: number;
-          accuracy?: number;
-          ticket: string;
-        }
-      | string,
-    legacyInput?: {
-      cardId: string;
-      lat?: number;
-      lng?: number;
-      accuracy?: number;
-      ticket: string;
-    },
-  ) => {
-    if (typeof inputOrPublicId === "string" && legacyInput) {
-      return api<MachineLoginResult>(
-        `/api/v1/machines/${encodeURIComponent(inputOrPublicId)}/login`,
-        {
-          method: "POST",
-          body: JSON.stringify(legacyInput),
-        },
-      );
-    }
-    return api<MachineLoginResult>("/api/v1/machines/login", {
-      method: "POST",
-      body: JSON.stringify(inputOrPublicId),
-    });
-  },
   shops: () => api<{ shops: Shop[] }>("/api/v1/merchant/shops"),
   createShop: (input: {
     name: string;
@@ -1063,6 +949,72 @@ export const Api = {
       `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/commands`,
       { method: "POST", body: JSON.stringify(command) },
     ),
+  ttlockLocks: (shopId: string) =>
+    api<{ locks: TTLockLockOption[] }>(
+      `/api/v1/merchant/ttlock/locks?shopId=${encodeURIComponent(shopId)}`,
+    ),
+  ttlockTest: (
+    shopId: string,
+    connection?: {
+      baseUrl?: string;
+      clientId?: string;
+      clientSecret?: string;
+      appAccount?: string;
+      appPwd?: string;
+      accessToken?: string;
+      refreshToken?: string;
+    },
+  ) =>
+    api<{ ok: true; lockCount: number; locks: TTLockLockOption[] }>(
+      `/api/v1/merchant/ttlock/test?shopId=${encodeURIComponent(shopId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(connection ?? {}),
+      },
+    ),
+  doorManagementCatalog: (machineId: string) => api<{ operations: TTLockManagementOperation[] }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/management`),
+  doorManagement: (machineId: string, request: { operationId: string; command: string; parameters: Record<string, unknown>; confirmed?: boolean }) =>
+    api<TTLockManagementResult>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/management`, { method: "POST", body: JSON.stringify(request) }),
+  doorSummary: (machineId: string, options?: { sync?: "cloud"; force?: boolean }) => {
+    const params = new URLSearchParams();
+    if (options?.sync) params.set("sync", options.sync);
+    if (options?.force) params.set("force", "1");
+    const qs = params.toString();
+    return api<{
+      lockId: number;
+      configured: boolean;
+      summary: DoorSummary;
+      gateways: TTLockGateway[];
+      cloudError: string | null;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door${qs ? `?${qs}` : ""}`);
+  },
+  doorRefresh: (machineId: string, mode: "cloud" | "battery" | "open_state") =>
+    api<{
+      lockId: number;
+      summary: DoorSummary;
+      gateways?: TTLockGateway[];
+      cloudError?: string;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/refresh`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
+  doorRecords: (
+    machineId: string,
+    input?: { pageNo?: number; pageSize?: number; days?: number },
+  ) => {
+    const params = new URLSearchParams();
+    if (input?.pageNo) params.set("pageNo", String(input.pageNo));
+    if (input?.pageSize) params.set("pageSize", String(input.pageSize));
+    if (input?.days) params.set("days", String(input.days));
+    const qs = params.toString();
+    return api<{
+      records: TTLockRecordView[];
+      pageNo: number;
+      pageSize: number;
+      pages: number;
+      total: number;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/records${qs ? `?${qs}` : ""}`);
+  },
   shopMembers: (shopId: string) =>
     api<{ members: ShopMember[] }>(
       `/api/v1/merchant/shop-members?shopId=${encodeURIComponent(shopId)}`,
@@ -1080,19 +1032,6 @@ export const Api = {
     api<{ ok: true }>(`/api/v1/merchant/shop-members/${id}`, {
       method: "DELETE",
     }),
-  loginEvents: (input: {
-    shopId?: string;
-    machineId?: string;
-    limit?: number;
-  }) => {
-    const params = new URLSearchParams();
-    if (input.shopId) params.set("shopId", input.shopId);
-    if (input.machineId) params.set("machineId", input.machineId);
-    if (input.limit) params.set("limit", String(input.limit));
-    return api<{ events: LoginEvent[] }>(
-      `/api/v1/merchant/login-events?${params.toString()}`,
-    );
-  },
   adminUsers: (query?: string) =>
     api<{ users: UserSummary[] }>(
       `/api/v1/admin/users${query ? `?query=${encodeURIComponent(query)}` : ""}`,
@@ -1117,6 +1056,89 @@ export const Api = {
     }),
   deleteBan: (id: string) =>
     api<{ ok: true }>(`/api/v1/admin/bans/${id}`, { method: "DELETE" }),
+};
+
+export type TTLockFeatures = {
+  passcode: boolean;
+  icCard: boolean;
+  fingerprint: boolean;
+  remoteUnlock: boolean;
+  doorSensor: boolean;
+  passageMode: boolean;
+};
+
+export type DoorPassageModeConfig = {
+  advanced?: boolean;
+  enabled: boolean;
+  isAllDay: boolean;
+  startMinutes: number | null;
+  endMinutes: number | null;
+  weekDays: number[];
+};
+
+export type TTLockManagementField = {
+  key: string; label: string; kind: "text" | "password" | "number" | "datetime" | "select" | "schedule" | "image";
+  required?: boolean; min?: number; max?: number; pattern?: string;
+  options?: { value: number; label: string }[];
+};
+export type TTLockManagementOperation = {
+  id: string; group: string; label: string; readOnly?: boolean; asyncDelivery?: boolean; destructive?: boolean; confirmWhen?: { field: string; value: number }; fields: TTLockManagementField[];
+};
+export type TTLockManagementResult = {
+  completed: boolean; replayed: boolean;
+  result: { rows: { label: string; value: string }[][]; pageNo?: number; pages?: number; total?: number } | null;
+};
+
+export type DoorSummary = {
+  lockId: number;
+  lockAlias: string | null;
+  lockMac: string | null;
+  electricQuantity: number | null;
+  electricUpdatedAt: string | null;
+  liveBatteryQueriedAt: string | null;
+  hasGateway: boolean | null;
+  openState: "locked" | "unlocked" | "unknown" | null;
+  openStateUpdatedAt: string | null;
+  passageMode: DoorPassageModeConfig | null;
+  featureValue: string | null;
+  modelNum: string | null;
+  firmwareRevision: string | null;
+  syncedAt: string | null;
+  lowBattery: boolean;
+  features: TTLockFeatures | null;
+};
+
+export type TTLockLockOption = {
+  lockId: number;
+  lockName: string;
+  lockAlias: string;
+  lockMac: string;
+  electricQuantity: number | null;
+  hasGateway: boolean;
+  featureValue: string | null;
+  features: TTLockFeatures | null;
+};
+
+export type TTLockGateway = {
+  gatewayId: number;
+  gatewayMac: string;
+  gatewayName: string;
+  rssi: number | null;
+  isOnline: boolean;
+};
+
+export type TTLockRecordView = {
+  recordId: number | null;
+  lockId: number | null;
+  recordType: number;
+  recordTypeLabel: string;
+  success: boolean;
+  username: string | null;
+  electricQuantity: number | null;
+  lockDate: number;
+  serverDate: number | null;
+  lockAt: string;
+  serverAt: string | null;
 };
 
 /**

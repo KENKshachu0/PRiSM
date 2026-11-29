@@ -1,12 +1,9 @@
 import { errorResponse } from "./http-errors.js";
 import { Hono, type Context } from "hono";
-import { HTTPException } from "hono/http-exception";
-import { z } from "zod";
-import { PrismDomainError } from "@prism/core";
 import type { AppBindings } from "./bindings.js";
 import { corsMiddleware } from "./middleware/cors.js";
 import { attachUser } from "./middleware/auth.js";
-import { responseTimeMiddleware, unwrapLegacyResponse } from "./middleware/response-time.js";
+import { responseTimeMiddleware } from "./middleware/response-time.js";
 import { serveWebAssets } from "./routes/web-assets.js";
 
 // Platform and system routers
@@ -20,6 +17,7 @@ import { merchantResourceRouter } from "./routes/platform/merchant-resources.js"
 import { merchantNodeRouter } from "./routes/platform/merchant-nodes.js";
 import { merchantResourceGroupRouter } from "./routes/platform/merchant-resource-groups.js";
 import { merchantHaRouter } from "./routes/platform/merchant-ha.js";
+import { merchantTtlockRouter, ttlockWebhookRouter } from "./routes/platform/merchant-ttlock.js";
 import { merchantIdleRouter } from "./routes/platform/merchant-idle.js";
 import { cardsRouter } from "./routes/platform/cards.js";
 import { resourceTicketRouter, resourceQrRouter } from "./routes/platform/resource-ticket.js";
@@ -39,9 +37,6 @@ import { shopRouter } from "./routes/shops/index.js";
 import { createShopPlayerPageRouter } from "./routes/shops/player-page.js";
 import { integrationSocketRouter } from "./routes/shops/integration.js";
 import { shopDataAdminRouter } from "./routes/shops/data/index.js";
-
-// Legacy fallback router
-import { legacyRouter } from "./legacy/router.js";
 
 export function createApp(): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
@@ -71,26 +66,6 @@ export function createApp(): Hono<AppBindings> {
   app.use("*", attachUser);
   app.use("*", serveWebAssets());
 
-  // Before consolidation, /api/* aliases rewrote to /api/v1/* and returned
-  // unwrapped legacy JSON. Preserve that behaviour without shadowing v1 routes.
-  app.all("/api/*", async (c, next) => {
-    if (c.req.path.startsWith("/api/v1/")) return next();
-    const url = new URL(c.req.url);
-    url.pathname = url.pathname.replace(/^\/api\//, "/api/v1/");
-    const response = await app.fetch(new Request(url, c.req.raw), c.env, (() => {
-      try { return c.executionCtx; } catch { return undefined; }
-    })());
-    const legacy = await unwrapLegacyResponse(response);
-    // The pre-merge /api/* shim returned string errors for non-v1 callers.
-    if (!legacy.ok && legacy.headers.get("content-type")?.includes("application/json")) {
-      const error = await legacy.json() as { error?: { message?: string } | string };
-      const message = typeof error.error === "string"
-        ? error.error : error.error?.message ?? "请求失败";
-      return c.json({ error: message }, legacy.status as 400);
-    }
-    return legacy;
-  });
-
   // System routes
   app.route("/mcp", mcpRouter);
   app.route("/", mcpOAuthRouter);
@@ -115,7 +90,9 @@ export function createApp(): Hono<AppBindings> {
   app.route("/api/v1/merchant", merchantNodeRouter);
   app.route("/api/v1/merchant", merchantResourceGroupRouter);
   app.route("/api/v1/merchant", merchantHaRouter);
+  app.route("/api/v1/merchant", merchantTtlockRouter);
   app.route("/api/v1/merchant", merchantIdleRouter);
+  app.route("/api/v1/integrations/ttlock", ttlockWebhookRouter);
   app.route("/api/v1/admin", adminManagementRouter);
   app.route("/api/v1/admin", shopDataAdminRouter);
   app.route("/api/v1/cards", cardsRouter);
@@ -151,9 +128,6 @@ export function createApp(): Hono<AppBindings> {
 
   // Platform shop routes (/api/v1/shops)
   app.route("/api/v1/shops", shopsRouter);
-
-  // Legacy fallback router (/api/v1/player/*, /api/v1/staff/*, /rpc/*, etc.)
-  app.route("/", legacyRouter);
 
   // 404 fallback
   app.notFound((c) => {

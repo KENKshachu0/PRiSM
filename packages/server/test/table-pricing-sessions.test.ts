@@ -8,7 +8,7 @@ import { announcementKeyOf } from "@prism/core";
 import type { AppBindings, Env } from "../src/bindings.js";
 import { resourceSessionRouter, merchantResourceActionRouter } from "../src/routes/platform/resource-session.js";
 import { clearShopDependenciesCache, getOrCreateShopDependencies } from "../src/middleware/tenant.js";
-import { findLegacyShopByCode } from "../src/legacy/tenant-resolver.js";
+import { findShopByCode } from "../src/resources/shop-lookup.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { mintResourceTicket } from "../src/routes/platform/resource-ticket.js";
 import { attachUser } from "../src/middleware/auth.js";
@@ -81,7 +81,7 @@ async function fixture(tablePlan = "table-eight", waitingPlan?: string, startWhe
   app.route("/api/v1/merchant", merchantResourceActionRouter);
   const { ticket } = await mintResourceTicket(env.SESSION_SECRET, "shop-code", "t1");
 
-  const shop = (await findLegacyShopByCode(env.DB, "shop-code"))!;
+  const shop = (await findShopByCode(env.DB, "shop-code"))!;
   const deps = () => getOrCreateShopDependencies(env.DB, shop, env.URL_ENCRYPTION_KEY, env);
   // Entry names its plan, as a staff start does; there is no default plan.
   const enter = (playerId: string) => deps().playerCommands.startSession({ playerId, pricingConfigIds: ["normal-play"] });
@@ -207,7 +207,7 @@ describe("table seating through the pricing session orchestrator", () => {
     await act("table.join", 2);
     // table-four conflicts with the table's table-eight.
     const db = createD1DatabaseFromSqlite(sqlite);
-    const shop = (await findLegacyShopByCode(db, "shop-code"))!;
+    const shop = (await findShopByCode(db, "shop-code"))!;
     await getOrCreateShopDependencies(db, shop).pricingSessions.activate({ playerId: "p1", pricingConfigId: "table-four" });
 
     expect(active("p1").map((s) => s.plan)).toEqual(["normal-play", "table-four"]);

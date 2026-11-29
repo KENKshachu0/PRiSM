@@ -9,7 +9,7 @@
  * shop's template would only replace.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { announcementEntry, announcementWhere, botMessage, renderBotReplyTemplate, type BotMessage } from "@prism/core";
+import { announcementEntry, announcementWhere, attemptReason, botMessage, renderBotReplyTemplate, type BotMessage } from "@prism/core";
 import type { Env } from "../bindings.js";
 import { sendShopEvent, type HubCalls } from "../durable-objects/shop-hub-client.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
@@ -58,29 +58,7 @@ export async function eventPlayer(db: D1DatabaseLike, shopId: string, playerId: 
   };
 }
 
-/** Why something was turned away, for the reasons a shop meets; otherwise the platform's own words or code. */
-const REFUSAL_WORDS: Record<string, string> = {
-  DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION: "玩家未入场",
-  COIN_COMMAND_COOLDOWN_ACTIVE: "投币冷却中",
-  COIN_COOLDOWN: "投币冷却中",
-  COIN_CABINET_FULL: "达到机台投币上限",
-  COIN_VIA_SWIPE: "需要通过刷卡投币",
-  DEVICE_POWER_OFF: "设备未开机",
-  DEVICE_NOT_FOUND: "没有这个设备",
-  DEVICE_DISABLED: "资源已停用",
-  DEVICE_ACTION_UNSUPPORTED: "这里不支持此操作",
-  SCAN_IDENTITY_NOT_BOUND_TO_PLAYER: "玩家没有绑定的卡片",
-  INSUFFICIENT_BALANCE: "余额不足",
-  INSUFFICIENT_RECHARGE_BALANCE: "充值后余额仍不足",
-  PLAYER_SESSION_OUTSIDE_BILLABLE_TIME: "当前不在营业时段",
-};
-
-/** Why an attempt was refused or failed, in the words the player is told, or the platform's own. */
-export function attemptReason(payload: Record<string, unknown>): string {
-  const code = String(payload.code ?? "");
-  const message = typeof payload.message === "string" ? payload.message : "";
-  return REFUSAL_WORDS[code] ?? (message || code || "设备没有响应");
-}
+export { attemptReason };
 
 /** Who a fact without a known player is about: a card nobody here owns. Anything else was staff. */
 const NOBODY: Record<string, string> = { "card.consumed": "未绑定的卡" };

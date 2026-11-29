@@ -12,10 +12,11 @@ import {
   Power,
   Ungroup,
 } from "lucide-react";
-import { api, playerOperation, type Resource } from "../../api";
+import { api, playerOperation, type DoorSummary, type Resource } from "../../api";
 import { ClimateControls, climateSummary } from "../ClimateControls";
 import { useI18n } from "../../i18n";
 import { viewOf, type BoardState } from "./board-state";
+import { DoorControls } from "./DoorControls";
 import { HostControls } from "./HostControls";
 import { actionLabels } from "./OperationHistory";
 import {
@@ -33,6 +34,7 @@ import {
   button,
   buttonQuiet,
   input,
+  staffMessage,
   useResource,
   type Player,
 } from "./shared";
@@ -167,7 +169,7 @@ const capabilityMeta: Record<
   coin: { icon: Coins, title: "投币" },
   host: { icon: Monitor, title: "启动器" },
   iot: { icon: Cpu, title: "IoT 控制器" },
-  door: { icon: DoorOpen, title: "开门密码" },
+  door: { icon: DoorOpen, title: "门锁" },
   table: { icon: Ungroup, title: "桌游" },
   bot: { icon: Bot, title: "Bot" },
 };
@@ -244,11 +246,16 @@ export function ResourceActions({
   const power = state?.power ?? null;
   const climate = state?.climate ?? null;
   const [table, setTable] = useState<TableState | null>(null);
+  const [doorSummary, setDoorSummary] = useState<DoorSummary | null>(device.door ?? null);
   const [busy, setBusy] = useState("");
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const onStateRef = useRef(onState);
   onStateRef.current = onState;
+
+  useEffect(() => {
+    setDoorSummary(device.door ?? null);
+  }, [device.id, device.door]);
 
   /** The table is not Home Assistant state and nothing pushes it, so it is read on its own. */
   const readTable = useCallback(
@@ -267,7 +274,7 @@ export function ResourceActions({
   }, [caps.table, readTable]);
 
   async function send(action: string, extra?: Record<string, unknown>) {
-    if (busy) return;
+    if (busy) return null;
     setBusy(action);
     setError("");
     setResult("");
@@ -275,6 +282,8 @@ export function ResourceActions({
       const askedAt = Date.now();
       const r = await playerOperation<{
         temporaryPassword?: string;
+        unlocked?: boolean;
+        locked?: boolean;
         table?: TableState;
         device?: Record<string, unknown>;
       }>(`/api/v1/merchant/machines/${device.id}/actions`, {
@@ -284,15 +293,23 @@ export function ResourceActions({
       setResult(
         r?.temporaryPassword
           ? `${t("开门密码")} ${r.temporaryPassword}`
-          : t("已发送"),
+          : action === "door.unlock"
+            ? t("已发送远程开锁指令")
+            : action === "door.lock"
+              ? t("已发送远程闭锁指令")
+              : action === "door.passage_mode"
+                ? t("常开模式已更新")
+                : t("已发送"),
       );
       if (r?.table) setTable(r.table);
       else if (action.startsWith("table.")) void readTable();
       // A power or climate action answers with what the device shows now; the board shows it.
       if (r?.device) onStateRef.current(viewOf(r.device), askedAt);
       onChanged();
+      return r;
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("操作失败"));
+      setError(e instanceof Error ? staffMessage(e) : t("操作失败"));
+      return null;
     } finally {
       setBusy("");
     }
@@ -401,6 +418,22 @@ export function ResourceActions({
         </span>
       );
     }
+    if (id === "door") {
+      const battery = doorSummary?.electricQuantity;
+      const batteryTone = doorSummary?.lowBattery
+        ? "bg-coral/10 text-coral"
+        : "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400";
+      return (
+        <span className="flex items-center gap-1.5">
+          {label && <span className="text-xs tabular-nums text-ink/55">{label}</span>}
+          {battery !== null && battery !== undefined && (
+            <span className={`rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${batteryTone}`}>
+              {battery}%
+            </span>
+          )}
+        </span>
+      );
+    }
     return <span className="text-xs tabular-nums text-ink/55">{label}</span>;
   };
 
@@ -450,7 +483,7 @@ export function ResourceActions({
           {renderStateBadge(id)}
         </header>
         <div className="mt-3 grid gap-3">
-          {(id === "power" || id === "door") && (
+          {id === "power" && (
             <div className="flex flex-wrap gap-2">
               {actionNames.map((name) => (
                 <button
@@ -466,6 +499,17 @@ export function ResourceActions({
                 </button>
               ))}
             </div>
+          )}
+          {id === "door" && (
+            <DoorControls
+              device={device}
+              actionNames={actionNames}
+              busy={busy}
+              disabled={!device.enabled}
+              onSendAction={send}
+              onSummaryChange={setDoorSummary}
+              onChanged={onChanged}
+            />
           )}
           {id === "climate" && (
             <ClimateControls

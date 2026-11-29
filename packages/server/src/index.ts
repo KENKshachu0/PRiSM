@@ -6,7 +6,6 @@ export * from "./http.js";
 export * from "./hardware/index.js";
 export * from "./middleware/index.js";
 export * from "./routes/index.js";
-export * from "./legacy/index.js";
 export * from "./app.js";
 export * from "./worker.js";
 export * from "./deployment-gate.js";

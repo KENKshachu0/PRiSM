@@ -642,7 +642,6 @@ export function initializeLocalDatabase(
   }
 }
 
-export const initializeSqliteSchema = initializeLocalDatabase;
 
 export type CreateLocalServerOptions = {
   db?: Database;

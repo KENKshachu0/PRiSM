@@ -1,3 +1,5 @@
+> 历史设计记录：2026-11-29 已删除单店 legacy 路由、RPC 和 `/api/*` 兼容转发。当前行为见 `docs/compatibility-audit.md`。
+
 # Server Package Merge & Architectural Consolidation Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

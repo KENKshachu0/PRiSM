@@ -1,40 +1,50 @@
 /**
- * What a shop's bots may say, named by the events themselves.
+ * Self-describing shop event & bot announcement registry.
  *
- * The platform keeps two kinds of event apart, and so does this catalog:
+ * Every announcement event declares in one place:
+ * - `tags`: ordered classification tags (primary category first; Bot panel groups/filters by tags dynamically)
+ * - `kind`: `"attempt"` | `"fact"` | `"notice"`
+ * - `label`: human-readable event name (reused by Bot UI and operation history fallback)
+ * - `text`: default message template
+ * - `params`: declared template variables with Chinese label, preview sample, and payload extractor
+ * - `match`: optional custom matcher mapping raw device/shop events to this registry key
  *
- * - an **attempt**: someone (or the platform's own rule) asked for something,
- *   and how that went: sent (the hardware took it), refused (the shop's rules
- *   said no) or failed (the hardware did not answer, or said no);
- * - a **fact**: something that happened, as the shop's hardware or its books
- *   say: a machine came on, a game took a card, a bill was settled.
- *
- * They are never tied together: a machine can come on with nobody asking, and
- * a request can be taken without the machine coming on. A shop that wants
- * "the machine came on" listens for the fact; one that wants "this player
- * switched it on" listens for the attempt. Each key is the event's own type
- * (`power.on.sent`, `card.consumed`), or a named slice of one where the shop
- * thinks of it as its own thing (`power.off.idle.sent`, `climate.off.idle.sent`,
- * `coin.auto.sent`).
- *
- * Notices are neither: the platform's own warnings (an idle power-off ahead,
- * a deployment).
+ * Refusal/failed reason mapping also lives here so backend extractors and error wordings share one source.
  */
+import { yuanOf, type Cents } from "./money";
 
-export type AnnouncementTopic = "power" | "card" | "coin" | "billing" | "facility" | "host" | "system";
 export type AnnouncementKind = "attempt" | "fact" | "notice";
 export type AttemptOutcome = "sent" | "refused" | "failed";
 
-/** The topics a shop finds its announcements under, in order. */
-export const announcementTopics: ReadonlyArray<{ topic: AnnouncementTopic; label: string }> = [
-  { topic: "power", label: "开关机" },
-  { topic: "card", label: "刷卡与上机" },
-  { topic: "coin", label: "投币" },
-  { topic: "billing", label: "账单" },
-  { topic: "facility", label: "门禁与环境" },
-  { topic: "host", label: "主机与硬件" },
-  { topic: "system", label: "其他" },
-];
+/** Input passed to event parameter extractors. */
+export type AnnouncementExtractInput = {
+  payload: Record<string, unknown>;
+  operationId?: string | null;
+  via?: string | null;
+};
+
+/** Input passed to event `match` predicates in `announcementKeyOf`. */
+export type AnnouncementMatchInput = {
+  type: string;
+  via?: string | null;
+  payload?: Record<string, unknown>;
+};
+
+/** Self-described template variable owned by an announcement entry or variant. */
+export type AnnouncementParam = {
+  label: string;
+  sample: string;
+  required?: boolean;
+  from?: (input: AnnouncementExtractInput) => string | undefined;
+};
+
+/** Multi-stage notice template variant (for instance ahead vs done). */
+export type AnnouncementVariant = {
+  suffix: string;
+  label: string;
+  text: string;
+  params?: Readonly<Record<string, AnnouncementParam>>;
+};
 
 export const attemptOutcomes: ReadonlyArray<{ outcome: AttemptOutcome; label: string }> = [
   { outcome: "sent", label: "已发出" },
@@ -42,14 +52,22 @@ export const attemptOutcomes: ReadonlyArray<{ outcome: AttemptOutcome; label: st
   { outcome: "failed", label: "失败" },
 ];
 
+/** Common variables automatically available to all non-notice announcements. */
+export const announcementBaseParams: Readonly<Record<string, AnnouncementParam>> = {
+  player: { label: "玩家/操作人", sample: "小明" },
+  device: { label: "设备", sample: "舞萌" },
+  where: { label: "来源", sample: "在扫码页" },
+};
+
 /**
- * One thing a shop may listen for. `text` is what is said unless the shop
- * wrote its own; `{…}` are filled in from the event (`announcementSamples`
- * lists them). An attempt's outcomes are separate entries sharing `action`.
+ * One self-describing announcement entry.
+ * Keeping metadata, tags, default wording, parameter extractors, and matchers
+ * together avoids updating 4–5 files per new event.
  */
 export type AnnouncementEntry = {
   key: string;
-  topic: AnnouncementTopic;
+  /** Ordered tags for UI grouping and cross-cutting filtering; tags[0] is the primary group. */
+  tags: readonly string[];
   kind: AnnouncementKind;
   /** What the shop calls it; an attempt's outcome adds its own word. */
   label: string;
@@ -59,161 +77,811 @@ export type AnnouncementEntry = {
   text: string;
   /** What a fact needs from the shop's hardware to be known at all. */
   needs?: string;
+  /** Event-declared template variables beyond `announcementBaseParams`. */
+  params: Readonly<Record<string, AnnouncementParam>>;
+  /** Optional multi-variant templates (used by system/idle notices). */
+  variants?: readonly AnnouncementVariant[];
+  /** Custom matcher mapping raw event types/payloads to this key. */
+  match?: (event: AnnouncementMatchInput) => boolean;
 };
 
-const attempt = (topic: AnnouncementTopic, action: string, label: string, texts: Partial<Record<AttemptOutcome, string>>): AnnouncementEntry[] =>
-  attemptOutcomes.filter(({ outcome }) => texts[outcome]).map(({ outcome }) => ({
-    key: `${action}.${outcome}`, topic, kind: "attempt", label, action, outcome, text: texts[outcome]!,
-  }));
-const fact = (topic: AnnouncementTopic, key: string, label: string, text: string, needs?: string): AnnouncementEntry =>
-  ({ key, topic, kind: "fact", label, text, ...(needs ? { needs } : {}) });
-const notice = (topic: AnnouncementTopic, key: string, label: string, text: string): AnnouncementEntry =>
-  ({ key, topic, kind: "notice", label, text });
+/** Why something was turned away, for the reasons a shop meets; otherwise the platform's own words or code. */
+export const REFUSAL_WORDS: Readonly<Record<string, string>> = {
+  DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION: "玩家未入场",
+  COIN_COMMAND_COOLDOWN_ACTIVE: "投币冷却中",
+  COIN_COOLDOWN: "投币冷却中",
+  COIN_CABINET_FULL: "达到机台投币上限",
+  COIN_VIA_SWIPE: "需要通过刷卡投币",
+  DEVICE_POWER_OFF: "设备未开机",
+  DEVICE_NOT_FOUND: "没有这个设备",
+  DEVICE_DISABLED: "资源已停用",
+  DEVICE_ACTION_UNSUPPORTED: "这里不支持此操作",
+  SCAN_IDENTITY_NOT_BOUND_TO_PLAYER: "玩家没有绑定的卡片",
+  INSUFFICIENT_BALANCE: "余额不足",
+  INSUFFICIENT_RECHARGE_BALANCE: "充值后余额仍不足",
+  PLAYER_SESSION_OUTSIDE_BILLABLE_TIME: "当前不在营业时段",
+};
 
-/** Refused and failed read alike for every attempt: who, what, and why. */
+/** Why an attempt was refused or failed, in the words the player is told, or the platform's own. */
+export function attemptReason(payload: Record<string, unknown>): string {
+  const code = String(payload.code ?? "");
+  const message = typeof payload.message === "string" ? payload.message : "";
+  return REFUSAL_WORDS[code] ?? (message || code || "设备没有响应");
+}
+
+const CARD_KINDS: Readonly<Record<string, string>> = {
+  aime: "Aime",
+  felica: "FeliCa",
+  banapass: "Banapass",
+  amusement_ic: "Amusement IC",
+};
+
+const NODE_KIND_LABELS: Readonly<Record<string, string>> = {
+  hinata_io: "HINATA IO",
+  launcher: "PRiSM Launcher",
+  iot: "IoT 控制器",
+};
+
+const DOOR_ALERT_RECORD_TYPES = new Set([29, 48]);
+
+const str = (value: unknown) => (typeof value === "string" ? value : "");
+const intStr = (value: unknown) => String(typeof value === "number" ? value : 0);
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function downloadSummary(payload: Record<string, unknown>): string {
+  const completed = typeof payload.completedFiles === "number" ? payload.completedFiles : 0;
+  const skipped = typeof payload.skippedFiles === "number" ? payload.skippedFiles : 0;
+  const bytes = typeof payload.downloadedBytes === "number" ? payload.downloadedBytes : 0;
+  const parts = [`${completed} 个文件`, formatByteSize(bytes)];
+  if (skipped > 0) parts.push(`跳过 ${skipped} 个`);
+  return parts.join("，");
+}
+
+function archiveSummary(payload: Record<string, unknown>): string {
+  const extracted = typeof payload.extractedFiles === "number" ? payload.extractedFiles : 0;
+  const skipped = typeof payload.skippedFiles === "number" ? payload.skippedFiles : 0;
+  const bytes = typeof payload.extractedBytes === "number" ? payload.extractedBytes : 0;
+  const parts = [`${extracted} 个文件`, formatByteSize(bytes)];
+  if (skipped > 0) parts.push(`跳过 ${skipped} 个`);
+  return parts.join("，");
+}
+
+function formatPassageModeText(payload: Record<string, unknown>): string {
+  if (payload.enabled === false) return "关闭常开";
+  if (payload.isAllDay !== false) return "全天常开";
+  if (typeof payload.startMinutes === "number" && typeof payload.endMinutes === "number") {
+    const fmt = (m: number) =>
+      `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    return `${fmt(payload.startMinutes)}–${fmt(payload.endMinutes)}`;
+  }
+  return "开启常开";
+}
+
+const cabinetParams: Readonly<Record<string, AnnouncementParam>> = {
+  coins: { label: "投币数", sample: "2", from: ({ payload }) => intStr(payload.coins) },
+  credits: { label: "消耗/增加币数", sample: "1", from: ({ payload }) => intStr(payload.credits) },
+  credit: { label: "当前剩余币数", sample: "3", from: ({ payload }) => intStr(payload.credit) },
+};
+
+const orderParams: Readonly<Record<string, AnnouncementParam>> = {
+  item: {
+    label: "商品名称",
+    sample: "冰美式",
+    from: ({ payload }) => str(payload.itemName) || "商品",
+  },
+};
+
+type AttemptOutcomeSpec =
+  | string
+  | {
+      text: string;
+      tags?: readonly string[];
+      reasonSample?: string;
+      params?: Readonly<Record<string, AnnouncementParam>>;
+      match?: (event: AnnouncementMatchInput) => boolean;
+    };
+
+type AttemptOptions = {
+  tags?: readonly string[];
+  params?: Readonly<Record<string, AnnouncementParam>>;
+  match?: (event: AnnouncementMatchInput, outcome: AttemptOutcome) => boolean;
+};
+
 const refused = (what: string) => `⛔ {player} {where}${what}被拒绝：{reason}`;
 const failed = (what: string) => `⚠️ {player} {where}${what}没有成功：{reason}`;
 
-export const announcementCatalog: readonly AnnouncementEntry[] = [
-  ...attempt("power", "power.on", "开机", {
-    sent: "✅ {player} {where}开启了 {device}", refused: refused("开机"), failed: failed("开启 {device} "),
-  }),
-  ...attempt("power", "power.off", "关机", {
-    sent: "🛑 {player} {where}关闭了 {device}", refused: refused("关机"), failed: failed("关闭 {device} "),
-  }),
-  ...attempt("power", "power.keep", "延迟关机", {
-    sent: "⏳ {player} {where}延迟了 {device} 的自动关机", refused: refused("延迟关机"), failed: failed("延迟 {device} 关机"),
-  }),
-  ...attempt("power", "power.off.idle", "闲置自动关机", { sent: "💤 {device} 闲置，已自动关机" }),
-  fact("power", "power.changed.on", "设备开机", "✅ {device} 已开机", "Home Assistant 实时连接"),
-  fact("power", "power.changed.off", "设备关机", "🛑 {device} 已关机", "Home Assistant 实时连接"),
-  notice("power", "idle.reminder", "闲置关机提醒", "{devices} 闲置中，{minutes} 分钟后关机"),
-
-  ...attempt("card", "aime.scan", "虚拟刷卡", {
-    sent: "💳 {player} {where}给 {device} 虚拟刷卡", refused: refused("虚拟刷卡"), failed: failed("给 {device} 虚拟刷卡"),
-  }),
-  fact("card", "card.consumed", "刷卡", "💳 {player} 在 {device} {verb}", "直连的 HINATA IO"),
-  fact("card", "occupancy.started", "上机", "🎮 {player} 在 {device} 上机"),
-  fact("card", "card.bound", "添加卡片", "💳 {player} 添加了一张 {card} 卡"),
-
-  ...attempt("coin", "coin", "投币", {
-    sent: "🪙 {player} {where}给 {device} 投币", refused: refused("投币"), failed: failed("给 {device} 投币"),
-  }),
-  ...attempt("coin", "coin.auto", "自动投币", { sent: "🪙 {player} 刷卡后，{device} 自动投了一枚币" }),
-  ...attempt("coin", "key.press", "机台按键", {
-    sent: "⌨️ {player} {where}按下了 {device} 的按键", refused: refused("按机台按键"), failed: failed("按下 {device} 按键"),
-  }),
-  fact("coin", "cabinet.coin", "机台入币", "🪙 {device} 投币 {coins} 个，当前 {credit} 币", "直连的 HINATA IO"),
-  fact("coin", "cabinet.consumed", "开局扣币", "🎮 {device} 开局消耗 {credits} 币，剩余 {credit} 币", "直连的 HINATA IO"),
-  fact("coin", "cabinet.reset", "投币计数清零", "🧾 {device} 投币计数已清零", "直连的 HINATA IO"),
-
-  ...attempt("billing", "entry", "入场", { refused: refused("入场") }),
-  ...attempt("billing", "checkout", "结账", { refused: "{bill}" }),
-  ...attempt("billing", "wallet.adjust", "调整余额", { refused: refused("调整余额") }),
-  ...attempt("billing", "redeem", "兑换", { refused: refused("兑换") }),
-  fact("billing", "session.started", "入场", "🚪 {player} {where}入场"),
-  fact("billing", "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
-  fact("billing", "checkout.settled", "结账", "{bill}"),
-  fact("billing", "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}"),
-  fact("billing", "gift.purchased", "自助礼物待核账", "{bill}"),
-  fact("billing", "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
-  fact("billing", "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
-  fact("billing", "order.created", "商品下单", "🛒 {player} {where}购买了 {item}"),
-  fact("billing", "order.fulfilled", "订单交付", "✅ {player} 的订单「{item}」已交付"),
-  fact("billing", "order.cancelled", "订单取消", "❌ {player} 的订单「{item}」已取消"),
-
-  ...attempt("facility", "door.open", "开门", {
-    sent: "🔑 {player} {where}打开了 {device}", refused: refused("开门"), failed: failed("打开 {device} "),
-  }),
-  ...attempt("facility", "climate.on", "开启空调", {
-    sent: "❄️ {player} {where}开启了 {device}", refused: refused("开启空调"), failed: failed("开启 {device} "),
-  }),
-  ...attempt("facility", "climate.off", "关闭空调", {
-    sent: "🛑 {player} {where}关闭了 {device}", refused: refused("关闭空调"), failed: failed("关闭 {device} "),
-  }),
-  ...attempt("facility", "climate.set_temperature", "空调调温", {
-    sent: "🌡️ {player} {where}调整了 {device} 温度", refused: refused("调整温度"), failed: failed("调整 {device} 温度"),
-  }),
-  ...attempt("facility", "climate.off.idle", "闲置自动关空调", { sent: "💤 {device} 空调已自动关闭" }),
-  fact("facility", "seat.joined", "桌游上桌", "🎲 {player} {where}加入了 {device}"),
-  fact("facility", "seat.left", "桌游下桌", "🎲 {player} {where}离开了 {device}"),
-
-  ...attempt("host", "host.switch", "切换游戏", {
-    sent: "🕹️ {player} {where}将 {device} 切换至 {program}", failed: failed("切换 {device} 游戏"),
-  }),
-  ...attempt("host", "host.reboot", "软重启", {
-    sent: "🔁 {player} {where}软重启了 {device} 主机", failed: failed("软重启 {device} 主机"),
-  }),
-  ...attempt("host", "host.shutdown", "软关机", {
-    sent: "📴 {player} {where}将 {device} 主机软关机", failed: failed("软关机 {device} 主机"),
-  }),
-  fact("host", "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", "PRiSM Launcher"),
-  fact("host", "download.failed", "远程下载失败", "⚠️ {device} 下载「{title}」失败：{reason}", "PRiSM Launcher"),
-  fact("host", "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", "PRiSM Launcher"),
-  fact("host", "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", "PRiSM Launcher"),
-  fact("host", "archive.failed", "文件解包失败", "⚠️ {device} 解包「{title}」失败：{reason}", "PRiSM Launcher"),
-  fact("host", "host.maintenance.entered", "机台进入维护", "🛠 {device} 已进入维护模式，自动启动与崩溃拉起已暂停", "PRiSM Launcher"),
-  fact("host", "host.maintenance.exited", "机台结束维护", "✅ {device} 已结束维护，游戏自动守护已恢复", "PRiSM Launcher"),
-  fact("host", "game.restarted", "游戏自动重启", "🔄 {device} 的游戏已退出，Launcher 已自动重新启动 {program}", "PRiSM Launcher"),
-  fact("host", "reader.connected", "读卡器接入", "🔌 {device} 的读卡器已接入", "直连的 HINATA IO"),
-  fact("host", "reader.disconnected", "读卡器断开", "⚠️ {device} 的读卡器已断开", "直连的 HINATA IO"),
-  fact("host", "node.online", "硬件节点上线", "🟢 {device} 的 {nodeKind} 已上线", "直连的硬件节点"),
-  fact("host", "node.offline", "硬件节点离线", "🔴 {device} 的 {nodeKind} 已离线", "直连的硬件节点"),
-
-  notice("system", "platform.maintenance", "系统维护", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务"),
-];
-
-/** Example values for every `{…}` an announcement may use, for previews and checks. */
-export const announcementSamples: Readonly<Record<string, string>> = {
-  player: "小明", device: "舞萌", where: "在扫码页", reason: "玩家未入场", amount: "+20", coins: "2", credits: "1", credit: "3",
-  card: "Aime", verb: "刷卡", devices: "舞萌、中二", minutes: "5", expected: "3",
-  item: "冰美式", title: "游戏更新包", summary: "2 个文件，128.5 MB", program: "music", nodeKind: "PRiSM Launcher",
-  bill: "🧾 结算账单\n玩家：小明\n游玩时长：1小时｜计价：20元",
-};
-
-/**
- * Where one entry's example reads differently from the rest: each refusal or
- * failure with a reason it really meets, and a refused checkout with the bill
- * it was short of rather than a settled one.
- */
-const sampleOverrides: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  "power.on.failed": { reason: "设备没有响应" },
-  "power.off.failed": { reason: "设备没有响应" },
-  "power.keep.failed": { reason: "设备没有响应" },
-  "aime.scan.refused": { reason: "设备未开机" },
-  "aime.scan.failed": { reason: "设备没有响应" },
-  "coin.refused": { reason: "投币冷却中" },
-  "coin.failed": { reason: "设备没有响应" },
-  "key.press.refused": { reason: "权限不足" },
-  "key.press.failed": { reason: "设备没有响应" },
-  "door.open.refused": { reason: "请到店再进行操作" },
-  "door.open.failed": { reason: "门锁连接失败" },
-  "climate.on.failed": { reason: "设备没有响应" },
-  "climate.off.failed": { reason: "设备没有响应" },
-  "climate.set_temperature.failed": { reason: "设备没有响应" },
-  "host.switch.failed": { reason: "Launcher 离线" },
-  "host.reboot.failed": { reason: "Launcher 离线" },
-  "host.shutdown.failed": { reason: "Launcher 离线" },
-  "download.failed": { reason: "网络连接超时" },
-  "archive.failed": { reason: "压缩包密码错误或文件损坏" },
-  "entry.refused": { reason: "当前不在营业时段" },
-  // The real one ends with the receipt picture itself.
-  "gift.purchased": { bill: "自助购买（已发放，待店家核账）\n小明\n礼物：新手礼包\n金额：50 元\n订单：A1B2C3\n（附转账凭证截图）" },
-  "checkout.refused": {
-    reason: "余额不足",
-    bill: "⛔ 结账失败：余额不足\n玩家：小明\n游玩时长：1小时｜计价：20元\n当前余额：5元\n预计结账后余额：余额不足（还差 15元）",
-  },
-  "wallet.adjust.refused": { reason: "余额不足" },
-  "redeem.refused": { reason: "余额不足" },
-};
-
-/** The example values an entry's preview is filled from. */
-export function announcementSamplesOf(key: string): Readonly<Record<string, string>> {
-  const own = sampleOverrides[key];
-  return own ? { ...announcementSamples, ...own } : announcementSamples;
+function attempt(
+  tags: readonly string[],
+  action: string,
+  label: string,
+  texts: Partial<Record<AttemptOutcome, AttemptOutcomeSpec>>,
+  options: AttemptOptions = {},
+): AnnouncementEntry[] {
+  return attemptOutcomes
+    .filter(({ outcome }) => texts[outcome] !== undefined)
+    .map(({ outcome }) => {
+      const spec = texts[outcome]!;
+      const resolved = typeof spec === "string" ? { text: spec } : spec;
+      const reasonParam: Readonly<Record<string, AnnouncementParam>> =
+        outcome === "refused" || outcome === "failed"
+          ? {
+              reason: {
+                label: "原因",
+                sample: resolved.reasonSample ?? (outcome === "refused" ? "玩家未入场" : "设备没有响应"),
+                from: ({ payload }) => attemptReason(payload),
+              },
+            }
+          : {};
+      const match =
+        resolved.match ??
+        (options.match ? (event: AnnouncementMatchInput) => options.match!(event, outcome) : undefined);
+      return {
+        key: `${action}.${outcome}`,
+        tags: resolved.tags ?? options.tags ?? tags,
+        kind: "attempt" as const,
+        label,
+        action,
+        outcome,
+        text: resolved.text,
+        params: {
+          ...reasonParam,
+          ...(options.params ?? {}),
+          ...(resolved.params ?? {}),
+        },
+        ...(match ? { match } : {}),
+      };
+    });
 }
 
+function fact(
+  tags: readonly string[],
+  key: string,
+  label: string,
+  text: string,
+  config: {
+    tags?: readonly string[];
+    needs?: string;
+    params?: Readonly<Record<string, AnnouncementParam>>;
+    match?: (event: AnnouncementMatchInput) => boolean;
+  } = {},
+): AnnouncementEntry {
+  return {
+    key,
+    tags: config.tags ?? tags,
+    kind: "fact",
+    label,
+    text,
+    params: config.params ?? {},
+    ...(config.needs ? { needs: config.needs } : {}),
+    ...(config.match ? { match: config.match } : {}),
+  };
+}
+
+function notice(
+  tags: readonly string[],
+  key: string,
+  label: string,
+  text: string,
+  config: {
+    tags?: readonly string[];
+    params?: Readonly<Record<string, AnnouncementParam>>;
+    variants?: readonly AnnouncementVariant[];
+  } = {},
+): AnnouncementEntry {
+  return {
+    key,
+    tags: config.tags ?? tags,
+    kind: "notice",
+    label,
+    text,
+    params: config.params ?? {},
+    ...(config.variants ? { variants: config.variants } : {}),
+  };
+}
+
+export const announcementCatalog: readonly AnnouncementEntry[] = [
+  ...attempt(["开关机"], "power.on", "开机", {
+    sent: "✅ {player} {where}开启了 {device}",
+    refused: refused("开机"),
+    failed: failed("开启 {device} "),
+  }),
+  ...attempt(
+    ["开关机"],
+    "power.off",
+    "关机",
+    {
+      sent: "🛑 {player} {where}关闭了 {device}",
+      refused: refused("关机"),
+      failed: failed("关闭 {device} "),
+    },
+    {
+      match: (event, outcome) => {
+        if (event.via === "system") return false;
+        const expected = outcome === "failed" ? ["power.off.failed", "power.off.unanswered"] : [`power.off.${outcome}`];
+        return expected.includes(event.type);
+      },
+    },
+  ),
+  ...attempt(["开关机"], "power.keep", "延迟关机", {
+    sent: "⏳ {player} {where}延迟了 {device} 的自动关机",
+    refused: refused("延迟关机"),
+    failed: failed("延迟 {device} 关机"),
+  }),
+  ...attempt(
+    ["开关机"],
+    "power.off.idle",
+    "闲置自动关机",
+    { sent: "💤 {device} 闲置，已自动关机" },
+    {
+      tags: ["开关机", "闲置"],
+      match: (event) => event.type === "power.off.sent" && event.via === "system",
+    },
+  ),
+  fact(["开关机"], "power.changed.on", "设备开机", "✅ {device} 已开机", {
+    needs: "Home Assistant 实时连接",
+    match: (event) => {
+      if (event.type !== "power.changed" && event.type !== "climate.changed") return false;
+      const switched = event.payload?.switched as { to?: unknown } | undefined;
+      return switched?.to === "on";
+    },
+  }),
+  fact(["开关机"], "power.changed.off", "设备关机", "🛑 {device} 已关机", {
+    needs: "Home Assistant 实时连接",
+    match: (event) => {
+      if (event.type !== "power.changed" && event.type !== "climate.changed") return false;
+      const switched = event.payload?.switched as { to?: unknown } | undefined;
+      return switched?.to === "off";
+    },
+  }),
+  notice(["开关机"], "idle.reminder", "闲置关机提醒", "{devices} 闲置中，{minutes} 分钟后关机", {
+    tags: ["开关机", "闲置"],
+    params: {
+      devices: { label: "闲置设备", sample: "舞萌、中二", required: true },
+      minutes: { label: "剩余分钟", sample: "5", required: true },
+    },
+    variants: [
+      {
+        suffix: "shop_empty",
+        label: "店内无人",
+        text: "店里没人，{minutes} 分钟后全部关机",
+        params: { minutes: { label: "剩余分钟", sample: "5", required: true } },
+      },
+      {
+        suffix: "device_idle",
+        label: "设备闲置",
+        text: "{devices} 闲置中，{minutes} 分钟后关机。已入场的玩家发送 keep 设备名 可以延迟",
+        params: {
+          devices: { label: "闲置设备", sample: "舞萌、中二", required: true },
+          minutes: { label: "剩余分钟", sample: "5", required: true },
+        },
+      },
+    ],
+  }),
+
+  ...attempt(["刷卡与上机"], "aime.scan", "虚拟刷卡", {
+    sent: "💳 {player} {where}给 {device} 虚拟刷卡",
+    refused: { text: refused("虚拟刷卡"), reasonSample: "设备未开机" },
+    failed: failed("给 {device} 虚拟刷卡"),
+  }),
+  fact(["刷卡与上机"], "card.consumed", "刷卡", "💳 {player} 在 {device} {verb}", {
+    needs: "直连的 HINATA IO",
+    params: {
+      verb: {
+        label: "刷卡方式",
+        sample: "刷卡",
+        from: ({ payload, operationId }) =>
+          (payload.cardFrom ?? (operationId ? "platform" : "reader")) === "platform" ? "虚拟刷卡" : "刷卡",
+      },
+    },
+  }),
+  fact(["刷卡与上机"], "occupancy.started", "上机", "🎮 {player} 在 {device} 上机"),
+  fact(["刷卡与上机"], "card.bound", "添加卡片", "💳 {player} 添加了一张 {card} 卡", {
+    params: {
+      card: {
+        label: "卡片类型",
+        sample: "Aime",
+        from: ({ payload }) => CARD_KINDS[String(payload.type)] ?? String(payload.type ?? ""),
+      },
+    },
+  }),
+
+  ...attempt(
+    ["投币"],
+    "coin",
+    "投币",
+    {
+      sent: "🪙 {player} {where}给 {device} 投币",
+      refused: { text: refused("投币"), reasonSample: "投币冷却中" },
+      failed: failed("给 {device} 投币"),
+    },
+    {
+      match: (event, outcome) => {
+        if (event.payload?.cause === "card") return false;
+        const expected = outcome === "failed" ? ["coin.failed", "coin.unanswered"] : [`coin.${outcome}`];
+        return expected.includes(event.type);
+      },
+    },
+  ),
+  ...attempt(
+    ["投币"],
+    "coin.auto",
+    "自动投币",
+    { sent: "🪙 {player} 刷卡后，{device} 自动投了一枚币" },
+    {
+      match: (event) => event.type === "coin.sent" && event.payload?.cause === "card",
+    },
+  ),
+  ...attempt(["投币"], "key.press", "机台按键", {
+    sent: "⌨️ {player} {where}按下了 {device} 的按键",
+    refused: { text: refused("按机台按键"), reasonSample: "权限不足" },
+    failed: failed("按下 {device} 按键"),
+  }),
+  fact(["投币"], "cabinet.coin", "机台入币", "🪙 {device} 投币 {coins} 个，当前 {credit} 币", {
+    needs: "直连的 HINATA IO",
+    params: cabinetParams,
+  }),
+  fact(["投币"], "cabinet.consumed", "开局扣币", "🎮 {device} 开局消耗 {credits} 币，剩余 {credit} 币", {
+    needs: "直连的 HINATA IO",
+    params: cabinetParams,
+  }),
+  fact(["投币"], "cabinet.reset", "投币计数清零", "🧾 {device} 投币计数已清零", {
+    needs: "直连的 HINATA IO",
+    params: cabinetParams,
+  }),
+
+  ...attempt(["账单"], "entry", "入场", {
+    refused: { text: refused("入场"), reasonSample: "当前不在营业时段" },
+  }),
+  ...attempt(["账单"], "checkout", "结账", {
+    refused: {
+      text: "{bill}",
+      reasonSample: "余额不足",
+      params: {
+        bill: {
+          label: "账单明细",
+          sample: "⛔ 结账失败：余额不足\n玩家：小明\n游玩时长：1小时｜计价：20元\n当前余额：5元\n预计结账后余额：余额不足（还差 15元）",
+        },
+      },
+    },
+  }),
+  ...attempt(["账单"], "wallet.adjust", "调整余额", {
+    refused: { text: refused("调整余额"), reasonSample: "余额不足" },
+  }),
+  ...attempt(["账单"], "redeem", "兑换", {
+    refused: { text: refused("兑换"), reasonSample: "余额不足" },
+  }),
+  fact(["账单"], "session.started", "入场", "🚪 {player} {where}入场"),
+  fact(["账单"], "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
+  fact(["账单"], "checkout.settled", "结账", "{bill}", {
+    params: {
+      bill: {
+        label: "账单明细",
+        sample: "🧾 结算账单\n玩家：小明\n游玩时长：1小时｜计价：20元",
+      },
+      amount: {
+        label: "实付金额",
+        sample: "20",
+        from: ({ payload }) => String(yuanOf((typeof payload.total === "number" ? payload.total : 0) as Cents)),
+      },
+    },
+  }),
+  fact(["账单"], "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}", {
+    params: {
+      amount: {
+        label: "变动金额",
+        sample: "+20",
+        from: ({ payload }) =>
+          typeof payload.amount === "number" ? `${payload.amount > 0 ? "+" : ""}${payload.amount}` : "",
+      },
+    },
+  }),
+  fact(["账单"], "gift.purchased", "自助礼物待核账", "{bill}", {
+    params: {
+      bill: {
+        label: "购买凭据",
+        sample: "自助购买（已发放，待店家核账）\n小明\n礼物：新手礼包\n金额：50 元\n订单：A1B2C3\n（附转账凭证截图）",
+      },
+    },
+  }),
+  fact(["账单"], "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
+  fact(["账单"], "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
+  fact(["账单"], "order.created", "商品下单", "🛒 {player} {where}购买了 {item}", {
+    params: orderParams,
+    match: (event) => event.type === "order.changed" && event.payload?.action === "created",
+  }),
+  fact(["账单"], "order.fulfilled", "订单交付", "✅ {player} 的订单「{item}」已交付", {
+    params: orderParams,
+    match: (event) => event.type === "order.changed" && event.payload?.action === "fulfilled",
+  }),
+  fact(["账单"], "order.cancelled", "订单取消", "❌ {player} 的订单「{item}」已取消", {
+    params: orderParams,
+    match: (event) => event.type === "order.changed" && event.payload?.action === "cancelled",
+  }),
+
+  ...attempt(
+    ["门禁与环境"],
+    "door.open",
+    "开门",
+    {
+      sent: "🔑 {player} {where}打开了 {device}",
+      refused: { text: refused("开门"), reasonSample: "请到店再进行操作" },
+      failed: { text: failed("打开 {device} "), reasonSample: "门锁连接失败" },
+    },
+    { tags: ["门锁", "门禁与环境"] },
+  ),
+  ...attempt(
+    ["门禁与环境"],
+    "door.unlock",
+    "远程开锁",
+    {
+      sent: "🔓 {player} {where}远程打开了 {device}",
+      refused: refused("远程开锁"),
+      failed: { text: failed("远程打开 {device} "), reasonSample: "门锁网关离线" },
+    },
+    { tags: ["门锁", "门禁与环境"] },
+  ),
+  ...attempt(
+    ["门禁与环境"],
+    "door.lock",
+    "远程闭锁",
+    {
+      sent: "🔒 {player} {where}远程关闭了 {device}",
+      refused: refused("远程闭锁"),
+      failed: { text: failed("远程关闭 {device} "), reasonSample: "门锁网关离线" },
+    },
+    { tags: ["门锁", "门禁与环境"] },
+  ),
+  ...attempt(
+    ["门禁与环境"],
+    "door.passage_mode",
+    "配置常开模式",
+    {
+      sent: "🔓 {player} {where}更新了 {device} 常开模式（{mode}）",
+      failed: { text: failed("配置 {device} 常开模式"), reasonSample: "门锁网关离线" },
+    },
+    {
+      tags: ["门锁", "门禁与环境"],
+      params: {
+        mode: {
+          label: "常开状态",
+          sample: "全天常开",
+          from: ({ payload }) => formatPassageModeText(payload),
+        },
+      },
+    },
+  ),
+  ...attempt(["门禁与环境"], "door.manage", "门锁远程管理", {
+    sent: "🚪 {player} {where}向 {device} 下发了{operation}",
+    refused: refused("远程管理门锁"),
+    failed: failed("远程管理 {device} "),
+  }, { params: { operation: { label: "操作", sample: "修改有效期", from: ({ payload }) => str(payload.label) || "远程管理" } } }),
+  fact(["门禁与环境"], "door.record", "门锁开锁记录", "🚪 {device}：{method}（{actor}，{result}，电量 {battery}%）", {
+    tags: ["门锁", "门禁与环境"],
+    needs: "TTLock 网关与回调",
+    params: {
+      method: {
+        label: "开锁方式",
+        sample: "密码开锁",
+        from: ({ payload }) => str(payload.recordTypeLabel) || "门锁事件",
+      },
+      actor: {
+        label: "操作人",
+        sample: "小明",
+        from: ({ payload }) => str(payload.username) || "未知",
+      },
+      result: {
+        label: "结果",
+        sample: "成功",
+        from: ({ payload }) => (payload.success === false ? "失败" : "成功"),
+      },
+      battery: {
+        label: "电量",
+        sample: "85",
+        from: ({ payload }) => (typeof payload.electricQuantity === "number" ? String(payload.electricQuantity) : "未知"),
+      },
+    },
+    match: (event) =>
+      event.type === "door.record" && !DOOR_ALERT_RECORD_TYPES.has(Number(event.payload?.recordType)),
+  }),
+  fact(["门禁与环境"], "door.alert", "门锁异常告警", "🚨 {device} 门锁告警：{method}（电量 {battery}%）", {
+    tags: ["门锁", "告警", "门禁与环境"],
+    needs: "TTLock 网关与回调",
+    params: {
+      method: {
+        label: "告警类型",
+        sample: "撬锁告警",
+        from: ({ payload }) => str(payload.recordTypeLabel) || "异常告警",
+      },
+      actor: {
+        label: "触发对象",
+        sample: "未知",
+        from: ({ payload }) => str(payload.username) || "未知",
+      },
+      battery: {
+        label: "电量",
+        sample: "85",
+        from: ({ payload }) => (typeof payload.electricQuantity === "number" ? String(payload.electricQuantity) : "未知"),
+      },
+    },
+    match: (event) =>
+      event.type === "door.record" && DOOR_ALERT_RECORD_TYPES.has(Number(event.payload?.recordType)),
+  }),
+  fact(["门禁与环境"], "door.battery.low", "门锁低电量", "🪫 {device} 门锁电量过低（当前 {battery}%），请及时更换电池", {
+    tags: ["门锁", "告警", "门禁与环境"],
+    needs: "TTLock 网关或云端同步",
+    params: {
+      battery: {
+        label: "当前电量",
+        sample: "15",
+        from: ({ payload }) => (typeof payload.electricQuantity === "number" ? String(payload.electricQuantity) : "未知"),
+      },
+    },
+  }),
+
+  ...attempt(
+    ["门禁与环境"],
+    "climate.on",
+    "开启空调",
+    {
+      sent: "❄️ {player} {where}开启了 {device}",
+      refused: refused("开启空调"),
+      failed: failed("开启 {device} "),
+    },
+    { tags: ["门禁与环境"] },
+  ),
+  ...attempt(
+    ["门禁与环境"],
+    "climate.off",
+    "关闭空调",
+    {
+      sent: "🛑 {player} {where}关闭了 {device}",
+      refused: refused("关闭空调"),
+      failed: failed("关闭 {device} "),
+    },
+    {
+      tags: ["门禁与环境"],
+      match: (event, outcome) => {
+        if (event.via === "system") return false;
+        const expected = outcome === "failed" ? ["climate.off.failed", "climate.off.unanswered"] : [`climate.off.${outcome}`];
+        return expected.includes(event.type);
+      },
+    },
+  ),
+  ...attempt(
+    ["门禁与环境"],
+    "climate.set_temperature",
+    "空调调温",
+    {
+      sent: "🌡️ {player} {where}调整了 {device} 温度",
+      refused: refused("调整温度"),
+      failed: failed("调整 {device} 温度"),
+    },
+    { tags: ["门禁与环境"] },
+  ),
+  ...attempt(
+    ["门禁与环境"],
+    "climate.off.idle",
+    "闲置自动关空调",
+    { sent: "💤 {device} 空调已自动关闭" },
+    {
+      tags: ["门禁与环境", "闲置"],
+      match: (event) => event.type === "climate.off.sent" && event.via === "system",
+    },
+  ),
+  fact(["门禁与环境"], "seat.joined", "桌游上桌", "🎲 {player} {where}加入了 {device}", {
+    tags: ["桌游", "门禁与环境"],
+    match: (event) =>
+      event.type === "seat.changed" && event.payload?.moved === true && event.payload?.joined === true,
+  }),
+  fact(["门禁与环境"], "seat.left", "桌游下桌", "🎲 {player} {where}离开了 {device}", {
+    tags: ["桌游", "门禁与环境"],
+    match: (event) =>
+      event.type === "seat.changed" && event.payload?.moved === true && event.payload?.joined === false,
+  }),
+
+  ...attempt(
+    ["主机与硬件"],
+    "host.switch",
+    "切换游戏",
+    {
+      sent: "🕹️ {player} {where}将 {device} 切换至 {program}",
+      failed: { text: failed("切换 {device} 游戏"), reasonSample: "Launcher 离线" },
+    },
+    {
+      params: {
+        program: {
+          label: "目标程序",
+          sample: "music",
+          from: ({ payload }) => str(payload.program) || "目标程序",
+        },
+      },
+    },
+  ),
+  ...attempt(["主机与硬件"], "host.reboot", "软重启", {
+    sent: "🔁 {player} {where}软重启了 {device} 主机",
+    failed: { text: failed("软重启 {device} 主机"), reasonSample: "Launcher 离线" },
+  }),
+  ...attempt(["主机与硬件"], "host.shutdown", "软关机", {
+    sent: "📴 {player} {where}将 {device} 主机软关机",
+    failed: { text: failed("软关机 {device} 主机"), reasonSample: "Launcher 离线" },
+  }),
+  fact(["主机与硬件"], "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", {
+    needs: "PRiSM Launcher",
+    params: {
+      title: {
+        label: "文件名",
+        sample: "游戏更新包",
+        from: ({ payload }) => str(payload.title) || "远程文件",
+      },
+      summary: {
+        label: "下载摘要",
+        sample: "2 个文件，128.5 MB",
+        from: ({ payload }) => downloadSummary(payload),
+      },
+    },
+  }),
+  fact(["主机与硬件"], "download.failed", "远程下载失败", "⚠️ {device} 下载「{title}」失败：{reason}", {
+    tags: ["主机与硬件", "告警"],
+    needs: "PRiSM Launcher",
+    params: {
+      title: {
+        label: "文件名",
+        sample: "游戏更新包",
+        from: ({ payload }) => str(payload.title) || "远程文件",
+      },
+      reason: {
+        label: "失败原因",
+        sample: "网络连接超时",
+        from: ({ payload }) => str(payload.error) || str(payload.message) || "下载失败",
+      },
+    },
+  }),
+  fact(["主机与硬件"], "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", {
+    tags: ["主机与硬件", "告警"],
+    needs: "PRiSM Launcher",
+    params: {
+      title: {
+        label: "文件名",
+        sample: "游戏更新包",
+        from: ({ payload }) => str(payload.title) || "远程文件",
+      },
+    },
+  }),
+  fact(["主机与硬件"], "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", {
+    needs: "PRiSM Launcher",
+    params: {
+      title: {
+        label: "压缩包",
+        sample: "游戏更新包",
+        from: ({ payload }) => str(payload.name) || "压缩包",
+      },
+      summary: {
+        label: "解包摘要",
+        sample: "2 个文件，128.5 MB",
+        from: ({ payload }) => archiveSummary(payload),
+      },
+    },
+  }),
+  fact(["主机与硬件"], "archive.failed", "文件解包失败", "⚠️ {device} 解包「{title}」失败：{reason}", {
+    tags: ["主机与硬件", "告警"],
+    needs: "PRiSM Launcher",
+    params: {
+      title: {
+        label: "压缩包",
+        sample: "游戏更新包",
+        from: ({ payload }) => str(payload.name) || "压缩包",
+      },
+      reason: {
+        label: "失败原因",
+        sample: "压缩包密码错误或文件损坏",
+        from: ({ payload }) => str(payload.error) || str(payload.message) || "解包失败",
+      },
+    },
+  }),
+  fact(["主机与硬件"], "host.maintenance.entered", "机台进入维护", "🛠 {device} 已进入维护模式，自动启动与崩溃拉起已暂停", {
+    needs: "PRiSM Launcher",
+    match: (event) => event.type === "host.maintenance.changed" && event.payload?.to === true,
+  }),
+  fact(["主机与硬件"], "host.maintenance.exited", "机台结束维护", "✅ {device} 已结束维护，游戏自动守护已恢复", {
+    needs: "PRiSM Launcher",
+    match: (event) => event.type === "host.maintenance.changed" && event.payload?.to === false,
+  }),
+  fact(["主机与硬件"], "game.restarted", "游戏自动重启", "🔄 {device} 的游戏已退出，Launcher 已自动重新启动 {program}", {
+    needs: "PRiSM Launcher",
+    params: {
+      program: {
+        label: "游戏",
+        sample: "music",
+        from: ({ payload }) => str(payload.program) || "游戏",
+      },
+    },
+    match: (event) => event.type === "game.restarted" && event.payload?.repeat !== true,
+  }),
+  fact(["主机与硬件"], "reader.connected", "读卡器接入", "🔌 {device} 的读卡器已接入", { needs: "直连的 HINATA IO" }),
+  fact(["主机与硬件"], "reader.disconnected", "读卡器断开", "⚠️ {device} 的读卡器已断开", {
+    tags: ["主机与硬件", "告警"],
+    needs: "直连的 HINATA IO",
+  }),
+  fact(["主机与硬件"], "node.online", "硬件节点上线", "🟢 {device} 的 {nodeKind} 已上线", {
+    needs: "直连的硬件节点",
+    params: {
+      nodeKind: {
+        label: "节点类型",
+        sample: "PRiSM Launcher",
+        from: ({ payload }) => NODE_KIND_LABELS[String(payload.kind ?? "")] ?? "硬件节点",
+      },
+    },
+  }),
+  fact(["主机与硬件"], "node.offline", "硬件节点离线", "🔴 {device} 的 {nodeKind} 已离线", {
+    tags: ["主机与硬件", "告警"],
+    needs: "直连的硬件节点",
+    params: {
+      nodeKind: {
+        label: "节点类型",
+        sample: "PRiSM Launcher",
+        from: ({ payload }) => NODE_KIND_LABELS[String(payload.kind ?? "")] ?? "硬件节点",
+      },
+    },
+  }),
+
+  notice(["其他"], "platform.maintenance", "系统维护", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务", {
+    params: {
+      minutes: { label: "提前分钟", sample: "5", required: true },
+      expected: { label: "预计耗时", sample: "3" },
+    },
+    variants: [
+      {
+        suffix: "ahead",
+        label: "系统维护预告",
+        text: "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务",
+        params: {
+          minutes: { label: "提前分钟", sample: "5", required: true },
+          expected: { label: "预计耗时", sample: "3" },
+        },
+      },
+      {
+        suffix: "done",
+        label: "系统维护完成",
+        text: "✅ 后端维护完成，服务已恢复",
+        params: {},
+      },
+    ],
+  }),
+];
+
+/** Ordered distinct tags derived automatically from `announcementCatalog`. */
+export const announcementTags: readonly string[] = (() => {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of announcementCatalog) {
+    for (const tag of entry.tags) {
+      if (seen.has(tag)) continue;
+      seen.add(tag);
+      ordered.push(tag);
+    }
+  }
+  return ordered;
+})();
+
+/** Derived fallback label table for OperationHistory and UI consumers. */
+export const announcementEventLabels: Readonly<Record<string, string>> = (() => {
+  const labels: Record<string, string> = {};
+  for (const entry of announcementCatalog) {
+    labels[entry.key] = entry.label;
+    if (entry.action) labels[entry.action] = entry.label;
+  }
+  return labels;
+})();
+
 const entries = new Map(announcementCatalog.map((entry) => [entry.key, entry]));
+const customMatchedEntries = announcementCatalog.filter((entry) => typeof entry.match === "function");
 
 export function announcementEntry(key: string): AnnouncementEntry | undefined {
   return entries.get(key);
@@ -223,57 +891,83 @@ export function isAnnouncementKey(value: string): boolean {
   return entries.has(value);
 }
 
+/** Merged declared params for an entry (`announcementBaseParams` + event-own `params`). */
+export function announcementParamsOf(key: string): Readonly<Record<string, AnnouncementParam>> {
+  const entry = entries.get(key);
+  if (!entry) return {};
+  return entry.kind === "notice" ? entry.params : { ...announcementBaseParams, ...entry.params };
+}
+
+/** The example values an entry's preview is filled from, derived from its declared `params`. */
+export function announcementSamplesOf(key: string): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    Object.entries(announcementParamsOf(key)).map(([paramKey, param]) => [paramKey, param.sample]),
+  );
+}
+
+/** Extract announcement template variables dynamically from the event's declared `params`. */
+export function extractAnnouncementValues(key: string, input: AnnouncementExtractInput): Record<string, string> {
+  const entry = entries.get(key);
+  if (!entry) return {};
+  const result: Record<string, string> = {};
+  for (const [paramKey, param] of Object.entries(entry.params)) {
+    if (!param.from) continue;
+    const value = param.from(input);
+    if (value !== undefined) result[paramKey] = value;
+  }
+  return result;
+}
+
 /** What an entry is called on its own: an attempt's outcome after its action. */
 export function announcementLabel(key: string): string {
   const entry = entries.get(key);
   if (!entry) return key;
   if (entry.kind !== "attempt") return entry.label;
   const outcomes = announcementCatalog.filter((other) => other.action === entry.action);
-  return outcomes.length > 1 ? `${entry.label} · ${attemptOutcomes.find((o) => o.outcome === entry.outcome)!.label}` : entry.label;
+  return outcomes.length > 1
+    ? `${entry.label} · ${attemptOutcomes.find((o) => o.outcome === entry.outcome)!.label}`
+    : entry.label;
 }
 
 /** Results of an action, as an attempt's outcome. A request nobody answered failed. */
-const OUTCOMES: Record<string, AttemptOutcome> = { sent: "sent", failed: "failed", unanswered: "failed", refused: "refused" };
+const OUTCOMES: Record<string, AttemptOutcome> = {
+  sent: "sent",
+  failed: "failed",
+  unanswered: "failed",
+  refused: "refused",
+};
+
+/** Actions whose routing is owned exclusively by custom entry `match` rules. */
+const CUSTOM_MATCHED_PREFIXES = new Set([
+  "power.changed",
+  "climate.changed",
+  "seat.changed",
+  "order.changed",
+  "host.maintenance.changed",
+  "game.restarted",
+  "power.off.",
+  "climate.off.",
+  "coin.",
+  "door.record",
+]);
 
 /**
  * The entry an event is told under, if any. `type` is the event's type
  * (`deviceEventType`); a request itself is not news, only how it went.
  */
-export function announcementKeyOf(event: { type: string; via?: string | null; payload?: Record<string, unknown> }): string | null {
-  const { type } = event;
-  const payload = event.payload ?? {};
-  if (type === "host.maintenance.changed") {
-    return payload.to === true ? "host.maintenance.entered" : payload.to === false ? "host.maintenance.exited" : null;
+export function announcementKeyOf(event: AnnouncementMatchInput): string | null {
+  const matched = customMatchedEntries.find((entry) => entry.match!(event));
+  if (matched) return matched.key;
+  for (const prefix of CUSTOM_MATCHED_PREFIXES) {
+    if (event.type === prefix || event.type.startsWith(prefix)) return null;
   }
-  // A machine's power or an air conditioner switching, as a current watcher saw it happen.
-  if (type === "power.changed" || type === "climate.changed") {
-    const switched = payload.switched as { to?: unknown } | undefined;
-    return switched?.to === "on" ? "power.changed.on" : switched?.to === "off" ? "power.changed.off" : null;
-  }
-  if (type === "seat.changed") {
-    // The others at the table are told of a move too, and it is not their news.
-    if (payload.moved !== true) return null;
-    return payload.joined === true ? "seat.joined" : payload.joined === false ? "seat.left" : null;
-  }
-  if (type === "order.changed") {
-    if (payload.action === "created") return "order.created";
-    if (payload.action === "fulfilled") return "order.fulfilled";
-    if (payload.action === "cancelled") return "order.cancelled";
-    return null;
-  }
-  // One more restart in the same run of trouble (`MachineRelay` marks it).
-  if (type === "game.restarted" && payload.repeat === true) return null;
-  const dot = type.lastIndexOf(".");
-  const outcome = OUTCOMES[type.slice(dot + 1)];
+  const dot = event.type.lastIndexOf(".");
+  const outcome = dot > 0 ? OUTCOMES[event.type.slice(dot + 1)] : undefined;
   if (outcome) {
-    const action = type.slice(0, dot);
-    // The platform's own: its idle rule switching off, its coin after a card.
-    if ((action === "power.off" || action === "climate.off") && event.via === "system") return outcome === "sent" ? `${action}.idle.sent` : null;
-    if (action === "coin" && payload.cause === "card") return outcome === "sent" ? "coin.auto.sent" : null;
-    const key = `${action}.${outcome}`;
+    const key = `${event.type.slice(0, dot)}.${outcome}`;
     return entries.has(key) ? key : null;
   }
-  return entries.has(type) ? type : null;
+  return entries.has(event.type) ? event.type : null;
 }
 
 /** How where something came from reads before its verb: 小明 在扫码页开启了 舞萌. */
@@ -309,22 +1003,6 @@ export function isShopAnnouncementSource(value: string): value is ShopAnnounceme
   return sources.has(value);
 }
 
-/**
- * One way a shop's bot announces: a whole table of what it says and where.
- * A shop may have several, each its own audience: the staff group hearing
- * every bill in full, a players' group hearing that a machine came on.
- *
- * - `to`: wherever the bot can say something, written as the bot addresses
- *   it; a group (`onebot:42`) and a person (`onebot:private:10001`) are the
- *   same kind of thing; a staff member's private chat is written like any
- *   other person's.
- * - `events`: by catalog key, whether it is said (`on`) and only when it came
- *   from one of `sources` (anywhere, when empty). A key that is not here is
- *   off.
- * - `templates`: this group's own words, keyed as the catalog's templates
- *   (`announce.<key>.message`, and the notices' own); anything not here is
- *   said in the catalog's words.
- */
 export type AnnouncementSchedule = {
   id: string;
   enabled: boolean;

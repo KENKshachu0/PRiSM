@@ -11,10 +11,10 @@ import { billingSetupSchema, billingSetupStatements } from "../platform/shops.js
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { publicSettings } from "./index.js";
 
-/** Backward-compatible merchant billing routes. */
-export const billingCompatRouter = new Hono<AppBindings>();
+/** Shop billing setup, membership permissions and operation results. */
+export const billingRouter = new Hono<AppBindings>();
 
-billingCompatRouter.get("/operations/:operationId", async (c) => {
+billingRouter.get("/operations/:operationId", async (c) => {
   const user = requireUser(c);
   const shop = getShop(c);
   const operation = await c.env.DB.prepare(
@@ -24,7 +24,7 @@ billingCompatRouter.get("/operations/:operationId", async (c) => {
   return c.json({ operation });
 });
 
-billingCompatRouter.get("/billing-members", async (c) => {
+billingRouter.get("/billing-members", async (c) => {
   const shop = getShop(c);
   const principal = await staffPrincipal(c, shop);
   if (principal.staffRole !== "owner") jsonError(403, "此操作需要店主权限", "FORBIDDEN");
@@ -38,7 +38,7 @@ billingCompatRouter.get("/billing-members", async (c) => {
   return c.json({ members: members.results });
 });
 
-billingCompatRouter.put("/billing-members/:userId", async (c) => {
+billingRouter.put("/billing-members/:userId", async (c) => {
   const shop = getShop(c);
   const principal = await staffPrincipal(c, shop);
   if (principal.staffRole !== "owner") jsonError(403, "此操作需要店主权限", "FORBIDDEN");
@@ -72,7 +72,7 @@ billingCompatRouter.put("/billing-members/:userId", async (c) => {
   return c.json({ role: body.role });
 });
 
-billingCompatRouter.post("/billing/setup", async (c) => {
+billingRouter.post("/billing/setup", async (c) => {
   const shop = getShop(c);
   const principal = await staffPrincipal(c, shop);
   if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以启用计费", "FORBIDDEN");

@@ -30,10 +30,11 @@ import {
   type Resource,
   type ResourceLocationMode,
   type ShopNodeBinding,
+  type TTLockLockOption,
 } from "../../api";
 import { shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { useI18n } from "../../i18n";
-import { ActionForm, Field, button, buttonQuiet, input, primary, useMerchant, useResource } from "./shared";
+import { ActionForm, Field, button, buttonQuiet, input, primary, staffMessage, useMerchant, useResource } from "./shared";
 import { useBillablePlans, useResourceGroups } from "./ResourceGroups";
 import {
   capabilityRequires,
@@ -111,7 +112,7 @@ export function ResourceEditor({
   const lock = shopSettings.data?.settings.ttLockConnection;
   const ttLockMissing =
     !!shopSettings.data &&
-    !(lock?.clientId && lock.clientSecret && (lock.accessToken || lock.appAccount));
+    !(lock?.clientId && (lock.accessToken || lock.refreshToken || (lock.clientSecret && lock.appAccount)));
   const shopPath = `/merchant/${encodeURIComponent(shopCode)}`;
 
   const initial = resourceCapabilities(
@@ -294,6 +295,29 @@ export function ResourceEditor({
   );
 
   const [lockId, setLockId] = useState(value?.ttlockLockId ? String(value.ttlockLockId) : "");
+  const [discoveredLocks, setDiscoveredLocks] = useState<TTLockLockOption[] | null>(null);
+  const [locksLoading, setLocksLoading] = useState(false);
+  const [locksAttempted, setLocksAttempted] = useState(false);
+  const [locksError, setLocksError] = useState("");
+  async function loadDiscoveredLocks() {
+    setLocksAttempted(true);
+    setLocksLoading(true);
+    setLocksError("");
+    try {
+      const res = await Api.ttlockLocks(shopId);
+      setDiscoveredLocks(res.locks);
+    } catch (e) {
+      setLocksError(e instanceof Error ? staffMessage(e) : t("获取门锁列表失败"));
+    } finally {
+      setLocksLoading(false);
+    }
+  }
+  useEffect(() => {
+    if (pane !== "door" || !caps.door || ttLockMissing || locksAttempted || locksLoading) {
+      return;
+    }
+    void loadDiscoveredLocks();
+  }, [pane, caps.door, ttLockMissing, locksAttempted, locksLoading, shopId]);
   const [tableStart, setTableStart] = useState<"full" | "seated">(value?.table?.startWhen ?? "full");
   const [tablePricing, setTablePricing] = useState<string[]>(value?.table?.pricingConfigIds ?? []);
   const [pricing, setPricing] = useState<{ id: string; name: string; enabled: boolean }[]>([]);
@@ -1639,33 +1663,129 @@ export function ResourceEditor({
           </div>
         </CapabilityPane>
       )}
-      {pane === "door" && caps.door && (
-        <CapabilityPane meta={capabilityMeta.door} problem={incomplete("door")}>
-          <div className="bill-entry !mb-0 grid gap-3">
-            <Field label="TTLock 门锁 ID">
-              <input
-                className={input}
-                type="number"
-                min="1"
-                step="1"
-                required
-                value={lockId}
-                onChange={(e) => setLockId(e.target.value)}
-              />
-            </Field>
-            {ttLockMissing ? (
-              <p className="rounded-xl border border-coral/25 bg-coral/[0.06] px-3.5 py-2.5 text-xs font-medium text-coral">
-                {t("店铺还没有连接 TTLock 账号，开门会失败。")}{" "}
-                <Link className="underline" to={`${shopPath}/settings?group=devices`}>
-                  {t("去连接")}
-                </Link>
-              </p>
-            ) : (
-              <Hint>{t("TTLock 账号在「设置 → 位置与设备」中连接。")}</Hint>
-            )}
-          </div>
-        </CapabilityPane>
-      )}
+      {pane === "door" && caps.door && (() => {
+        const numericLockId = Number(lockId);
+        const matchedDiscovered = Number.isInteger(numericLockId) && numericLockId > 0
+          ? discoveredLocks?.find((item) => item.lockId === numericLockId) ?? null
+          : null;
+        const matchedCached =
+          value?.door && Number.isInteger(numericLockId) && value.door.lockId === numericLockId
+            ? value.door
+            : null;
+        const displayAlias = matchedDiscovered?.lockAlias || matchedDiscovered?.lockName || matchedCached?.lockAlias || null;
+        const displayBattery = matchedDiscovered?.electricQuantity ?? matchedCached?.electricQuantity ?? null;
+        const displayGateway = matchedDiscovered?.hasGateway ?? matchedCached?.hasGateway ?? null;
+        const displayFeatures = matchedDiscovered?.features ?? matchedCached?.features ?? null;
+        return (
+          <CapabilityPane meta={capabilityMeta.door} problem={incomplete("door")}>
+            <div className="bill-entry !mb-0 grid gap-3">
+              {!ttLockMissing && (
+                <div className="grid gap-2">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Field label="从 TTLock 账号选择门锁">
+                        <select
+                          className={input}
+                          value={matchedDiscovered ? String(matchedDiscovered.lockId) : ""}
+                          onChange={(e) => {
+                            if (e.target.value) setLockId(e.target.value);
+                          }}
+                        >
+                          <option value="">
+                            {t(
+                              locksLoading
+                                ? "正在读取门锁列表…"
+                                : discoveredLocks?.length
+                                  ? "选择一把门锁或下方手动填写"
+                                  : "暂无可选门锁（可手动填写 ID）",
+                            )}
+                          </option>
+                          {(discoveredLocks ?? []).map((item) => (
+                            <option key={item.lockId} value={String(item.lockId)}>
+                              {(item.lockAlias || item.lockName || `TTLock #${item.lockId}`)} · #{item.lockId}
+                              {item.electricQuantity !== null ? ` · ${item.electricQuantity}%` : ""}
+                              {item.hasGateway ? ` · ${t("网关")}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    </div>
+                    <button
+                      type="button"
+                      className={button}
+                      disabled={locksLoading}
+                      onClick={() => void loadDiscoveredLocks()}
+                    >
+                      {t(locksLoading ? "读取中…" : "刷新门锁")}
+                    </button>
+                  </div>
+                  {locksError && <p className="text-xs text-coral">{locksError}</p>}
+                </div>
+              )}
+              <Field label="TTLock 门锁 ID">
+                <input
+                  className={input}
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={lockId}
+                  onChange={(e) => setLockId(e.target.value)}
+                />
+              </Field>
+              {(displayAlias || displayBattery !== null || displayGateway !== null || displayFeatures) && (
+                <div className="grid gap-2 rounded-xl border border-ink/10 bg-ink/[0.02] p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {displayAlias && <span className="font-medium text-ink">{displayAlias}</span>}
+                    {displayBattery !== null && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-medium ${
+                          displayBattery <= 20
+                            ? "bg-coral/10 text-coral"
+                            : "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
+                        }`}
+                      >
+                        {t("电量 {pct}%", { pct: displayBattery })}
+                      </span>
+                    )}
+                    {displayGateway !== null && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-medium ${
+                          displayGateway
+                            ? "bg-mint/10 text-mint"
+                            : "bg-ink/[0.06] text-ink/60"
+                        }`}
+                      >
+                        {t(displayGateway ? "已绑定网关" : "未绑定网关")}
+                      </span>
+                    )}
+                  </div>
+                  {displayFeatures && (
+                    <div className="flex flex-wrap gap-1.5 text-[11px] text-ink/65">
+                      {displayFeatures.remoteUnlock && <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5">{t("远程开锁")}</span>}
+                      {displayFeatures.doorSensor && <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5">{t("门磁")}</span>}
+                      {displayFeatures.passageMode && <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5">{t("常开模式")}</span>}
+                      {displayFeatures.passcode && <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5">{t("键盘密码")}</span>}
+                      {displayFeatures.icCard && <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5">{t("IC 卡")}</span>}
+                      {displayFeatures.fingerprint && <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5">{t("指纹")}</span>}
+                    </div>
+                  )}
+                </div>
+              )}
+              {ttLockMissing ? (
+                <p className="rounded-xl border border-coral/25 bg-coral/[0.06] px-3.5 py-2.5 text-xs font-medium text-coral">
+                  {t("店铺还没有连接 TTLock 账号，门锁控制会失败。")}{" "}
+                  <Link className="underline" to={`${shopPath}/settings?group=devices`}>
+                    {t("去连接")}
+                  </Link>
+                </p>
+              ) : (
+                <Hint>{t("TTLock 账号在「设置 → 设备与连接」中连接。")}</Hint>
+              )}
+            </div>
+          </CapabilityPane>
+        );
+      })()}
       {pane === "table" && caps.table && (
         <CapabilityPane meta={capabilityMeta.table} problem={incomplete("table")}>
           <div className="grid gap-4">
@@ -1985,7 +2105,7 @@ const capabilityMeta: Record<CapabilityId, { icon: LucideIcon; label: string; de
   coin: { icon: Coins, label: "投币", description: "绑定一个机台按键作为投币触发，配置上限、自动投币与硬件回报。" },
   host: { icon: Monitor, label: "启动器", description: "通过 PRiSM Launcher 切换游戏、远程文字输入、截屏与开关机。" },
   iot: { icon: Cpu, label: "IoT 控制器", description: "蓝牙近场信标广播、GPIO 脉冲与输入回报、常驻 Home Assistant 监听。" },
-  door: { icon: DoorOpen, label: "开门密码", description: "通过 TTLock 生成一次性开门密码。" },
+  door: { icon: DoorOpen, label: "门锁", description: "通过 TTLock 生成临时密码、远程开关门锁、配置常开及查看开锁记录。" },
   table: { icon: Ungroup, label: "桌游", description: "按座位开桌计费，适用麻将、桌游等多人同桌场景。", seats: true },
   bot: { icon: Bot, label: "店铺 Bot", description: "Koishi 等聊天机器人。" },
 };

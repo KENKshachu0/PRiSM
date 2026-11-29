@@ -4,6 +4,8 @@ import {
   AirVent,
   AlertTriangle,
   BarChart3,
+  Battery,
+  BatteryWarning,
   Bot,
   ChevronRight,
   Clock,
@@ -632,6 +634,13 @@ function CompactDeviceTile({
   if (caps.bot) {
     statusPieces.push(t(device.botOnline ? "Bot 在线" : "Bot 离线"));
   }
+  if (view.door && view.door.battery !== null) {
+    statusPieces.push(
+      t(view.door.lowBattery ? "门锁低电量 {pct}%" : "门锁电量 {pct}%", {
+        pct: view.door.battery,
+      }),
+    );
+  }
 
   const content = (
     <div className="flex min-w-0 items-start gap-2.5">
@@ -667,6 +676,23 @@ function CompactDeviceTile({
               <span className="inline-flex items-center gap-0.5 text-mint">
                 <ClimateIcon size={12} aria-hidden="true" />
                 {view.climate.temperature}°
+              </span>
+            )}
+            {view.door && view.door.battery !== null && (
+              <span
+                className={`inline-flex items-center gap-0.5 font-medium ${
+                  view.door.lowBattery ? "text-coral" : "text-ink/55"
+                }`}
+                title={t(view.door.lowBattery ? "门锁低电量 {pct}%" : "门锁电量 {pct}%", {
+                  pct: view.door.battery,
+                })}
+              >
+                {view.door.lowBattery ? (
+                  <BatteryWarning size={12} aria-hidden="true" />
+                ) : (
+                  <Battery size={12} aria-hidden="true" />
+                )}
+                {view.door.battery}%
               </span>
             )}
           </div>

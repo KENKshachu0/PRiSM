@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { createBunSqliteExecutor } from "@prism/adapter-sqlite";
-import { initializeSqliteSchema } from "@prism/server";
+import { initializeLocalDatabase } from "@prism/server";
 import {
   optionalBoolean,
   optionalJson,
@@ -87,7 +87,7 @@ async function main(argv: string[]): Promise<void> {
   const plan = createPrismNeoMigrationPlan(snapshot);
   const db = new Database(options.sqlite);
   try {
-    initializeSqliteSchema(db);
+    initializeLocalDatabase(db);
     await importPrismNeoMigrationPlan({
       executor: createBunSqliteExecutor(db),
       plan,

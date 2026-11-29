@@ -540,7 +540,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     }), env)).status).toBe(403);
     expect((await app.fetch(new Request(prefix + "/api-tokens", {
       method: "POST", headers, body: JSON.stringify({ label: "test", role: "integration" }),
-    }), env)).status).toBe(403);
+    }), env)).status).toBe(404);
     expect((await app.fetch(new Request(prefix + "/settings", {
       headers: { authorization: `Bearer ${staffSessionToken}` },
     }), env)).status).toBe(200);
@@ -592,43 +592,6 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const anonymous = await access();
     expect(anonymous.status).toBe(401);
     expect(anonymous.body.error.code).toBe("AUTHENTICATION_REQUIRED");
-    sqlite.close();
-  });
-
-  it("keeps staff management DTOs public and never exposes password or API token hashes", async () => {
-    const { db, sqlite, env } = createTestContext();
-    const { publicId, staffSessionToken } = await setupShopFixture(db, sqlite);
-    const app = createApp();
-    const prefix = `https://prism.test/api/v1/shops/${publicId}/staff`;
-    const headers = { authorization: `Bearer ${staffSessionToken}` };
-
-    const usersResponse = await app.fetch(new Request(prefix + "/users", { headers }), env);
-    expect(usersResponse.status).toBe(200);
-    const users = await usersResponse.json() as {
-      data: { staffUsers: Array<Record<string, unknown>> };
-    };
-    expect(users.data.staffUsers.length).toBeGreaterThan(0);
-    for (const user of users.data.staffUsers) {
-      expect(Object.keys(user).sort()).toEqual(
-        ["id", "username", "displayName", "role", "status", "createdAt", "updatedAt"].sort(),
-      );
-      expect(user).not.toHaveProperty("passwordHash");
-      expect(user).not.toHaveProperty("passwordSalt");
-    }
-
-    const tokensResponse = await app.fetch(new Request(prefix + "/api-tokens", { headers }), env);
-    expect(tokensResponse.status).toBe(200);
-    const tokens = await tokensResponse.json() as {
-      data: { apiTokens: Array<Record<string, unknown>> };
-    };
-    expect(tokens.data.apiTokens.length).toBeGreaterThan(0);
-    for (const token of tokens.data.apiTokens) {
-      expect(Object.keys(token).sort()).toEqual(
-        ["id", "label", "role", "tokenPrefix", "status", "createdAt", "lastUsedAt", "revokedAt"].sort(),
-      );
-      expect(token).not.toHaveProperty("tokenHash");
-      expect(token).not.toHaveProperty("token");
-    }
     sqlite.close();
   });
 
@@ -782,7 +745,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     sqlite.close();
   });
 
-  it("keeps pre-merge API routes and requires a QR ticket to start a player visit", async () => {
+  it("keeps current tenant routes and requires a QR ticket to start a player visit", async () => {
     const app = createApp();
     const registered = new Set(app.routes.map((route) => `${route.method} ${route.path}`));
     const scoped = "/api/v1/shops/:shopCode";
@@ -792,20 +755,11 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       "POST /player/live-activity/unregister",
       "GET /staff/settings",
       "PUT /staff/settings",
-      "GET /staff/api-tokens",
-      "POST /staff/api-tokens",
-      "POST /staff/api-tokens/:tokenId/revoke",
-      "GET /staff/users",
-      "POST /staff/users",
-      "PATCH /staff/users/:staffUserId",
-      "POST /staff/users/:staffUserId/password",
-      "POST /integration/players/by-identity/checkout/override",
-      "POST /integration/players/by-identity/device-actions",
     ]) {
       const [method, endpoint] = route.split(" ");
       expect(registered.has(`${method} ${scoped}${endpoint}`)).toBe(true);
     }
-    expect(registered.has("ALL /api/*")).toBe(true);
+    expect(registered.has("ALL /api/*")).toBe(false);
 
     const { db, sqlite, env } = createTestContext();
     const { publicId, shopId, staffSessionToken } = await setupShopFixture(db, sqlite);
@@ -824,10 +778,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const alias = await app.fetch(new Request("https://prism.test/api/me", {
       headers: { authorization: `Bearer ${staffSessionToken}` },
     }), env);
-    expect(alias.status).toBe(200);
-    const plain = await alias.json() as Record<string, unknown>;
-    expect(plain.user).toBeDefined();
-    expect(plain.data).toBeUndefined();
+    expect(alias.status).toBe(404);
     sqlite.close();
   });
 
@@ -1325,34 +1276,6 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const botData = (await botRes.json()) as any;
     expect(botData.player).toBeDefined();
     expect(botData.player.displayName).toBe("QQ Player");
-
-    // Contract-level regression: these must reach configured shop-scoped
-    // resolvers rather than fail with *_RESOLVER_NOT_CONFIGURED.
-    // The shared fixture predates encrypted merchant-machine fields.
-    sqlite.run("ALTER TABLE machines ADD COLUMN ha_binding_encrypted TEXT");
-    sqlite.run("ALTER TABLE machines ADD COLUMN hinata_url_encrypted TEXT");
-    sqlite.run("ALTER TABLE machines ADD COLUMN hinata_password_encrypted TEXT");
-    sqlite.run("ALTER TABLE machines ADD COLUMN relay_connection TEXT DEFAULT 'external'");
-    sqlite.run("ALTER TABLE machines ADD COLUMN relay_channel TEXT");
-    for (const [actionType, target, staffOverride] of [
-      ["power.off", { kind: "facility", ref: "missing-power-target" }, true],
-      ["coin", { kind: "game_machine", ref: "missing-coin-target" }, false],
-    ] as const) {
-      const actionResponse = await app.fetch(
-        new Request(`https://prism.test/api/v1/shops/${publicId}/integration/players/by-identity/device-actions`, {
-          method: "POST",
-          headers: botHeaders,
-          body: JSON.stringify({
-            identity: { provider: "qq", subject: "88889999" },
-            target, action: { type: actionType },
-            staffOverride,
-          }),
-        }),
-        env,
-      );
-      expect(actionResponse.status).toBe(400);
-      expect(((await actionResponse.json()) as any).error.code).toBe("DEVICE_NOT_FOUND");
-    }
 
     // Koishi sends nested identity envelopes to both register and resolve.
     // This used to throw on undefined provider in normalizeExternalIdentity,

@@ -21,8 +21,13 @@ import { machinePoweredOff, pagesChanged, shopHub, type HubCalls } from "../dura
 import { pushSessionEvent } from "../routes/shops/live-activity-events.js";
 import { capabilitySpec } from "../resources/capabilities/catalog.js";
 import { createOccupancy } from "../resources/occupancy/service.js";
-import { announcementKeyOf, botMessage, yuanOf, type BotMessage, type Cents } from "@prism/core";
-import { announce, attemptReason, eventPlayer } from "../resources/shop-events.js";
+import {
+  announcementKeyOf,
+  botMessage,
+  extractAnnouncementValues,
+  type BotMessage,
+} from "@prism/core";
+import { announce, eventPlayer } from "../resources/shop-events.js";
 import { receiptMessage } from "../resources/bot-replies.js";
 import { shopCurrencyName } from "../resources/bot.js";
 import { capabilities } from "../resources/capabilities/catalog.js";
@@ -96,14 +101,7 @@ export const occupancySubscriber: InlineSubscriber<EventContext> = {
   },
 };
 
-/** A card's kind as a shop calls it. */
-const CARD_KINDS: Record<string, string> = { aime: "Aime", felica: "FeliCa", banapass: "Banapass", amusement_ic: "Amusement IC" };
-
-/** How a card reached the game, as players say it: on the reader, or sent from a page or a bot. */
-const cardVerb = (event: { payload: Record<string, unknown>; operationId: string | null }) =>
-  (event.payload.cardFrom ?? (event.operationId ? "platform" : "reader")) === "platform" ? "虚拟刷卡" : "刷卡";
-
-/** How a shop's bill is worded: what its money is called, and its clock. */
+/** Who a fact without a known player is about: a card nobody here owns. Anything else was staff. */
 async function shopWords(context: EventContext): Promise<{ currency: string; timeZone: string }> {
   const [currency, row] = await Promise.all([
     shopCurrencyName(context.db, context.shopId),
@@ -115,50 +113,11 @@ async function shopWords(context: EventContext): Promise<{ currency: string; tim
   return { currency, timeZone: row?.time_zone || "Asia/Shanghai" };
 }
 
-/** A signed amount as a shop reads it: `+5`, `-2.5`. */
-const signed = (amount: unknown) => (typeof amount === "number" ? `${amount > 0 ? "+" : ""}${amount}` : "");
-
-/** The numbers a cabinet's books said, as a bot names them. */
-const books = (payload: Record<string, unknown>) =>
-  Object.fromEntries(["coins", "credits", "credit"].map((key) => [key, String(typeof payload[key] === "number" ? payload[key] : 0)]));
-
-const NODE_KIND_LABELS: Record<string, string> = {
-  hinata_io: "HINATA IO",
-  launcher: "PRiSM Launcher",
-  iot: "IoT 控制器",
-};
-
-function formatByteSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function downloadSummary(payload: Record<string, unknown>): string {
-  const completed = typeof payload.completedFiles === "number" ? payload.completedFiles : 0;
-  const skipped = typeof payload.skippedFiles === "number" ? payload.skippedFiles : 0;
-  const bytes = typeof payload.downloadedBytes === "number" ? payload.downloadedBytes : 0;
-  const parts = [`${completed} 个文件`, formatByteSize(bytes)];
-  if (skipped > 0) parts.push(`跳过 ${skipped} 个`);
-  return parts.join("，");
-}
-
-function archiveSummary(payload: Record<string, unknown>): string {
-  const extracted = typeof payload.extractedFiles === "number" ? payload.extractedFiles : 0;
-  const skipped = typeof payload.skippedFiles === "number" ? payload.skippedFiles : 0;
-  const bytes = typeof payload.extractedBytes === "number" ? payload.extractedBytes : 0;
-  const parts = [`${extracted} 个文件`, formatByteSize(bytes)];
-  if (skipped > 0) parts.push(`跳过 ${skipped} 个`);
-  return parts.join("，");
-}
-
 /**
- * What the shop's bots may announce: every event the catalog in `@prism/core`
- * names (`announcementKeyOf`), attempts and facts alike, told under that key
- * with what its words need. Each says where it came from, which a bot's rules
- * may ask (`ShopAnnouncementRule`).
+ * What the shop's bots may announce: every event in `@prism/core`
+ * (`announcementCatalog`) declares its own match rule, tags, label, and parameter
+ * extractors (`extractAnnouncementValues`); only rich receipt/image bills
+ * requiring async DB lookups (`shopWords`) are assembled here.
  */
 export const announcementSubscriber: AfterSubscriber<EventContext> = {
   name: "bot-announcements",
@@ -190,56 +149,28 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
       const who = await eventPlayer(context.db, context.shopId, forPlayer(one));
       // Somebody starting on a resource is news only when the shop knows who.
       if (key === "occupancy.started" && !who) continue;
-      const values: Record<string, string | BotMessage> = {};
+      const values: Record<string, string | BotMessage> = extractAnnouncementValues(key, {
+        payload,
+        operationId: event.operationId,
+        via: event.via?.channel ?? null,
+      });
       if (key === "gift.purchased") values.bill = [
         ...botMessage("自助购买（已发放，待店家核账）\n", ...(who ? [who] : []),
           `\n礼物：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n订单：${payload.orderId}\n`),
         { image: String(payload.proof) },
       ];
-      if (key.endsWith(".refused") || key.endsWith(".failed")) values.reason = attemptReason(payload);
-      if (key === "card.consumed") values.verb = cardVerb(event);
-      if (key.startsWith("cabinet.")) Object.assign(values, books(payload));
-      if (key === "wallet.adjusted") values.amount = signed(payload.amount);
-      if (key === "card.bound") values.card = CARD_KINDS[String(payload.type)] ?? String(payload.type ?? "");
-      if (key === "checkout.settled") values.amount = String(yuanOf(payload.total as Cents));
-      if (key.startsWith("order.")) values.item = typeof payload.itemName === "string" && payload.itemName ? payload.itemName : "商品";
-      if (key.startsWith("host.switch.")) values.program = typeof payload.program === "string" && payload.program ? payload.program : "目标程序";
-      if (key === "game.restarted") values.program = typeof payload.program === "string" && payload.program ? payload.program : "游戏";
-      if (key.startsWith("download.")) {
-        values.title = typeof payload.title === "string" && payload.title ? payload.title : "远程文件";
-        if (key === "download.completed") values.summary = downloadSummary(payload);
-        if (key === "download.failed") {
-          values.reason =
-            (typeof payload.error === "string" && payload.error) ||
-            (typeof payload.message === "string" && payload.message) ||
-            "下载失败";
-        }
-      }
-      if (key.startsWith("archive.")) {
-        values.title = typeof payload.name === "string" && payload.name ? payload.name : "压缩包";
-        if (key === "archive.completed") values.summary = archiveSummary(payload);
-        if (key === "archive.failed") {
-          values.reason =
-            (typeof payload.error === "string" && payload.error) ||
-            (typeof payload.message === "string" && payload.message) ||
-            "解包失败";
-        }
-      }
-      if (key === "node.online" || key === "node.offline") {
-        values.nodeKind = NODE_KIND_LABELS[String(payload.kind ?? "")] ?? "硬件节点";
-      }
       // A checkout is told as its bill, worded as the bot words its own checkout's; a refused one
       // by the bill as it stands when the balance fell short of it, otherwise in a line.
       if (key === "checkout.settled" || key === "checkout.refused") {
         const bill = payload.bill && typeof payload.bill === "object" ? payload.bill as Record<string, unknown> : null;
         values.bill = bill
           ? receiptMessage(bill, {
-            title: key === "checkout.settled" ? "🧾 结算账单" : `⛔ 结账失败：${values.reason}`,
+            title: key === "checkout.settled" ? "🧾 结算账单" : `⛔ 结账失败：${values.reason ?? ""}`,
             preview: key === "checkout.refused", who: { player: who }, ...await (shop ??= shopWords(context)),
           })
           : key === "checkout.settled"
-            ? botMessage("🧾 ", ...(who ? [who] : ["店员"]), ` 结账 ${values.amount}`)
-            : botMessage("⛔ ", ...(who ? [who] : ["店员"]), ` 结账失败：${values.reason}`);
+            ? botMessage("🧾 ", ...(who ? [who] : ["店员"]), ` 结账 ${values.amount ?? ""}`)
+            : botMessage("⛔ ", ...(who ? [who] : ["店员"]), ` 结账失败：${values.reason ?? ""}`);
       }
       const ids = key.startsWith("power.changed.") && event.deviceId
         ? together.get(`${key}@${event.occurredAt.toISOString()}`) ?? [event.deviceId]

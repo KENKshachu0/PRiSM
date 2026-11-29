@@ -1,6 +1,6 @@
 # PRiSM Next 部署与生产环境指南
 
-PRiSM Next 的统一平台支持多店铺，Worker 同时提供 API 与 React 页面；独立单店 runtime 保留供兼容 API 使用。系统包含以下部分：
+PRiSM Next 的统一平台支持多店铺，Worker 同时提供 API 与 React 页面；本地 Bun runtime 与 Worker 使用相同的多租户 API。系统包含以下部分：
 1. **后端 API 服务**：提供无状态的 REST API 与游戏机 WebSocket 联线（基于 Hono 框架，支持本地 Bun + SQLite 单机部署或云端 Cloudflare Worker + D1 数据库部署）。
 2. **管理与玩家前端**：`packages/prism-web` 的 React 网页，由 Vite 构建，统一平台 Worker 同时托管前端资源与 API。店铺后台入口为 `/merchant`。
 3. **机器人插件 (Koishi / AstrBot)**：独立运行的聊天机器人客户端，通过网络调用后端的 Integration API 对接店铺业务。
@@ -13,7 +13,7 @@ PRiSM Next 的统一平台支持多店铺，Worker 同时提供 API 与 React �
 
 金额从 REAL 元变为 INTEGER 分，券票保持自然整数，不能让旧代码与新数据库混用。统一平台的 `deploy:beta` 自动提供维护窗口和数据库写入屏障，保护首次从旧 stable 升级以及后续部署；独立兼容 API 的 `deploy:worker` 仍须自行停止旧写入并备份。详见下面的自动维护部署及 [计费整数与单位约定](money.md)。
 
-本地 `dev:local` 会在升级前生成 `.before-integer-money-*.sqlite` 备份并在事务内执行 0022；直接调用 `initializeSqliteSchema` 遇到旧金额 schema 会拒绝启动，防止误读。升级后核对金额、券票数量、JSON 定价和外键；回滚必须同时协调数据库与代码。
+本地 `dev:local` 会在升级前生成 `.before-integer-money-*.sqlite` 备份并在事务内执行 0022；直接调用 `initializeLocalDatabase` 遇到旧金额 schema 会拒绝启动，防止误读。升级后核对金额、券票数量、JSON 定价和外键；回滚必须同时协调数据库与代码。
 
 在进行任何部署之前，请确保您的宿主机环境已安装：
 - **Bun**：版本 1.3 或以上。
@@ -307,8 +307,8 @@ Koishi 插件位于独立的 GitHub 仓库 `koishi-plugin-prism`，在本 monore
 
 PRiSM Next 对网络接口实行严格的数据库级 Token 认证拦截：
 
-- **员工端**：通过 `/rpc/admin/login` 进行登录。系统在数据库（SQLite/D1）中匹配加盐哈希的密码，并生成有时效的 `admin_sessions` 记录。
-- **玩家端**：通过 `/rpc/player-auth/login/by-identity` 使用已绑定外部身份创建 `player_sessions`。玩家浏览器随后只携带该会话 Token 调用 `/rpc/player/*`；后端从 token hash 解析唯一玩家，不接受 `X-PRiSM-Player-Id` 作为浏览器身份来源。
+- **员工端**：使用平台账号登录，并由店铺成员权限决定可访问的员工 API。
+- **玩家端**：使用平台账号会话调用店铺玩家 API；扫码操作通过服务端签发的资源 ticket 校验。
 - **机器人/店内入口**：调用第三方身份解析和后续 integration RPC 时，携带 `Authorization: Bearer <integration-api-token>`。
 - **机台直连**：HINATA IO 机台连接 `GET /io/ws`，携带设备看板签发的 `Authorization: Bearer <deviceToken>`；令牌按设备单独签发和轮换。部署需要 `MACHINE_RELAY` Durable Object 绑定（迁移 tag `machine-relay-v1`）。
 
@@ -417,13 +417,8 @@ Wrangler 报告上传/发布成功后，部署脚本会使用本次随机令牌�
 
 恢复请求的 409 会区分阶段未就绪（可重试）、部署所有者变化、缺少验证和维护状态不符（立即失败）。部署日志只输出固定错误码，不丢弃可诊断的原因，也不打印任意响应体。并行构建或重试旧提交可能覆盖正在执行的发布；恢复时使用最新修复提交，且同一 Worker 只运行一个完整部署任务。
 
-### 首次安装凭据与机器 WebSocket 令牌
+### 初始化与设备令牌
 
-统一服务端的旧版单店初始化入口 `POST /rpc/setup/install`（以及 `/api/v1/setup/install`）现在必须提供一次性部署级安装令牌，避免未认证的外部请求抢占空白数据库。
+旧单店 `/rpc/setup/install`、`/api/v1/setup/install` 及部署变量 `PRISM_BOOTSTRAP_TOKEN_HASH` 已移除。通过平台账号创建店铺，使用 `/api/v1/shops/:shopCode/*` 业务 API。
 
-- 部署变量 `PRISM_BOOTSTRAP_TOKEN_HASH`：安装令牌原文的 SHA-256 十六进制摘要。未配置时初始化接口返回 HTTP 503。
-- 请求头 `X-PRiSM-Bootstrap-Token`：部署时生成的高强度随机令牌原文；摘要不应与令牌原文放在同一配置文件中。
-- 初始化完成后应移除该部署变量，并保证旧安装接口不能再次创建 owner。
-- 云端环境请使用 Cloudflare Secrets 配置此变量，不要将原文或摘要提交到 Git 仓库。
-
-机器 WebSocket `/rpc/machine/ws` 已移除，`role: "machine"` 的 API 令牌不再有用途。HINATA IO 机台在设备看板设为直连后获得自己的设备令牌。
+HINATA IO 机台在设备看板设为直连后获得自己的设备令牌。

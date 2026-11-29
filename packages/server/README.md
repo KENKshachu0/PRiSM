@@ -27,7 +27,6 @@ packages/server/
 │   │   ├── shops/                      # 多租户店铺级业务接口 (/api/v1/shops/:shopCode)
 │   │   ├── system/                     # 系统级探针接口 (/health, /version)
 │   │   └── web-assets.ts               # SPA 静态前端资源分发与回退
-│   ├── legacy/                         # 单店向下兼容路由与自动租户回退层
 │   ├── middleware/                     # 核心中间件栈 (cors, auth, tenant, rate-limit, geo, response-time)
 │   ├── hardware/                       # 硬件网关驱动 (Hinata IO, Home Assistant, TTLock, WebSocket)
 │   └── crypto.ts                       # 密码学与安全工具
@@ -59,7 +58,7 @@ packages/server/
   - `/api/v1/auth`, `/api/v1/passkeys`, `/api/v1/user`, `/api/v1/account`: 平台认证与账号。
   - `/api/v1/merchant/shops`, `/api/v1/shops`: 平台级商户店铺管理。
   - `/api/v1/shops/:shopCode`: 多租户店铺业务核心（玩家、店员、收银、机台、计费、资产）。
-  - `/`: 挂载 `legacyRouter` 承接旧版单店客户端请求，自动注入废弃标头（`Deprecation: true`）与租户解析。
+  - 单店根 API、`/rpc/*` 和无版本 `/api/*` 转发已移除；未知 API 返回 404。
 
 ### 2. Cloudflare Worker 运行时入口 (`worker.ts`)
 

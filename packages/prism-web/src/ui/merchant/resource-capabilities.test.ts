@@ -176,7 +176,7 @@ describe("device capability view", () => {
           ttlockLockId: 7,
         }),
       ),
-    ).toEqual(["power.on", "power.off", "door.open"]);
+    ).toEqual(["power.on", "power.off", "door.open", "door.unlock", "door.lock", "door.passage_mode"]);
     expect(
       deviceActions(
         machine({

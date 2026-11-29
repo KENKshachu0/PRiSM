@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { announcementEventLabels } from "@prism/core";
 import { api, type DeviceEvent, type Resource } from "../../api";
 import { useI18n } from "../../i18n";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
@@ -78,6 +79,10 @@ export const actionLabels: Record<string, string> = {
   coin: "投币",
   "key.press": "按键",
   "door.open": "获取开门密码",
+  "door.unlock": "远程开锁",
+  "door.lock": "远程闭锁",
+  "door.passage_mode": "配置常开模式",
+  "door.record": "门锁开锁记录",
   "aime.scan": "刷卡",
   "card.state": "读卡状态变化",
   "card.consumed": "卡片已送入游戏",
@@ -213,6 +218,33 @@ function OperationEventRow({
     }
   }
   if (result && typeof result.payload.message === "string") detail.push(result.payload.message);
+  if (e.name === "door.record") {
+    if (typeof e.payload.recordTypeLabel === "string") detail.push(e.payload.recordTypeLabel);
+    if (typeof e.payload.username === "string" && e.payload.username) detail.push(e.payload.username);
+    if (typeof e.payload.success === "boolean") detail.push(t(e.payload.success ? "成功" : "失败"));
+    if (typeof e.payload.electricQuantity === "number") {
+      detail.push(t("电量 {pct}%", { pct: e.payload.electricQuantity }));
+    }
+  }
+  if (e.name === "door.battery.low" && typeof e.payload.electricQuantity === "number") {
+    detail.push(t("电量 {pct}%", { pct: e.payload.electricQuantity }));
+  }
+  if (e.name === "door.passage_mode" && typeof e.payload.enabled === "boolean") {
+    if (!e.payload.enabled) {
+      detail.push(t("关闭常开"));
+    } else if (e.payload.isAllDay !== false) {
+      detail.push(t("全天常开"));
+    } else if (
+      typeof e.payload.startMinutes === "number" &&
+      typeof e.payload.endMinutes === "number"
+    ) {
+      const fmt = (m: number) =>
+        `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      detail.push(t("常开 {start}–{end}", { start: fmt(e.payload.startMinutes), end: fmt(e.payload.endMinutes) }));
+    } else {
+      detail.push(t("开启常开"));
+    }
+  }
   // A card sent from a page or a bot, and a coin the cabinet's rule added: the rest are the usual kind.
   if (e.kind === "signal" && e.payload.card && e.payload.cardFrom === "platform") detail.push(t("虚拟刷卡"));
   if (e.kind === "request" && e.name === "coin" && e.payload.cause === "card") detail.push(t("自动投币"));
@@ -325,12 +357,12 @@ function OperationEventRow({
         {command
           ? `/${[String(command.command ?? ""), ...(Array.isArray(command.args) ? command.args.map(String) : [])].join(" ")}`
           : refusedAction
-            ? t("{action}被拒绝", { action: t(actionLabels[refusedAction] ?? refusedAction) })
+            ? t("{action}被拒绝", { action: t(actionLabels[refusedAction] ?? announcementEventLabels[refusedAction] ?? refusedAction) })
             : e.kind === "change"
               ? changeLabel(e, t)
               : e.name === "card.login"
                 ? t(e.payload.result === "ok" ? "游戏登录成功" : "游戏拒绝了卡片")
-                : t(actionLabels[e.name] ?? e.name)}
+                : t(actionLabels[e.name] ?? announcementEventLabels[e.name] ?? e.name)}
       </span>
       {playerHref && e.player && !command && (
         <Link

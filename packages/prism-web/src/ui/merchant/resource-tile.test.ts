@@ -63,6 +63,51 @@ describe("resource tile", () => {
     expect(tileView(resource({ ttlockLockId: 7 }), null, undefined, undefined, false).lit).toBe(false);
   });
 
+  it("shows cached door battery and raises fault tone on low battery", () => {
+    const ok = tileView(
+      resource({
+        ttlockLockId: 7,
+        door: {
+          lockId: 7,
+          lockAlias: "Front",
+          lockMac: null,
+          electricQuantity: 82,
+          electricUpdatedAt: null,
+          liveBatteryQueriedAt: null,
+          hasGateway: true,
+          openState: null,
+          openStateUpdatedAt: null,
+          passageMode: null,
+          featureValue: null,
+          modelNum: null,
+          firmwareRevision: null,
+          syncedAt: null,
+          lowBattery: false,
+          features: null,
+        },
+      }),
+      null,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(ok.door).toEqual({ battery: 82, lowBattery: false, hasGateway: true });
+    expect(ok.tone).toBe("off");
+
+    const low = tileView(
+      resource({
+        ttlockLockId: 7,
+        door: { ...ok.door, lockId: 7, lockAlias: "Front", lockMac: null, electricQuantity: 15, electricUpdatedAt: null, liveBatteryQueriedAt: null, hasGateway: true, openState: null, openStateUpdatedAt: null, passageMode: null, featureValue: null, modelNum: null, firmwareRevision: null, syncedAt: null, lowBattery: true, features: null },
+      }),
+      null,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(low.door).toEqual({ battery: 15, lowBattery: true, hasGateway: true });
+    expect(low.tone).toBe("bad");
+  });
+
   it("shows seats for a resource people occupy, and the countdown only while it runs", () => {
     const occupancy: ResourceOccupancyView = { resourceId: "m1", capacity: 4, source: "table", occupants: [] };
     const table = resource({ homeAssistant: ha, table: { capacity: 4, pricingConfigIds: [] } });

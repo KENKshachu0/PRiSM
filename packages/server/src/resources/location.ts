@@ -22,10 +22,6 @@ import type { ShopBeaconEntry } from "./nodes.js";
 
 export const LOCATION_SETTINGS_KEY = "location.settings";
 
-/** Legacy schema kept for request compatibility; transport is now auto-resolved. */
-export const shopLocationModeSchema = z.enum(["gps", "ble", "any"]);
-export type ShopLocationMode = z.infer<typeof shopLocationModeSchema>;
-
 export const resourceLocationModeSchema = z.preprocess(
   (value) => (value === "ble" || value === "gps" ? "require" : value),
   z.enum(["inherit", "require", "none"]),

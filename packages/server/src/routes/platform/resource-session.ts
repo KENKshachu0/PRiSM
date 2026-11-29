@@ -20,6 +20,7 @@ import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import { checkResourceLocation } from "../../middleware/geo.js";
 import { withReadScope } from "../../read-scope.js";
 import { deviceView, readDeviceState, readLiveState, readShopDeviceStates, type DeviceState } from "../../resources/capabilities/device-state.js";
+import { actionSpec } from "../../resources/capabilities/catalog.js";
 import { assertResourceShop } from "./merchant-resources.js";
 import { errorNotice, requestLocale } from "../../notices.js";
 import { allowedOrigins } from "../../middleware/cors.js";
@@ -247,6 +248,7 @@ resourceSessionRouter.post("/session/actions",async c=>{
   requireUser(c);
   const body=actionSchema.parse(await c.req.json());
   if(body.action==="power.off")jsonError(403,"关机需要店员权限","FORBIDDEN");
+  if(actionSpec(body.action)?.staffOnly)jsonError(403,"此操作需要店员权限","FORBIDDEN");
   const machine=await resolveResourceTicket(c,body.ticket);
   if(body.action.startsWith("table."))return operateTable(c,machine,body);
   return executeResourceAction(c,machine,body);

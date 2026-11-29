@@ -77,7 +77,11 @@ export type ActionName =
   | "host.archive.extract"
   | "host.archive.status"
   | "host.archive.cancel"
-  | "door.open";
+  | "door.open"
+  | "door.unlock"
+  | "door.lock"
+  | "door.passage_mode"
+  | "door.manage";
 
 export type ActionSpec = {
   /** Billing treats a player who requested this as having used the device. */
@@ -528,7 +532,7 @@ export const iot: CapabilitySpec<IotConfig> = {
 
 export const door: CapabilitySpec<DoorConfig> = {
   id: "door",
-  label: "开门密码",
+  label: "门锁",
   needsLink: true,
   legacyExecutor: "ttlock",
   legacyTargetKind: "facility",
@@ -537,9 +541,18 @@ export const door: CapabilitySpec<DoorConfig> = {
   actions: {
     // Opening the door is not playing a machine, and its code must not be logged.
     "door.open": { countsAsPlay: false, sensitiveResult: true },
+    "door.unlock": { countsAsPlay: false, staffOnly: true },
+    "door.lock": { countsAsPlay: false, staffOnly: true },
+    "door.passage_mode": { countsAsPlay: false, staffOnly: true },
+    "door.manage": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },
-  signals: {},
-  state: {},
+  signals: {
+    "door.record": { activity: false, store: true },
+    "door.battery.low": { activity: false, store: true },
+  },
+  state: {
+    summary: { authority: "external" },
+  },
   available: () => true,
 };
 

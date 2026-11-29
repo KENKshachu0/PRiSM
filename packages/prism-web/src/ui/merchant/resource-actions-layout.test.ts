@@ -108,8 +108,8 @@ describe("partitionDeviceSections", () => {
       ["keys", "coin"],
     ]);
     expect(partitionDeviceSections(["power", "climate", "door", "table"])).toEqual([
-      ["power", "door", "table"],
-      ["climate"],
+      ["power", "door"],
+      ["climate", "table"],
     ]);
   });
 });

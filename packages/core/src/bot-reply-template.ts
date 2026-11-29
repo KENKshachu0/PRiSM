@@ -1,4 +1,4 @@
-import { announcementCatalog, announcementLabel, announcementSamplesOf } from "./shop-announcements";
+import { announcementCatalog, announcementLabel, announcementParamsOf, type AnnouncementParam } from "./shop-announcements";
 import { botMessage, type BotMessage, type BotMessagePlayer } from "./bot-message";
 
 export type BotReplyTemplate = {
@@ -7,6 +7,8 @@ export type BotReplyTemplate = {
   text: string;
   samples: Record<string, string>;
   required: string[];
+  /** Human-readable label for each declared parameter key (shown in template editors). */
+  paramLabels?: Record<string, string>;
 };
 
 const reply = (key: string, label: string, text: string, samples: Record<string, string> = {}, required: string[] = []): BotReplyTemplate =>
@@ -49,28 +51,48 @@ export const botReplyTemplates: BotReplyTemplate[] = [
   ]),
 ];
 
-/** What every announcement may name, besides what its own words use. */
-const ANNOUNCEMENT_BASE = ["player", "device", "where"];
-const ANNOUNCEMENT_EXTRA: Record<string, string[]> = { "checkout.settled": ["amount"], "checkout.refused": ["reason"], "card.consumed": ["verb"] };
+function buildAnnouncementTemplate(
+  key: string,
+  label: string,
+  text: string,
+  params: Readonly<Record<string, AnnouncementParam>>,
+): BotReplyTemplate {
+  const samples: Record<string, string> = {};
+  const paramLabels: Record<string, string> = {};
+  const required: string[] = [];
+  for (const [paramKey, param] of Object.entries(params)) {
+    samples[paramKey] = param.sample;
+    paramLabels[paramKey] = param.label;
+    if (param.required) required.push(paramKey);
+  }
+  return { key, label, text, samples, required, paramLabels };
+}
 
 /**
- * An announcement's words for every entry in the catalog, then the notices,
- * whose words depend on which kind they are. Any variable may be left out.
+ * Derive all Bot announcement templates directly from the self-describing
+ * event registry (`announcementCatalog`), supporting single-template events
+ * and multi-variant notices (`entry.variants`).
  */
-export const botAnnouncementTemplates: BotReplyTemplate[] = [
-  ...announcementCatalog.filter((entry) => entry.kind !== "notice").map((entry) => {
-    const own = [...entry.text.matchAll(/\{([^{}]+)\}/g)].map((match) => match[1]!);
-    const variables = [...new Set([...ANNOUNCEMENT_BASE, ...own, ...(ANNOUNCEMENT_EXTRA[entry.key] ?? [])])];
-    return reply(`announce.${entry.key}.message`, announcementLabel(entry.key), entry.text,
-      Object.fromEntries(variables.map((key) => [key, announcementSamplesOf(entry.key)[key] ?? ""])), []);
-  }),
-  // Said by the platform for every shop around a deployment: ahead of it, and once it is over.
-  reply("announce.platform.maintenance.ahead", "系统维护预告", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务",
-    { minutes: "5", expected: "3" }, ["minutes"]),
-  reply("announce.platform.maintenance.done", "系统维护完成", "✅ 后端维护完成，服务已恢复"),
-  reply("announce.idle.reminder.shop_empty", "店内无人", "店里没人，{minutes} 分钟后全部关机", { minutes: "5" }, ["minutes"]),
-  reply("announce.idle.reminder.device_idle", "设备闲置", "{devices} 闲置中，{minutes} 分钟后关机。已入场的玩家发送 keep 设备名 可以延迟", { devices: "舞萌、中二", minutes: "5" }, ["devices", "minutes"]),
-];
+export const botAnnouncementTemplates: BotReplyTemplate[] = announcementCatalog.flatMap((entry) => {
+  if (entry.variants?.length) {
+    return entry.variants.map((variant) =>
+      buildAnnouncementTemplate(
+        `announce.${entry.key}.${variant.suffix}`,
+        variant.label,
+        variant.text,
+        variant.params ?? entry.params,
+      ),
+    );
+  }
+  return [
+    buildAnnouncementTemplate(
+      `announce.${entry.key}.message`,
+      announcementLabel(entry.key),
+      entry.text,
+      announcementParamsOf(entry.key),
+    ),
+  ];
+});
 
 /** Only named placeholders; no executable expressions or chat element markup. */
 export function botReplyTemplateError(key: string, text: string): string | null {
