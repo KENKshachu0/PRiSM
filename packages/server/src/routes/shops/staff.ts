@@ -1,3 +1,7 @@
+import { readProofRecipients, proofRecipientsSchema, PROOF_RECIPIENTS_KEY, proofVerificationEnabled, PROOF_VERIFICATION_KEY, reviewPaymentProof } from "../../resources/proof-verification.js";
+import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
+import { enforceRateLimits } from "../../middleware/rate-limit.js";
+import { readShopModel, shopModelSchema, SHOP_MODEL_KEY } from "../../resources/shop-model.js";
 import { publishShopFacts } from "../../events/shop-facts.js";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -43,6 +47,77 @@ import {
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 
 export const staffRouter = new Hono<AppBindings>();
+
+// Shop-wide model connection, shared by all model-backed features.
+staffRouter.get("/model", async (c) => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop, true);
+  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  const model = await readShopModel(c.env.DB, shop.id);
+  return c.json({ model: model ? { endpoint: model.endpoint, model: model.model, apiKey: "" } : null });
+});
+staffRouter.put("/model", async (c) => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop);
+  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  const body = z.object({ model: shopModelSchema.extend({ apiKey: z.string().trim().max(4000) }).nullable() }).parse(await c.req.json());
+  if (!body.model) {
+    // Preserve implicit receipt verification when removing the shared connection.
+    await c.env.DB.batch([
+      c.env.DB.prepare(`INSERT OR IGNORE INTO app_settings(shop_id,key,value_json,updated_at)
+        SELECT shop_id,'store.proof_verification','true',updated_at FROM app_settings WHERE shop_id=? AND key=?`)
+        .bind(shop.id, SHOP_MODEL_KEY),
+      c.env.DB.prepare("DELETE FROM app_settings WHERE shop_id=? AND key=?").bind(shop.id, SHOP_MODEL_KEY),
+    ]);
+  } else {
+    const existing = await readShopModel(c.env.DB, shop.id);
+    const model = shopModelSchema.parse({ ...body.model, apiKey: body.model.apiKey || existing?.apiKey });
+    await c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
+      .bind(shop.id, SHOP_MODEL_KEY, JSON.stringify(model), new Date().toISOString()).run();
+  }
+  return c.json({ ok: true });
+});
+
+staffRouter.get("/model/receipt-settings", async c => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop, true);
+  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  const modelConfigured = Boolean(await readShopModel(c.env.DB, shop.id));
+  return c.json({ recipients: await readProofRecipients(c.env.DB, shop.id), modelConfigured,
+    enabled: await proofVerificationEnabled(c.env.DB, shop.id, modelConfigured) });
+});
+staffRouter.put("/model/receipt-settings", async c => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop);
+  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  const { enabled, ...recipients } = proofRecipientsSchema.extend({ enabled: z.boolean().optional() }).parse(await c.req.json());
+  if (enabled && !await readShopModel(c.env.DB, shop.id)) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
+  const now = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
+      .bind(shop.id, PROOF_RECIPIENTS_KEY, JSON.stringify(recipients), now),
+    ...(enabled === undefined ? [] : [c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
+      .bind(shop.id, PROOF_VERIFICATION_KEY, JSON.stringify(enabled), now)]),
+  ]);
+  return c.json({ ok: true });
+});
+staffRouter.post("/model/test-receipt", async c => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop);
+  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以测试凭证", "FORBIDDEN");
+  await enforceRateLimits(c, [{ key: `proof-test:${shop.id}:${principal.staffId}`, limit: 5 }]);
+  const body = z.object({
+    proof: z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
+    expectedAmountCents: z.number().int().positive().max(100000000),
+  }).parse(await c.req.json());
+  const config = await readShopModel(c.env.DB, shop.id);
+  if (!config) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
+  const result = await reviewPaymentProof(c.env.DB, shop.id, config, body.proof, body.expectedAmountCents, shop.time_zone);
+  return c.json({ result: { ...result, checkedAt: new Date().toISOString(), timeZone: shop.time_zone } });
+});
 
 function reportExcludedPlayers(raw: string | undefined): string[] {
   if (!raw) return [];

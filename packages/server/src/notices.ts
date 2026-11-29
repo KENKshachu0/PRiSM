@@ -72,6 +72,8 @@ const CATALOG: Record<string, Entry> = {
   DEVICE_ACTION_UNSUPPORTED: { presentation: "status", body: t("这里不支持此操作", "This cannot be done here.") },
   RESOURCE_NOT_BILLED: { display: "none", flow: "refresh", level: "info", body: t("这里不计费，无需确认", "This is free to use; there is nothing to confirm.") },
   DEVICE_RESULT_UNKNOWN: { display: "none", flow: "refresh", body: t("", ""), level: "info" },
+  PAYMENT_PROOF_INCOMPLETE: { display: "dialog", title: t("请重新上传凭证", "Please upload another receipt"), body: t("请上传清晰完整的支付详情截图，需同时显示完整订单号、支付日期和时间；配置了收款方校验时也需显示收款方", "Upload a clear, complete payment details screenshot showing the full order number, payment date and time, and recipient when required."), level: "info" },
+  INVALID_PAYMENT_PROOF: { display: "dialog", title: t("凭证审核未通过", "Receipt verification failed"), body: t("请联系店铺 staff", "Please contact the shop staff."), level: "error" },
   LOCATION_REQUIRED: { display: "dialog", action: "settings", title: t("需要定位", "Location needed"), body: t("此操作需要获取当前位置，请允许定位", "This needs your location. Please allow location access."), level: "error", retry: true },
 
   // Local feedback, input validation, temporary results and rate-limit alerts.
@@ -128,6 +130,11 @@ const CATALOG: Record<string, Entry> = {
   COIN_SKIPPED: { presentation: "control", body: t("投币冷却中", "Coin cooling down"), level: "info", display: "inline" },
   COIN_FAILED: { presentation: "control", body: t("投币失败", "Coin failed"), level: "error", display: "inline" },
   COIN_UNKNOWN: { display: "none", flow: "none", body: t("", ""), level: "info" },
+  GAME_SWITCHING: { presentation: "toast", body: t("正在切换游戏", "Switching games"), level: "success", display: "inline" },
+  GAME_TEXT_SENT: { presentation: "toast", body: t("已发送到机台", "Sent to the machine"), level: "success", display: "inline" },
+  GAME_CHANGED: { presentation: "toast", flow: "refresh", body: t("机台上的游戏已经变了，请重新操作", "The game on the machine has changed. Please try again."), level: "info", display: "inline" },
+  GAME_NOT_AVAILABLE: { presentation: "toast", flow: "refresh", body: t("现在无法启动这个游戏", "This game cannot be started right now."), level: "info", display: "inline" },
+  GAME_CONTROL_UNAVAILABLE: { presentation: "toast", flow: "refresh", body: t("机台暂时无法操作，请稍后再试", "The machine cannot be controlled right now."), level: "info", display: "inline" },
   DOOR_CODE_FAILED: { presentation: "toast", body: t("开门密码获取失败，请重试", "Could not get the door code. Retry."), level: "error", display: "inline" },
   PLAYER_OPTIONS_SAVED: { presentation: "toast", body: t("已保存选项", "Options saved"), level: "success", display: "inline" },
   PLAYER_OPTION_FORBIDDEN: { presentation: "status", body: t("无权修改该玩家选项", "You cannot access or change that player option."), level: "error", display: "inline" },

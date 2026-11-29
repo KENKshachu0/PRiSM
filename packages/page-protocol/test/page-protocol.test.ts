@@ -100,6 +100,7 @@ describe("page protocol rules", () => {
     expect(resolvePageImageUrl("//evil.com/a.png", "https://prism.test")).toBeNull();
     expect(resolvePageImageUrl("http://evil.com/a.png", "https://prism.test")).toBeNull();
     expect(resolvePageImageUrl("javascript:alert(1)", "https://prism.test")).toBeNull();
+    expect(resolvePageImageUrl("data:image/png;base64,YQ==", "https://prism.test")).toBeNull();
     expect(resolvePageImageUrl("data:image/svg+xml,<svg/>", "https://prism.test")).toBeNull();
   });
 

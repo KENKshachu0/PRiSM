@@ -3,8 +3,9 @@ export const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
 export type Picture = { ok: true; url: string } | { ok: false; reason: "unsupported" | "tooLarge" | "unreadable" };
 
-/** Progressively smaller renderings tried for a picture over the limit. */
+/** Progressively smaller renderings tried for a picture over the limit. The first keeps a phone screenshot at its own size. */
 const SHRINK_STEPS = [
+  { edge: 3200, quality: 0.9 },
   { edge: 2400, quality: 0.85 },
   { edge: 1800, quality: 0.82 },
   { edge: 1400, quality: 0.78 },

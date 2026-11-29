@@ -132,9 +132,9 @@ const sampleReceipt = {
 };
 
 const rechargeOffers = [
-  { id: "p50", name: "50 元余额", price: 5000, instructions: "请向店家收款账户转账 50 元，备注玩家昵称，并上传转账截图。", section: "余额充值" },
-  { id: "p100", name: "100 元余额", price: 10000, instructions: "请向店家收款账户转账 100 元。", section: "余额充值" },
-  { id: "pass", name: "月卡", price: 19900, instructions: "请向店家收款账户转账 199 元。", section: "通行证" },
+  { id: "p50", name: "50 元余额", price: 5000, paymentQrLinks: ["wxp://f2f0example", "https://qr.alipay.com/example"], section: "余额充值" },
+  { id: "p100", name: "100 元余额", price: 10000, paymentQrLinks: ["wxp://f2f0example", "https://qr.alipay.com/example"], section: "余额充值" },
+  { id: "pass", name: "月卡", price: 19900, paymentQrLinks: ["wxp://f2f0example", "https://qr.alipay.com/example"], section: "通行证" },
 ];
 const rechargeItems = [{ assetType: "currency", assetCode: "paid", name: "充值余额", quantity: 50, owned: 150 }];
 const rechargeSheet = (recharge: NonNullable<Parameters<typeof renderAccountSheetPage>[0]["recharge"]>) =>

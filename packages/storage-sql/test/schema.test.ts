@@ -55,6 +55,7 @@ describe("sqliteSchema", () => {
       "device_state",
       "device_states",
       "ha_event_connections",
+      "identity_groups",
       "machine_connections",
       "operation_locks",
       "player_cards",
@@ -86,6 +87,7 @@ describe("sqliteSchema", () => {
       "settlements",
       "shop_nodes",
       "staff_users",
+      "verified_payment_receipts",
     ]);
   });
 

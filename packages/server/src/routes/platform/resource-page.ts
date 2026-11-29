@@ -18,6 +18,7 @@ import { readDeviceState } from "../../resources/capabilities/device-state.js";
 import type { Page } from "@prism/page-protocol";
 import { pageCode, renderPage } from "../../resources/page.js";
 import { hinataConfigOf, loadResource, publicCapabilities } from "../../resources/resource.js";
+import { activePlayerId, playerLauncherOf, readGames } from "../../resources/games.js";
 import { isLocationCheckRequired, parseShopLocationSettings, resolveEffectiveLocationPolicy } from "../../resources/location.js";
 import { listShopBeacons } from "../../resources/nodes.js";
 import { tableState } from "./table.js";
@@ -44,7 +45,8 @@ export function readPage(c: C, machine: ScannedResource, shopView?: "catalog" | 
     const capabilities = device ? publicCapabilities(device) : NO_CAPABILITIES;
     const io = device ? hinataConfigOf(device) : null;
     const user = optionalUser(c);
-    const needsPlayer = !!user && (Object.values(capabilities).some(Boolean) || !!machine.billed);
+    const launcher = playerLauncherOf(device);
+    const needsPlayer = !!user && (Object.values(capabilities).some(Boolean) || !!machine.billed || !!launcher);
     const gated = needsPlayer ? await readGate(c, machine, device) : null;
     const ready = gated?.gate === "ready";
     const state = ready && device && (capabilities.power || capabilities.climate)
@@ -53,7 +55,11 @@ export function readPage(c: C, machine: ScannedResource, shopView?: "catalog" | 
     const ioWaiting = !!ready && !!device && io?.transport === "embedded" && (capabilities.card || capabilities.coin)
       && state?.power !== "off" && !(await ioConnected(c.env.DB, shopId, device.id));
     const coinButton = ready && device && capabilities.coin && state?.power !== "off" && !ioWaiting;
-    const [coin, table, billing] = await Promise.all([
+    const [games, coin, table, billing] = await Promise.all([
+      ready && user && device && launcher && state?.power !== "off"
+        ? activePlayerId(c.env.DB, shopId, user.id).then((playerId) =>
+            readGames({ db: c.env.DB, env: c.env, shopId, device, host: launcher, playerId }))
+        : null,
       coinButton ? coinLimit(c.env.DB, shopId, device) : null,
       ready && device && capabilities.table ? tableState(c, machine, undefined, device) : null,
       user
@@ -122,6 +128,8 @@ export function readPage(c: C, machine: ScannedResource, shopView?: "catalog" | 
       coinFull: coin === "full",
       ioWaiting,
       table,
+      // Before the player is in, the games only decide that there is something to sign in for.
+      games: games ?? (launcher ? { ready: false, program: null, running: null, runningStartable: false, others: [] } : null),
     });
   });
 }

@@ -1,5 +1,5 @@
 import type {
-  PageBanner, PageBill, PageBlock, PageButton, PageConsent, PageCopy, PageDivider, PageImage, PageInputField, PageKeyValue,
+  PageQr, PageBanner, PageBill, PageBlock, PageButton, PageConsent, PageCopy, PageDivider, PageImage, PageInputField, PageKeyValue,
   PageKeyValueItem, PageLinks, PageList, PageListItem, PageRow, PageSection, PageSegments, PageSelectField, PageSelectOption,
   PageStatusIcon, PageText, PageToggleField, PageUploadField,
 } from "@prism/page-protocol";
@@ -63,6 +63,10 @@ export const pageUi = {
 
   divider(id: string): PageDivider {
     return { kind: "divider", id };
+  },
+
+  qr(id: string, items: PageQr["items"], opts: Omit<PageQr, "kind" | "id" | "items"> = {}): PageQr {
+    return compact({ kind: "qr", id, items, ...opts });
   },
 
   image(

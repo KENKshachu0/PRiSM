@@ -238,6 +238,7 @@ export function HostControls({
   }, [loadStatus]);
 
   const programs = status?.config?.programs ?? device.host?.programs ?? [];
+  const runningName = status?.program ? programs.find((prog) => prog.name === status.program)?.title || status.program : null;
   const online = status?.online;
   const offline = online === false;
 
@@ -660,8 +661,8 @@ export function HostControls({
               {`v${status.version}`}
             </span>
           )}
-          {status?.program && (
-            <span className="truncate font-medium text-ink/75">{t("当前：{name}", { name: status.program })}</span>
+          {runningName && (
+            <span className="truncate font-medium text-ink/75">{t("当前：{name}", { name: runningName })}</span>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -783,7 +784,7 @@ export function HostControls({
         </div>
       </div>
 
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} onStopped={() => void loadStatus()} embedded={embedded} machineId={device.id} visible={tab === "tasks"} disabled={disabled || offline}
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} embedded={embedded} machineId={device.id} visible={tab === "tasks"} disabled={disabled || offline}
         onDownload={() => { setTab("downloads"); void loadStatus(); }} />
 
       {/* Persistent feedback strip */}
@@ -819,7 +820,7 @@ export function HostControls({
                       onClick={() => void run(`switch:${prog.name}`, { action: "switch", name: prog.name })}
                     >
                       <Play size={13} aria-hidden="true" />
-                      {prog.name}
+                      {prog.title || prog.name}
                     </button>
                   );
                 })}

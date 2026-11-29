@@ -90,9 +90,15 @@ export function buildButtonPayload(
   button: PageButton,
   blocks: readonly PageBlock[],
   values: Record<string, PageFieldValue>,
+  /** The value picked from `button.menu`. */
+  picked?: string,
 ): Record<string, unknown> | undefined {
   const out: Record<string, unknown> = {};
   let hasAny = false;
+  if (button.menu && picked !== undefined) {
+    out[button.menu.field] = picked;
+    hasAny = true;
+  }
   if (button.collect?.length) {
     const byId = blockIndex(blocks);
     for (const id of button.collect) {

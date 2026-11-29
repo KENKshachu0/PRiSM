@@ -52,6 +52,7 @@ import { isScheduleRuleInvalid } from "./bot-schedules";
 import { RotateTokenConfirm } from "./RotateTokenConfirm";
 import { HaEntityFields, NEW_CONNECTION, haBody, useHaConnections, type HaDraft } from "./HaEntityFields";
 import { idlePath, useIdleSettings } from "./IdlePowerSettings";
+import { GamePrograms, gameName } from "./GamePrograms";
 
 const SELF_IOT_REF = "__self__";
 
@@ -407,14 +408,12 @@ export function ResourceEditor({
       }
     }
     if (id === "host") {
-      const names = new Set<string>();
       for (const p of hostPrograms) {
-        if (!p.name.trim() || !p.path.trim()) return t("程序名称和路径均不能为空");
-        if (names.has(p.name.trim())) return t("程序名称不能重复");
-        names.add(p.name.trim());
+        if (!gameName(p).trim() || !p.path.trim()) return t("游戏名称和启动路径均不能为空");
+        if (p.access?.mode === "groups" && !p.access.groupIds.length) return t("请为指定身份组开放的游戏至少选择一个身份组");
       }
-      if (hostDefaultProgram && !names.has(hostDefaultProgram))
-        return t("默认启动程序必须在程序列表中");
+      if (hostDefaultProgram && !hostPrograms.some((p) => p.name === hostDefaultProgram))
+        return t("默认启动游戏必须在列表中");
     }
     if (id === "door" && !(Number(lockId) > 0)) return t("请填写门锁 ID");
     if (id === "bot") {
@@ -733,7 +732,7 @@ export function ResourceEditor({
             host: caps.host
               ? {
                   defaultProgram: hostDefaultProgram || null,
-                  programs: hostPrograms.map((p) => ({ name: p.name.trim(), path: p.path.trim() })),
+                  programs: hostPrograms.map((p) => ({ ...p, name: p.name.trim(), path: p.path.trim(), title: p.title?.trim() || undefined })),
                 }
               : null,
             ...(caps.host && issuingHost ? { rotateHostToken: true } : {}),
@@ -1545,7 +1544,9 @@ export function ResourceEditor({
               wsUrl={live?.hostWsUrl ?? null}
               metaLine={[
                 live?.hostVersion ? `v${live.hostVersion}` : null,
-                live?.hostProgram ? t("当前：{name}", { name: live.hostProgram }) : null,
+                live?.hostProgram
+                  ? t("当前：{name}", { name: hostPrograms.find((p) => p.name === live.hostProgram)?.title || live.hostProgram })
+                  : null,
               ].filter(Boolean).join(" · ") || null}
               intent="issue-host"
               issueLabel="签发 Launcher 令牌"
@@ -1555,77 +1556,32 @@ export function ResourceEditor({
             />
 
             <div className="bill-entry !mb-0 grid gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-medium">{t("可切换的游戏 / 程序")}</span>
-                <button
-                  type="button"
-                  className={`${compactActionBtn} border-dashed`}
-                  onClick={() => setHostPrograms([...hostPrograms, { name: "", path: "" }])}
-                >
-                  <Plus size={14} aria-hidden="true" />
-                  {t("添加程序")}
-                </button>
-              </div>
+              <GamePrograms
+                programs={hostPrograms}
+                onChange={setHostPrograms}
+                onRemoved={(name) => {
+                  if (hostDefaultProgram === name) setHostDefaultProgram("");
+                }}
+              />
               {hostPrograms.length > 0 ? (
-                <div className="grid gap-2">
-                  {hostPrograms.map((prog, index) => (
-                    <div key={index} className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-2.5 sm:grid-cols-[10rem_minmax(0,1fr)_auto]">
-                      <input
-                        className={`${input} min-h-9`}
-                        placeholder={t("程序名，如 maimai")}
-                        maxLength={64}
-                        value={prog.name}
-                        onChange={(e) => {
-                          const nextName = e.target.value;
-                          if (hostDefaultProgram && hostDefaultProgram === prog.name) {
-                            setHostDefaultProgram(nextName);
-                          }
-                          setHostPrograms(hostPrograms.map((p, i) => (i === index ? { ...p, name: nextName } : p)));
-                        }}
-                      />
-                      <input
-                        className={`${input} min-h-9 font-mono text-xs`}
-                        placeholder="D:\Games\maimai\start.bat"
-                        maxLength={512}
-                        value={prog.path}
-                        onChange={(e) =>
-                          setHostPrograms(hostPrograms.map((p, i) => (i === index ? { ...p, path: e.target.value } : p)))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className={`${buttonQuiet} h-9 w-9 justify-center text-ink/55 hover:text-coral`}
-                        aria-label={t("删除程序")}
-                        onClick={() => {
-                          if (hostDefaultProgram === prog.name) setHostDefaultProgram("");
-                          setHostPrograms(hostPrograms.filter((_, i) => i !== index));
-                        }}
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  ))}
-                  <Field label="开机默认启动程序">
+                  <Field label="开机默认启动游戏">
                     <select
                       className={input}
                       value={hostDefaultProgram}
                       onChange={(e) => setHostDefaultProgram(e.target.value)}
                     >
                       <option value="">{t("不自动启动")}</option>
-                      {hostPrograms
-                        .filter((p) => p.name.trim())
-                        .map((p) => (
-                          <option key={p.name} value={p.name.trim()}>
-                            {p.name.trim()}
-                          </option>
-                        ))}
+                      {hostPrograms.map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {gameName(p).trim() || t("新游戏")}
+                        </option>
+                      ))}
                     </select>
                   </Field>
-                </div>
               ) : (
-                <Hint>{t("还没有配置程序。也可以不填程序列表，仅用于远程截屏、发送文字或开关机；固定按键请在「机台按键」中配置。")}</Hint>
+                <Hint>{t("还没有添加游戏。也可以不添加，仅用于远程截屏、发送文字或开关机；固定按键请在「机台按键」中配置。")}</Hint>
               )}
-              <Hint>{t("保存后，程序列表会自动推送到机台上的 prism-launcher，无需在机台本地维护配置。")}</Hint>
+              <Hint>{t("保存后，游戏列表会自动推送到机台上的 prism-launcher，无需在机台本地维护配置。")}</Hint>
             </div>
           </div>
         </CapabilityPane>

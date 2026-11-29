@@ -8,6 +8,8 @@ import { cardsBlock } from "./page-blocks/cards.js";
 import { climateBlock } from "./page-blocks/climate.js";
 import { coinButton, doorButton, nothingHere, powerOffBlocks, tableBlocks } from "./page-blocks/controls.js";
 import { entryBlocks } from "./page-blocks/entry.js";
+import { gamePicker, takesCardAndCoin, typingBlocks } from "./page-blocks/games.js";
+import type { GameState } from "./games.js";
 import { translator } from "./page-text.js";
 import { pageUi } from "./page-ui.js";
 
@@ -52,6 +54,8 @@ export type PageInput = {
   /** A direct-connected IO has not connected, so nothing can reach the machine yet. */
   ioWaiting: boolean;
   table: { capacity: number; seats: Array<{ name: string; mine: boolean; playing: boolean }> } | null;
+  /** The launcher's games as this player has them; null or absent when the page shows nothing of them. */
+  games?: GameState | null;
 };
 
 export function renderPage(input: PageInput): Page {
@@ -71,15 +75,19 @@ export function renderPage(input: PageInput): Page {
       shopMenuAvailable: input.gate !== "binding" && input.gate !== "disabled" && !input.needsBinding,
     })
     : undefined;
+  // Only someone already using the resource switches its game, and not while it is off.
+  const using = input.signedIn && input.gate === "ready" && !(input.capabilities.power && input.power === "off");
+  const picker = using ? gamePicker(input, translator(input.locale)) : null;
   const shopFooter = input.shop && input.signedIn && input.gate === "ready" ? shopBlocks(input).footer : undefined;
-  return { ...head, ...(shopFooter ? { footer: shopFooter } : {}), clientNotices: clientNotices(input.locale), billingActive, offerPasskeySetup, ...(accountMenu ? { accountMenu } : {}), blocks };
+  return { ...head, ...(shopFooter ? { footer: shopFooter } : {}), clientNotices: clientNotices(input.locale), billingActive, offerPasskeySetup, ...(accountMenu ? { accountMenu } : {}),
+    blocks: picker ? [...blocks, picker] : blocks };
 }
 
 function pageBlocks(input: PageInput): PageBlock[] {
   const t = translator(input.locale);
   const { capabilities: cap, geo } = input;
   // A resource with no hardware and no plan has nothing to sign in for.
-  if (!Object.values(cap).some(Boolean) && !input.billed) return [nothingHere(t)];
+  if (!Object.values(cap).some(Boolean) && !input.billed && !input.games) return [nothingHere(t)];
   if (!input.signedIn) return [signInBlock(t)];
   if (input.gate === "disabled") return [disabledBlock(t)];
   if (input.gate === "binding") return [bindingBlock(t)];
@@ -91,11 +99,14 @@ function pageBlocks(input: PageInput): PageBlock[] {
   if (cap.climate) blocks.push(climateBlock(input.climate, geo.machine, input.locale, t));
   if (cap.power && input.power === "off") return [...blocks, ...powerOffBlocks(t, geo.machine, input.locale)];
   if (cap.table && input.table) blocks.push(...tableBlocks(input.table, t, geo.machine));
-  if ((cap.card || cap.coin) && input.ioWaiting)
+  const takes = takesCardAndCoin(input);
+  if ((takes.card || takes.coin) && input.ioWaiting)
     return [...blocks, pageUi.status("io-waiting", "waiting", t("等待机台连接"))];
-  if (cap.card) blocks.push(cardsBlock(input, t));
+  if (takes.card) blocks.push(cardsBlock(input, t));
   // Auto coin adds a coin after a card; a player can still coin by hand.
-  if (cap.coin) blocks.push(coinButton(t, input.coinFull, geo.machine));
+  if (takes.coin) blocks.push(coinButton(t, input.coinFull, geo.machine));
+  // Typing goes through the launcher, so it does not wait for the IO.
+  blocks.push(...typingBlocks(input, t));
   return blocks.length ? blocks : [nothingHere(t)];
 }
 

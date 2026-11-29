@@ -424,7 +424,8 @@ export async function deriveNodeRuntimeConfig(
       : [];
     return {
       default: typeof cfg.defaultProgram === "string" ? cfg.defaultProgram : null,
-      programs: Array.isArray(cfg.programs) ? cfg.programs : [],
+      // The machine only starts programs; what players see of them stays on the platform.
+      programs: Array.isArray(cfg.programs) ? cfg.programs.map(({ name, path }) => ({ name, path })) : [],
       ...(allowedRoots.length ? { allowedRoots } : {}),
     } satisfies LauncherRuntimeConfig;
   }

@@ -156,8 +156,14 @@ export const sqliteSchema = [
     receipt_expires_at TEXT,
     PRIMARY KEY(shop_id,resource_id,user_id)
   )`,
-  `CREATE TABLE IF NOT EXISTS self_service_gift_offers (shop_id TEXT NOT NULL, present_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, price INTEGER NOT NULL CHECK(price > 0), instructions TEXT NOT NULL, section TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(shop_id,present_id))`,
+    `CREATE TABLE IF NOT EXISTS self_service_gift_offers (shop_id TEXT NOT NULL, present_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, price INTEGER NOT NULL CHECK(price > 0), payment_qr_links_json TEXT NOT NULL, section TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(shop_id,present_id))`,
+  `CREATE TABLE IF NOT EXISTS verified_payment_receipts (
+ shop_id TEXT NOT NULL, platform TEXT NOT NULL, order_number TEXT NOT NULL, purchase_id TEXT NOT NULL,
+ amount_cents INTEGER NOT NULL, payment_time TEXT NOT NULL, time_zone TEXT NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(shop_id,platform,order_number)
+)`,
   `CREATE TABLE IF NOT EXISTS self_service_gift_orders (shop_id TEXT NOT NULL, id TEXT NOT NULL, player_id TEXT NOT NULL, present_id TEXT NOT NULL, present_name TEXT NOT NULL, price INTEGER NOT NULL, grants_json TEXT NOT NULL, proof TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(shop_id,id))`,
+  `CREATE TABLE IF NOT EXISTS identity_groups (shop_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, assets_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(shop_id,id), UNIQUE(shop_id,name))`,
   `CREATE TABLE IF NOT EXISTS asset_transactions (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
     id TEXT NOT NULL,
