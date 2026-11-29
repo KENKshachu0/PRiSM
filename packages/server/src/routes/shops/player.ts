@@ -698,7 +698,7 @@ playerRouter.post("/self-service-gifts", async (c) => {
       .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
   }).parse(await c.req.json());
   return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
-    const order = await purchaseSelfServiceGift(c.env.DB, shop.id, player.id, body);
+    const order = await purchaseSelfServiceGift(c.env.DB, shop, player.id, body);
     await publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
       [{ name: "gift.purchased", playerId: player.id, payload: { ...order, proof: body.proof } }]);
     return c.json({ order }, 201);

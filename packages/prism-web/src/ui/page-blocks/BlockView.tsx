@@ -10,6 +10,7 @@ import { ConsentBlock, InputBlock, SelectBlock, ToggleBlock } from "./FieldBlock
 import { ListBlock } from "./ListBlock";
 import { CopyBlock, LinksBlock, SegmentsBlock } from "./NavigationBlocks";
 import { usePageContext } from "./page-context";
+import { QrBlock } from "./QrBlock";
 import { UploadBlock } from "./UploadBlock";
 
 export function BlockList({ blocks, depth }: { blocks: PageBlock[]; depth: number }) {
@@ -27,6 +28,7 @@ function BlockView({ block, depth }: { block: PageBlock; depth: number }) {
     case "kv": return <KeyValueBlock block={block} />;
     case "banner": return <BannerBlock block={block} />;
     case "divider": return <hr className="page-divider" />;
+    case "qr": return <QrBlock block={block} />;
     case "image": return <ImageBlock block={block} />;
     case "input": return <InputBlock block={block} />;
     case "select": return <SelectBlock block={block} />;

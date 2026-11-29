@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { beforeEach, describe, expect, it } from "bun:test";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page, PageBill, PageList } from "@prism/page-protocol";
@@ -766,9 +766,9 @@ describe("shop player page routes", () => {
 
 describe("recharge sheet", () => {
   const offers = [
-    { id: "p50", name: "50 元余额", price: 5000, instructions: "转账 50 元", section: "余额" },
-    { id: "pass", name: "月卡", price: 19900, instructions: "转账 199 元", section: "通行证" },
-    { id: "p100", name: "100 元余额", price: 10000, instructions: "转账 100 元", section: "余额" },
+    { id: "p50", name: "50 元余额", price: 5000, paymentQrLinks: ["https://example.com/pay", "https://example.com/pay2"], section: "余额" },
+    { id: "pass", name: "月卡", price: 19900, paymentQrLinks: ["https://example.com/pay"], section: "通行证" },
+    { id: "p100", name: "100 元余额", price: 10000, paymentQrLinks: ["https://example.com/pay"], section: "余额" },
   ];
   const channels = [{ label: "店家商城", url: "https://example.com/store" }];
   const sheet = (recharge: Parameters<typeof renderAccountSheetPage>[0]["recharge"]) =>
@@ -805,9 +805,23 @@ describe("recharge sheet", () => {
     const page = sheet({ item: "offer:p50", offers });
     expect(page.title).toBe("确认购买");
     expect(page.backLabel).toBe("返回选择项目");
-    expect(kinds(page)).toEqual(["kv", "copy", "upload"]);
-    expect(page.blocks[1]).toMatchObject({ text: "转账 50 元", copyLabel: "复制" });
+    expect(kinds(page)).toEqual(["kv", "qr", "upload"]);
+    // A link that names no app is only numbered; picking between codes is the client's, one block for all of them.
+    expect(page.blocks[1]).toMatchObject({
+      id: "payment-qr:p50",
+      items: [{ label: "收款码 1", value: "https://example.com/pay" }, { label: "收款码 2", value: "https://example.com/pay2" }],
+    });
     expect(page.blocks[2]).toMatchObject({ id: "proof:p50", name: "proof", required: true });
+    const labels = (paymentQrLinks: string[]) =>
+      (sheet({ item: "offer:p50", offers: [{ ...offers[0]!, paymentQrLinks }] }).blocks[1] as { items: Array<{ label: string }> }).items.map((item) => item.label);
+    expect(labels(["wxp://f2f0example", "https://qr.alipay.com/example"])).toEqual(["微信", "支付宝"]);
+    expect(labels(["https://payapp.weixin.qq.com/a", "alipays://platformapi/a", "weixin://wxpay/b", "https://alipay.com.example.com/c"]))
+      .toEqual(["微信 1", "支付宝", "微信 2", "收款码 4"]);
+    expect(labels(["https://example.com/pay"])).toEqual(["收款码"]);
+    // The app's brand colour rides along; a code that names no app has none.
+    const colors = (paymentQrLinks: string[]) =>
+      (sheet({ item: "offer:p50", offers: [{ ...offers[0]!, paymentQrLinks }] }).blocks[1] as { items: Array<{ color?: string }> }).items.map((item) => item.color);
+    expect(colors(["wxp://f2f0example", "https://qr.alipay.com/example", "https://example.com/pay"])).toEqual(["#07c160", "#1677ff", undefined]);
     expect(page.footer).toMatchObject([{ kind: "button", action: "gift.purchase", collect: ["proof:p50"], payload: { presentId: "p50" } }]);
     expect(sheet({ item: "offer:gone", offers }).blocks[0]).toMatchObject({ style: "status", text: "该项目已停止开放" });
   });
@@ -849,7 +863,7 @@ describe("self-service purchase through the page action", () => {
     const { sqlite, env, app } = await createShopPageFixture();
     try {
       sqlite.run(
-        "INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,instructions,section,sort_order) VALUES ('shop','gift',1,5000,'转账 50 元','余额',0)",
+        "INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json,section,sort_order) VALUES ('shop','gift',1,5000,'[\"https://example.com/pay\"]','余额',0)",
       );
       const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
       const read = async (query: string) =>
@@ -864,7 +878,7 @@ describe("self-service purchase through the page action", () => {
       };
 
       expect((await read("view=redeem&item=store")).blocks.map((block) => block.kind)).toEqual(["segments", "list"]);
-      expect((await read("view=redeem&item=offer%3Agift")).blocks.map((block) => block.kind)).toEqual(["kv", "copy", "upload"]);
+      expect((await read("view=redeem&item=offer%3Agift")).blocks.map((block) => block.kind)).toEqual(["kv", "qr", "upload"]);
 
       const payload = { presentId: "gift", proof: "data:image/png;base64,YQ==" };
       const operationId = crypto.randomUUID();
@@ -887,9 +901,111 @@ describe("self-service purchase through the page action", () => {
       const refused = await press(payload);
       expect(refused.ok).toBe(false);
       expect(refused.notices.map((item) => item.code)).toEqual(["PRESENT_ONCE_PER_PLAYER_REDEEMED"]);
-      expect(refused.page.blocks.map((block) => block.kind)).toEqual(["kv", "copy", "upload"]);
+      expect(refused.page.blocks.map((block) => block.kind)).toEqual(["kv", "qr", "upload"]);
     } finally {
       sqlite.close();
     }
   });
+});
+
+it("manages a shop-wide model as owner, redacts and retains its key, and keeps store review separate", async () => {
+  clearShopDependenciesCache();
+  const { sqlite, env, app } = await createShopPageFixture();
+  try {
+    sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,created_at) VALUES ('model-owner','shop','u1','owner',?)", [NOW]);
+    const request = (path: string, method = "GET", body?: unknown) => app.fetch(new Request(`https://prism.test/api/v1/shops/shop-code/staff/${path}`, {
+      method, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }), env);
+    const model = { endpoint: "https://model.example/v1/chat/completions", model: "vision", apiKey: "secret" };
+    expect((await request("model", "PUT", { model })).status).toBe(200);
+    const read = await request("model");
+    const text = await read.text();
+    expect(text).not.toContain("secret");
+    expect(JSON.parse(text).data.model).toEqual({ ...model, apiKey: "" });
+    expect((await request("model", "PUT", { model: { ...model, model: "vision-2", apiKey: "" } })).status).toBe(200);
+    const saved = sqlite.query<{ value_json: string }, []>("SELECT value_json FROM app_settings WHERE shop_id='shop' AND key='ai.model'").get();
+    expect(JSON.parse(saved!.value_json)).toEqual({ ...model, model: "vision-2" });
+    const store = await (await request("gift-store")).json() as { data: { modelConfigured: boolean; proofVerificationEnabled: boolean } };
+    expect(store.data).toMatchObject({ modelConfigured: true, proofVerificationEnabled: true });
+    expect((await request("model", "PUT", { model: null })).status).toBe(200);
+    const disconnected = await (await request("gift-store")).json() as { data: { modelConfigured: boolean; proofVerificationEnabled: boolean } };
+    expect(disconnected.data).toMatchObject({ modelConfigured: false, proofVerificationEnabled: true });
+    expect((await request("model", "PUT", { model })).status).toBe(200);
+    expect((await request("gift-store", "POST", { offers: [], proofVerificationEnabled: false })).status).toBe(200);
+    expect((await (await request("model")).json() as { data: { model: unknown } }).data.model).not.toBeNull();
+    expect((await request("model", "PUT", { model: null })).status).toBe(200);
+    expect((await request("gift-store", "POST", { offers: [], proofVerificationEnabled: true })).status).toBe(400);
+    // Revoking ownership revokes both read and write access to the connection.
+    sqlite.run("UPDATE shop_members SET role='member' WHERE shop_id='shop' AND user_id='u1'");
+    expect((await request("model")).status).toBe(403);
+    expect((await request("model", "PUT", { model })).status).toBe(403);
+  } finally { sqlite.close(); }
+});
+
+it("tests receipt recognition using saved recipient rules without granting or reserving the payment", async () => {
+  clearShopDependenciesCache();
+  const { sqlite, env, app } = await createShopPageFixture();
+  const mock = spyOn(globalThis, "fetch");
+  try {
+    sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,created_at) VALUES ('test-model','shop','u1','owner',?)", [NOW]);
+    const request = (path: string, method = "GET", body?: unknown) => app.fetch(new Request(`https://prism.test/api/v1/shops/shop-code/staff/${path}`, {
+      method, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }), env);
+    await request("model", "PUT", { model: { endpoint: "https://model.example/v1/chat/completions", model: "vision", apiKey: "secret" } });
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"] })).status).toBe(200);
+    expect((await (await request("model/receipt-settings")).json() as { data: unknown }).data).toEqual({ recipients: { keywords: ["月见"] }, modelConfigured: true, enabled: true });
+    expect((await request("model/receipt-settings", "PUT", { enabled: false, keywords: ["月见"] })).status).toBe(200);
+    expect((await request("gift-store", "POST", { offers: [] })).status).toBe(200);
+    const settingsAfterProductSave = await (await request("model/receipt-settings")).json() as { data: { enabled: boolean; recipients: unknown } };
+    expect(settingsAfterProductSave.data).toMatchObject({ enabled: false, recipients: { keywords: ["月见"] } });
+    // The fixture shop names no zone, so it is on Asia/Shanghai: eight hours ahead of UTC all year.
+    const paid = new Date(Date.now() - 60_000 + 8 * 3_600_000).toISOString().slice(0, 19);
+    let recipient = "月见游戏室";
+    mock.mockImplementation(Object.assign(async () => Response.json({ choices: [{ message: { content: JSON.stringify({ status: "ok", amountCents: 1000, platform: "wechat", orderNumber: "12345678901234567890", paymentTime: paid, recipient, tampering: "none" }) } }] }), { preconnect: globalThis.fetch.preconnect }));
+    const input = { expectedAmountCents: 1000, proof: "data:image/png;base64,YQ==" };
+    const test = async () => (await (await request("model/test-receipt", "POST", input)).json() as { data: { result: { passed: boolean; reasons: string[]; extracted: { recipient: string } } } }).data.result;
+    const passed = await test();
+    expect(passed).toMatchObject({ passed: true, timeZone: "Asia/Shanghai" });
+    expect(passed.extracted.recipient).toBe("月见游戏室");
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 0 });
+    recipient = "其他收款方";
+    expect((await test()).reasons[0]).toContain("关键词不匹配");
+    recipient = "月见游戏室";
+    sqlite.run("INSERT INTO verified_payment_receipts (shop_id,platform,order_number,purchase_id,amount_cents,payment_time,time_zone,created_at) VALUES ('shop','wechat','12345678901234567890','old',1000,'2026-11-29T12:00:00','UTC',?)", [NOW]);
+    expect((await test()).reasons[0]).toContain("已用于领取");
+    await request("model", "PUT", { model: null });
+    expect((await request("model/receipt-settings", "PUT", { enabled: true, keywords: ["不能保存"] })).status).toBe(400);
+    const rejectedSettings = await (await request("model/receipt-settings")).json() as { data: { enabled: boolean; recipients: unknown } };
+    expect(rejectedSettings.data).toMatchObject({ enabled: false, recipients: { keywords: ["月见"] } });
+  } finally { mock.mockRestore(); sqlite.close(); }
+});
+
+it("saves store products, channels and review flags independently", async () => {
+  clearShopDependenciesCache();
+  const { sqlite, env, app } = await createShopPageFixture();
+  try {
+    sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,created_at) VALUES ('store-settings-owner','shop','u1','owner',?)", [NOW]);
+    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json) VALUES ('shop','gift',1,1000,'[\"https://example.com/pay\"]')");
+    const save = (body: unknown) => app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/staff/gift-store", {
+      method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body),
+    }), env);
+    expect((await save({ purchaseChannels: [{ label: "购买", url: "https://example.com/codes" }] })).status).toBe(200);
+    expect(sqlite.query("SELECT price FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ price: 1000 });
+    expect((await save({ proofVerificationEnabled: false })).status).toBe(200);
+    expect(sqlite.query("SELECT price FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ price: 1000 });
+    const offer = { presentId: "gift", enabled: true, price: 1000, section: "", sortOrder: 0 };
+    expect((await save({ offers: [{ ...offer, paymentQrLinks: ["javascript:alert(1)"] }] })).status).toBe(422);
+    const paymentQrLinks = ["wxp://f2f/example", "https://qr.alipay.com/example"];
+    expect((await save({ offers: [{ ...offer, paymentQrLinks }] })).status).toBe(200);
+    expect(sqlite.query("SELECT payment_qr_links_json FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ payment_qr_links_json: JSON.stringify(paymentQrLinks) });
+    expect((await save({ offers: [] })).status).toBe(200);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ n: 0 });
+    const settings = sqlite.query<{ key: string; value_json: string }, []>("SELECT key,value_json FROM app_settings WHERE shop_id='shop' AND key IN ('store.proof_verification','store.recharge_channels') ORDER BY key").all();
+    expect(settings.map(row => [row.key, JSON.parse(row.value_json)])).toEqual([
+      ["store.proof_verification", false], ["store.recharge_channels", [{ label: "购买", url: "https://example.com/codes" }]],
+    ]);
+    expect((await save({})).status).toBe(422);
+  } finally { sqlite.close(); }
 });

@@ -1,6 +1,7 @@
 import type { Locale } from "../notices.js";
 
 const EN: Record<string, string> = {
+  "需含金额、完整订单号和支付时间": "Must show the amount, full order number and payment time",
   "这里没有可操作的设备": "Nothing to operate here",
   "你在本店的玩家资格已停用，请联系店员": "Your membership at this shop is suspended. Please ask the staff.",
   "玩家资格已停用": "Membership suspended",
@@ -118,14 +119,15 @@ const EN: Record<string, string> = {
   "返回选择项目": "Back to items",
   "已选项目": "Selected item",
   "金额": "Amount",
-  "收款说明": "Payment instructions",
+  "收款码": "Payment QR code",
+  "截图保存收款码，扫码付款后上传支付详情": "Screenshot the code, scan it to pay, then upload the payment details",
   "上传转账凭证": "Upload transfer receipt",
   "转账凭证预览": "Receipt preview",
   "更换": "Replace",
   "移除": "Remove",
   "关闭": "Close",
   "仅支持 PNG、JPEG 或 WebP 格式图片": "Only PNG, JPEG or WebP images are supported",
-  "图片不能超过 1 MB": "The image must be 1 MB or smaller",
+  "图片过大，无法压缩上传，请换一张截图": "This image is too large to compress. Please use another screenshot.",
   "读取图片失败，请重新选择": "Could not read the image. Choose it again.",
   "提交凭证并领取": "Submit and receive",
   "该项目已停止开放": "This item is no longer available",

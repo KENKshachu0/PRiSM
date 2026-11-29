@@ -1826,3 +1826,24 @@ button.credential-row:not(:disabled):active {
 @container launcher-tasks (min-width: 680px) {
   .host-task-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.page-qr { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; }
+.page-qr-picker { justify-self: stretch; display: flex; justify-content: center; gap: 12px; min-width: 0; }
+/* As tall as the code beside it: the pills sit centred in the column and scroll when there are too many. */
+.page-qr-choices { position: relative; flex: 1 1 0; min-width: 0; max-width: 144px; }
+.page-qr-choices > div { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; padding: 2px; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
+/* An edge with more behind it fades out, so the cut-off pill reads as scrolling rather than clipped. */
+.page-qr-choices > div[data-more-above] { mask-image: linear-gradient(to bottom, transparent, #000 26px); }
+.page-qr-choices > div[data-more-below] { mask-image: linear-gradient(to top, transparent, #000 26px); }
+.page-qr-choices > div[data-more-above][data-more-below] { mask-image: linear-gradient(to bottom, transparent, #000 26px, #000 calc(100% - 26px), transparent); }
+.page-qr-choices button { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 0 10px; border: 0; border-radius: 999px; font-size: 14px; white-space: nowrap; color: rgb(var(--color-ink)); box-shadow: inset 0 0 0 1px rgb(var(--color-ink) / .15); transition: background-color .15s, color .15s, box-shadow .15s; }
+.page-qr-choices button:first-child { margin-top: auto; }
+.page-qr-choices button:last-child { margin-bottom: auto; }
+.page-qr-choices i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--qr-color, #636366); }
+.page-qr-choices button[aria-selected="true"] { background: var(--qr-color, #636366); color: #fff; font-weight: 600; box-shadow: none; }
+.page-qr-choices button[aria-selected="true"] i { background: #fff; }
+.page-qr strong { font-size: 14px; font-weight: 600; }
+/* A code is read dark on light, in either theme. */
+.page-qr-code { flex: 0 1 auto; min-width: 0; padding: 8px; border-radius: 18px; background: #fff; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .08); }
+.page-qr svg { display: block; width: 176px; max-width: 100%; height: auto; }
+.page-qr figcaption { font-size: 12px; text-align: center; color: rgb(var(--color-ink) / .55); }

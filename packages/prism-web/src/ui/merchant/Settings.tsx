@@ -1,3 +1,4 @@
+import { ModelSettings } from "./ModelSettings";
 import { IdlePowerSettings } from "./IdlePowerSettings";
 import { LocationSettings } from "./LocationSettings";
 import { ShopDataTransfer } from "./ShopDataTransfer";
@@ -84,6 +85,12 @@ const groups = [
     id: "devices",
     label: "设备与连接",
     description: "投币冷却、闲置自动关机与门锁连接。",
+    icon: Cpu,
+  },
+  {
+    id: "model",
+    label: "大模型",
+    description: "配置店铺共用的多模态模型连接，供凭证审核等功能调用。",
     icon: Cpu,
   },
   {
@@ -335,6 +342,9 @@ export function SettingsPage({
                 </>
               )}
             </div>
+          </div>
+          <div hidden={group.id !== "model"}>
+            <ModelSettings key={shopCode} saved={() => saved("model")} />
           </div>
           <div hidden={group.id !== "reports"}>
             <ReportSettings key={shopCode} saved={() => saved("reports")} />

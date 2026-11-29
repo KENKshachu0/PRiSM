@@ -3,6 +3,16 @@ import { clientNotices, errorNotice, notice, noticeCodes, requestLocale } from "
 import { wrapApiResponse } from "../src/middleware/response-time.js";
 
 describe("player notices", () => {
+  it("asks for a replacement receipt when payment details are missing", () => {
+    const missing = notice("PAYMENT_PROOF_INCOMPLETE", "zh");
+    expect(missing).toMatchObject({ display: "dialog", title: "请重新上传凭证", level: "info" });
+    expect(missing.body).toContain("完整订单号");
+    expect(missing.body).toContain("支付日期和时间");
+    expect(missing.body).not.toContain("staff");
+    expect(missing.body).not.toContain("状态栏");
+    expect(notice("INVALID_PAYMENT_PROOF", "zh").body).toContain("staff");
+  });
+
   it("keeps diagnostics private and gives feedback an owner and recovery action", () => {
     for (const code of ["PRICING_RELATION_CYCLE", "PRICING_PLAN_NOT_FOUND", "PRICING_RELATION_CONTRADICTION"])
       expect(notice(code, "zh").body).toBe("暂时无法开始计费，请联系店员");

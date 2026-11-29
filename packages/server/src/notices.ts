@@ -72,6 +72,8 @@ const CATALOG: Record<string, Entry> = {
   DEVICE_ACTION_UNSUPPORTED: { presentation: "status", body: t("这里不支持此操作", "This cannot be done here.") },
   RESOURCE_NOT_BILLED: { display: "none", flow: "refresh", level: "info", body: t("这里不计费，无需确认", "This is free to use; there is nothing to confirm.") },
   DEVICE_RESULT_UNKNOWN: { display: "none", flow: "refresh", body: t("", ""), level: "info" },
+  PAYMENT_PROOF_INCOMPLETE: { display: "dialog", title: t("请重新上传凭证", "Please upload another receipt"), body: t("请上传清晰完整的支付详情截图，需同时显示完整订单号、支付日期和时间；配置了收款方校验时也需显示收款方", "Upload a clear, complete payment details screenshot showing the full order number, payment date and time, and recipient when required."), level: "info" },
+  INVALID_PAYMENT_PROOF: { display: "dialog", title: t("凭证审核未通过", "Receipt verification failed"), body: t("请联系店铺 staff", "Please contact the shop staff."), level: "error" },
   LOCATION_REQUIRED: { display: "dialog", action: "settings", title: t("需要定位", "Location needed"), body: t("此操作需要获取当前位置，请允许定位", "This needs your location. Please allow location access."), level: "error", retry: true },
 
   // Local feedback, input validation, temporary results and rate-limit alerts.

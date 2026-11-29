@@ -177,6 +177,20 @@ export type PageDivider = {
   id: string;
 };
 
+/**
+ * QR codes the client draws itself, one at a time. With more than one, pill buttons labelled by
+ * `items`, stacked beside the code on its left and no taller than it, pick which is shown (they scroll
+ * when they do not all fit); the client keeps that choice and nothing is read again. It starts on the
+ * first. `color` (`#RRGGBB`) fills the picked pill and tints the dot on the others; without one, grey.
+ */
+export type PageQr = {
+  kind: "qr";
+  id: string;
+  items: Array<{ id: string; label: string; value: string; color?: string }>;
+  /** A quiet line under the code. */
+  caption?: string;
+};
+
 export type PageImage = {
   kind: "image";
   id: string;
@@ -508,6 +522,7 @@ export type PageBlock =
   | PageKeyValue
   | PageBanner
   | PageDivider
+  | PageQr
   | PageImage
   | PageInputField
   | PageSelectField
