@@ -400,6 +400,8 @@ TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_conn
 
 `transport: "external"` 时平台通过 HTTP 访问外部 relay（`secret.url`）。有连接密码时按 Hinata IO 协议用 PBKDF2-HMAC-SHA256 与 AES-256-GCM 生成 `E2EE_V1`：投币向 `<url>/event` 发送有效期 30 秒、带去重 ID 的 `KEY_PRESS`；刷卡向 `<url>` 发送一次性 `SET_CARD`。投币必须有密码，按键码 1–65535。relay 的 HTTP 拒绝记为失败（状态码写入结果事件和登录审计），无响应记为结果未知。外部 relay 的「已接收」不等于机台真正读到了卡。
 
+启动器的 Windows 电源操作在按钮、确认提示、操作历史与默认 Bot 播报中统一称为「软重启」和「软关机」（`host.reboot` / `host.shutdown`），与 Home Assistant 的电源开关、断电关机区分。
+
 ### 边缘节点直连（内嵌中继：HINATA IO / PRiSM Launcher / IoT 控制器）
 
 `transport: "embedded"` 的 HINATA IO 与 PRiSM Launcher、独立 IoT 硬件节点统一纳入店铺级节点表 `shop_nodes`（迁移 `0065_shop_nodes.sql`），共享同一套令牌鉴权、心跳活性、配置下发与 Durable Object 中继生命周期，仅线协议帧格式按节点类型适配（详见 [边缘节点接入与通信协议](nodes-protocol.md)）。

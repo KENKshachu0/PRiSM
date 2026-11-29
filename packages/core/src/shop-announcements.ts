@@ -141,11 +141,11 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   ...attempt("host", "host.switch", "切换游戏", {
     sent: "🕹️ {player} {where}将 {device} 切换至 {program}", failed: failed("切换 {device} 游戏"),
   }),
-  ...attempt("host", "host.reboot", "重启主机", {
-    sent: "🔁 {player} {where}重启了 {device} 主机", failed: failed("重启 {device} 主机"),
+  ...attempt("host", "host.reboot", "软重启", {
+    sent: "🔁 {player} {where}软重启了 {device} 主机", failed: failed("软重启 {device} 主机"),
   }),
-  ...attempt("host", "host.shutdown", "关闭主机", {
-    sent: "📴 {player} {where}关闭了 {device} 主机", failed: failed("关闭 {device} 主机"),
+  ...attempt("host", "host.shutdown", "软关机", {
+    sent: "📴 {player} {where}将 {device} 主机软关机", failed: failed("软关机 {device} 主机"),
   }),
   fact("host", "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", "PRiSM Launcher"),
   fact("host", "download.failed", "远程下载失败", "⚠️ {device} 下载「{title}」失败：{reason}", "PRiSM Launcher"),

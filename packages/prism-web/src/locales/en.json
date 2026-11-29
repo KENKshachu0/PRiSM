@@ -3635,5 +3635,9 @@
   "至少需要保留一项权限": "At least one permission must stay selected.",
   "至少需要保留一个授权店铺": "At least one shop must remain authorized.",
   "包含无权管理的店铺，无法授权": "One or more selected shops cannot be authorized by your account.",
-  "所选店铺中均无写入权限，无法授予写权限": "None of the selected shops allow write permissions for your account."
+  "所选店铺中均无写入权限，无法授予写权限": "None of the selected shops allow write permissions for your account.",
+  "软重启": "Soft reboot",
+  "软关机": "Soft shutdown",
+  "确认软重启 Windows？": "Soft reboot Windows now?",
+  "确认软关机 Windows？": "Soft shut down Windows now?"
 }
