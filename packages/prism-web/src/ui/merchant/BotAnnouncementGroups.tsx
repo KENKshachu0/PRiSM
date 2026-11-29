@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { Clock, Plus, Trash2, X } from "lucide-react";
 import {
   announcementCatalog,
-  announcementTopics,
+  announcementTags,
   attemptOutcomes,
   botAnnouncementTemplates,
   botMessage,
@@ -30,23 +30,44 @@ import { Field, button, buttonQuiet, input, useMerchant } from "./shared";
 
 /**
  * One item a shop picks in the sidebar: an attempt with all its outcomes, or
- * a single fact or notice. `keys` are the catalog entries it covers.
+ * a single fact or notice. `keys` are the catalog entries it covers, and `tags`
+ * come directly from the events themselves so Bot UI never hardcodes topics.
  */
-type Item = { id: string; topic: string; kind: AnnouncementEntry["kind"]; label: string; keys: string[]; needs?: string };
+type Item = {
+  id: string;
+  tags: string[];
+  kind: AnnouncementEntry["kind"];
+  label: string;
+  keys: string[];
+  needs?: string;
+};
 
 const items: Item[] = (() => {
   const list: Item[] = [];
   for (const entry of announcementCatalog) {
     const id = entry.action ?? entry.key;
     const known = list.find((item) => item.id === id);
-    if (known) known.keys.push(entry.key);
-    else list.push({ id, topic: entry.topic, kind: entry.kind, label: entry.label, keys: [entry.key], ...(entry.needs ? { needs: entry.needs } : {}) });
+    if (known) {
+      known.keys.push(entry.key);
+      for (const tag of entry.tags) {
+        if (!known.tags.includes(tag)) known.tags.push(tag);
+      }
+    } else {
+      list.push({
+        id,
+        tags: [...entry.tags],
+        kind: entry.kind,
+        label: entry.label,
+        keys: [entry.key],
+        ...(entry.needs ? { needs: entry.needs } : {}),
+      });
+    }
   }
   return list;
 })();
 
 /** Independent scroll bounds for the side-by-side columns in the broadcast group card. */
-const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto sm:overscroll-contain";
+const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto";
 
 const KIND_WORDS: Record<AnnouncementEntry["kind"], string> = { attempt: "尝试", fact: "事实", notice: "提醒" };
 
@@ -80,9 +101,17 @@ export function BotAnnouncementGroups({
   const privacyModeEnabled = privacyModeProp ?? merchant.privacyModeEnabled;
   const [groupId, setGroupId] = useState(value[0]?.id ?? "");
   const [section, setSection] = useState<"events" | "schedules">("events");
+  const [activeTag, setActiveTag] = useState<string>("all");
   const [itemId, setItemId] = useState(items[0]!.id);
   const group = value.find((one) => one.id === groupId) ?? value[0];
-  const item = items.find((one) => one.id === itemId) ?? items[0]!;
+  const visibleItems = activeTag === "all" ? items : items.filter((one) => one.tags.includes(activeTag));
+  const item = visibleItems.find((one) => one.id === itemId) ?? visibleItems[0] ?? items[0]!;
+  const groupedSections: ReadonlyArray<{ tag: string; listed: Item[] }> =
+    activeTag === "all"
+      ? announcementTags
+          .map((tag) => ({ tag, listed: items.filter((one) => (one.tags[0] ?? "其他") === tag) }))
+          .filter((entry) => entry.listed.length > 0)
+      : [{ tag: activeTag, listed: visibleItems }];
   const change = (patch: Partial<AnnouncementGroup>) =>
     group && onChange(value.map((one) => (one.id === group.id ? { ...one, ...patch } : one)));
   const add = (next: AnnouncementGroup) => {
@@ -223,44 +252,86 @@ export function BotAnnouncementGroups({
                   onChange={(schedules) => change({ schedules })}
                 />
               ) : (
-                <div className="grid min-h-0 min-w-0 flex-1 divide-y divide-ink/10 sm:grid-cols-[11rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-y-0">
-                  <nav aria-label={t("事件")} className="grid min-w-0 grid-cols-1 content-start gap-3 p-3 sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain">
-                    {announcementTopics.map(({ topic, label }) => (
-                      <div key={topic} className="grid min-w-0 grid-cols-1 gap-0.5">
-                        <span className="px-2 text-xs font-semibold text-ink/70">{t(label)}</span>
-                        {(["attempt", "fact", "notice"] as const).map((kind) => {
-                          const listed = items.filter((one) => one.topic === topic && one.kind === kind);
-                          if (!listed.length) return null;
-                          return (
-                            <div key={kind} className="grid min-w-0 grid-cols-1 gap-0.5">
-                              <span className="px-2 pt-1 text-[11px] text-ink/45">{t(KIND_WORDS[kind])}</span>
-                              {listed.map((one) => {
-                                const on = one.keys.some((key) => group.events[key]?.on);
-                                const worded = one.keys.some((key) => templatesOf(key).some((template) => group.templates[template.key]));
-                                return (
-                                  <div key={one.id} className="grid min-w-0 grid-cols-1 gap-2">
-                                    <button type="button" aria-current={one.id === item.id}
-                                      title={t(on ? "播报中" : "未播报")}
-                                      className={`focus-ring flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors ${one.id === item.id ? "bg-mint/10 font-medium text-ink" : "text-ink/75 hover:bg-ink/5"}`}
-                                      onClick={() => setItemId(one.id)}>
-                                      <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${on ? "bg-mint" : "bg-ink/20"}`} />
-                                      <span className="min-w-0 flex-1 truncate">{t(one.label)}</span>
-                                      {worded && <span aria-hidden className="text-xs text-ink/45">✎</span>}
-                                    </button>
-                                    {/* On a phone the chosen event opens where it was tapped, not below the whole list. */}
-                                    {one.id === item.id && (
-                                      <div className="rounded-xl border border-ink/10 bg-ink/[0.015] p-3 sm:hidden"><ItemEditor group={group} item={item} change={change} /></div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                  </nav>
-                  <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain"><ItemEditor group={group} item={item} change={change} /></div>
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  <div
+                    className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-ink/[0.06] px-3 py-2"
+                    role="group"
+                    aria-label={t("按标签筛选")}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={activeTag === "all"}
+                      className={`focus-ring rounded-full px-2.5 py-0.5 text-xs transition-colors ${
+                        activeTag === "all"
+                          ? "bg-mint/15 font-medium text-mint"
+                          : "bg-ink/[0.04] text-ink/60 hover:bg-ink/[0.08] hover:text-ink"
+                      }`}
+                      onClick={() => setActiveTag("all")}
+                    >
+                      {t("全部标签")}
+                    </button>
+                    {announcementTags.map((tag) => {
+                      const active = activeTag === tag;
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          aria-pressed={active}
+                          className={`focus-ring rounded-full px-2.5 py-0.5 text-xs transition-colors ${
+                            active
+                              ? "bg-mint/15 font-medium text-mint"
+                              : "bg-ink/[0.04] text-ink/60 hover:bg-ink/[0.08] hover:text-ink"
+                          }`}
+                          onClick={() => {
+                            setActiveTag(tag);
+                            const nextItem = items.find((one) => one.tags.includes(tag));
+                            if (nextItem && !item.tags.includes(tag)) setItemId(nextItem.id);
+                          }}
+                        >
+                          {t(tag)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid min-h-0 min-w-0 flex-1 divide-y divide-ink/10 sm:grid-cols-[11rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-y-0">
+                    <nav aria-label={t("事件")} className="grid min-w-0 grid-cols-1 content-start gap-3 p-3 sm:min-h-0 sm:overflow-y-auto">
+                      {groupedSections.map(({ tag, listed: tagItems }) => (
+                        <div key={tag} className="grid min-w-0 grid-cols-1 gap-0.5">
+                          <span className="px-2 text-xs font-semibold text-ink/70">{t(tag)}</span>
+                          {(["attempt", "fact", "notice"] as const).map((kind) => {
+                            const listed = tagItems.filter((one) => one.kind === kind);
+                            if (!listed.length) return null;
+                            return (
+                              <div key={kind} className="grid min-w-0 grid-cols-1 gap-0.5">
+                                <span className="px-2 pt-1 text-[11px] text-ink/45">{t(KIND_WORDS[kind])}</span>
+                                {listed.map((one) => {
+                                  const on = one.keys.some((key) => group.events[key]?.on);
+                                  const worded = one.keys.some((key) => templatesOf(key).some((template) => group.templates[template.key]));
+                                  return (
+                                    <div key={one.id} className="grid min-w-0 grid-cols-1 gap-2">
+                                      <button type="button" aria-current={one.id === item.id}
+                                        title={t(on ? "播报中" : "未播报")}
+                                        className={`focus-ring flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors ${one.id === item.id ? "bg-mint/10 font-medium text-ink" : "text-ink/75 hover:bg-ink/5"}`}
+                                        onClick={() => setItemId(one.id)}>
+                                        <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${on ? "bg-mint" : "bg-ink/20"}`} />
+                                        <span className="min-w-0 flex-1 truncate">{t(one.label)}</span>
+                                        {worded && <span aria-hidden className="text-xs text-ink/45">✎</span>}
+                                      </button>
+                                      {/* On a phone the chosen event opens where it was tapped, not below the whole list. */}
+                                      {one.id === item.id && (
+                                        <div className="rounded-xl border border-ink/10 bg-ink/[0.015] p-3 sm:hidden"><ItemEditor group={group} item={item} change={change} /></div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </nav>
+                    <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto"><ItemEditor group={group} item={item} change={change} /></div>
+                  </div>
                 </div>
               )}
             </div>
@@ -345,7 +416,7 @@ function ScheduleEditor({ rules, onChange }: { rules: AnnouncementSchedule[]; on
             {t("添加")}
           </button>
         </div>
-        <nav aria-label={t("定时播报")} className="grid min-w-0 grid-cols-1 content-start gap-1 p-2.5 sm:min-h-0 sm:flex-1 sm:overflow-y-auto sm:overscroll-contain">
+        <nav aria-label={t("定时播报")} className="grid min-w-0 grid-cols-1 content-start gap-1 p-2.5 sm:min-h-0 sm:flex-1 sm:overflow-y-auto">
           {rules.map((rule) => {
             const selected = rule.id === activeRule.id;
             const invalid = isScheduleRuleInvalid(rule);
@@ -387,7 +458,7 @@ function ScheduleEditor({ rules, onChange }: { rules: AnnouncementSchedule[]; on
           })}
         </nav>
       </div>
-      <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto sm:overscroll-contain">
+      <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto">
         <ScheduleRuleEditor
           key={activeRule.id}
           rule={activeRule}
@@ -596,6 +667,11 @@ function ItemEditor({ group, item, change }: { group: AnnouncementGroup; item: I
       <div className="flex flex-wrap items-center gap-2">
         <h5 className="text-base font-semibold">{t(item.label)}</h5>
         <span className="rounded-full bg-ink/[0.05] px-2 py-0.5 text-[11px] font-medium text-ink/65">{t(KIND_WORDS[item.kind])}</span>
+        {item.tags.map((tag) => (
+          <span key={tag} className="rounded-full bg-mint/10 px-2 py-0.5 text-[11px] font-medium text-mint">
+            {t(tag)}
+          </span>
+        ))}
         {item.needs && <span className="text-xs text-ink/55">{t("需要{needs}", { needs: t(item.needs) })}</span>}
       </div>
       {item.keys.map((key) => {
@@ -657,10 +733,16 @@ function Words({ templateKey, label, text, onChange }: { templateKey: string; la
             aria-invalid={!!error} onChange={(e) => onChange(e.target.value)} />
           <div className="flex flex-wrap items-center gap-1.5">
             <button type="button" className={`${button} !min-h-8 !rounded-lg !px-2.5 !py-1 !text-xs`} onClick={() => onChange("")}>{t("恢复默认")}</button>
-            {Object.keys(definition.samples).map((variable) => (
-              <button key={variable} type="button" className="focus-ring rounded-lg border border-ink/15 bg-panel px-2 py-1 font-mono text-xs transition-colors hover:border-mint/50 hover:bg-mint/10"
-                onClick={() => onChange(`${text || definition.text}{${variable}}`)}>{`{${variable}}`}</button>
-            ))}
+            {Object.keys(definition.samples).map((variable) => {
+              const varLabel = definition.paramLabels?.[variable];
+              return (
+                <button key={variable} type="button" className="focus-ring rounded-lg border border-ink/15 bg-panel px-2 py-1 text-xs transition-colors hover:border-mint/50 hover:bg-mint/10"
+                  onClick={() => onChange(`${text || definition.text}{${variable}}`)}>
+                  <span className="font-mono">{`{${variable}}`}</span>
+                  {varLabel && <span className="ml-1 text-ink/55">{t(varLabel)}</span>}
+                </button>
+              );
+            })}
           </div>
           {definition.required.length > 0 && (
             <p className="text-xs text-ink/55">{t("必须保留：")}{definition.required.map((variable) => `{${variable}}`).join("、")}</p>

@@ -1,6 +1,6 @@
 # PRiSM Next 部署与生产环境指南
 
-PRiSM Next 的统一平台支持多店铺，Worker 同时提供 API 与 React 页面；独立单店 runtime 保留供兼容 API 使用。系统包含以下部分：
+PRiSM Next 的统一平台支持多店铺，Worker 同时提供 API 与 React 页面；本地 Bun runtime 与 Worker 使用相同的多租户 API。系统包含以下部分：
 1. **后端 API 服务**：提供无状态的 REST API 与游戏机 WebSocket 联线（基于 Hono 框架，支持本地 Bun + SQLite 单机部署或云端 Cloudflare Worker + D1 数据库部署）。
 2. **管理与玩家前端**：`packages/prism-web` 的 React 网页，由 Vite 构建，统一平台 Worker 同时托管前端资源与 API。店铺后台入口为 `/merchant`。
 3. **机器人插件 (Koishi / AstrBot)**：独立运行的聊天机器人客户端，通过网络调用后端的 Integration API 对接店铺业务。
@@ -13,7 +13,7 @@ PRiSM Next 的统一平台支持多店铺，Worker 同时提供 API 与 React �
 
 金额从 REAL 元变为 INTEGER 分，券票保持自然整数，不能让旧代码与新数据库混用。统一平台的 `deploy:beta` 自动提供维护窗口和数据库写入屏障，保护首次从旧 stable 升级以及后续部署；独立兼容 API 的 `deploy:worker` 仍须自行停止旧写入并备份。详见下面的自动维护部署及 [计费整数与单位约定](money.md)。
 
-本地 `dev:local` 会在升级前生成 `.before-integer-money-*.sqlite` 备份并在事务内执行 0022；直接调用 `initializeSqliteSchema` 遇到旧金额 schema 会拒绝启动，防止误读。升级后核对金额、券票数量、JSON 定价和外键；回滚必须同时协调数据库与代码。
+本地 `dev:local` 会在升级前生成 `.before-integer-money-*.sqlite` 备份并在事务内执行 0022；直接调用 `initializeLocalDatabase` 遇到旧金额 schema 会拒绝启动，防止误读。升级后核对金额、券票数量、JSON 定价和外键；回滚必须同时协调数据库与代码。
 
 在进行任何部署之前，请确保您的宿主机环境已安装：
 - **Bun**：版本 1.3 或以上。
@@ -138,14 +138,25 @@ bun run deploy:beta
 
 ### 自动维护部署
 
-脚本先编译三个部署阶段，再开始改变线上服务；也可在生成生产平台配置后运行 `bun run scripts/deploy-platform.ts --dry-run`，仅编译三个阶段，不请求线上接口或执行迁移。
+脚本先编译 live 阶段（编译不过的提交不能占用部署排队），拿到部署权后、发维护预告之前做完所有可以提前做的事：
 
-1. 发布独立维护 Worker，网页、API、OAuth 回调及新设备连接均返回不可缓存的 HTTP 503 和 `Retry-After: 30`；页面显示「正在升级，请稍后重试」。不依赖旧 stable 认识维护开关。
+- 用 `wrangler versions upload` 依次上传 maintenance、verify、live 三个阶段的版本（含打包和静态资源上传），线上流量不变。Cloudflare 在这里就会拒绝超出体积或启动失败的 Worker。
+- 用 `wrangler triggers deploy` 按 live 配置更新自定义域名／路由和 Cron（它们不属于版本）；observability 在切换版本时由 `versions deploy` 同步。
+
+任何一步失败都直接结束：不发预告、不进入维护、不碰数据库。维护期间切换阶段只执行 `wrangler versions deploy <版本>@100%`，不再打包和上传。**live 必须最后上传**：部署成功后账号里最新的版本就是正在运行的版本；在控制台改 secret 或变量是基于最新版本生成新版本的，最新版本绝不能是维护页。如果部署在中途失败，最新版本与正在运行的版本不一致，此时 `wrangler secret put` 会拒绝执行，也不要在控制台改 secret／变量并部署，应先修复并重跑完整部署。
+
+版本不会提前暴露给访客：配置里 `preview_urls: false`，并且 Cloudflare 不给实现了 Durable Object 的 Worker 生成版本预览链接。
+
+**退回完整部署**：新增、删除或改名 Durable Object 类的发布（错误码 10211），以及从未部署过的新 Worker（10007），无法提前上传版本。脚本识别到这两个错误码后，先编译三个阶段，再像以前一样每个阶段执行一次 `wrangler deploy`，维护时间相应变长；日志写明 `This release cannot be uploaded ahead`。其他上传错误不退回，直接失败。
+
+也可在生成生产平台配置后运行 `bun run scripts/deploy-platform.ts --dry-run`，仅编译三个阶段，不请求线上接口或执行迁移。
+
+1. 把流量切到独立维护 Worker，网页、API、OAuth 回调及新设备连接均返回不可缓存的 HTTP 503 和 `Retry-After: 30`；页面显示「正在升级，请稍后重试」。不依赖旧 stable 认识维护开关。
 2. 通过仅部署脚本可认证的控制接口，原子安装 D1 写入屏障。旧版本已进入执行阶段的请求和后台任务也不能继续修改业务表；无需把固定等待时长当作排空证明。LiveBilling Durable Object 的名称、存储和待处理 visit 保留，alarm 延后 30 秒，不读取业务库或推送状态。店铺 Hub（ShopHub）的 alarm 同样不处理、每分钟往后推一次，所以维护期间到期的闲置关机不会丢，部署结束后执行。
 3. 屏障生效后获取 D1 Time Travel 恢复书签，并在构建日志及 `.wrangler/platform-deploy-*/recovery.json` 记录。请保留构建日志。没有获取到书签则停止，不开始迁移。
-4. 按文件名和数字前缀顺序执行未应用 SQL。沿用 Wrangler 的 `d1_migrations` 表和完整文件名，因此两个 0029 都会执行，已执行的文件跳过。SQL、重建表的屏障及迁移记录在同一个 D1 batch 内提交；失败整批回滚，之前成功的文件仍保留。部署流水线不再直接运行 `wrangler d1 migrations apply`，避免绕过屏障。
-5. 发布处于 verify 阶段的正式 Worker，继续返回维护响应。执行一次性 UTC 计费转换和位置时区补齐，检查完成标记、当前及历史方案的 UTC 状态、外键及真实 API 健康响应。数据转换失败保持屏障，重复部署不会再次偏移。
-6. 发布 live 阶段的正式 Worker，数据库仍关闭业务写入；仅在此前验证成功时解除屏障，再检查公开健康接口及预期提交号。公开 GET 与已确认的控制 POST 可能暂时命中不同部署阶段，因此每 2 秒重试、最多等待 180 秒；只有 HTTP 成功、`data.ok=true` 且 `x-prism-revision` 等于本次完整提交号才确认恢复。超时日志显示最后 HTTP 状态和提交号是否匹配，不记录响应内容。计时方案同时有 UTC 写入约束，迟到的旧代码不能重新发布本地时钟。
+4. 先向维护 Worker 一次性查询已应用的迁移名单（控制动作 `applied`，只在维护阶段回答），只发送名单里没有的文件，耗时不随历史迁移数量增长；日志写明已应用和待执行的数量。按文件名和数字前缀顺序执行未应用 SQL，Worker 执行每个文件前仍会再查一次记录。沿用 Wrangler 的 `d1_migrations` 表和完整文件名，因此两个 0029 都会执行，已执行的文件跳过。SQL、重建表的屏障及迁移记录在同一个 D1 batch 内提交；失败整批回滚，之前成功的文件仍保留。部署流水线不再直接运行 `wrangler d1 migrations apply`，避免绕过屏障。
+5. 切到处于 verify 阶段的正式 Worker，继续返回维护响应。执行一次性 UTC 计费转换和位置时区补齐，检查完成标记、当前及历史方案的 UTC 状态、外键及真实 API 健康响应。数据转换失败保持屏障，重复部署不会再次偏移。
+6. 切到 live 阶段的正式 Worker，数据库仍关闭业务写入；仅在此前验证成功时解除屏障，再检查公开健康接口及预期提交号，成功后日志写明本次维护持续约多少秒。公开 GET 与已确认的控制 POST 可能暂时命中不同部署阶段，因此每 2 秒重试、最多等待 180 秒；只有 HTTP 成功、`data.ok=true` 且 `x-prism-revision` 等于本次完整提交号才确认恢复。超时日志显示最后 HTTP 状态和提交号是否匹配，不记录响应内容。计时方案同时有 UTC 写入约束，迟到的旧代码不能重新发布本地时钟。
 
 屏障使用主 D1 控制行，不依赖 KV 的传播延迟。部署写入许可只在一个原子 batch 内打开并关闭，业务请求不能看到中间许可。控制接口校验每次部署随机生成的令牌和当前数据库所有者，普通账号、Bot 及其他部署不能借此写库；令牌不放在命令行或日志中。Worker 保留的仅为令牌哈希。数据库表的写入屏障只在维护期间拦截，恢复后正常业务可继续写入。
 
@@ -161,11 +172,11 @@ Cloudflare 构建身份需有当前 Worker 的部署权限、目标 D1 权限及
 
 统一平台配置在 `.env.example` 中，必需构建变量为 `D1_DATABASE_ID`、`CLOUDFLARE_ACCOUNT_ID`、`APP_ORIGIN`、`MUNET_CLIENT_ID` 和 `APPLE_TEAM_ID`。OAuth 客户端密钥、会话密钥和 URL 加密密钥等真实凭据放在 Cloudflare Secrets，不写入仓库。
 
-Cloudflare Workers Builds 的 Build command 使用 `bun run build:web`（检测到官方 `WORKERS_CI=1` 时，先验证构建变量并生成统一配置，再构建 React），Deploy command 使用 `bun run deploy:beta`；默认预览命令可继续使用 `bunx wrangler versions upload`。日常亦可使用统一指令 `bun run deploy:worker` 构建前端并发布统一 Worker。
+Cloudflare Workers Builds 的生产构建 Build command 留空，Deploy command 使用 `bun run deploy:beta`：它自己会构建 React 并生成配置，再填 `bun run build:web` 只会把网页构建两遍（约多花半分钟以上）。如果某个触发器要用默认预览命令 `bunx wrangler versions upload`，它的 Build command 才需要 `bun run build:web`（检测到官方 `WORKERS_CI=1` 时，先验证构建变量并生成统一配置，再构建 React）。日常亦可使用统一指令 `bun run deploy:worker` 构建前端并发布统一 Worker。
 
 推送到 `main` 就会触发这次部署，其中包括迁移。新迁移在推送前先用本地 D1 跑一遍（`bun run db:migrate:local`）：仓库里的测试用的是 Bun 自带的 SQLite，它比 D1 宽松，测试和 GitHub CI 通过不代表迁移能在 D1 上执行。已知的差别：D1 的复合 SELECT 最多 5 段，第 6 个 `UNION`／`UNION ALL` 会报 `too many terms in compound SELECT`，迁移失败后站点停在维护状态（`0051` 曾因此失败，改为用 `json_each` 读一张列表）。
 
-**部署排队**（`scripts/deploy-queue.ts`）：连续推送几个提交会同时触发几次构建。它们若同时部署，会互相覆盖对方的维护 Worker 和控制令牌，可能让旧版本上线并卡在维护状态。所以每次部署在编译检查之后、改动任何东西之前，先在目标 D1 的 `prism_deploy_queue` 表里排队：
+**部署排队**（`scripts/deploy-queue.ts`）：连续推送几个提交会同时触发几次构建。它们若同时部署，会互相覆盖对方的维护 Worker 和控制令牌，可能让旧版本上线并卡在维护状态。所以每次部署在编译检查之后、上传版本和改动任何东西之前，先在目标 D1 的 `prism_deploy_queue` 表里排队：
 
 - 同一时间只有一个部署在进行，其他的等它结束（每 15 秒看一次，最多等 15 分钟，超时则什么都不改、构建失败）。
 - 看到更新的提交（按提交时间）正在等、正在部署或已经部署过，就让路：不做任何改动，构建按成功结束，日志写明被哪个提交取代。所以连续推送时只有最新的提交真正上线；手动重跑一个旧提交的构建也会让路。
@@ -174,7 +185,7 @@ Cloudflare Workers Builds 的 Build command 使用 `bun run build:web`（检测�
 - 排队需要 Workers Builds 的 API token 能写 D1（D1 Edit）。没有这个权限时，日志会警告 `Deploy queue unavailable`，部署照常进行，但不排队、也不发维护通知，和以前一样。
 - 排队行里记的是本次控制令牌的哈希，格式和线上 Worker 校验时算的一样（SHA-256 的 base64url，43 个字符），线上 Worker 靠它认出持有部署权的那次部署。曾经排队只接受十六进制哈希，每次部署都在这里报 `Invalid token hash for the deploy queue`、按「排队不可用」处理，所以那段时间的部署既没有排队，也没有发出维护通知。
 
-**维护预告**：拿到部署权之后，脚本让当前线上的 Worker 给每家店的 Hub 发「系统维护」通知，由各 Bot 按播报组播报，然后等待通知里说的分钟数再进入维护；上线并通过健康检查后再发「维护完成」：这时线上已经是本次部署的新版本，它用本次的令牌认出持有部署权的这次部署，照样接收通知（曾经新版本把它当成不认识的部署步骤回 409，「维护完成」从没发出去过）。旧版本的 Worker 只认部署时的令牌，所以线上 Worker 改为对照排队表验证：持有部署权的那次部署才能发通知。带这个功能的第一次部署时，线上还是旧版本，不会有预告，也不等待。通知发不出去只记日志，不影响部署。
+**维护预告**：拿到部署权并上传好各阶段版本之后，脚本让当前线上的 Worker 给每家店的 Hub 发「系统维护」通知，由各 Bot 按播报组播报，然后等待通知里说的分钟数再进入维护；上线并通过健康检查后再发「维护完成」：这时线上已经是本次部署的新版本，它用本次的令牌认出持有部署权的这次部署，照样接收通知（曾经新版本把它当成不认识的部署步骤回 409，「维护完成」从没发出去过）。旧版本的 Worker 只认部署时的令牌，所以线上 Worker 改为对照排队表验证：持有部署权的那次部署才能发通知。带这个功能的第一次部署时，线上还是旧版本，不会有预告，也不等待。通知发不出去只记日志，不影响部署。
 
 | 构建变量 | 默认 | 说明 |
 |---|---|---|
@@ -296,8 +307,8 @@ Koishi 插件位于独立的 GitHub 仓库 `koishi-plugin-prism`，在本 monore
 
 PRiSM Next 对网络接口实行严格的数据库级 Token 认证拦截：
 
-- **员工端**：通过 `/rpc/admin/login` 进行登录。系统在数据库（SQLite/D1）中匹配加盐哈希的密码，并生成有时效的 `admin_sessions` 记录。
-- **玩家端**：通过 `/rpc/player-auth/login/by-identity` 使用已绑定外部身份创建 `player_sessions`。玩家浏览器随后只携带该会话 Token 调用 `/rpc/player/*`；后端从 token hash 解析唯一玩家，不接受 `X-PRiSM-Player-Id` 作为浏览器身份来源。
+- **员工端**：使用平台账号登录，并由店铺成员权限决定可访问的员工 API。
+- **玩家端**：使用平台账号会话调用店铺玩家 API；扫码操作通过服务端签发的资源 ticket 校验。
 - **机器人/店内入口**：调用第三方身份解析和后续 integration RPC 时，携带 `Authorization: Bearer <integration-api-token>`。
 - **机台直连**：HINATA IO 机台连接 `GET /io/ws`，携带设备看板签发的 `Authorization: Bearer <deviceToken>`；令牌按设备单独签发和轮换。部署需要 `MACHINE_RELAY` Durable Object 绑定（迁移 tag `machine-relay-v1`）。
 
@@ -400,19 +411,14 @@ Cloudflare 中生产 Deploy command 使用 `bun run deploy:beta`；关闭预览�
 
 Wrangler 报告上传/发布成功后，部署脚本会使用本次随机令牌调用只读 `probe`，确认自定义域名正在执行预期提交及阶段；此探测不读写 D1。确认后才执行 `begin`、迁移和恢复操作。404、临时网络错误及可重试 HTTP 状态使用最多三分钟的有界重试，每次网络请求最多十秒；认证后明确的 SQL/所有权错误立即失败。错误日志不打印令牌或任意响应体。
 
-若 Wrangler 已上传 Worker，但报 `Some triggers failed to deploy` 且原因包含 `Received a malformed response from the API`，脚本等待 10 秒、20 秒，最多两次用同一阶段配置执行 `wrangler triggers deploy`，补部署路由／自定义域名及 Cron。不会重新上传 Worker、重放迁移或跳过失败；触发器成功后仍必须通过上述认证探测。编译、上传、权限和配置错误不自动重试，触发器持续失败则停止流程并保留维护保护。此错误发生在 `deploy maintenance` 时，本次流程尚未执行 `begin` 或迁移，但维护 Worker 可能已经生效；修复后重跑完整部署，不要手动解除未知维护状态。
+若 `wrangler triggers deploy`（或退回完整部署时的 `wrangler deploy`）报 `Some triggers failed to deploy` 且原因包含 `Received a malformed response from the API`，脚本等待 10 秒、20 秒，最多两次用同一阶段配置执行 `wrangler triggers deploy`，补部署路由／自定义域名及 Cron。不会重新上传 Worker、重放迁移或跳过失败。编译、上传、权限和配置错误不自动重试，`versions deploy` 切换流量失败也不自动重试。正常流程里触发器在发预告之前更新，持续失败时线上仍是旧版本、没有进入维护；退回完整部署时此错误可能发生在 `deploy maintenance`，本次流程尚未执行 `begin` 或迁移，但维护 Worker 可能已经生效，修复后重跑完整部署，不要手动解除未知维护状态。
 
 `Deployment begin failed (404)` 表示控制请求在认证处被拒绝（或尚未到达预期 Worker），发生于本次数据库迁移之前；不能把它等同于 D1 UUID 错误。检查域名路由与部署绑定是否指向预期 Worker。`resume` 对已验证、同一部署所有者的重复请求返回成功，避免首次成功但响应丢失后重新关闭业务。上述改动仍保留维护期间的写入保护，不自动关闭未知部署的维护状态。
 
 恢复请求的 409 会区分阶段未就绪（可重试）、部署所有者变化、缺少验证和维护状态不符（立即失败）。部署日志只输出固定错误码，不丢弃可诊断的原因，也不打印任意响应体。并行构建或重试旧提交可能覆盖正在执行的发布；恢复时使用最新修复提交，且同一 Worker 只运行一个完整部署任务。
 
-### 首次安装凭据与机器 WebSocket 令牌
+### 初始化与设备令牌
 
-统一服务端的旧版单店初始化入口 `POST /rpc/setup/install`（以及 `/api/v1/setup/install`）现在必须提供一次性部署级安装令牌，避免未认证的外部请求抢占空白数据库。
+旧单店 `/rpc/setup/install`、`/api/v1/setup/install` 及部署变量 `PRISM_BOOTSTRAP_TOKEN_HASH` 已移除。通过平台账号创建店铺，使用 `/api/v1/shops/:shopCode/*` 业务 API。
 
-- 部署变量 `PRISM_BOOTSTRAP_TOKEN_HASH`：安装令牌原文的 SHA-256 十六进制摘要。未配置时初始化接口返回 HTTP 503。
-- 请求头 `X-PRiSM-Bootstrap-Token`：部署时生成的高强度随机令牌原文；摘要不应与令牌原文放在同一配置文件中。
-- 初始化完成后应移除该部署变量，并保证旧安装接口不能再次创建 owner。
-- 云端环境请使用 Cloudflare Secrets 配置此变量，不要将原文或摘要提交到 Git 仓库。
-
-机器 WebSocket `/rpc/machine/ws` 已移除，`role: "machine"` 的 API 令牌不再有用途。HINATA IO 机台在设备看板设为直连后获得自己的设备令牌。
+HINATA IO 机台在设备看板设为直连后获得自己的设备令牌。

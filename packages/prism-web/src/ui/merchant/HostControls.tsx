@@ -952,7 +952,7 @@ export function HostControls({
             <div className="flex flex-wrap items-center gap-2">
               {confirmPower === "reboot" ? (
                 <span className="inline-flex items-center gap-1.5 rounded-xl border border-coral/30 bg-panel px-2.5 py-1 text-xs">
-                  <span className="font-medium text-coral">{t("确认重启 Windows？")}</span>
+                  <span className="font-medium text-coral">{t("确认软重启 Windows？")}</span>
                   <button
                     type="button"
                     className="rounded-lg bg-coral px-2.5 py-1 font-medium text-white"
@@ -973,13 +973,13 @@ export function HostControls({
                   onClick={() => setConfirmPower("reboot")}
                 >
                   <RotateCcw size={13} aria-hidden="true" />
-                  {t("重启主机")}
+                  {t("软重启")}
                 </button>
               )}
 
               {confirmPower === "shutdown" ? (
                 <span className="inline-flex items-center gap-1.5 rounded-xl border border-coral/30 bg-panel px-2.5 py-1 text-xs">
-                  <span className="font-medium text-coral">{t("确认关闭 Windows？")}</span>
+                  <span className="font-medium text-coral">{t("确认软关机 Windows？")}</span>
                   <button
                     type="button"
                     className="rounded-lg bg-coral px-2.5 py-1 font-medium text-white"
@@ -1000,7 +1000,7 @@ export function HostControls({
                   onClick={() => setConfirmPower("shutdown")}
                 >
                   <Power size={13} aria-hidden="true" />
-                  {t("关闭主机")}
+                  {t("软关机")}
                 </button>
               )}
             </div>

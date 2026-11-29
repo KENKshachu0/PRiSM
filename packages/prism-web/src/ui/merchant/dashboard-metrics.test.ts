@@ -191,4 +191,41 @@ describe("dashboard metrics", () => {
     expect(ioStatusLabel({ tone: "on", readers: null })).toBe("IO 在线");
     expect(ioStatusLabel({ tone: "unsure", readers: null })).toBe("IO 连接未知");
   });
+
+  it("raises a dashboard alert for low-battery door locks", () => {
+    const summary = summarizeDashboardDevices(
+      [
+        machine({
+          id: "door-low",
+          name: "门店大门",
+          ttlockLockId: 101,
+          door: {
+            lockId: 101,
+            lockAlias: "大门",
+            lockMac: null,
+            electricQuantity: 12,
+            electricUpdatedAt: null,
+            liveBatteryQueriedAt: null,
+            hasGateway: true,
+            openState: null,
+            openStateUpdatedAt: null,
+            passageMode: null,
+            featureValue: null,
+            modelNum: null,
+            firmwareRevision: null,
+            syncedAt: null,
+            lowBattery: true,
+            features: null,
+          },
+          coinEnabled: false,
+        }),
+      ],
+      null,
+      {},
+      {},
+      false,
+    );
+    expect(summary.alertCount).toBe(1);
+    expect(summary.items[0]?.alert).toBe(true);
+  });
 });

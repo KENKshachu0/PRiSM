@@ -210,7 +210,7 @@ const screenshots = noticeCodes().filter(code => !staffOnly.has(code)).map((code
   if (pricing) pages[code] = renderPage({ ...base, capabilities: on("door"), gate: "entry", billing: { error: { message: item.body } } });
   return {
     code, body: item.body, display: item.display, presentation: item.presentation ?? "flow",
-    page: pricing ? code : code === "CHECKIN_CONSENT_REQUIRED" ? "entryDoor" : redeem ? "redeemForm" : flowPages[code] ?? (item.presentation === "field" ? "redeemForm" : item.presentation === "control" ? "cardsCapture" : "door"),
+    page: pricing ? code : code === "CHECKIN_CONSENT_REQUIRED" ? "entryDoor" : redeem ? "redeemForm" : card ? "cardsCapture" : flowPages[code] ?? (item.presentation === "field" ? "redeemForm" : item.presentation === "control" ? "cardsCapture" : "door"),
     action: pricing || flowPages[code] ? "none" : code === "CHECKIN_CONSENT_REQUIRED" ? "consent" : redeem ? "redeem" : card ? "card" : item.presentation === "field" ? "redeem" : item.presentation === "control" ? "coin" : "door",
     notices: card && code.startsWith("COIN_") ? ["CARD_SENT", code] : [code],
   };

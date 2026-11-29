@@ -173,7 +173,7 @@ export function actionCapability(action: string): CapabilityId | null {
   if (action === "key.press") return "keys";
   if (action === "coin") return "coin";
   if (action.startsWith("host.")) return "host";
-  if (action === "door.open") return "door";
+  if (action.startsWith("door.")) return "door";
   if (action.startsWith("table.")) return "table";
   return null;
 }
@@ -218,7 +218,9 @@ export function deviceActionGroups(
     if (caps.hinata_io) add("hinata_io", "aime.scan");
     if (caps.keys && (machine.keys?.length ?? 0) > 0) add("keys", "key.press");
     if (canOperateCoin(machine)) add("coin", "coin");
-    if (caps.door) add("door", "door.open");
+    if (caps.door)
+      for (const action of ["door.open", "door.unlock", "door.lock", "door.passage_mode"])
+        add("door", action);
   }
   return capabilityOrder
     .filter((capability) => groups.has(capability))

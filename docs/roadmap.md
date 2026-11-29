@@ -13,7 +13,7 @@
 - [x] **外部身份卡片绑定**：支持将 QQ 或 Aime 物理卡号绑定至同一玩家。提供 bot 身份自动识别及 staff 绑定 API。
 - [x] **前台/后台玩家查询**：支持查看玩家资料、钱包余额总览、已持有的道具/月卡/票券以及历史消费记录。
 - [x] **玩家状态管理**：支持封禁（`banned`）或禁用（`disabled`）指定玩家账号。
-- [x] **玩家 Web 端 API**：完成 player session 登录与 Hono `/rpc/player/*` 端点，浏览器不再依赖共享 Player Token 或手写玩家 ID。
+- [x] **玩家 Web 端 API**：完成 player session 登录与 Hono `/api/v1/shops/:shopCode/player/*` 端点，浏览器不再依赖共享 Player Token 或手写玩家 ID。
 
 ### B. 结算场次生命周期 (Session)
 - [x] **自动限制**：物理命令控制（door/power/coin/scan）必须在玩家启动活跃结算场次后方可使用。

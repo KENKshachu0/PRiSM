@@ -5,7 +5,6 @@ import {
   createD1DatabaseFromSqlite,
   createLocalServer,
   initializeLocalDatabase,
-  initializeSqliteSchema,
   type LocalServer,
 } from "../src/local-server.js";
 
@@ -117,13 +116,6 @@ describe("Local Server Entrypoint & Runtime", () => {
       expect(shopCount?.total).toBe(1);
     });
 
-    it("exports initializeSqliteSchema as an alias for initializeLocalDatabase", () => {
-      expect(initializeSqliteSchema).toBe(initializeLocalDatabase);
-      const db = new Database(":memory:");
-      initializeSqliteSchema(db);
-      const usersTable = db.query("PRAGMA table_info(users);").all();
-      expect(usersTable.length).toBeGreaterThan(0);
-    });
   });
 
   describe("createLocalServer", () => {
@@ -146,7 +138,7 @@ describe("Local Server Entrypoint & Runtime", () => {
 
       // 2. Unauthenticated player me request
       const unauthLegacy = await server.fetch(new Request(`http://localhost:${server.port}/api/v1/player/me`));
-      expect(unauthLegacy.status).toBe(401);
+      expect(unauthLegacy.status).toBe(404);
 
       const unauthShop = await server.fetch(new Request(`http://localhost:${server.port}/api/v1/shops/default/player/me`));
       expect(unauthShop.status).toBe(401);
@@ -185,9 +177,7 @@ describe("Local Server Entrypoint & Runtime", () => {
           headers: { Authorization: `Bearer ${sessionToken}` },
         }),
       );
-      expect(authLegacyRes.status).toBe(200);
-      const authLegacyJson = await authLegacyRes.json() as { data: { player: { id: string } } };
-      expect(authLegacyJson.data.player.id).toBe(authShopJson.data.player.id);
+      expect(authLegacyRes.status).toBe(404);
     });
 
   });

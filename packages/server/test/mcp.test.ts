@@ -8,6 +8,9 @@ import { clearRateLimitMemory } from "../src/middleware/rate-limit.js";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { getOrCreateShopDependencies, readTenantShop } from "../src/middleware/tenant.js";
+import { splitD1MigrationStatements } from "@prism/storage-sql";
+import { MCP_TOOL_PERMISSION_MAP } from "../src/mcp-permissions.js";
+import { purgeExpiredPlatformState } from "../src/tasks/cron-handlers.js";
 
 let db: Database;
 let app: ReturnType<typeof createApp>;
@@ -27,20 +30,28 @@ function request(path: string, init: RequestInit = {}, extraAllowedOrigins?: str
   return app.request(origin + path, init, { DB: createD1DatabaseFromSqlite(db), APP_ORIGIN: origin, EXTRA_ALLOWED_ORIGINS: extraAllowedOrigins });
 }
 const form = (body: Record<string, string>, loggedIn = false): RequestInit => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...(loggedIn ? { cookie: "arcadelink_session=session" } : {}) }, body: new URLSearchParams(body) });
-async function authorize(offlineAccess = false, consentOrigin?: string, writeAccess = false) {
+async function authorize(offlineAccess = false, consentOrigin?: string, writeAccess = false, selectedShopIds?: string[]) {
   const registration = await request("/oauth/mcp/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Test", redirect_uris: ["http://localhost:1234/callback"] }) });
   const { client_id } = await registration.json() as { client_id: string };
   const verifier = "v".repeat(43);
-  const parameters = { client_id, redirect_uri: "http://localhost:1234/callback", response_type: "code", code_challenge: await sha256(verifier), code_challenge_method: "S256", resource: origin + "/mcp/a", scope: ["prism:read", ...(writeAccess ? ["prism:write"] : []), ...(offlineAccess ? ["offline_access"] : [])].join(" "), state: "state" };
+  const parameters = { client_id, redirect_uri: "http://localhost:1234/callback", response_type: "code", code_challenge: await sha256(verifier), code_challenge_method: "S256", resource: origin + "/mcp", scope: ["prism:read", ...(writeAccess ? ["prism:write"] : []), ...(offlineAccess ? ["offline_access"] : [])].join(" "), state: "state" };
   const page = await request("/oauth/mcp/authorize?" + new URLSearchParams(parameters), { headers: { cookie: "arcadelink_session=session" } });
   expect(page.status).toBe(200);
   const id = (await page.text()).match(/name="request" value="([^"]+)"/)![1];
-  const consentInit = form({ request: id, decision: "allow" }, true);
-  if (consentOrigin) {
-    const headers = new Headers(consentInit.headers);
-    headers.set("origin", consentOrigin);
-    consentInit.headers = headers;
+  const consentBody = new URLSearchParams({ request: id, decision: "allow" });
+  if (selectedShopIds) {
+    consentBody.set("shops_submitted", "1");
+    for (const shopId of selectedShopIds) consentBody.append("shop", shopId);
   }
+  const consentInit: RequestInit = {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "arcadelink_session=session",
+      ...(consentOrigin ? { origin: consentOrigin } : {}),
+    },
+    body: consentBody,
+  };
   const consent = await request("/oauth/mcp/consent", consentInit);
   expect(consent.status).toBe(302);
   const callback = new URL(consent.headers.get("location")!);
@@ -55,26 +66,37 @@ test("OAuth consent, PKCE, single-use code, MCP transport, tenant isolation and 
   const { access_token } = await exchange.json() as { access_token: string };
   expect((await request("/oauth/mcp/token", form(grant))).status).toBe(400);
   const rpc = (path: string, method: string, params = {}) => request(path, { method: "POST", headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-  const initialized = await rpc("/mcp/a", "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  const initialized = await rpc("/mcp", "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
   expect(initialized.status).toBe(200);
   expect((await initialized.json() as { result: { serverInfo: { name: string } } }).result.serverInfo.name).toBe("prism");
-  const listed = await rpc("/mcp/a", "tools/list");
+  const listed = await rpc("/mcp", "tools/list");
   const catalog = (await listed.json() as { result: { tools: { name: string; annotations: { readOnlyHint: boolean } }[] } }).result.tools;
+  expect(catalog.map(tool => tool.name)).toContain("list_authorized_shops");
   expect(catalog.map(tool => tool.name)).toContain("get_player_assets");
   expect(catalog.filter(tool => !tool.annotations.readOnlyHint).map(tool => tool.name)).toEqual(["revoke_mcp_authorization"]);
-  const players = await rpc("/mcp/a", "tools/call", { name: "list_live_players", arguments: { limit: 5 } });
+  const players = await rpc("/mcp", "tools/call", { name: "list_live_players", arguments: { limit: 5 } });
   expect((await players.json() as { result: { structuredContent: { players: unknown[] } } }).result.structuredContent.players).toEqual([]);
-  expect((await rpc("/mcp/b", "tools/list")).status).toBe(401);
+  const otherShop = await rpc("/mcp", "tools/call", { name: "get_shop_info", arguments: { shopCode: "b" } });
+  expect((await otherShop.json() as { result: { isError?: boolean } }).result.isError).toBe(true);
+  expect((await rpc("/mcp/a", "tools/list")).status).toBe(404);
   db.run("DELETE FROM shop_members");
-  expect((await rpc("/mcp/a", "tools/list")).status).toBe(403);
+  expect((await rpc("/mcp", "tools/list")).status).toBe(403);
   await request("/oauth/mcp/revoke", form({ token: access_token, client_id: grant.client_id }));
-  expect((await rpc("/mcp/a", "tools/list")).status).toBe(401);
+  expect((await rpc("/mcp", "tools/list")).status).toBe(401);
 });
 test("discovery and invalid redirect metadata", async () => {
-  expect((await request("/.well-known/oauth-protected-resource/mcp/a")).status).toBe(200);
-  const challenge = await request("/mcp/a", { method: "POST" });
+  expect((await request("/.well-known/oauth-protected-resource/mcp")).status).toBe(200);
+  expect((await request("/.well-known/oauth-protected-resource")).status).toBe(200);
+  expect((await request("/.well-known/oauth-protected-resource/mcp/a")).status).toBe(404);
+  const legacyAuthorize = await request("/oauth/mcp/authorize?" + new URLSearchParams({
+    client_id: "c", redirect_uri: "http://localhost:1234/callback", response_type: "code",
+    code_challenge: "v".repeat(43), code_challenge_method: "S256", resource: origin + "/mcp/a",
+  }));
+  expect(legacyAuthorize.status).toBe(400);
+  const challenge = await request("/mcp", { method: "POST" });
   expect(challenge.status).toBe(401);
   expect(challenge.headers.get("www-authenticate")).toContain("resource_metadata");
+  expect(challenge.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource/mcp");
   const response = await request("/oauth/mcp/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["http://evil.test/callback"] }) });
   expect(response.status).toBe(400);
 });
@@ -90,7 +112,7 @@ test("browser MCP clients require explicit origins for preflight and OAuth regis
   const allowed = await request("/oauth/mcp/register", registration(trusted), trusted);
   expect(allowed.status).toBe(201);
   expect(allowed.headers.get("access-control-allow-origin")).toBe(trusted);
-  const preflight = await request("/mcp/a", {
+  const preflight = await request("/mcp", {
     method: "OPTIONS",
     headers: { origin: trusted, "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type, mcp-protocol-version" },
   }, trusted);
@@ -118,7 +140,7 @@ test("opaque-origin consent requires the user-bound nonce and leaves other endpo
 
 test("authorization codes bind client, redirect, resource and expiry and exchange atomically", async () => {
   const grant = await authorize();
-  for (const changed of [{ client_id: "other" }, { redirect_uri: "http://localhost:1234/other" }, { resource: origin + "/mcp/b" }]) {
+  for (const changed of [{ client_id: "other" }, { redirect_uri: "http://localhost:1234/other" }, { resource: origin + "/other-mcp" }]) {
     expect((await request("/oauth/mcp/token", form({ ...grant, ...changed }))).status).toBe(400);
   }
   const exchanged = await Promise.all([request("/oauth/mcp/token", form(grant)), request("/oauth/mcp/token", form(grant))]);
@@ -151,7 +173,7 @@ test("refresh rotates tokens, rejects binding changes and revokes the family on 
   const { grant, tokens } = await offlineTokens();
   expect(tokens.scope).toBe("prism:read offline_access");
   const refresh = { grant_type: "refresh_token", client_id: grant.client_id, refresh_token: tokens.refresh_token };
-  const changes: Record<string, string>[] = [{ client_id: "other" }, { resource: origin + "/mcp/b" }, { scope: "prism:write" }];
+  const changes: Record<string, string>[] = [{ client_id: "other" }, { resource: origin + "/other-mcp" }, { scope: "prism:write" }];
   for (const changed of changes) {
     expect((await request("/oauth/mcp/token", form({ ...refresh, ...changed }))).status).toBe(400);
   }
@@ -163,6 +185,9 @@ test("refresh rotates tokens, rejects binding changes and revokes the family on 
   expect((await request("/oauth/mcp/token", form(refresh))).status).toBe(400);
   expect((await request("/oauth/mcp/token", form({ ...refresh, refresh_token: next.refresh_token }))).status).toBe(400);
   expect(db.query("SELECT * FROM mcp_tokens").all()).toEqual([]);
+  expect(db.query("SELECT revoked_reason FROM mcp_authorizations").get()).toEqual({
+    revoked_reason: "refresh_replay",
+  });
 });
 test("refresh respects expiry and current membership and explicit revocation removes the family", async () => {
   const { grant, tokens } = await offlineTokens();
@@ -191,7 +216,7 @@ test("a separate Node MCP client connects to the real Bun HTTP listener", async 
     fetch: req => app.fetch(req, { DB: createD1DatabaseFromSqlite(db), APP_ORIGIN: origin }),
   });
   try {
-    const process = Bun.spawn(["node", fileURLToPath(new URL("./fixtures/mcp-http-client.mjs", import.meta.url)), `http://127.0.0.1:${server.port}/mcp/a`], {
+    const process = Bun.spawn(["node", fileURLToPath(new URL("./fixtures/mcp-http-client.mjs", import.meta.url)), `http://127.0.0.1:${server.port}/mcp`], {
       env: { ...Bun.env, PRISM_MCP_TEST_TOKEN: tokens.access_token },
       stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(15000),
     });
@@ -247,7 +272,7 @@ test("local initialization preserves early test tokens without deployed incremen
 });
 
 async function callTool(token: string, name: string, args: Record<string, unknown> = {}) {
-  const response = await request("/mcp/a", {
+  const response = await request("/mcp", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
@@ -264,6 +289,7 @@ test("read tools use real shop services and preserve currency units and tenant b
   db.run("INSERT INTO pricing_configs (shop_id,id,kind,name,enabled,provider_json,created_at,updated_at) VALUES ('a','fixed','charge.fixed','Fixed entry',1,?,'2026-01-01','2026-01-01')", [JSON.stringify({ id: "fixed", label: "Entry", amount: 500 })]);
   db.run("INSERT INTO player_checkouts (shop_id,id,player_id,subtotal,total,status,settled_at) VALUES ('a','bill','p',1234,1234,'settled','2026-06-01'),('b','bill','p',9999,9999,'settled','2026-06-01')");
   const requests: Array<[string, Record<string, unknown>]> = [
+    ["list_authorized_shops", {}],
     ["get_shop_info", {}], ["list_players", { search: "alice", limit: 1 }], ["get_player", { playerId: "p" }],
     ["get_player_assets", { playerId: "p" }], ["list_player_sessions", { playerId: "p" }], ["get_player_session", { playerId: "p", sessionId: "session-p" }],
     ["list_player_redemptions", { playerId: "p" }], ["list_player_checkouts", { playerId: "p" }],
@@ -311,9 +337,9 @@ test("authorization management is owner-scoped and revokes access and refresh to
   expect(db.query("SELECT family_id FROM mcp_tokens WHERE family_id='hidden-family'").get()).not.toBeNull();
   await callTool(tokens.access_token, "revoke_mcp_authorization", { authorizationId: target.id });
   expect((await request("/oauth/mcp/token", form({ grant_type: "refresh_token", client_id: other.grant.client_id, refresh_token: other.tokens.refresh_token }))).status).toBe(400);
-  expect((await request("/oauth/mcp/authorizations/a", { headers: { cookie: "arcadelink_session=session" } })).status).toBe(200);
+  expect((await request("/oauth/mcp/authorizations", { headers: { cookie: "arcadelink_session=session" } })).status).toBe(200);
   const current = authorizations.find(a => a.current)!;
-  expect((await request(`/oauth/mcp/authorizations/a/${current.id}`, { method: "DELETE", headers: { cookie: "arcadelink_session=session" } })).status).toBe(200);
+  expect((await request(`/oauth/mcp/authorizations/${current.id}`, { method: "DELETE", headers: { cookie: "arcadelink_session=session" } })).status).toBe(200);
   expect((await request("/oauth/mcp/token", form({ grant_type: "refresh_token", client_id: grant.client_id, refresh_token: tokens.refresh_token }))).status).toBe(400);
 });
 
@@ -518,4 +544,710 @@ test("remaining player, asset, refund and settlement mutations preserve normal s
   const second = await deps.businessItemOrderCommands.purchaseBusinessItem({ playerId, businessItemId, metadata: null });
   const cancelled = await mutate("cancel_business_order", { orderId: second.order.id });
   expect((cancelled.businessItemOrder as { status: string }).status).toBe("cancelled");
+});
+
+test("permission catalog maps every single MCP tool cleanly (92 tools total)", async () => {
+  const { tokens } = await writerTokens();
+  const listed = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${tokens.access_token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  expect(listed.status).toBe(200);
+  const tools = (
+    (await listed.json()) as { result: { tools: Array<{ name: string }> } }
+  ).result.tools.map((t) => t.name);
+  expect(tools.length).toBe(92);
+  expect(tools.slice().sort()).toEqual(Object.keys(MCP_TOOL_PERMISSION_MAP).sort());
+});
+
+test("upgraded consent UI supports bilingual CSP rendering, granular selection, and viewer fallback", async () => {
+  const reg = await request("/oauth/mcp/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Granular Client",
+      redirect_uris: ["http://localhost:4321/cb"],
+    }),
+  });
+  const { client_id } = (await reg.json()) as { client_id: string };
+  const verifier = "g".repeat(43);
+  const query = new URLSearchParams({
+    client_id,
+    redirect_uri: "http://localhost:4321/cb",
+    response_type: "code",
+    code_challenge: await sha256(verifier),
+    code_challenge_method: "S256",
+    resource: `${origin}/mcp`,
+    scope: "prism:read prism:write offline_access",
+    state: "s1",
+  });
+
+  // Bilingual consent HTML + CSP nonce + no form-action self restriction
+  const enPage = await request(`/oauth/mcp/authorize?${query}`, {
+    headers: { cookie: "arcadelink_session=session", "accept-language": "en-US,en;q=0.9" },
+  });
+  expect(enPage.status).toBe(200);
+  const csp = enPage.headers.get("content-security-policy") ?? "";
+  expect(csp).toContain("script-src 'nonce-");
+  expect(csp).not.toContain("form-action");
+  const enHtml = await enPage.text();
+  expect(enHtml).not.toContain("?checked");
+  expect(enHtml).not.toContain("?disabled");
+  expect(enHtml).toMatch(/value="read:players"[^>]*\bchecked\b/);
+  expect(enHtml).toMatch(/value="write:devices"[^>]*\bchecked\b/);
+  expect(enHtml).toContain('name="shop"');
+  expect(enHtml).toContain("Authorize “Granular Client”");
+  expect(enHtml).toContain("Authorized shops");
+  expect(enHtml).toContain("Read permissions");
+  expect(enHtml).toContain("Write &amp; control permissions");
+  expect(enHtml).toContain('name="shops_submitted" value="1"');
+  expect(enHtml).toContain('name="permissions_submitted" value="1"');
+  const reqId = enHtml.match(/name="request" value="([^"]+)"/)![1]!;
+
+  // Browser HTML error on invalid client vs JSON error for API clients
+  const htmlErr = await request("/oauth/mcp/authorize?client_id=missing", {
+    headers: { accept: "text/html" },
+  });
+  expect(htmlErr.status).toBe(400);
+  expect(htmlErr.headers.get("content-type")).toContain("text/html");
+  expect(await htmlErr.text()).toContain("invalid_request");
+
+  const jsonErr = await request("/oauth/mcp/authorize?client_id=missing");
+  expect(jsonErr.status).toBe(400);
+  expect(jsonErr.headers.get("content-type")).toContain("application/json");
+
+  // Empty shop selection and empty permission allow attempts fail cleanly without consuming the grant
+  const noShopAllow = new URLSearchParams({
+    request: reqId,
+    decision: "allow",
+    shops_submitted: "1",
+    permissions_submitted: "1",
+  });
+  noShopAllow.append("perm", "read:players");
+  expect(
+    (
+      await request("/oauth/mcp/consent", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: "arcadelink_session=session",
+        },
+        body: noShopAllow,
+      })
+    ).status,
+  ).toBe(400);
+
+  const emptyAllow = new URLSearchParams({
+    request: reqId,
+    decision: "allow",
+    shops_submitted: "1",
+    permissions_submitted: "1",
+  });
+  emptyAllow.append("shop", "a");
+  expect(
+    (
+      await request("/oauth/mcp/consent", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: "arcadelink_session=session",
+        },
+        body: emptyAllow,
+      })
+    ).status,
+  ).toBe(400);
+
+  // Submit subset of permissions (read:players + write:players, no offline_access, no write:devices)
+  const subset = new URLSearchParams({
+    request: reqId,
+    decision: "allow",
+    shops_submitted: "1",
+    permissions_submitted: "1",
+  });
+  subset.append("shop", "a");
+  subset.append("perm", "read:players");
+  subset.append("perm", "write:players");
+  const consentRes = await request("/oauth/mcp/consent", {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "arcadelink_session=session",
+    },
+    body: subset,
+  });
+  expect(consentRes.status).toBe(302);
+  const code = new URL(consentRes.headers.get("location")!).searchParams.get("code")!;
+
+  const tokenRes = await request(
+    "/oauth/mcp/token",
+    form({
+      grant_type: "authorization_code",
+      client_id,
+      code,
+      redirect_uri: "http://localhost:4321/cb",
+      resource: `${origin}/mcp`,
+      code_verifier: verifier,
+    }),
+  );
+  expect(tokenRes.status).toBe(200);
+  const issued = (await tokenRes.json()) as {
+    access_token: string;
+    refresh_token?: string;
+    scope: string;
+  };
+  expect(issued.refresh_token).toBeUndefined();
+  expect(issued.scope).toBe("prism:read prism:write");
+
+  const toolsRes = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${issued.access_token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  const toolNames = (
+    (await toolsRes.json()) as { result: { tools: Array<{ name: string }> } }
+  ).result.tools.map((t) => t.name);
+  expect(toolNames).toContain("list_authorized_shops");
+  expect(toolNames).toContain("list_players");
+  expect(toolNames).toContain("create_player");
+  expect(toolNames).toContain("get_operation_status");
+  expect(toolNames).not.toContain("request_device_action");
+  expect(toolNames).not.toContain("get_reports_summary");
+  expect(toolNames.length).toBe(22);
+
+  // Calling an unselected tool fails
+  const forbiddenTool = await callTool(issued.access_token, "get_reports_summary", {
+    from: "2026-01-01T00:00:00Z",
+    to: "2026-01-02T00:00:00Z",
+  });
+  expect(forbiddenTool.isError).toBe(true);
+
+  // Viewer role sees write permissions disabled and receives read-only access
+  db.run("INSERT INTO users (id) VALUES ('viewer-user')");
+  db.run("INSERT INTO shop_members (id,shop_id,user_id,role) VALUES ('m-viewer','a','viewer-user','staff')");
+  db.run(
+    "INSERT INTO staff_users (shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('a','s-viewer','viewer','Viewer','h','s','viewer','active','2026-01-01','2026-01-01')",
+  );
+  db.run("INSERT INTO shop_staff_accounts (shop_id,user_id,staff_id) VALUES ('a','viewer-user','s-viewer')");
+  db.run(
+    "INSERT INTO auth_sessions (id,user_id,token_hash,expires_at) VALUES ('viewer-sess','viewer-user',?,'2099-01-01')",
+    [await sha256("viewer-sess")],
+  );
+  const viewerPage = await request(`/oauth/mcp/authorize?${query}`, {
+    headers: { cookie: "arcadelink_session=viewer-sess" },
+  });
+  expect(viewerPage.status).toBe(200);
+  const viewerHtml = await viewerPage.text();
+  expect(viewerHtml).toContain("只读成员");
+  expect(viewerHtml).toContain('value="write:devices"');
+  expect(viewerHtml).toMatch(/value="write:devices"[^>]*\bdisabled\b/);
+  expect(viewerHtml).not.toMatch(/value="write:devices"[^>]*\bchecked\b/);
+  const viewerReq = viewerHtml.match(/name="request" value="([^"]+)"/)![1]!;
+  const viewerApprove = new URLSearchParams({
+    request: viewerReq,
+    decision: "allow",
+    shops_submitted: "1",
+    permissions_submitted: "1",
+    offline_access: "1",
+  });
+  viewerApprove.append("shop", "a");
+  viewerApprove.append("perm", "read:resources");
+  viewerApprove.append("perm", "write:players"); // viewer tries submitting write: silently filtered out
+  const viewerConsent = await request("/oauth/mcp/consent", {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      cookie: "arcadelink_session=viewer-sess",
+    },
+    body: viewerApprove,
+  });
+  expect(viewerConsent.status).toBe(302);
+  const viewerCode = new URL(viewerConsent.headers.get("location")!).searchParams.get("code")!;
+  const viewerToken = (await (
+    await request(
+      "/oauth/mcp/token",
+      form({
+        grant_type: "authorization_code",
+        client_id,
+        code: viewerCode,
+        redirect_uri: "http://localhost:4321/cb",
+        resource: `${origin}/mcp`,
+        code_verifier: verifier,
+      }),
+    )
+  ).json()) as { scope: string };
+  expect(viewerToken.scope).toBe("prism:read offline_access");
+});
+
+test("multi-shop OAuth consent selects subsets and enforces per-shop roles and shopCode requirement", async () => {
+  db.run("INSERT INTO shops (id,public_id,name,latitude,longitude,created_by) VALUES ('c','c','Shop c (viewer)',0,0,'owner'),('d','d','Forbidden Shop d',0,0,'stranger-owner')");
+  db.run("INSERT INTO shop_members (id,shop_id,user_id,role) VALUES ('member-b','b','owner','owner'),('member-c','c','owner','staff')");
+  db.run("INSERT INTO staff_users (shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('c','sc-viewer','viewer','Viewer','h','s','viewer','active','2026-01-01','2026-01-01')");
+  db.run("INSERT INTO shop_staff_accounts (shop_id,user_id,staff_id) VALUES ('c','owner','sc-viewer')");
+
+  const reg = await request("/oauth/mcp/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Multi-Shop Client", redirect_uris: ["http://localhost:7777/cb"] }),
+  });
+  const { client_id } = (await reg.json()) as { client_id: string };
+  const verifier = "m".repeat(43);
+  const authPage = await request(
+    "/oauth/mcp/authorize?" +
+      new URLSearchParams({
+        client_id,
+        redirect_uri: "http://localhost:7777/cb",
+        response_type: "code",
+        code_challenge: await sha256(verifier),
+        code_challenge_method: "S256",
+        resource: `${origin}/mcp`,
+        scope: "prism:read prism:write offline_access",
+        state: "multi",
+      }),
+    { headers: { cookie: "arcadelink_session=session" } },
+  );
+  expect(authPage.status).toBe(200);
+  const html = await authPage.text();
+  expect(html).toContain("Shop a");
+  expect(html).toContain("Shop b");
+  expect(html).toContain("Shop c (viewer)");
+  expect(html).not.toContain("Forbidden Shop d");
+  const reqId = html.match(/name="request" value="([^"]+)"/)![1]!;
+
+  // Submitting an inaccessible shop d is rejected cleanly
+  const badShop = new URLSearchParams({ request: reqId, decision: "allow", shops_submitted: "1" });
+  badShop.append("shop", "d");
+  expect(
+    (
+      await request("/oauth/mcp/consent", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", cookie: "arcadelink_session=session" },
+        body: badShop,
+      })
+    ).status,
+  ).toBe(403);
+
+  // Select shops a (owner) and c (viewer), leaving b unchecked
+  const allowAC = new URLSearchParams({ request: reqId, decision: "allow", shops_submitted: "1" });
+  allowAC.append("shop", "a");
+  allowAC.append("shop", "c");
+  const consentRes = await request("/oauth/mcp/consent", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", cookie: "arcadelink_session=session" },
+    body: allowAC,
+  });
+  expect(consentRes.status).toBe(302);
+  const code = new URL(consentRes.headers.get("location")!).searchParams.get("code")!;
+  const tokens = (await (
+    await request(
+      "/oauth/mcp/token",
+      form({
+        grant_type: "authorization_code",
+        client_id,
+        code,
+        redirect_uri: "http://localhost:7777/cb",
+        resource: `${origin}/mcp`,
+        code_verifier: verifier,
+      }),
+    )
+  ).json()) as Tokens;
+
+  const shopsList = await callTool(tokens.access_token, "list_authorized_shops");
+  expect(shopsList.isError).not.toBe(true);
+  expect(shopsList.structuredContent.defaultShopCode).toBeNull();
+  expect(shopsList.structuredContent.shopCodeRequired).toBe(true);
+  const authorized = shopsList.structuredContent.shops as Array<{ shopCode: string; staffRole: string; canWrite: boolean }>;
+  expect(authorized.map((s) => `${s.shopCode}:${s.staffRole}:${s.canWrite}`).sort()).toEqual([
+    "a:owner:true",
+    "c:viewer:false",
+  ]);
+
+  // Omitting shopCode with multiple shops fails cleanly
+  const missingCode = await callTool(tokens.access_token, "get_shop_info");
+  expect(missingCode.isError).toBe(true);
+  expect(missingCode.content[0]!.text).toContain("SHOP_CODE_REQUIRED");
+
+  // Unselected shop b is rejected
+  const unselectedShop = await callTool(tokens.access_token, "get_shop_info", { shopCode: "b" });
+  expect(unselectedShop.isError).toBe(true);
+  expect(unselectedShop.content[0]!.text).toContain("SHOP_NOT_AUTHORIZED");
+
+  // Explicit shopCode resolves each authorized shop independently
+  expect(((await callTool(tokens.access_token, "get_shop_info", { shopCode: "a" })).structuredContent as { id: string }).id).toBe("a");
+  expect(((await callTool(tokens.access_token, "get_shop_info", { shopCode: "c" })).structuredContent as { id: string }).id).toBe("c");
+
+  // Mixed-role write safety: write on owner shop a succeeds, write on viewer shop c is blocked
+  const writeA = await callTool(tokens.access_token, "create_player", {
+    shopCode: "a",
+    displayName: "Shop A Player",
+    operationId: crypto.randomUUID(),
+  });
+  expect(writeA.isError).not.toBe(true);
+  const writeC = await callTool(tokens.access_token, "create_player", {
+    shopCode: "c",
+    displayName: "Blocked Viewer Write",
+    operationId: crypto.randomUUID(),
+  });
+  expect(writeC.isError).toBe(true);
+  expect(db.query("SELECT count(*) AS count FROM players WHERE shop_id='a'").get()).toEqual({ count: 1 });
+  expect(db.query("SELECT count(*) AS count FROM players WHERE shop_id='c'").get()).toEqual({ count: 0 });
+});
+
+test("user account OAuth session management supports cross-shop listing, live shop/permission edits, and revocation", async () => {
+  // Make owner also owner of shop 'b'
+  db.run("INSERT INTO shop_members (id,shop_id,user_id,role) VALUES ('member-b','b','owner','owner')");
+  db.run("INSERT INTO users (id) VALUES ('stranger')");
+  db.run("INSERT INTO auth_sessions (id,user_id,token_hash,expires_at) VALUES ('stranger-sess','stranger',?,'2099-01-01')", [
+    await sha256("stranger-sess"),
+  ]);
+
+  // Create write+offline session authorized only on shop a, and read-only session authorized only on shop b
+  const grantA = await authorize(true, undefined, true, ["a"]);
+  const sessionA = {
+    grant: grantA,
+    tokens: (await (await request("/oauth/mcp/token", form(grantA))).json()) as Tokens,
+  };
+  const regB = await request("/oauth/mcp/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "Shop B Reader", redirect_uris: ["http://localhost:5555/cb"] }),
+  });
+  const { client_id: clientB } = (await regB.json()) as { client_id: string };
+  const verifierB = "b".repeat(43);
+  const pageB = await request(
+    "/oauth/mcp/authorize?" +
+      new URLSearchParams({
+        client_id: clientB,
+        redirect_uri: "http://localhost:5555/cb",
+        response_type: "code",
+        code_challenge: await sha256(verifierB),
+        code_challenge_method: "S256",
+        resource: `${origin}/mcp`,
+        scope: "prism:read offline_access",
+      }),
+    { headers: { cookie: "arcadelink_session=session", "user-agent": "PrismTestAgent/1.0" } },
+  );
+  const reqB = (await pageB.text()).match(/name="request" value="([^"]+)"/)![1]!;
+  const allowB = new URLSearchParams({ request: reqB, decision: "allow", shops_submitted: "1" });
+  allowB.append("shop", "b");
+  const consentB = await request("/oauth/mcp/consent", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", cookie: "arcadelink_session=session" },
+    body: allowB,
+  });
+  const codeB = new URL(consentB.headers.get("location")!).searchParams.get("code")!;
+  const tokB = (await (
+    await request(
+      "/oauth/mcp/token",
+      form({
+        grant_type: "authorization_code",
+        client_id: clientB,
+        code: codeB,
+        redirect_uri: "http://localhost:5555/cb",
+        resource: `${origin}/mcp`,
+        code_verifier: verifierB,
+      }),
+    )
+  ).json()) as Tokens;
+
+  // Trigger an MCP call on shop A to record lastUsedAt, and refresh shop B to record lastRefreshedAt
+  await callTool(sessionA.tokens.access_token, "get_shop_info");
+  await request(
+    "/oauth/mcp/token",
+    form({ grant_type: "refresh_token", client_id: clientB, refresh_token: tokB.refresh_token }),
+  );
+
+  const listRes = await request("/api/v1/account/oauth-authorizations", {
+    headers: { cookie: "arcadelink_session=session" },
+  });
+  expect(listRes.status).toBe(200);
+  const listPayload = (await listRes.json()) as {
+    data: {
+      authorizations: Array<{
+        id: string;
+        shopIds: string[];
+        shops: Array<{ id: string; publicId: string; staffRole: string | null }>;
+        status: string;
+        permissions: string[];
+        lastUsedAt: string | null;
+        lastRefreshedAt: string | null;
+        userAgent: string | null;
+        offlineAccessEnabled: boolean;
+        revokedReason: string | null;
+      }>;
+      permissionsCatalog: unknown[];
+      availableShops: Array<{ id: string; publicId: string }>;
+    };
+  };
+  expect(listPayload.data.permissionsCatalog.length).toBe(10);
+  expect(listPayload.data.availableShops.map((s) => s.id).sort()).toEqual(["a", "b"]);
+  expect(listPayload.data.authorizations.length).toBe(2);
+  const authA = listPayload.data.authorizations.find((a) => a.shopIds.includes("a"))!;
+  const authB = listPayload.data.authorizations.find((a) => a.shopIds.includes("b"))!;
+  expect(authA.lastUsedAt).not.toBeNull();
+  expect(authB.lastRefreshedAt).not.toBeNull();
+  expect(authB.userAgent).toBe("PrismTestAgent/1.0");
+
+  // Live shop edit via PATCH: expand authA to [a, b], verify shopCode requirement & B access, then narrow back to [a]
+  const addShopB = await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+    method: "PATCH",
+    headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+    body: JSON.stringify({ permissions: authA.permissions, shopIds: ["a", "b"] }),
+  });
+  expect(addShopB.status).toBe(200);
+  expect((await callTool(sessionA.tokens.access_token, "get_shop_info")).isError).toBe(true);
+  expect(((await callTool(sessionA.tokens.access_token, "get_shop_info", { shopCode: "b" })).structuredContent as { id: string }).id).toBe("b");
+  expect(
+    (
+      await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+        method: "PATCH",
+        headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+        body: JSON.stringify({ permissions: authA.permissions, shopIds: [] }),
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+        method: "PATCH",
+        headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+        body: JSON.stringify({ permissions: authA.permissions, shopIds: ["missing-shop"] }),
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+        method: "PATCH",
+        headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+        body: JSON.stringify({ permissions: authA.permissions, shopIds: ["a"] }),
+      })
+    ).status,
+  ).toBe(200);
+
+  // Stranger cannot see or mutate owner's authorizations
+  const strangerList = await request("/api/v1/account/oauth-authorizations", {
+    headers: { cookie: "arcadelink_session=stranger-sess" },
+  });
+  expect(((await strangerList.json()) as { data: { authorizations: unknown[] } }).data.authorizations).toEqual([]);
+  expect(
+    (
+      await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+        method: "PATCH",
+        headers: { cookie: "arcadelink_session=stranger-sess", "content-type": "application/json" },
+        body: JSON.stringify({ permissions: ["read:players"] }),
+      })
+    ).status,
+  ).toBe(404);
+
+  // Escalating read-only grant B with write permission is rejected
+  const escalate = await request(`/api/v1/account/oauth-authorizations/${authB.id}`, {
+    method: "PATCH",
+    headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+    body: JSON.stringify({ permissions: ["read:players", "write:players"] }),
+  });
+  expect(escalate.status).toBe(400);
+
+  // Empty permissions rejected
+  expect(
+    (
+      await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+        method: "PATCH",
+        headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+        body: JSON.stringify({ permissions: [] }),
+      })
+    ).status,
+  ).toBe(400);
+
+  // Narrow authA to read:players + write:players -> immediate enforcement on existing token!
+  const patchWrite = await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+    method: "PATCH",
+    headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+    body: JSON.stringify({ permissions: ["read:players", "write:players"] }),
+  });
+  expect(patchWrite.status).toBe(200);
+  const toolsAfterPatch = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${sessionA.tokens.access_token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  const narrowedNames = (
+    (await toolsAfterPatch.json()) as { result: { tools: Array<{ name: string }> } }
+  ).result.tools.map((t) => t.name);
+  expect(narrowedNames).not.toContain("request_device_action");
+  expect(narrowedNames).toContain("create_player");
+
+  // Downgrade authA to read-only and turn off offlineAccess
+  const patchReadOnly = await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+    method: "PATCH",
+    headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+    body: JSON.stringify({ permissions: ["read:players"], offlineAccess: false }),
+  });
+  expect(patchReadOnly.status).toBe(200);
+  const updatedA = ((await patchReadOnly.json()) as { data: { authorization: { scope: string; offlineAccessEnabled: boolean } } }).data.authorization;
+  expect(updatedA.scope).toBe("prism:read");
+  expect(updatedA.offlineAccessEnabled).toBe(false);
+
+  // Existing access token still works for read:players, fails on create_player, and refresh token was deleted
+  expect((await callTool(sessionA.tokens.access_token, "list_live_players")).isError).not.toBe(true);
+  expect((await callTool(sessionA.tokens.access_token, "create_player", { displayName: "Blocked", operationId: crypto.randomUUID() })).isError).toBe(true);
+  expect(
+    (
+      await request(
+        "/oauth/mcp/token",
+        form({ grant_type: "refresh_token", client_id: sessionA.grant.client_id, refresh_token: sessionA.tokens.refresh_token }),
+      )
+    ).status,
+  ).toBe(400);
+
+  // Re-enabling offlineAccess on a session without it is rejected
+  expect(
+    (
+      await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+        method: "PATCH",
+        headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+        body: JSON.stringify({ permissions: ["read:players"], offlineAccess: true }),
+      })
+    ).status,
+  ).toBe(400);
+
+  // Downgrading staff role to viewer blocks granting write permissions via PATCH
+  db.run("UPDATE staff_users SET role='viewer' WHERE shop_id='a'");
+  expect(
+    (
+      await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+        method: "PATCH",
+        headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+        body: JSON.stringify({ permissions: ["read:players", "write:players"] }),
+      })
+    ).status,
+  ).toBe(403);
+
+  // Revoke authA via account API (even after shop_members removal)
+  db.run("DELETE FROM shop_members WHERE shop_id='a'");
+  const delA = await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
+    method: "DELETE",
+    headers: { cookie: "arcadelink_session=session" },
+  });
+  expect(delA.status).toBe(200);
+  expect(
+    (
+      await request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${sessionA.tokens.access_token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      })
+    ).status,
+  ).toBe(401);
+
+  // History clear deletes revoked authA while keeping active authB
+  const clearRes = await request("/api/v1/account/oauth-authorizations/history", {
+    method: "DELETE",
+    headers: { cookie: "arcadelink_session=session" },
+  });
+  expect(((await clearRes.json()) as { data: { deletedCount: number } }).data.deletedCount).toBe(1);
+  const remaining = ((await (await request("/api/v1/account/oauth-authorizations", { headers: { cookie: "arcadelink_session=session" } })).json()) as { data: { authorizations: Array<{ id: string }> } }).data.authorizations;
+  expect(remaining.map((a) => a.id)).toEqual([authB.id]);
+
+  // Revoke-all marks remaining active session revoked
+  const revokeAll = await request("/api/v1/account/oauth-authorizations/revoke-all", {
+    method: "POST",
+    headers: { cookie: "arcadelink_session=session", "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(((await revokeAll.json()) as { data: { revokedCount: number } }).data.revokedCount).toBe(1);
+});
+
+test("0070 migration, local upgrade backfill, cron cleanup, and long MuNET OAuth next path work cleanly", async () => {
+  // 1. D1 0068 + 0070 sequential migration backfills existing tokens with ISO timestamps & shop_ids_json
+  const migrated = new Database(":memory:");
+  try {
+    migrated.run(readFileSync(new URL("../../../migrations/0068_mcp_oauth.sql", import.meta.url), "utf8"));
+    migrated.run(
+      "INSERT INTO mcp_tokens (token_hash,client_id,user_id,shop_id,resource,expires_at,family_id,scope) VALUES ('t1','c1','u1','s1','r1','2099-01-01T00:00:00.000Z','fam-read','prism:read'),('t2','c2','u1','s1','r1','2099-01-01T00:00:00.000Z','fam-write','prism:read prism:write')",
+    );
+    for (const sql of splitD1MigrationStatements(
+      readFileSync(new URL("../../../migrations/0070_mcp_oauth_sessions.sql", import.meta.url), "utf8"),
+    )) {
+      migrated.run(sql);
+    }
+    const readRow = migrated
+      .query<{ scope: string; shop_ids_json: string; permissions_json: string; created_at: string }, []>(
+        "SELECT scope, shop_ids_json, permissions_json, created_at FROM mcp_authorizations WHERE id='fam-read'",
+      )
+      .get()!;
+    const writeRow = migrated
+      .query<{ scope: string; shop_ids_json: string; permissions_json: string }, []>(
+        "SELECT scope, shop_ids_json, permissions_json FROM mcp_authorizations WHERE id='fam-write'",
+      )
+      .get()!;
+    expect(readRow.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(JSON.parse(readRow.shop_ids_json)).toEqual(["s1"]);
+    expect(JSON.parse(readRow.permissions_json)).not.toContain("write:players");
+    expect(JSON.parse(writeRow.permissions_json)).toContain("write:devices");
+  } finally {
+    migrated.close();
+  }
+
+  // 2. initializeLocalDatabase upgrades an 0068-era DB and backfills mcp_authorizations
+  const legacy = new Database(":memory:");
+  try {
+    legacy.run(readFileSync(new URL("../../../migrations/0068_mcp_oauth.sql", import.meta.url), "utf8"));
+    legacy.run(
+      "INSERT INTO mcp_tokens (token_hash,client_id,user_id,shop_id,resource,expires_at,family_id,scope) VALUES ('legacy-t','c1','u1','s1','r1','2099-01-01T00:00:00.000Z','fam-legacy','prism:read')",
+    );
+    initializeLocalDatabase(legacy);
+    initializeLocalDatabase(legacy);
+    expect(
+      legacy.query("SELECT id, shop_ids_json FROM mcp_authorizations WHERE id='fam-legacy'").get(),
+    ).toEqual({ id: "fam-legacy", shop_ids_json: '["s1"]' });
+  } finally {
+    legacy.close();
+  }
+
+  // 3. Cron cleanup purges expired grants/tokens/refresh tokens & >30d inactive authorizations
+  const now = new Date("2026-11-29T00:00:00.000Z");
+  db.run(
+    "INSERT INTO mcp_grants (id,client_id,user_id,shop_id,shop_ids_json,resource,redirect_uri,state,challenge,expires_at,status) VALUES ('g-old','c','u','','[\"a\"]','r','http://localhost/cb','','ch','2026-11-28T00:00:00.000Z','pending'),('g-new','c','u','','[\"a\"]','r','http://localhost/cb','','ch','2026-11-30T00:00:00.000Z','pending')",
+  );
+  db.run(
+    "INSERT INTO mcp_authorizations (id,client_id,user_id,shop_ids_json,resource,redirect_uri,requested_scope,scope,permissions_json,created_at,updated_at,expires_at,revoked_at) VALUES ('a-old-revoked','c','u','[\"a\"]','r','','prism:read','prism:read','[]','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z','2026-10-01T00:00:00Z','2026-10-01T00:00:00Z'),('a-recent-revoked','c','u','[\"a\"]','r','','prism:read','prism:read','[]','2026-11-20T00:00:00Z','2026-11-20T00:00:00Z','2026-12-20T00:00:00Z','2026-11-25T00:00:00Z'),('a-active','c','u','[\"a\"]','r','','prism:read','prism:read','[]','2026-11-20T00:00:00Z','2026-11-20T00:00:00Z','2026-12-20T00:00:00Z',NULL)",
+  );
+  await purgeExpiredPlatformState({ DB: createD1DatabaseFromSqlite(db) }, now);
+  expect(db.query("SELECT id FROM mcp_grants").all()).toEqual([{ id: "g-new" }]);
+  expect(
+    db.query("SELECT id FROM mcp_authorizations ORDER BY id").all(),
+  ).toEqual([{ id: "a-active" }, { id: "a-recent-revoked" }]);
+
+  // 4. Long /oauth/mcp/authorize?next=... (> 500 chars) is preserved by MuNET OAuth login
+  const longNext = `/oauth/mcp/authorize?client_id=c&redirect_uri=${encodeURIComponent("https://example.com/callback")}&state=${"x".repeat(600)}`;
+  const munetStart = await app.request(
+    `${origin}/api/v1/auth/munet?next=${encodeURIComponent(longNext)}`,
+    {},
+    {
+      DB: createD1DatabaseFromSqlite(db),
+      APP_ORIGIN: origin,
+      MUNET_CLIENT_ID: "mc",
+      MUNET_CLIENT_SECRET: "ms",
+    },
+  );
+  expect(munetStart.status).toBe(302);
+  const cookies = munetStart.headers.getSetCookie().join("; ");
+  expect(decodeURIComponent(cookies)).toContain("x".repeat(600));
 });

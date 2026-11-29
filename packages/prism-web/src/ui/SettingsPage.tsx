@@ -5,7 +5,14 @@ import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/brow
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Api, type AuthIdentity, type Passkey } from "../api";
 import { passkeyErrorMessage } from "../passkeys";
+import { McpAuthorizationsSection } from "./McpAuthorizationsSection";
 import { RequireLogin } from "./RequireLogin";
+
+function safeRelativePath(raw: string | null): string {
+  return raw && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\")
+    ? raw
+    : "/cards";
+}
 
 export function SettingsPage() {
   const { t, errorText } = useI18n();
@@ -17,7 +24,7 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const attemptedSetup = useRef(false);
   const setup = new URLSearchParams(location.search).get("setup") === "passkey";
-  const next = new URLSearchParams(location.search).get("next") || "/cards";
+  const next = safeRelativePath(new URLSearchParams(location.search).get("next"));
 
   const load = useCallback(async () => {
     const account = await Api.account();
@@ -32,7 +39,13 @@ export function SettingsPage() {
       const response = await startRegistration({ optionsJSON: await Api.passkeyRegistrationOptions() });
       await Api.registerPasskey(response);
       await load();
-      if (setup) navigate(next, { replace: true });
+      if (setup) {
+        if (next.startsWith("/oauth/")) {
+          window.location.assign(next);
+        } else {
+          navigate(next, { replace: true });
+        }
+      }
     } catch (caught) {
       setError(passkeyErrorMessage(caught));
     } finally {
@@ -55,7 +68,7 @@ export function SettingsPage() {
       <section className="mx-auto grid max-w-2xl gap-6">
         <div>
           <h1 className="text-2xl font-semibold">{t("账号设置")}</h1>
-          <p className="mt-3 text-ink/65">{t("管理登录身份与设备上的 Passkey。")}</p>
+          <p className="mt-3 text-ink/65">{t("管理登录身份、Passkey 与 OAuth 授权会话。")}</p>
           {error && <p className="mt-4 rounded border border-coral/30 bg-coral/10 px-3 py-2 text-sm text-coral">{errorText(error)}</p>}
         </div>
 
@@ -108,8 +121,14 @@ export function SettingsPage() {
             ))}
             {!browserSupportsWebAuthn() && <p className="text-sm text-ink/60">{t("当前设备不支持 Passkey。")}</p>}
           </div>
-          {setup && <Link className="mt-4 inline-flex text-sm font-medium text-mint" to={next} replace>{t("稍后设置")}</Link>}
+          {setup && (next.startsWith("/oauth/") ? (
+            <a className="mt-4 inline-flex text-sm font-medium text-mint" href={next}>{t("稍后设置")}</a>
+          ) : (
+            <Link className="mt-4 inline-flex text-sm font-medium text-mint" to={next} replace>{t("稍后设置")}</Link>
+          ))}
         </section>
+
+        <McpAuthorizationsSection />
 
         <section className="rounded border border-ink/10 bg-panel p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">

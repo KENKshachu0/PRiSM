@@ -1,3 +1,4 @@
+import { executeTTLockManagement } from "../../hardware/ttlock-management.js";
 /**
  * Hardware runners for the capability catalog, plus the per-request bus that
  * wires them to the readers in `device-state.ts`. Runners only talk to
@@ -5,16 +6,16 @@
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { createD1Executor } from "@prism/adapter-d1";
-import { normalizeTTLockConnectionConfig } from "@prism/application";
 import { createDeviceEventRepository } from "@prism/storage-sql";
 import type { DeviceEventVia } from "@prism/core";
 import { createEventDispatcher } from "../../events/dispatcher.js";
 import { eventSubscribers, type EventContext } from "../../events/subscribers.js";
 import type { EventSubscriber } from "../../events/dispatcher.js";
 import type { Env } from "../../bindings.js";
+import { logger } from "../../log.js";
 import { callHomeAssistantPower, callHomeAssistantService } from "../../hardware/home-assistant.js";
 import { normalizeHinataUrl, sendHinataCard, sendHinataCoin } from "../../hardware/hinata.js";
-import { TTLockClient } from "../../hardware/ttlock.js";
+import { TTLockApiError, type TTLockClient, type TTLockPassageModeConfig } from "../../hardware/ttlock.js";
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import { createDeviceBus, type ActionRunner, type PerformInput, type PerformResult, type RunOutcome } from "./bus.js";
 import { ioCanPress, type ResourceButton } from "./catalog.js";
@@ -22,6 +23,9 @@ import { coinKeyOf, doorConfigOf, hinataConfigOf, hostConfigOf, keysConfigOf, re
 import { resolveNodeChannel } from "../nodes.js";
 import { deviceRead, type HubCalls } from "../../durable-objects/shop-hub-client.js";
 import { climateSetting, deviceView, haBinding, readAfterAction, readClimate, readPower, type DeviceView } from "./device-state.js";
+import { createShopTTLockClient, hasTTLockCredentials, mergeDoorSummary } from "./ttlock-service.js";
+
+const ttlockLog = logger("ttlock");
 
 const KEY_PRESS_TTL_MS = 30_000;
 const FILE_TRANSFER_TTL_MS = 40_000;
@@ -322,32 +326,92 @@ function keyRunner(runtime: DeviceRuntime): ActionRunner {
   };
 }
 
-function doorRunner(runtime: DeviceRuntime): ActionRunner {
-  return async ({ device, payload }) => {
-    const config = doorConfigOf(device)!;
-    const row = await runtime.db
-      .prepare("SELECT value_json FROM app_settings WHERE shop_id=? AND key='devices.ttlock_connection'")
-      .bind(runtime.shopId)
-      .first<{ value_json: string }>();
-    const connection = normalizeTTLockConnectionConfig(row ? JSON.parse(row.value_json) : undefined);
-    if (!connection.accessToken && !connection.refreshToken && !(connection.appAccount && connection.appPwd)) {
+function withTTLockClient(
+  runtime: DeviceRuntime,
+  action: string,
+  run: (ctx: Parameters<ActionRunner>[0] & { client: TTLockClient; lockId: number }) => Promise<RunOutcome>,
+): ActionRunner {
+  return async (ctx) => {
+    const config = doorConfigOf(ctx.device)!;
+    const { client, connection } = await createShopTTLockClient({
+      db: runtime.db,
+      shopId: runtime.shopId,
+      fetcher: runtime.fetcher,
+      now: runtime.now,
+    });
+    if (!hasTTLockCredentials(connection)) {
       return { outcome: "failed", message: "店家尚未配置门锁" };
     }
-    const fetcher = runtime.fetcher ?? fetch;
-    const client = new TTLockClient({
-      connection,
-      fetcher: (url, init) => fetcher(url, { ...init, signal: AbortSignal.timeout(HA_TIMEOUT_MS) }),
-      onConnectionUpdated: async (value) => {
-        await runtime.db
-          .prepare("UPDATE app_settings SET value_json=?,updated_at=? WHERE shop_id=? AND key='devices.ttlock_connection'")
-          .bind(JSON.stringify(value), new Date().toISOString(), runtime.shopId)
-          .run();
-      },
-    });
-    const holder = typeof payload.holder === "string" ? payload.holder : "prism";
-    const code = await client.createRandomTemporaryPassword(config.lockId, `prism:${holder}`);
-    return { outcome: "ok", result: { temporaryPassword: code.password, expiresAt: code.expiresAt } };
+    try {
+      return await run({ ...ctx, client, lockId: config.lockId });
+    } catch (error) {
+      if (error instanceof TTLockApiError) {
+        return { outcome: "failed", message: error.message };
+      }
+      ttlockLog.error(`TTLock ${action} failed unexpectedly for lock ${config.lockId}`, {
+        event: "ttlock_action_error",
+        shopId: runtime.shopId,
+        deviceId: ctx.device.id,
+        lockId: config.lockId,
+        action,
+        error,
+      });
+      throw error;
+    }
   };
+}
+
+function doorRunner(runtime: DeviceRuntime): ActionRunner {
+  return withTTLockClient(runtime, "door.open", async ({ client, lockId, payload }) => {
+    const holder = typeof payload.holder === "string" ? payload.holder : "prism";
+    const code = await client.createRandomTemporaryPassword(lockId, `prism:${holder}`);
+    return { outcome: "ok", result: { temporaryPassword: code.password, expiresAt: code.expiresAt } };
+  });
+}
+
+function doorUnlockRunner(runtime: DeviceRuntime): ActionRunner {
+  return withTTLockClient(runtime, "door.unlock", async ({ client, lockId }) => {
+    await client.unlock(lockId);
+    return { outcome: "ok", result: { unlocked: true } };
+  });
+}
+
+function doorLockRunner(runtime: DeviceRuntime): ActionRunner {
+  return withTTLockClient(runtime, "door.lock", async ({ client, lockId }) => {
+    await client.lock(lockId);
+    return { outcome: "ok", result: { locked: true } };
+  });
+}
+
+function parsePassageModePayload(payload: Record<string, unknown>): TTLockPassageModeConfig | null {
+  if (typeof payload.enabled !== "boolean") return null;
+  const isAllDay = payload.isAllDay !== false;
+  const startMinutes = typeof payload.startMinutes === "number" && Number.isInteger(payload.startMinutes)
+    ? payload.startMinutes
+    : null;
+  const endMinutes = typeof payload.endMinutes === "number" && Number.isInteger(payload.endMinutes)
+    ? payload.endMinutes
+    : null;
+  const weekDays = Array.isArray(payload.weekDays)
+    ? payload.weekDays.filter((d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 1 && d <= 7)
+    : [];
+  return {
+    enabled: payload.enabled,
+    isAllDay,
+    startMinutes: isAllDay ? null : (startMinutes ?? 0),
+    endMinutes: isAllDay ? null : (endMinutes ?? 1439),
+    weekDays: weekDays.length ? [...new Set(weekDays)].sort((a, b) => a - b) : [1, 2, 3, 4, 5, 6, 7],
+  };
+}
+
+function doorPassageModeRunner(runtime: DeviceRuntime): ActionRunner {
+  return withTTLockClient(runtime, "door.passage_mode", async ({ client, device, lockId, payload }) => {
+    const passageMode = parsePassageModePayload(payload);
+    if (!passageMode) return { outcome: "failed", message: "常开模式配置无效" };
+    await client.configPassageMode(lockId, passageMode);
+    await mergeDoorSummary(runtime, device.id, lockId, { passageMode });
+    return { outcome: "ok", result: { passageMode } };
+  });
 }
 
 export function createRuntimeBus(runtime: DeviceRuntime) {
@@ -526,6 +590,18 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
       () => 20_000,
     ),
     "door.open": doorRunner(runtime),
+    "door.unlock": doorUnlockRunner(runtime),
+    "door.lock": doorLockRunner(runtime),
+    "door.passage_mode": doorPassageModeRunner(runtime),
+    "door.manage": withTTLockClient(runtime, "door.manage", async ({ client, lockId, payload }) => {
+      try {
+        return { outcome: "ok", result: await executeTTLockManagement(client, lockId, String(payload.command), payload.parameters) };
+      } catch (error) {
+        // Vendor messages may echo credential data. Persist only the error code for management requests.
+        if (error instanceof TTLockApiError) return { outcome: "failed", message: `TTLock 远程操作失败（${error.errcode ?? "未确认"}）` };
+        throw error;
+      }
+    }),
   };
   const bus = createDeviceBus({
     events: createDeviceEventRepository(createD1Executor(runtime.db, runtime.shopId)),

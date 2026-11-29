@@ -19,6 +19,8 @@ export type TileView = {
   /** Credits on the cabinet and its coin cap; `old` while the value is only what was last reported. */
   coins: { value: number; cap: number | null; old: boolean } | null;
   seats: { capacity: number; occupants: ResourceOccupancyView["occupants"] } | null;
+  /** Cached TTLock battery & gateway status (`device_state` `door/summary`). */
+  door: { battery: number | null; lowBattery: boolean; hasGateway: boolean | null } | null;
   /** When the idle rules switch it off, while it is running and counting down. */
   powerOffAt: string | null;
 };
@@ -76,7 +78,14 @@ export function tileView(
   const coins = direct && typeof credit === "number"
     ? { value: credit, cap: device.coinCap ?? null, old: device.relayOnline !== true || powered === false }
     : null;
-  const fault = !!io && io.tone === "on" && readers === 0;
+  const door = !caps.door
+    ? null
+    : {
+        battery: device.door?.electricQuantity ?? null,
+        lowBattery: !!device.door?.lowBattery,
+        hasGateway: device.door?.hasGateway ?? null,
+      };
+  const fault = (!!io && io.tone === "on" && readers === 0) || !!door?.lowBattery;
   const counting = !!powerOffAt && (powered !== false || climateRunning) && (caps.power || caps.climate);
   return {
     lit,
@@ -85,6 +94,7 @@ export function tileView(
     climate,
     io,
     coins,
+    door,
     seats: occupancy && occupancy.capacity > 0 ? { capacity: occupancy.capacity, occupants: occupancy.occupants } : null,
     powerOffAt: counting ? powerOffAt! : null,
   };

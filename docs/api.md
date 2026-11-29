@@ -1,6 +1,8 @@
 # PRiSM Next API 参考手册
 
-API 由 `packages/server-hono` 提供实现，本文档和服务端路由是客户端集成的接口依据。
+单店根 API、`/rpc/*` 与无版本 `/api/*` 转发已移除；业务请求使用 `/api/v1/shops/:shopCode/{player,staff,integration}/*`。
+
+API 由 `packages/server` 提供实现，本文档和服务端路由是客户端集成的接口依据。
 
 REST API 成功响应返回 JSON 格式的视图模型（View Model）。MCP 使用独立 JSON-RPC 协议，参见本文末尾的 MCP 接入说明。REST API 发生异常时，错误响应的格式如下：
 
@@ -91,21 +93,21 @@ REST API 成功响应返回 JSON 格式的视图模型（View Model）。MCP 使
 | --- | --- | --- |
 | `POST` | `/rpc/player-auth/login/by-identity` | 通过已绑定的 聊天平台、Aime、扫码身份等创建玩家会话；返回 `session.token` 和玩家基本信息。 |
 
-当前版本的登录接口是“可信入口第一版”：它只登录已经绑定的身份，不自动注册玩家。后续 OAuth、短信或扫码确认可以接到同一张 `player_sessions` 表，不需要改变 `/rpc/player/*` 的玩家自助接口。
+当前版本的登录接口是“可信入口第一版”：它只登录已经绑定的身份，不自动注册玩家。后续 OAuth、短信或扫码确认可以接到同一张 `player_sessions` 表，不需要改变 `/api/v1/shops/:shopCode/player/*` 的玩家自助接口。
 
 | 请求方法 | 路由路径 | 接口用途 |
 | --- | --- | --- |
-| `GET` | `/rpc/player/me` | 查询玩家个人信息、可用钱包总览和当前的活跃场次。 |
-| `GET` | `/rpc/player/assets` | 查询当前可用且可显示的资产持有及历史流水记录。 |
-| `GET` | `/rpc/player/sessions/history` | 查询历史结账场次。 |
-| `GET` | `/rpc/player/sessions/:sessionId/history` | 查询指定场次的收费明细项及折扣调整项。 |
-| `POST` | `/rpc/player/session/start` | 确认使用扫码的资源：开始该资源的计费方案及其依赖的方案，结束与之互斥的方案。请求带扫码 `ticket`、`consent: true`，以及扫码页预览给出的 `expectedRevision`；状态已变化时返回 `PRICING_STATE_REVISION_MISMATCH`。响应为 `{session, billing: {changed, created, started, stopped, kept}}`，`billing` 里是方案名。带 `openDoor: true` 时同时为扫码设备获取开门密码，响应多一个 `door`；只有计费开始成功才返回密码，门锁失败时 `door.error` 说明原因、计费仍然有效。见 [资源与资源组](resources.md)。 |
-| `POST` | `/rpc/player/device-commands` | 申请设备动作。动作使用明确类型：`door.open`、`power.on`、`power.off`、`ac.set_temperature`、`coin`、`aime.scan`，并通过 `target.kind` 区分设施设备和游戏机器。 |
-| `POST` | `/rpc/player/checkout/preview` | 预览当前场次结账费用，不关单。 |
-| `POST` | `/rpc/player/checkout/confirm` | 确认当前场次结账，扣减余额并关单。 |
-| `POST` | `/rpc/player/redeem` | 输入 CDK 兑换码兑换礼物。 |
-| `POST` | `/rpc/player/business-items/:businessItemId/purchase` | 购买前台发布的非计时服务商品（如门票、预约费等），要求处于活跃会话内，并即时扣减余额。 |
-| `GET` | `/rpc/player/business-item-orders` | 列出该玩家本人的非计时服务购买履约订单。 |
+| `GET` | `/api/v1/shops/:shopCode/player/me` | 查询玩家个人信息、可用钱包总览和当前的活跃场次。 |
+| `GET` | `/api/v1/shops/:shopCode/player/assets` | 查询当前可用且可显示的资产持有及历史流水记录。 |
+| `GET` | `/api/v1/shops/:shopCode/player/sessions/history` | 查询历史结账场次。 |
+| `GET` | `/api/v1/shops/:shopCode/player/sessions/:sessionId/history` | 查询指定场次的收费明细项及折扣调整项。 |
+| `POST` | `/api/v1/shops/:shopCode/player/session/start` | 确认使用扫码的资源：开始该资源的计费方案及其依赖的方案，结束与之互斥的方案。请求带扫码 `ticket`、`consent: true`，以及扫码页预览给出的 `expectedRevision`；状态已变化时返回 `PRICING_STATE_REVISION_MISMATCH`。响应为 `{session, billing: {changed, created, started, stopped, kept}}`，`billing` 里是方案名。带 `openDoor: true` 时同时为扫码设备获取开门密码，响应多一个 `door`；只有计费开始成功才返回密码，门锁失败时 `door.error` 说明原因、计费仍然有效。见 [资源与资源组](resources.md)。 |
+| `POST` | `/api/v1/shops/:shopCode/player/device-commands` | 申请设备动作。动作使用明确类型：`door.open`、`power.on`、`power.off`、`ac.set_temperature`、`coin`、`aime.scan`，并通过 `target.kind` 区分设施设备和游戏机器。 |
+| `POST` | `/api/v1/shops/:shopCode/player/checkout/preview` | 预览当前场次结账费用，不关单。 |
+| `POST` | `/api/v1/shops/:shopCode/player/checkout/confirm` | 确认当前场次结账，扣减余额并关单。 |
+| `POST` | `/api/v1/shops/:shopCode/player/redeem` | 输入 CDK 兑换码兑换礼物。 |
+| `POST` | `/api/v1/shops/:shopCode/player/business-items/:businessItemId/purchase` | 购买前台发布的非计时服务商品（如门票、预约费等），要求处于活跃会话内，并即时扣减余额。 |
+| `GET` | `/api/v1/shops/:shopCode/player/business-item-orders` | 列出该玩家本人的非计时服务购买履约订单。 |
 | `GET` | `/api/v1/shops/:shopCode/player/page` | 统一服务端驱动的店铺主页与玩家账号面板页（`?view=shop\|bill\|redeem\|history\|wallet\|bindings\|options[&item=][&cursor=]`），返回 `@prism/page-protocol` `Page`；实时账单通过 `billingInputs` 交由客户端算价；同时保留所有原有 `/api/v1/shops/:shopCode/player/*` 接口兼容已发布客户端。详见 [玩家扫码页](player-page.md)。 |
 | `POST` | `/api/v1/shops/:shopCode/player/action` | 执行店铺主页或账号面板动作（`checkout.confirm`、`redeem.submit`、`options.save`、`page.refresh`），携带 `operationId` 与可选 `view`/`payload`/`location`，返回最新 `Page` 及 `celebration`/`receipt`。 |
 
@@ -121,14 +123,14 @@ PLAYER_TOKEN=$(
   | jq -r '.session.token'
 )
 
-curl -X POST http://localhost:8787/rpc/player/session/start \
+curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/session/start \
   -H "Authorization: Bearer $PLAYER_TOKEN"
 ```
 
 申请投币一次：
 
 ```bash
-curl -X POST http://localhost:8787/rpc/player/device-commands \
+curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/device-commands \
   -H "Authorization: Bearer $PLAYER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"type":"coin","target":{"kind":"game_machine","id":"mai-1"},"payload":{"count":1}}'
@@ -146,7 +148,7 @@ curl -X POST http://localhost:8787/rpc/player/device-commands \
 设施动作示例：
 
 ```bash
-curl -X POST http://localhost:8787/rpc/player/device-commands \
+curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/device-commands \
   -H "Authorization: Bearer $PLAYER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"type":"power.on","target":{"kind":"facility","ref":"舞萌一号机"}}'
@@ -159,7 +161,7 @@ curl -X POST http://localhost:8787/rpc/player/device-commands \
 兑换礼物 CDK：
 
 ```bash
-curl -X POST http://localhost:8787/rpc/player/redeem \
+curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
   -H "Authorization: Bearer $PLAYER_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"code":"PRISM-2026"}'
@@ -171,91 +173,97 @@ curl -X POST http://localhost:8787/rpc/player/redeem \
 
 所有玩家当前资产读取统一执行同一组规则：持有数量必须大于 0，持有记录和关联资产定义都必须已生效且未过期，资产定义必须存在且未归档，玩家视图还会排除 `hiddenFromPlayer` 项。钱包、资产列表、兑换与结账回执均使用该统一结果；员工审计接口仍可查看过期、归档和隐藏记录。
 
-员工读取 `/rpc/staff/players/:playerId/assets` 时仍会得到全部当前持有记录，但每条 holding 由同一个统一入口附加 `availability`（`available` / `unavailable`）和 `unavailableReasons`。原因码覆盖数量非正、持有记录未生效或已过期、资产定义缺失、归档、未生效或已过期；Staff Web 只负责筛选和翻译原因，不自行按浏览器时间重新判断。该读取不会回写或清理数据库。
+员工读取 `/api/v1/shops/:shopCode/staff/players/:playerId/assets` 时仍会得到全部当前持有记录，但每条 holding 由同一个统一入口附加 `availability`（`available` / `unavailable`）和 `unavailableReasons`。原因码覆盖数量非正、持有记录未生效或已过期、资产定义缺失、归档、未生效或已过期；Staff Web 只负责筛选和翻译原因，不自行按浏览器时间重新判断。该读取不会回写或清理数据库。
 
 ## 员工后台 RPC 接口 (Staff RPC)
 
 | 请求方法 | 路由路径 | 接口用途 |
 | --- | --- | --- |
-| `GET` | `/rpc/staff/me` | 验证当前员工 Token，返回角色身份和读写权限。 |
-| `GET` | `/rpc/staff/users` | (Owner 专用) 获取系统员工列表。 |
-| `POST` | `/rpc/staff/users` | (Owner 专用) 创建新员工账号。 |
-| `PATCH` | `/rpc/staff/users/:staffUserId` | (Owner 专用) 修改员工昵称、角色以及启用/禁用状态。 |
-| `POST` | `/rpc/staff/users/:staffUserId/password` | (Owner 专用) 重置指定员工账号的密码。 |
-| `GET` | `/rpc/staff/api-tokens` | (Owner 专用) 查看外部接入密钥列表，不返回完整密钥。 |
-| `POST` | `/rpc/staff/api-tokens` | (Owner 专用) 创建机器人/店内入口或机器软件接入密钥，完整密钥只在创建结果中返回一次。 |
-| `POST` | `/rpc/staff/api-tokens/:tokenId/revoke` | (Owner 专用) 撤销指定外部接入密钥。 |
-| `GET` | `/rpc/staff/players` | 获取玩家列表，附带钱包余额总额、活跃会话摘要和外部身份绑定摘要。 |
-| `POST` | `/rpc/staff/players` | 创建新玩家，支持在创建时直接给予初始化资产。 |
-| `PATCH` | `/rpc/staff/players/:playerId/status` | 设置玩家状态（`active` / `disabled` / `banned`）。 |
-| `POST` | `/rpc/staff/players/:playerId/identities` | 绑定玩家外部物理卡或 平台身份。 |
-| `DELETE` | `/rpc/staff/players/:playerId/identities/:provider/:subject` | 解除指定的档案身份，包括 PRiSM 账号和 `aime` 身份。店内加密卡片绑定由平台独立管理。 |
-| `POST` | `/rpc/staff/players/:playerId/session/preview` | 预览为玩家开始一个方案会新增、结束、保留哪些方案。请求 `{pricingConfigId}`，必须指定（没有默认方案，不传返回 `PRICING_TARGET_REQUIRED`）；响应 `{pricingConfigId, planName, revision, changed, started, stopped, kept}`（方案名）。 |
-| `POST` | `/rpc/staff/players/:playerId/session/start` | 店员为玩家开始一个方案的计费，请求 `{pricingConfigId?, expectedRevision?}`（旧的 `pricingConfigIds` 最多一个）；必须指定方案，不传返回 `PRICING_TARGET_REQUIRED`。带预览的 `expectedRevision` 时，状态已变化返回 `409 PRICING_STATE_REVISION_MISMATCH`。一条 session 只计一个方案；同一方案最多一条，再次开始已在计费的方案返回原 session（`billing.created: false`）。响应 `{session, billing}`，`billing` 同扫码确认。与扫码、前台收银、机器人走同一个入口，见 [计费状态编排](pricing-sessions.md)。 |
-| `GET` | `/rpc/staff/players/:playerId/assets` | 检查并审计指定玩家的资产持有和变更流水。 |
-| `POST` | `/rpc/staff/players/:playerId/assets/grants` | 给玩家赠送/分发资产（货币、道具、月卡等）。 |
-| `POST` | `/rpc/staff/players/:playerId/assets/adjustments` | 按 `holdingId` 精确调整/扣减/ revoke 某条玩家持有记录，避免同类资产的不同有效期记录互相混淆。 |
-| `POST` | `/rpc/staff/players/:playerId/wallet/adjustment` | 按 `amount` 与 `reason` 调整玩家钱包；正数增加充值余额，负数执行余额冲正。 |
-| `GET` | `/rpc/staff/players/:playerId/sessions/history` | 查询该玩家的历史场次。 |
-| `GET` | `/rpc/staff/players/:playerId/checkouts` | 该玩家的全部结账单，含已归档（`archived: true`），按结账时间倒序；`limit`（默认 50，最多 200）/`offset` 分页，响应 `{records, page: {limit, offset, hasMore}}`，每条与 `/reports/checkouts` 相同。商户后台玩家面板的「消费记录」用它列出账单，点开读 `/reports/checkouts/:checkoutId` 显示完整时间轴。 |
-| `GET` | `/rpc/staff/players/:playerId/sessions/:sessionId/history` | 查询玩家某次结算的账单明细。 |
-| `GET` | `/rpc/staff/players/:playerId/redeem-records` | 查询该玩家的兑换记录，返回兑换码、礼物名称和兑换时间，用于玩家档案审计。 |
-| `POST` | `/rpc/staff/players/:playerId/checkout/preview` | 预览该玩家所有 active session 和未结 closed session 的统一结算结果；不关单、不扣款。 |
-| `POST` | `/rpc/staff/players/:playerId/checkout/confirm` | 关闭该玩家所有 active session，并统一结算所有未结 session。 |
-| `POST` | `/rpc/staff/players/:playerId/checkout/override` | 后台特权改单结算：指定最终金额与改单备注，存入审计项。 |
-| `POST` | `/rpc/staff/players/:playerId/sessions/:sessionId/stop` | 停止指定 session 的计时，保留为待结算，不立即扣款；依赖该 session 方案的其他 active session 在同一时间点一并停止。 |
-| `GET` | `/rpc/staff/live-players` | 获取在店玩家（含只剩未结账单的玩家）和 `billingSnapshot` 只读计费快照；浏览器后台线程复用引擎生成预估与时间轴。每条 session 带 `pricingConfigId`，响应带 `roster`（同 `staff/roster`），网页「在店」页的「按位置分组」使用它。默认 `estimatedTotal` 为 `null`；显式 `?playerId=...` 返回单玩家后端预估。 |
-| `GET` | `/rpc/staff/roster` | 在店的人与人数（`total`），每人只列在一处。带 `?name=` 时按资源名、别名或方案名只列一项，找不到返回 404 `ROSTER_TARGET_NOT_FOUND`。见下文「在店的人」。 |
-| `GET` | `/rpc/staff/sessions/active` | 获取全场当前的活跃场次。 |
-| `POST` | `/rpc/staff/sessions/active/checkout` | 一键结账/清理全场所有活跃场次。 |
-| `GET` | `/rpc/staff/pricing-effects` | 列出可绑定到资产的计费效果，如免时费、固定抵扣或比例折扣。 |
-| `PUT` | `/rpc/staff/pricing-effects/:effectId` | 新增或编辑计费效果，可设置作用范围、每日次数、最低消费门槛（`minSubtotal`）、生效时间、过期时间，以及适用的计时名称、计费方案和计费时段规则。 |
-| `POST` | `/rpc/staff/pricing-effects/:effectId/archive` | 软归档计费效果，历史资产引用保留但新配置不可继续使用。 |
-| `POST` | `/rpc/staff/pricing-effects/:effectId/restore` | 恢复已归档计费效果。 |
-| `GET` | `/rpc/staff/asset-definitions` | 列出资产定义的清单，含类型、编号、叠加方式、归档状态、定义有效期、关联优惠与 metadata。后台列表和只读详情展示这些已保存字段，见 [商户后台物品详情](merchant-asset-details.md)。 |
-| `PUT` | `/rpc/staff/asset-definitions/:assetType/:assetCode` | 新增或编辑某项资产定义，可绑定计费效果并设置资产定义有效期。 |
-| `POST` | `/rpc/staff/asset-definitions/:assetType/:assetCode/archive` | 软归档某项资产定义（保护历史引用不丢失）。 |
-| `POST` | `/rpc/staff/asset-definitions/:assetType/:assetCode/restore` | 恢复已归档的资产定义，使其恢复可用。 |
-| `GET` | `/rpc/staff/presents` | 查看所有礼物定义，包括已归档的定义和有效期。 |
-| `POST` | `/rpc/staff/presents` | 创建一个礼物定义，可包含多项发放内容，每项内容可单独设置有效期和 `maxPerPlayer`（正整数，该内容每位玩家最多领取的次数，不填为不限）。 |
-| `POST` | `/rpc/staff/presents/:presentId/archive` | 软归档礼物。 |
-| `POST` | `/rpc/staff/presents/:presentId/restore` | 恢复已归档的礼物。 |
-| `GET` | `/rpc/staff/business-items` | 查看非计时商品定义列表。 |
-| `POST` | `/rpc/staff/business-items` | 发布非计时商品项目（如门票、服务、预约）。 |
-| `POST` | `/rpc/staff/business-items/:businessItemId/archive` | 软归档商品项目。 |
-| `POST` | `/rpc/staff/business-items/:businessItemId/restore` | 恢复已归档商品项目。 |
-| `GET` | `/rpc/staff/business-item-orders` | 查看全场玩家的商品订单列表。 |
-| `POST` | `/rpc/staff/business-item-orders/:orderId/fulfill` | 确认订单核销履行（Fulfill）。 |
-| `POST` | `/rpc/staff/business-item-orders/:orderId/cancel` | 取消已支付商品订单，不执行物理删除，不包含自动退款。 |
-| `GET` | `/rpc/staff/redeem-codes` | 获取 CDK 码清单，返回每个码绑定的礼物、使用上限、已使用次数，以及已使用码的兑换人和兑换时间。已使用次数由 `redeem_records` 聚合而来，因此迁移过来的已兑换记录会在 Staff Web 中显示为已用。支持可选分页与筛选查询参数（`limit` 默认 30、上限 100，`offset`、`presentId`、`usage`=`unused\|partial\|exhausted\|revoked`、`validity`=`valid\|pending\|expired`、`search`）：带任一查询参数时按最新创建倒序返回当前页的 `{ redeemCodes, page: { limit, offset, total, hasMore } }`，未传参数时仍返回全量 `{ redeemCodes }`。Staff Web「资产与兑换 → 兑换码」页仅在切换到该页签时才请求接口，并提供关键词、绑定礼物、使用状态、有效状态显示筛选与滚动懒加载（每次 30 条）；点击「导出兑换码」时才按需读取全量清单并在浏览器本地按筛选导出 CSV（带 UTF-8 BOM，礼物名防公式注入）或纯文本（每行一个码）。 |
-| `POST` | `/rpc/staff/redeem-codes` | 创建单个自定义 CDK 兑换码（请求 `{ code, presentId, maxUseCount, activeAt, expiresAt }`）；`code` 去除首尾空白后须为 1–64 个非空字符且不能包含空格（`INVALID_REDEEM_CODE`），同店重复返回 `409 REDEEM_CODE_ALREADY_EXISTS`。 |
-| `POST` | `/rpc/staff/redeem-codes/batch` | 批量随机生成 CDK 兑换码，接收 `{ prefix?, count, presentId, maxUseCount, activeAt, expiresAt }`；生成结果采用与内部主键解耦的大写去歧义分组编码（`XXXX-XXXX-XXXX`，不含 `0/O/1/I/L`），`prefix` 为可选项（留空时不带前导 `-`，末尾多余 `-` 自动清理，不能包含空格）。 |
-| `POST` | `/rpc/staff/redeem-codes/:codeId/revoke` | 作废指定的 CDK 兑换码。 |
-| `GET` | `/rpc/staff/pricing-configs` | 获取系统已创建的计费规则配置，包含按时计费和固定收费方案。 |
-| `GET` | `/rpc/staff/pricing-extensions` | 获取已注册的运行时插件扩展（展示其需要资产的状态）。 |
-| `POST` | `/rpc/staff/pricing-configs` | 创建新的计费方案规则；`time.priority` 使用多条 `provider.rules`，并可带 `relations: { requires, conflicts }`（方案 ID 列表）；`time.cap` 使用封顶 `provider.rules`（管店里所有按时计费的方案，请求里的 `provider.includedPricingConfigIds` 保存时清空），`charge.fixed` 使用 `provider.label` 和 `provider.amount`。关系无法满足（循环、矛盾、未知方案、非计时方案）时拒绝保存，错误码为 `PRICING_RELATION_*`。不带 `provider.id` 时取新规则的 ID：计费历史和封顶按它记账，缺了它结账会失败。 |
-| `PATCH` | `/rpc/staff/pricing-configs/:pricingConfigId` | 修改现有计费方案；计费方案类型不可在更新时切换，后台会按原方案类型校验并提交完整 provider 内容。省略 `relations` 时保留原关系。管理视图对计时方案总是返回 `relations`。 |
-| `POST` | `/rpc/staff/pricing-configs/:pricingConfigId/archive` | 软归档计费方案。 |
-| `POST` | `/rpc/staff/pricing-configs/:pricingConfigId/restore` | 恢复已归档计费方案（默认处于禁用状态，需重新开启）。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/me` | 验证当前员工 Token，返回角色身份和读写权限。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/users` | (Owner 专用) 获取系统员工列表。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/users` | (Owner 专用) 创建新员工账号。 |
+| `PATCH` | `/api/v1/shops/:shopCode/staff/users/:staffUserId` | (Owner 专用) 修改员工昵称、角色以及启用/禁用状态。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/users/:staffUserId/password` | (Owner 专用) 重置指定员工账号的密码。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/api-tokens` | (Owner 专用) 查看外部接入密钥列表，不返回完整密钥。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/api-tokens` | (Owner 专用) 创建机器人/店内入口或机器软件接入密钥，完整密钥只在创建结果中返回一次。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/api-tokens/:tokenId/revoke` | (Owner 专用) 撤销指定外部接入密钥。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/players` | 获取玩家列表，附带钱包余额总额、活跃会话摘要和外部身份绑定摘要。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players` | 创建新玩家，支持在创建时直接给予初始化资产。 |
+| `PATCH` | `/api/v1/shops/:shopCode/staff/players/:playerId/status` | 设置玩家状态（`active` / `disabled` / `banned`）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/identities` | 绑定玩家外部物理卡或 平台身份。 |
+| `DELETE` | `/api/v1/shops/:shopCode/staff/players/:playerId/identities/:provider/:subject` | 解除指定的档案身份，包括 PRiSM 账号和 `aime` 身份。店内加密卡片绑定由平台独立管理。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/session/preview` | 预览为玩家开始一个方案会新增、结束、保留哪些方案。请求 `{pricingConfigId}`，必须指定（没有默认方案，不传返回 `PRICING_TARGET_REQUIRED`）；响应 `{pricingConfigId, planName, revision, changed, started, stopped, kept}`（方案名）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/session/start` | 店员为玩家开始一个方案的计费，请求 `{pricingConfigId?, expectedRevision?}`（旧的 `pricingConfigIds` 最多一个）；必须指定方案，不传返回 `PRICING_TARGET_REQUIRED`。带预览的 `expectedRevision` 时，状态已变化返回 `409 PRICING_STATE_REVISION_MISMATCH`。一条 session 只计一个方案；同一方案最多一条，再次开始已在计费的方案返回原 session（`billing.created: false`）。响应 `{session, billing}`，`billing` 同扫码确认。与扫码、前台收银、机器人走同一个入口，见 [计费状态编排](pricing-sessions.md)。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/players/:playerId/assets` | 检查并审计指定玩家的资产持有和变更流水。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/assets/grants` | 给玩家赠送/分发资产（货币、道具、月卡等）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/assets/adjustments` | 按 `holdingId` 精确调整/扣减/ revoke 某条玩家持有记录，避免同类资产的不同有效期记录互相混淆。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/wallet/adjustment` | 按 `amount` 与 `reason` 调整玩家钱包；正数增加充值余额，负数执行余额冲正。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/players/:playerId/sessions/history` | 查询该玩家的历史场次。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/players/:playerId/checkouts` | 该玩家的全部结账单，含已归档（`archived: true`），按结账时间倒序；`limit`（默认 50，最多 200）/`offset` 分页，响应 `{records, page: {limit, offset, hasMore}}`，每条与 `/reports/checkouts` 相同。商户后台玩家面板的「消费记录」用它列出账单，点开读 `/reports/checkouts/:checkoutId` 显示完整时间轴。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/players/:playerId/sessions/:sessionId/history` | 查询玩家某次结算的账单明细。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/players/:playerId/redeem-records` | 查询该玩家的兑换记录，返回兑换码、礼物名称和兑换时间，用于玩家档案审计。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/checkout/preview` | 预览该玩家所有 active session 和未结 closed session 的统一结算结果；不关单、不扣款。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/checkout/confirm` | 关闭该玩家所有 active session，并统一结算所有未结 session。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/checkout/override` | 后台特权改单结算：指定最终金额与改单备注，存入审计项。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/sessions/:sessionId/stop` | 停止指定 session 的计时，保留为待结算，不立即扣款；依赖该 session 方案的其他 active session 在同一时间点一并停止。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/live-players` | 获取在店玩家（含只剩未结账单的玩家）和 `billingSnapshot` 只读计费快照；浏览器后台线程复用引擎生成预估与时间轴。每条 session 带 `pricingConfigId`，响应带 `roster`（同 `staff/roster`），网页「在店」页的「按位置分组」使用它。默认 `estimatedTotal` 为 `null`；显式 `?playerId=...` 返回单玩家后端预估。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/roster` | 在店的人与人数（`total`），每人只列在一处。带 `?name=` 时按资源名、别名或方案名只列一项，找不到返回 404 `ROSTER_TARGET_NOT_FOUND`。见下文「在店的人」。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/sessions/active` | 获取全场当前的活跃场次。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/sessions/active/checkout` | 一键结账/清理全场所有活跃场次。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/pricing-effects` | 列出可绑定到资产的计费效果，如免时费、固定抵扣或比例折扣。 |
+| `PUT` | `/api/v1/shops/:shopCode/staff/pricing-effects/:effectId` | 新增或编辑计费效果，可设置作用范围、每日次数、最低消费门槛（`minSubtotal`）、生效时间、过期时间，以及适用的计时名称、计费方案和计费时段规则。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-effects/:effectId/archive` | 软归档计费效果，历史资产引用保留但新配置不可继续使用。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-effects/:effectId/restore` | 恢复已归档计费效果。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/asset-definitions` | 列出资产定义的清单，含类型、编号、叠加方式、归档状态、定义有效期、关联优惠与 metadata。后台列表和只读详情展示这些已保存字段，见 [商户后台物品详情](merchant-asset-details.md)。 |
+| `PUT` | `/api/v1/shops/:shopCode/staff/asset-definitions/:assetType/:assetCode` | 新增或编辑某项资产定义，可绑定计费效果并设置资产定义有效期。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/asset-definitions/:assetType/:assetCode/archive` | 软归档某项资产定义（保护历史引用不丢失）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/asset-definitions/:assetType/:assetCode/restore` | 恢复已归档的资产定义，使其恢复可用。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/presents` | 查看所有礼物定义，包括已归档的定义和有效期。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/presents` | 创建一个礼物定义，可包含多项发放内容，每项内容可单独设置有效期和 `maxPerPlayer`（正整数，该内容每位玩家最多领取的次数，不填为不限）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/presents/:presentId/archive` | 软归档礼物。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/presents/:presentId/restore` | 恢复已归档的礼物。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/business-items` | 查看非计时商品定义列表。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/business-items` | 发布非计时商品项目（如门票、服务、预约）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/business-items/:businessItemId/archive` | 软归档商品项目。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/business-items/:businessItemId/restore` | 恢复已归档商品项目。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/business-item-orders` | 查看全场玩家的商品订单列表。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/business-item-orders/:orderId/fulfill` | 确认订单核销履行（Fulfill）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/business-item-orders/:orderId/cancel` | 取消已支付商品订单，不执行物理删除，不包含自动退款。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/redeem-codes` | 获取 CDK 码清单，返回每个码绑定的礼物、使用上限、已使用次数，以及已使用码的兑换人和兑换时间。已使用次数由 `redeem_records` 聚合而来，因此迁移过来的已兑换记录会在 Staff Web 中显示为已用。支持可选分页与筛选查询参数（`limit` 默认 30、上限 100，`offset`、`presentId`、`usage`=`unused\|partial\|exhausted\|revoked`、`validity`=`valid\|pending\|expired`、`search`）：带任一查询参数时按最新创建倒序返回当前页的 `{ redeemCodes, page: { limit, offset, total, hasMore } }`，未传参数时仍返回全量 `{ redeemCodes }`。Staff Web「资产与兑换 → 兑换码」页仅在切换到该页签时才请求接口，并提供关键词、绑定礼物、使用状态、有效状态显示筛选与滚动懒加载（每次 30 条）；点击「导出兑换码」时才按需读取全量清单并在浏览器本地按筛选导出 CSV（带 UTF-8 BOM，礼物名防公式注入）或纯文本（每行一个码）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/redeem-codes` | 创建单个自定义 CDK 兑换码（请求 `{ code, presentId, maxUseCount, activeAt, expiresAt }`）；`code` 去除首尾空白后须为 1–64 个非空字符且不能包含空格（`INVALID_REDEEM_CODE`），同店重复返回 `409 REDEEM_CODE_ALREADY_EXISTS`。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/redeem-codes/batch` | 批量随机生成 CDK 兑换码，接收 `{ prefix?, count, presentId, maxUseCount, activeAt, expiresAt }`；生成结果采用与内部主键解耦的大写去歧义分组编码（`XXXX-XXXX-XXXX`，不含 `0/O/1/I/L`），`prefix` 为可选项（留空时不带前导 `-`，末尾多余 `-` 自动清理，不能包含空格）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/redeem-codes/:codeId/revoke` | 作废指定的 CDK 兑换码。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 获取系统已创建的计费规则配置，包含按时计费和固定收费方案。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/pricing-extensions` | 获取已注册的运行时插件扩展（展示其需要资产的状态）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 创建新的计费方案规则；`time.priority` 使用多条 `provider.rules`，并可带 `relations: { requires, conflicts }`（方案 ID 列表）；`time.cap` 使用封顶 `provider.rules`（管店里所有按时计费的方案，请求里的 `provider.includedPricingConfigIds` 保存时清空），`charge.fixed` 使用 `provider.label` 和 `provider.amount`。关系无法满足（循环、矛盾、未知方案、非计时方案）时拒绝保存，错误码为 `PRICING_RELATION_*`。不带 `provider.id` 时取新规则的 ID：计费历史和封顶按它记账，缺了它结账会失败。 |
+| `PATCH` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId` | 修改现有计费方案；计费方案类型不可在更新时切换，后台会按原方案类型校验并提交完整 provider 内容。省略 `relations` 时保留原关系。管理视图对计时方案总是返回 `relations`。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/archive` | 软归档计费方案。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/restore` | 恢复已归档计费方案（默认处于禁用状态，需重新开启）。 |
 | `GET` / `POST` / `PATCH` | `/api/v1/shops/:shopCode/staff/pricing-configs/changes[/:id]` | 价目修改记录与调价计划：时间轴、某时刻的预计价目（`/projected?at=`）、记录详情、恢复草稿（`/:id/restore-draft`）、新建 / 修改计划（`effectiveAt` 为空即立即生效）、取消（`/:id/cancel`）、立即生效（`/:id/apply-now`）。规则的新建、编辑、归档、恢复返回 `pendingConflicts`：会在到点时覆盖这次修改的待生效计划。详见 [价目修改记录与调价计划](pricing-changes.md)。 |
-| `GET` | `/rpc/staff/pricing-configs/:pricingConfigId/timeline?date=YYYY-MM-DD` | 获取指定日期下该方案的可视化 24 小时时间轴分段明细。 |
-| `POST` | `/rpc/staff/pricing-timeline/preview` | 发送未保存的计费规则草稿，计算并预览其 24 小时时间轴；普通计费草稿发送 `pricing`，全局封顶草稿发送 `priceCap` 与 `includedPricingConfigIds: []`。 |
-| `GET` | `/rpc/staff/settings` | 读取店铺通用和硬件设置。 |
-| `PUT` | `/rpc/staff/settings` | 更改店铺配置、投币冷却时间、新用户注册礼物包、Home Assistant、TTLock 和 Hinata IO 设置；`registration.defaultPresentId` 填现有礼物 ID，填 `null` 表示关闭。 |
-| `GET` | `/rpc/staff/device-states` | 获取设施设备上报状态，用于门禁、电源、空调、灯光等 Home Assistant 或设施网关视图。 |
-| `GET` | `/rpc/staff/machine-connections` | 获取游戏机器软件的 WebSocket 在线状态、能力列表、连接时间、最后心跳和断开时间。 |
-| `POST` | `/rpc/staff/device-actions` | 员工从后台直接发起设备动作。设备看板使用它发送 `power.on` / `power.off` / `door.open` / `ac.set_temperature` / `coin` / `aime.scan`，请求体为 `{ type, target: { kind, id }, payload? }`，返回 `{ action }`。 |
-| `GET` | `/rpc/staff/device-commands?limit=50` | 审计近期所有硬件发送指令的流水。失败命令会在 `payload.executorFailure.message` 中返回执行器原因，设备看板会直接展示。 |
-| `GET` | `/rpc/staff/events`（以及平台路由 `GET /api/v1/merchant/events?shopId=`） | 查询全店操作记录（同时覆盖绑定资源的设备动作、入场/上机，以及不绑定单个资源的结账、结账失败、余额调整、兑换、订单与店铺设置变更，`device` 为 `null`）。支持 `scope=all\|non_resource\|resource`、`category=all\|checkout\|session\|wallet\|redeem\|device\|shop`、`resourceId`、`playerId`、`capability`、`limit`（1–200）及游标 `before` 分页；返回 `{ nextCursor, events }`，每条附带 `device`、`player`、`staff`、`via` 与按店铺时区格式化的 `at`。 |
-| `GET` | `/rpc/staff/reports/summary?from=<iso>&to=<iso>` | 查询特定时段内未归档账单的收入；消费笔数、分发道具数和投币次数仍含归档账单。 |
-| `GET` | `/rpc/staff/reports/analytics?days=7\|14\|30` 或 `?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD` | 商户「历史」页与首页「仪表板」共用的经营统计汇总：支持 `days=7\|14\|30` 预设或自定义本地日期区间（含首尾最多 366 天，非法范围返回 400 `INVALID_REPORT_RANGE`）。按店铺时区归属自然日与小时，返回今日/昨日、当前周期/上一周期对比（含按店铺「单次有效在店时长上限」（默认 12 小时）截断计算的 `medianDurationMinutes`、`avgDurationMinutes`、`totalEffectiveDurationMinutes`、`totalInactiveDurationMinutes`、`inactiveCheckoutCount` 与 `medianTicket`/`avgTicket`）、每日趋势（营收、结账笔数、到店人次、投币次数）、24 小时客流分布、收款方式分布（余额结算及前台微信/支付宝/现金/其他，均排除已归档账单），以及按综合热度降序的 `topDevicesByHeat`（`plays > 0`；同一玩家在同一资源 3 分钟内的投币/刷卡/访问/游玩操作合并为一次游玩 `plays`，平局依次比较参与玩家数 `players` 与原始信号总数）。为兼容已有调用方仍返回按投币降序的 `topDevices`（`coins > 0`）。每个资源条目均含 `operations`、`coins`、`swipes`、`visits`、`plays`、`players`。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/timeline?date=YYYY-MM-DD` | 获取指定日期下该方案的可视化 24 小时时间轴分段明细。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-timeline/preview` | 发送未保存的计费规则草稿，计算并预览其 24 小时时间轴；普通计费草稿发送 `pricing`，全局封顶草稿发送 `priceCap` 与 `includedPricingConfigIds: []`。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/settings` | 读取店铺通用和硬件设置。 |
+| `PUT` | `/api/v1/shops/:shopCode/staff/settings` | 更改店铺配置、投币冷却时间、新用户注册礼物包、Home Assistant、TTLock（含区域预设与 `callbackSecret`）和 Hinata IO 设置；`registration.defaultPresentId` 填现有礼物 ID，填 `null` 表示关闭。 |
+| `GET` | `/api/v1/merchant/ttlock/locks?shopId=` | 商家后台发现 TTLock 账号名下门锁列表并刷新各关联资源的 `door/summary` 缓存（需可配置资源权限）。 |
+| `POST` | `/api/v1/merchant/ttlock/test?shopId=` | 测试 TTLock 连接凭据并预览可发现门锁数，不写入数据库配置。 |
+| `GET` | `/api/v1/merchant/machines/:id/door` | 读取资源绑定门锁的缓存状态 `summary`；传 `?sync=cloud` 时按 15 分钟 TTL 同步云端详情、网关与常开配置（不轮询蓝牙）。 |
+| `POST` | `/api/v1/merchant/machines/:id/door/refresh` | 显式刷新门锁：`mode` 支持 `"cloud"`（同步云端详情）、`"battery"`（实时电量，60 秒冷却返回 `429 TTLOCK_BATTERY_COOLDOWN`）、`"open_state"`（锁舌状态，15 秒冷却返回 `429 TTLOCK_OPEN_STATE_COOLDOWN`）。 |
+| `GET` | `/api/v1/merchant/machines/:id/door/records` | 按需分页读取 TTLock 开锁记录（`pageNo`、`pageSize`、`days`），已剔除 `keyboardPwd` 明文，并回写更新的缓存电量。 |
+| `POST` | `/api/v1/integrations/ttlock/callback/:shopPublicId` | TTLock 开放平台多租户回调入口（`?secret=` 或 `x-ttlock-secret` 匹配店铺 `callbackSecret`），返回纯文本 `"success"`，去重记录 `door.record` 事件（不存储 `keyboardPwd`）并更新缓存电量。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/device-states` | 获取设施设备上报状态，用于门禁、电源、空调、灯光等 Home Assistant 或设施网关视图。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/machine-connections` | 获取游戏机器软件的 WebSocket 在线状态、能力列表、连接时间、最后心跳和断开时间。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/device-actions` | 员工从后台直接发起设备动作。设备看板使用它与 `POST /api/v1/merchant/machines/:id/actions` 发送动作；其中门锁 `door.open` 生成 3 分钟临时密码，仅店员可用 `door.unlock` / `door.lock` / `door.passage_mode` 分别用于远程开锁、闭锁与配置常开模式（玩家扫码页与 `/api/v1/devices/session/actions` 仍只保留 `door.open`，提交后台专属动作返回 `403`）。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/device-commands?limit=50` | 审计近期所有硬件发送指令的流水。失败命令会在 `payload.executorFailure.message` 中返回执行器原因，设备看板会直接展示。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/events`（以及平台路由 `GET /api/v1/merchant/events?shopId=`） | 查询全店操作记录（同时覆盖绑定资源的设备动作、入场/上机，以及不绑定单个资源的结账、结账失败、余额调整、兑换、订单与店铺设置变更，`device` 为 `null`）。支持 `scope=all\|non_resource\|resource`、`category=all\|checkout\|session\|wallet\|redeem\|device\|shop`、`resourceId`、`playerId`、`capability`、`limit`（1–200）及游标 `before` 分页；返回 `{ nextCursor, events }`，每条附带 `device`、`player`、`staff`、`via` 与按店铺时区格式化的 `at`。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/reports/summary?from=<iso>&to=<iso>` | 查询特定时段内未归档账单的收入；消费笔数、分发道具数和投币次数仍含归档账单。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/reports/analytics?days=7\|14\|30` 或 `?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD` | 商户「历史」页与首页「仪表板」共用的经营统计汇总：支持 `days=7\|14\|30` 预设或自定义本地日期区间（含首尾最多 366 天，非法范围返回 400 `INVALID_REPORT_RANGE`）。按店铺时区归属自然日与小时，返回今日/昨日、当前周期/上一周期对比（含按店铺「单次有效在店时长上限」（默认 12 小时）截断计算的 `medianDurationMinutes`、`avgDurationMinutes`、`totalEffectiveDurationMinutes`、`totalInactiveDurationMinutes`、`inactiveCheckoutCount` 与 `medianTicket`/`avgTicket`）、每日趋势（营收、结账笔数、到店人次、投币次数）、24 小时客流分布、收款方式分布（余额结算及前台微信/支付宝/现金/其他，均排除已归档账单），以及按综合热度降序的 `topDevicesByHeat`（`plays > 0`；同一玩家在同一资源 3 分钟内的投币/刷卡/访问/游玩操作合并为一次游玩 `plays`，平局依次比较参与玩家数 `players` 与原始信号总数）。为兼容已有调用方仍返回按投币降序的 `topDevices`（`coins > 0`）。每个资源条目均含 `operations`、`coins`、`swipes`、`visits`、`plays`、`players`。 |
 | `GET` / `PUT` | `/api/v1/shops/:shopCode/staff/reports/settings` | 店铺统计设置 `{ settings: { stayCapHours } }`：每次计时从入场起最多计入多少小时有效在店时长，超出部分视为忘记结账（默认 12，整数 1–72，超出范围返回 422）。读取需店员身份，修改仅限店铺负责人；保存在 `app_settings` 的 `reports.settings`，统计汇总与 `source=1` 事实批次（返回 `stayCapHours`）均使用该值。 |
-| `GET` | `/rpc/staff/reports/analytics?source=1&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD` | 历史页批量事实模式，复用员工只读权限与 1–366 天校验，返回 `{ source: { range, asOf, checkoutRows, sessionRows, playerRows, operationRows, assetGrantCount } }`。`range` 为门店自然日对应的 UTC 左闭右开范围；结账数据包含所选区间及等长上期并排除归档，计时查询覆盖上期起点至期末的所有重叠计时或对应结账计时（含此前开始、未结束计时），新玩家/设备操作/资产入账限定所选区间，`operationRows` 同时并入实体读卡器 `card.consumed` 事件（仅 `operation_id IS NULL`，不与虚拟刷卡重复计数）及已登录有效访问事件 `resource.visited`。`checkoutRows.total` 明确为整数分，其余原汇总接口金额仍为元；计时包含 `player_id/started_at/ended_at/checkout_id`，并返回店铺的 `stayCapHours`。前端负责有效/无效在店时长截断与汇总、中位数/均值、按小时日均/中位数分布、综合热度排名与 Excel 生成。未支持此查询的适配器返回 503 `REPORT_SOURCE_UNAVAILABLE`。 |
-| `GET` | `/rpc/staff/reports/settlements?from=<iso>&to=<iso>&limit=50&offset=0` | 分页查询特定时段内结账流水；返回 `settlements` 和 `{ limit, offset, hasMore }`。 |
-| `GET` | `/rpc/staff/reports/checkouts?from=<iso>&to=<iso>&archive=active&limit=50&offset=0` | 整张账单分页，筛选 active / archived / all；返回 records 和 page。 |
-| `GET` | `/rpc/staff/reports/checkouts/:checkoutId` | 店铺范围完整历史账单，返回 record 与玩家同源的 receipt/时间轴。 |
-| `POST` | `/rpc/staff/reports/checkouts/:checkoutId/archive` | 店主/manager 输入 archived 布尔值归档或恢复；同步调整营业额，其他统计、玩家历史和余额不变。 |
-| `GET` | `/rpc/staff/reports/players?from=<iso>&to=<iso>&limit=20&offset=0` | 分页查询特定时段内玩家消费贡献榜；返回 `players` 和 `{ limit, offset, hasMore }`。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/reports/analytics?source=1&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD` | 历史页批量事实模式，复用员工只读权限与 1–366 天校验，返回 `{ source: { range, asOf, checkoutRows, sessionRows, playerRows, operationRows, assetGrantCount } }`。`range` 为门店自然日对应的 UTC 左闭右开范围；结账数据包含所选区间及等长上期并排除归档，计时查询覆盖上期起点至期末的所有重叠计时或对应结账计时（含此前开始、未结束计时），新玩家/设备操作/资产入账限定所选区间，`operationRows` 同时并入实体读卡器 `card.consumed` 事件（仅 `operation_id IS NULL`，不与虚拟刷卡重复计数）及已登录有效访问事件 `resource.visited`。`checkoutRows.total` 明确为整数分，其余原汇总接口金额仍为元；计时包含 `player_id/started_at/ended_at/checkout_id`，并返回店铺的 `stayCapHours`。前端负责有效/无效在店时长截断与汇总、中位数/均值、按小时日均/中位数分布、综合热度排名与 Excel 生成。未支持此查询的适配器返回 503 `REPORT_SOURCE_UNAVAILABLE`。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/reports/settlements?from=<iso>&to=<iso>&limit=50&offset=0` | 分页查询特定时段内结账流水；返回 `settlements` 和 `{ limit, offset, hasMore }`。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/reports/checkouts?from=<iso>&to=<iso>&archive=active&limit=50&offset=0` | 整张账单分页，筛选 active / archived / all；返回 records 和 page。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/reports/checkouts/:checkoutId` | 店铺范围完整历史账单，返回 record 与玩家同源的 receipt/时间轴。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/reports/checkouts/:checkoutId/archive` | 店主/manager 输入 archived 布尔值归档或恢复；同步调整营业额，其他统计、玩家历史和余额不变。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/reports/players?from=<iso>&to=<iso>&limit=20&offset=0` | 分页查询特定时段内玩家消费贡献榜；返回 `players` 和 `{ limit, offset, hasMore }`。 |
 
 已归档的资产定义、计费效果、礼物、商品项目和计费配置都会保留供历史账单与审计视图查阅。新员工赠送和新礼物不能使用已归档或不在有效期内的资产定义；已归档或过期的礼物不能被兑换；兑换码过期也会拒绝兑换。礼物过期但兑换码没过期、礼物没过期但兑换码过期，都会无法兑换；礼物和兑换码都有效但礼物内容过期时，兑换会成功记录，但过期内容不会到账。礼物可重复兑换（`oncePerPlayer` 为否）时，带 `maxPerPlayer` 的内容只在该玩家兑换此礼物的次数未超过上限时到账，超过后兑换仍然成功并记录，只是跳过该内容，可用于首充类优惠；如果所有有效内容都已达到上限，兑换会以 `PRESENT_GRANT_LIMIT_REACHED` 拒绝，不消耗兑换码次数。现有的兑换码、商品项目、插件和账本历史流水保持可读。已归档的资产定义、计费效果、礼物、商品项目和计费配置可以从 Staff Web 还原；已归档计费方案允许编辑并保存到原记录，但会继续保持归档和禁用，直到员工显式还原并开启。错误的草稿规则会从当前编辑列表中物理移除。导入的礼物授予日期会在仓储层恢复为 `Date | null`，避免旧 JSON 字符串破坏员工接口。导入的提供商有效负载可能仍包含退役的时间规则行或整段日期时间范围，以供迁移上下文使用；结算报价、会话启动营业时间验证、已启用配置验证和时间轴渲染会按领域规则处理这些历史行。
 
@@ -282,7 +290,7 @@ curl -X POST http://localhost:8787/rpc/player/redeem \
 
 已停止但未付款的 session 不算在店；`staff/live-players` 仍然列出这些玩家，方便结账。
 
-现场运营页以玩家为一级对象。`/rpc/staff/live-players` 会把同一玩家名下的多个未结 session 聚合为一行，并把每个 session 作为平级明细返回；这里的未结 session 包括 active session，以及已停止但 `payment_status = unpaid` 的 closed session。active session 的 `endedAt` 为 `null`，closed/unpaid session 会返回停止时写入的 `endedAt`，并且 `elapsedMinutes` 按 `startedAt` 到 `endedAt` 计算而不是继续滚到当前时间。若 session 没有标签，明细中的可选 `label` 字段会省略，而不是返回 `null`。`stayDurationMinutes` 按该玩家当前最久的未结 session 计算。统一平台默认响应包含 `billingSnapshot`，浏览器据此生成预估、时间轴、`globalCapWindows`、`pricingSegments` 与 `pricingCharges`；详见[在店预估快照](live-billing-performance.md)。自定义运行时无快照能力和显式 `?playerId=...` 请求保留后端预估。计算完成后的 `pricingCharges` 字段包含 `pricingConfigId`、`planName`、`ruleLabel` 和 `amount`，用于紧凑地说明这一条计时实际用了哪些计费方案。
+现场运营页以玩家为一级对象。`/api/v1/shops/:shopCode/staff/live-players` 会把同一玩家名下的多个未结 session 聚合为一行，并把每个 session 作为平级明细返回；这里的未结 session 包括 active session，以及已停止但 `payment_status = unpaid` 的 closed session。active session 的 `endedAt` 为 `null`，closed/unpaid session 会返回停止时写入的 `endedAt`，并且 `elapsedMinutes` 按 `startedAt` 到 `endedAt` 计算而不是继续滚到当前时间。若 session 没有标签，明细中的可选 `label` 字段会省略，而不是返回 `null`。`stayDurationMinutes` 按该玩家当前最久的未结 session 计算。统一平台默认响应包含 `billingSnapshot`，浏览器据此生成预估、时间轴、`globalCapWindows`、`pricingSegments` 与 `pricingCharges`；详见[在店预估快照](live-billing-performance.md)。自定义运行时无快照能力和显式 `?playerId=...` 请求保留后端预估。计算完成后的 `pricingCharges` 字段包含 `pricingConfigId`、`planName`、`ruleLabel` 和 `amount`，用于紧凑地说明这一条计时实际用了哪些计费方案。
 
 同一条 session 的 `pricingSegments` 是可展开的逐段计费解释；每段包含 `pricingConfigId`、`planName`、`providerId`、`ruleId`、`ruleLabel`、`actualStartedAt`、`actualEndedAt`、`ruleTimeRange`、`amount`、`intervalCap` 和 `intervalCapReached`。`actualStartedAt` 与 `actualEndedAt` 是后端以带明确偏移的 ISO 8601 时间戳（按店铺时区，UTC 可用 `Z`）返回的这次实际计费边界，不是仅有时钟的规则配置；`ruleTimeRange` 才是匹配规则的 `{ start, end }` 时钟范围。只有 `intervalCapReached = true` 时客户端才应显示该段的区间封顶状态，未达到时仍保留该段的真实金额而不显示封顶徽标。
 
@@ -300,7 +308,7 @@ curl -X POST http://localhost:8787/rpc/player/redeem \
 
 时间计费规则中的 `roundGraceMinutes`（宽限分钟）具有设备操作联动机制：如果玩家入场后未进行任何设备操作并于宽限期内退场，系统视为进店后未游玩离场，计费金额为 `0`；若玩家在场次期间发起并成功执行了除 `door.open` 门禁外的有效设备操作（包括 `coin` 投币、`aime.scan` 刷卡、`power.on` / `power.off` 开关电源、空调调温等），场次元数据会被自动打上 `deviceOperated: true`（或在结算时通过命令流水回溯补齐），使场次的首次进店免单宽限立即失效，强制收取至少 1 个计费单位的基础费用（即使时长不足 1 分钟或立即登出）；后续尾数取整宽限（例如 30 分钟单位计费时游玩 32 分钟仍按 1 单位计费）继续正常生效。
 
-员工发放资产时，`mergeStrategy` 可为 `stack`、`extend-time` 或 `replace`；普通余额、券和道具发放默认使用 `stack`。为了兼容旧客户端和简单发放入口，`/rpc/staff/players/:playerId/assets/grants` 在请求体没有传 `mergeStrategy` 时会按 `stack` 处理。`extend-time` 必须提供正数 `durationMs`，用于从当前到期时间或当前时间继续延长；顶层可选 `reason` 会进入资产流水，空值才回退为 `staff.asset.grant`。
+员工发放资产时，`mergeStrategy` 可为 `stack`、`extend-time` 或 `replace`；普通余额、券和道具发放默认使用 `stack`。为了兼容旧客户端和简单发放入口，`/api/v1/shops/:shopCode/staff/players/:playerId/assets/grants` 在请求体没有传 `mergeStrategy` 时会按 `stack` 处理。`extend-time` 必须提供正数 `durationMs`，用于从当前到期时间或当前时间继续延长；顶层可选 `reason` 会进入资产流水，空值才回退为 `staff.asset.grant`。
 
 报表汇总字段 `assetGrantTotal` 为兼容旧响应名称而保留，但当前语义是所选时间段内正向资产流水的记录笔数，不是把余额、券和时长等不同单位的 `delta` 相加。Dashboard 因此显示为“资产入账笔数”。报表日期范围由店铺配置的 `store.timeZone` 解释后转换为 UTC；结账和玩家排行列表通过 `offset` 继续读取，不能把首屏条数当成完整结果。
 
@@ -311,7 +319,7 @@ curl -X POST http://localhost:8787/rpc/player/redeem \
 向玩家赠送游戏代币 (Paid Balance)：
 
 ```bash
-curl -X POST http://localhost:8787/rpc/staff/players/player-1/assets/grants \
+curl -X POST http://localhost:8787/api/v1/shops/:shopCode/staff/players/player-1/assets/grants \
   -H "Authorization: Bearer <admin-session-token>" \
   -H "Content-Type: application/json" \
   -d '{"grants":[{"assetType":"currency","assetCode":"paid","amount":1000,"mergeStrategy":"stack","activeAt":null,"expiresAt":null}]}'
@@ -320,7 +328,7 @@ curl -X POST http://localhost:8787/rpc/staff/players/player-1/assets/grants \
 添加一条工作日时间计费规则：
 
 ```bash
-curl -X POST http://localhost:8787/rpc/staff/pricing-configs \
+curl -X POST http://localhost:8787/api/v1/shops/:shopCode/staff/pricing-configs \
   -H "Authorization: Bearer <admin-session-token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -354,22 +362,22 @@ Bot 向玩家开放哪些命令由 Bot 自己配置，后台不做限制：后�
 
 | 请求方法 | 路由路径 | 接口用途 |
 | --- | --- | --- |
-| `POST` | `/rpc/integration/players/by-identity/resolve` | 按外部身份查找已绑定玩家。 |
-| `POST` | `/rpc/integration/players/by-identity/register` | 按外部身份查找或注册玩家，并自动绑定该身份。 |
-| `POST` | `/rpc/integration/players/by-identity/session/start` | 按外部身份为玩家开始发请求的 Bot 资源的方案：Bot 的专属方案，否则它所属资源组的方案。旧版请求携带 `pricingConfigIds` 或 `label` 返回 `400 VALIDATION_FAILED`，已移除自行指定麻将方案的兼容路径；麻将改用统一上下桌接口；`entry` 被忽略；Bot 资源停用时返回 `403 BOT_DISABLED`。该方案已在计费时返回原 session（`created: false`）；方案依赖的其他方案会自动开始，互斥的方案会结束。响应 `{session, created, planName, billing}`，`billing` 同扫码确认。 |
-| `POST` | `/rpc/integration/players/by-identity/presence` | 一位玩家是否在店：`{inShop, plans, occupying}`，`plans` 为在计费的方案，`occupying` 为正在占用的资源。只剩未结账单的玩家 `inShop: false`。 |
-| `POST` | `/rpc/integration/players/by-identity/checkout/preview` | 按外部身份预览玩家当前 session 结算。 |
-| `POST` | `/rpc/integration/players/by-identity/checkout/confirm` | 按外部身份确认玩家当前 session 结算。 |
-| `POST` | `/rpc/integration/players/by-identity/sessions/:sessionId/stop` | 按外部身份停止这名玩家名下的单条 session，只结束计时并保留待结算，不立即扣款；依赖该方案的 session 一并停止。授权按玩家归属校验，不区分 session 由哪个渠道开启。 |
-| `POST` | `/rpc/integration/players/by-identity/wallet` | 按外部身份读取玩家钱包总览。 |
-| `POST` | `/rpc/integration/players/by-identity/assets` | 按外部身份读取玩家资产持有与流水。 |
-| `POST` | `/rpc/integration/players/by-identity/history` | 按外部身份读取玩家计时记录。 |
-| `POST` | `/rpc/integration/players/by-identity/redeem` | 按外部身份为玩家兑换礼物码。 |
-| `POST` | `/rpc/integration/players/by-identity/device-actions` | 按外部身份申请设备动作，例如启机、投币或 Aime 扫卡；后端会先解析玩家并检查 active session、投币冷却等规则。 |
-| `GET` | `/rpc/integration/bot` | Bot 自己的设置、店铺编号和店铺知识（店员、货币名称、门锁、麻将桌），只经连接可达。`shop: { code, name }` 让插件不必自己配置店铺编号。`settings` 是 Bot 资源上的店家设置。 |
-| `GET` | `/rpc/integration/roster` | 同 `staff/roster`；Bot 的 `list` 使用它。 |
-| `GET` | `/rpc/integration/sessions/active` | 机器人列出在场所有活跃 session，含玩家对外身份（聊天平台等）以便从聊天平台拉取昵称。每条 session 带 `pricingConfigId` 与 `planName`。 |
-| `GET` | `/rpc/integration/device-states` | 机器人列出当前所有设备上报的电源/状态，供 `/show` 一类查询。`deviceStates[].state` 是普通字符串（如 `on`、`off`），不得再包装为 JSON 字符串。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/resolve` | 按外部身份查找已绑定玩家。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/register` | 按外部身份查找或注册玩家，并自动绑定该身份。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/session/start` | 按外部身份为玩家开始发请求的 Bot 资源的方案：Bot 的专属方案，否则它所属资源组的方案。旧版请求携带 `pricingConfigIds` 或 `label` 返回 `400 VALIDATION_FAILED`，已移除自行指定麻将方案的兼容路径；麻将改用统一上下桌接口；`entry` 被忽略；Bot 资源停用时返回 `403 BOT_DISABLED`。该方案已在计费时返回原 session（`created: false`）；方案依赖的其他方案会自动开始，互斥的方案会结束。响应 `{session, created, planName, billing}`，`billing` 同扫码确认。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/presence` | 一位玩家是否在店：`{inShop, plans, occupying}`，`plans` 为在计费的方案，`occupying` 为正在占用的资源。只剩未结账单的玩家 `inShop: false`。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/checkout/preview` | 按外部身份预览玩家当前 session 结算。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/checkout/confirm` | 按外部身份确认玩家当前 session 结算。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/sessions/:sessionId/stop` | 按外部身份停止这名玩家名下的单条 session，只结束计时并保留待结算，不立即扣款；依赖该方案的 session 一并停止。授权按玩家归属校验，不区分 session 由哪个渠道开启。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/wallet` | 按外部身份读取玩家钱包总览。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/assets` | 按外部身份读取玩家资产持有与流水。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/history` | 按外部身份读取玩家计时记录。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/redeem` | 按外部身份为玩家兑换礼物码。 |
+| `POST` | `/api/v1/shops/:shopCode/integration/players/by-identity/device-actions` | 按外部身份申请设备动作，例如启机、投币或 Aime 扫卡；后端会先解析玩家并检查 active session、投币冷却等规则。 |
+| `GET` | `/api/v1/shops/:shopCode/integration/bot` | Bot 自己的设置、店铺编号和店铺知识（店员、货币名称、门锁、麻将桌），只经连接可达。`shop: { code, name }` 让插件不必自己配置店铺编号。`settings` 是 Bot 资源上的店家设置。 |
+| `GET` | `/api/v1/shops/:shopCode/integration/roster` | 同 `staff/roster`；Bot 的 `list` 使用它。 |
+| `GET` | `/api/v1/shops/:shopCode/integration/sessions/active` | 机器人列出在场所有活跃 session，含玩家对外身份（聊天平台等）以便从聊天平台拉取昵称。每条 session 带 `pricingConfigId` 与 `planName`。 |
+| `GET` | `/api/v1/shops/:shopCode/integration/device-states` | 机器人列出当前所有设备上报的电源/状态，供 `/show` 一类查询。`deviceStates[].state` 是普通字符串（如 `on`、`off`），不得再包装为 JSON 字符串。 |
 
 Integration body 支持结构化身份和简写身份：
 
@@ -399,7 +407,7 @@ Integration body 支持结构化身份和简写身份：
 机器人或自助入口请求机器动作时，不需要先查玩家 ID。以 平台用户触发 maimai 投币为例：
 
 ```bash
-curl -X POST https://prism.example.com/rpc/integration/players/by-identity/device-actions \
+curl -X POST https://prism.example.com/api/v1/shops/:shopCode/integration/players/by-identity/device-actions \
   -H "Authorization: Bearer <integration-token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -547,4 +555,8 @@ React `/admin` 账号管理页提供删除入口。`DELETE /api/v1/admin/users/:
 内部的 `DEVICE_RESULT_UNKNOWN`、`OPERATION_PENDING`、`OPERATION_IN_PROGRESS` 和 `COIN_UNKNOWN` 保留错误码供重试与诊断，玩家提示为 `display=none`。兑换码格式校验的玩家文案统一为“兑换码无效”，不暴露接口格式约束。
 ## MCP
 
-店家只读 MCP 使用 `/mcp/:shopCode` 与独立 OAuth 授权码、PKCE S256。提供 38 个只读工具，覆盖玩家资产、场次、账单报表、计费、资源设备、商品与操作记录，并提供本人 MCP 授权查询及撤销。独立 `prism:write` 授权额外提供 51 项操作及操作状态查询，复用既有商家 API、角色和幂等记录。支持动态客户端注册、资源发现、刷新令牌轮换及整条授权撤销。接入流程、权限和有效期见 [MCP 接入](mcp.md)。
+店家 MCP 使用统一入口 `/mcp` 与独立 OAuth 授权码、PKCE S256：用户在 OAuth 确认页可勾选 1 家或多家名下店铺并细粒度选择 10 项权限分类（基础入口 `list_authorized_shops` + 5 项只读/自管理权限覆盖 40 个基础工具，5 项写入/设备控制权限配合 `get_operation_status` 额外提供 52 个工具，共 92 个工具；单店会话可省略工具中的 `shopCode` 默认作用于该店，多店会话必须传入 `shopCode` 并由目标店铺实时核验员工角色），复用既有商家 API、角色和幂等记录。支持动态客户端注册、资源发现（`/.well-known/oauth-protected-resource/mcp` 与 `/.well-known/oauth-protected-resource`）、带风险提示与店铺/权限筛选的双语授权确认 UI、刷新令牌轮换及重放检测撤销；登录用户可在账号页（`/settings`）通过 `/api/v1/account/oauth-authorizations*` 管理活跃/历史 OAuth 会话、在线调整授权店铺或权限范围并随时撤销。接入流程、权限分类和有效期见 [MCP 接入](mcp.md)。
+
+## TTLock 商户远程管理
+
+`GET/POST /api/v1/merchant/machines/:id/door/management` 为当前门锁提供白名单操作目录和执行接口，详见 [TTLock 后台远程管理](ttlock-remote-management.md)。所有管理权限、凭据所属门锁、重试摘要和敏感参数处理均由服务端校验；不新增玩家页入口。

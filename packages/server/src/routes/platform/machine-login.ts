@@ -16,7 +16,7 @@ import { beaconSightingSchema, checkResourceLocation } from "../../middleware/ge
 import { enforceRateLimits, loginRateLimitRules } from "../../middleware/rate-limit.js";
 import { getOrCreateShopDependencies } from "../../middleware/tenant.js";
 import { reconnectImportedAccount } from "../shops/data/shop-data-accounts.js";
-import { findLegacyShopByCode } from "../../legacy/tenant-resolver.js";
+import { findShopByCode } from "../../resources/shop-lookup.js";
 import { resolveResourceTicket } from "./resource-ticket.js";
 import { accountHasPlatformIdentity } from "../../resources/platform-identities.js";
 import { logger } from "../../log.js";
@@ -55,7 +55,7 @@ export async function assertNotBanned(c: Pick<C, "env">, entries: Array<[string,
 }
 
 export async function getShopForMachine(c:C, shopCode:string): Promise<TenantShop> {
-  const shop = await findLegacyShopByCode(c.env.DB,shopCode);
+  const shop = await findShopByCode(c.env.DB,shopCode);
   if (!shop) jsonError(404,"没有找到这个店铺","SHOP_NOT_FOUND");
   c.set("responseTimeZone",shop.time_zone);
   await reconnectImportedAccount(c,shop.id);

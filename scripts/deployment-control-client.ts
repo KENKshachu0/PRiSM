@@ -1,6 +1,6 @@
 import { deploymentControlPath } from "../packages/server/src/deployment-gate";
 
-type Result = { ok?: boolean; revision?: string; phase?: string; code?: string; message?: string; error?: unknown };
+type Result = { ok?: boolean; revision?: string; phase?: string; code?: string; message?: string; error?: unknown; applied?: unknown };
 type Options = {
   origin: URL;
   token: string;

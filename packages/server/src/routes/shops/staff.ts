@@ -2,6 +2,7 @@ import { readProofRecipients, proofRecipientsSchema, PROOF_RECIPIENTS_KEY, proof
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
 import { readShopModel, shopModelSchema, SHOP_MODEL_KEY } from "../../resources/shop-model.js";
+import { publishShopFacts } from "../../events/shop-facts.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -911,4 +912,38 @@ staffRouter.get("/events", async (c) => {
     limit: c.req.query("limit"),
     before: c.req.query("before"),
   }));
+});
+
+staffRouter.get("/settings", async (c) => {
+  // This settings DTO contains HA / TTLock access tokens and Hinata passwords.
+  const principal = await staffPrincipal(c, getShop(c));
+  if (principal.staffRole !== "owner") jsonError(403, "Owner principal required.", "FORBIDDEN");
+  return c.json({ settings: await getShopDeps(c).staffSettingsCommands.getSettings() });
+});
+staffRouter.put("/settings", async (c) => {
+  const principal = await staffPrincipal(c, getShop(c));
+  if (principal.staffRole !== "owner") jsonError(403, "Owner principal required.", "FORBIDDEN");
+  const body = await c.req.json();
+  const settings = await getShopDeps(c).staffSettingsCommands.updateSettings(body);
+  const origin = c.get("factOrigin");
+  if (origin) {
+    await publishShopFacts(
+      { db: c.env.DB, env: c.env, shopId: getShop(c).id },
+      origin,
+      [{ name: "shop.changed", payload: { what: "settings" } }],
+    );
+  }
+  return c.json({ settings });
+});
+
+/** Bulk checkout used by the MCP staff tool. */
+staffRouter.post("/sessions/active/checkout", async (c) => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop);
+  if (principal.staffRole === "viewer") jsonError(403, "只读员工不能执行结账", "FORBIDDEN");
+  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  return runPlayerOperation(c, shop.id, "staff/sessions/active/checkout", body, async () => {
+    const settled = await getShopDeps(c).staffOperations.checkoutAllActivePlayers();
+    return c.json({ settlements: settled.map(toPlayerCheckoutResultView) });
+  });
 });

@@ -20,6 +20,7 @@ export type TTLockConnectionConfig = {
   accessToken: string;
   refreshToken: string;
   accessTokenExpiresAt?: number | null;
+  callbackSecret?: string;
 };
 
 export type TTLockDeviceConfig = {
@@ -252,7 +253,12 @@ export function normalizeHinataIoDeviceConfigs(value: unknown): HinataIoDeviceCo
   return devices;
 }
 
-const DEFAULT_TTLOCK_BASE_URL = "https://api.sciener.com";
+export const DEFAULT_TTLOCK_BASE_URL = "https://cnapi.ttlock.com";
+
+export const TTLOCK_BASE_URL_PRESETS = [
+  { label: "中国大陆", url: "https://cnapi.ttlock.com" },
+  { label: "国际版", url: "https://api.ttlock.com" },
+] as const;
 
 export function normalizeTTLockConnectionConfig(value: unknown): TTLockConnectionConfig {
   const record = isRecord(value) ? value : {};
@@ -270,6 +276,7 @@ export function normalizeTTLockConnectionConfig(value: unknown): TTLockConnectio
     accessTokenExpiresAt: typeof numberValue === "number" && Number.isFinite(numberValue)
       ? numberValue
       : null,
+    callbackSecret: optionalString(record.callbackSecret),
   };
 }
 

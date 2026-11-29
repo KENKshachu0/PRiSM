@@ -18,7 +18,7 @@ describe("createSettingsService", () => {
       homeAssistantConnection: { url: "", token: "" },
       homeAssistantDevices: [],
       ttLockConnection: {
-        baseUrl: "https://api.sciener.com",
+        baseUrl: "https://cnapi.ttlock.com",
         clientId: "",
         clientSecret: "",
         appAccount: "",
@@ -26,6 +26,7 @@ describe("createSettingsService", () => {
         accessToken: "",
         refreshToken: "",
         accessTokenExpiresAt: null,
+        callbackSecret: "",
       },
       ttLockDevices: [],
       hinataIoDevices: [],
@@ -76,7 +77,7 @@ describe("createSettingsService", () => {
         },
       ],
       ttLockConnection: {
-        baseUrl: "https://api.sciener.com",
+        baseUrl: "https://cnapi.ttlock.com",
         clientId: "",
         clientSecret: "",
         appAccount: "",
@@ -84,6 +85,7 @@ describe("createSettingsService", () => {
         accessToken: "",
         refreshToken: "",
         accessTokenExpiresAt: null,
+        callbackSecret: "",
       },
       ttLockDevices: [],
       hinataIoDevices: [hinataIoDevice],

@@ -79,3 +79,24 @@ test("a failed run fences, gives its turn up as nothing, and tells no one it is 
   expect(calls.slice(-3)).toEqual(["migrate", "block", "release:false"]);
   expect(calls).not.toContain("announce:done");
 });
+
+test("versions are prepared within the turn and before the shops are told", async () => {
+  const { calls, steps } = queued("deploy");
+  steps.prepare = async () => { calls.push("prepare"); };
+  await deployPlatform(steps);
+  expect(calls.slice(0, 5)).toEqual(["preflight", "queue", "prepare", "announce:ahead", "deploy:maintenance"]);
+});
+
+test("a failed preparation announces nothing, fences nothing and gives the turn up", async () => {
+  const { calls, steps } = queued("deploy");
+  steps.prepare = async () => { calls.push("prepare"); throw new Error("upload refused"); };
+  await expect(deployPlatform(steps)).rejects.toThrow('Deployment step "prepare" failed: upload refused');
+  expect(calls).toEqual(["preflight", "queue", "prepare", "release:false"]);
+});
+
+test("a superseded run prepares nothing", async () => {
+  const { calls, steps } = queued("superseded");
+  steps.prepare = async () => { calls.push("prepare"); };
+  await deployPlatform(steps);
+  expect(calls).not.toContain("prepare");
+});

@@ -188,7 +188,8 @@ export function summarizeDashboardDevices(
     const alert =
       view.tone === "bad" ||
       (directIo && device.relayOnline === false && view.power?.tone === "on") ||
-      (caps.bot && !!device.hasBotToken && device.botOnline === false);
+      (caps.bot && !!device.hasBotToken && device.botOnline === false) ||
+      !!view.door?.lowBattery;
     const isRunning = view.power?.tone === "on" || view.climate?.tone === "on";
 
     if (isRunning) running += 1;

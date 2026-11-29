@@ -3,6 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
   AirVent,
+  Battery,
+  BatteryWarning,
   Bot,
   Coins,
   Cpu,
@@ -777,6 +779,21 @@ function ResourceCard({
                   )}
                 </>
               )}
+            </StatusPill>
+          )}
+          {view.door && view.door.battery !== null && (
+            <StatusPill
+              tone={view.door.lowBattery ? "bad" : "off"}
+              label={t(view.door.lowBattery ? "门锁低电量 {pct}%" : "门锁电量 {pct}%", {
+                pct: view.door.battery,
+              })}
+            >
+              {view.door.lowBattery ? (
+                <BatteryWarning size={13} aria-hidden="true" />
+              ) : (
+                <Battery size={13} aria-hidden="true" />
+              )}
+              {view.door.battery}%
             </StatusPill>
           )}
         </span>

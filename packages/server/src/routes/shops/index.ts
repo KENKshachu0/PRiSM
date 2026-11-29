@@ -22,13 +22,10 @@ import { pricingChangesRouter } from "./pricing-changes.js";
 import { assetsRouter, staffAssetsCompatRouter } from "./assets.js";
 import { cashierRouter } from "./cashier.js";
 import { staffBusinessRouter } from "./business.js";
-import { staffPricingCompatRouter } from "./staff-compat.js";
 import { redeemRouter, staffRedeemCompatRouter } from "./redeem.js";
-import { billingCompatRouter } from "./billing-compat.js";
+import { billingRouter } from "./billing.js";
 import { identityConversionRouter } from "./identity-conversion.js";
 import { shopDataRouter } from "./data/index.js";
-import { legacyStaffRouter } from "../../legacy/handlers/staff.js";
-import { legacyIntegrationRouter } from "../../legacy/handlers/integration.js";
 import { shopBillsSql } from "../../resources/billed-sql.js";
 
 export * from "./player.js";
@@ -40,7 +37,6 @@ export * from "./cashier.js";
 import { cashierResourceId } from "./cashier.js";
 import {
   readShopLocationSettings,
-  shopLocationModeSchema,
   writeShopLocationSettingsStatement,
 } from "../../resources/location.js";
 import { listShopBeacons } from "../../resources/nodes.js";
@@ -88,12 +84,6 @@ const settingsSchema = z.object({
   autoRegister: z.boolean(),
   identityBindingRequired: z.boolean().optional(),
   locationEnabled: z.boolean().optional(),
-  locationMode: shopLocationModeSchema.optional(),
-  locationActionModes: z.object({
-    checkin: shopLocationModeSchema.optional(),
-    checkout: shopLocationModeSchema.optional(),
-    machine: shopLocationModeSchema.optional(),
-  }).optional(),
   locationRssiThreshold: z.number().int().min(-100).max(-20).optional(),
   checkinGeo: z.boolean().optional(),
   checkoutGeo: z.boolean().optional(),
@@ -116,7 +106,6 @@ shopRouter.onError((err, c) => errorResponse(c, err, "shopRouter"));
 shopRouter.route("/player", playerRouter);
 shopRouter.route("/staff", staffRouter);
 shopRouter.route("/staff", staffBusinessRouter);
-shopRouter.route("/staff", staffPricingCompatRouter);
 shopRouter.route("/integration", integrationRouter);
 shopRouter.route("/cashier", cashierRouter);
 shopRouter.route("/pricing/changes", pricingChangesRouter);
@@ -127,15 +116,9 @@ shopRouter.route("/assets", assetsRouter);
 shopRouter.route("/staff", staffAssetsCompatRouter);
 shopRouter.route("/redeem", redeemRouter);
 shopRouter.route("/staff", staffRedeemCompatRouter);
-shopRouter.route("/", billingCompatRouter);
+shopRouter.route("/", billingRouter);
 shopRouter.route("/identity-conversion", identityConversionRouter);
 shopRouter.route("/data", shopDataRouter);
-// Keep the historical tenant-scoped staff administration and Bot commands.
-// Root-level /api/v1/staff and /integration alone cannot replace these: their
-// tenant selection is different and the shopCode is part of the public contract.
-shopRouter.route("/staff", legacyStaffRouter);
-shopRouter.route("/integration", legacyIntegrationRouter);
-
 // Shop Overview
 shopRouter.get("/", async (c) => {
   const shop = getShop(c);

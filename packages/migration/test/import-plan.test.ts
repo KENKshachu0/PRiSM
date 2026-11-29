@@ -4,7 +4,7 @@ import { centsOf, yuanOf } from "@prism/core";
 import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createBunSqliteExecutor, createSqliteRepositories } from "@prism/adapter-sqlite";
-import { initializeSqliteSchema, createRuntimeQueries } from "@prism/server";
+import { initializeLocalDatabase, createRuntimeQueries } from "@prism/server";
 import { createPrismNeoMigrationPlan, importPrismNeoMigrationPlan, type PrismNeoMigrationPlan } from "../src";
 
 describe("importPrismNeoMigrationPlan", () => {
@@ -50,7 +50,7 @@ describe("importPrismNeoMigrationPlan", () => {
 
   it("writes a migration plan into the SQLite/D1-compatible schema", async () => {
     const db = new Database(":memory:");
-    initializeSqliteSchema(db);
+    initializeLocalDatabase(db);
     const executor = createBunSqliteExecutor(db);
     const repositories = createSqliteRepositories({
       db,

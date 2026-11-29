@@ -7,7 +7,13 @@ import {
   sendHinataCard,
   sendHinataCoin,
 } from "../src/hardware/hinata.js";
-import { TTLockClient } from "../src/hardware/ttlock.js";
+import {
+  TTLockApiError,
+  TTLockClient,
+  enqueueLockCommand,
+  normalizeTTLockPasswordMd5,
+  parseTTLockFeatures,
+} from "../src/hardware/ttlock.js";
 import { callHomeAssistantPower, getHomeAssistantEntityState } from "../src/hardware/home-assistant.js";
 
 describe("Hinata IO encryption", () => {
@@ -159,6 +165,257 @@ describe("TTLock client", () => {
       keyboardPwdId: 1,
     });
     expect(updatedConnection?.accessToken).toBe("new-access-token");
+  });
+
+  it("normalizes plaintext vs 32-char MD5 password once without double-hashing", async () => {
+    expect(normalizeTTLockPasswordMd5("password")).toBe("5f4dcc3b5aa765d61d8327deb882cf99");
+    expect(normalizeTTLockPasswordMd5(" 5F4DCC3B5AA765D61D8327DEB882CF99 ")).toBe(
+      "5f4dcc3b5aa765d61d8327deb882cf99",
+    );
+
+    const passwordSent: string[] = [];
+    for (const appPwd of ["password", "5F4DCC3B5AA765D61D8327DEB882CF99"]) {
+      const client = new TTLockClient({
+        connection: {
+          ...ttlockConnection,
+          appPwd,
+          accessToken: "",
+          refreshToken: "",
+        },
+        fetcher: async (url: string | URL | Request, init?: RequestInit) => {
+          const reqUrl = String(url);
+          if (reqUrl.endsWith("/oauth2/token")) {
+            const params = new URLSearchParams(String(init?.body ?? ""));
+            passwordSent.push(params.get("password") ?? "");
+            return Response.json({ access_token: "tk-1", refresh_token: "rt-1", expires_in: 3600 });
+          }
+          return Response.json({ errcode: 0, list: [] });
+        },
+      });
+      await client.listLocks();
+    }
+    expect(passwordSent).toEqual([
+      "5f4dcc3b5aa765d61d8327deb882cf99",
+      "5f4dcc3b5aa765d61d8327deb882cf99",
+    ]);
+  });
+
+  it("decodes TTLock featureValue bitmasks cleanly", () => {
+    expect(parseTTLockFeatures("402407")).toEqual({
+      passcode: true,
+      icCard: true,
+      fingerprint: true,
+      remoteUnlock: true,
+      doorSensor: true,
+      passageMode: true,
+    });
+    expect(parseTTLockFeatures("1")).toEqual({
+      passcode: true,
+      icCard: false,
+      fingerprint: false,
+      remoteUnlock: false,
+      doorSensor: false,
+      passageMode: false,
+    });
+    expect(parseTTLockFeatures("not-hex")).toBeNull();
+    expect(parseTTLockFeatures(null)).toBeNull();
+  });
+
+  it("supports V3 GET/POST lock management APIs and redacts keyboardPwd from records", async () => {
+    const requests: Array<{ method: string; url: string; body: string }> = [];
+    const client = new TTLockClient({
+      connection: ttlockConnection,
+      now: () => new Date("2026-09-07T00:00:00.000Z"),
+      fetcher: async (url: string | URL | Request, init?: RequestInit) => {
+        const reqUrl = String(url);
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" || init?.body instanceof URLSearchParams
+          ? String(init.body)
+          : "";
+        requests.push({ method, url: reqUrl, body });
+        if (reqUrl.includes("/v3/lock/list")) {
+          return Response.json({
+            errcode: 0,
+            pageNo: 1,
+            pageSize: 20,
+            pages: 1,
+            total: 1,
+            list: [
+              {
+                lockId: 101,
+                lockName: "M101",
+                lockAlias: "大门",
+                lockMac: "AA:BB:CC:DD:EE:FF",
+                electricQuantity: 85,
+                hasGateway: 1,
+                featureValue: "402407",
+              },
+            ],
+          });
+        }
+        if (reqUrl.includes("/v3/lock/detail")) {
+          return Response.json({
+            errcode: 0,
+            lockId: 101,
+            lockAlias: "大门",
+            lockMac: "AA:BB:CC:DD:EE:FF",
+            electricQuantity: 84,
+            hasGateway: 1,
+            featureValue: "402407",
+            modelNum: "S2",
+            hardwareRevision: "1.0",
+            firmwareRevision: "2.3.1",
+            autoLockTime: 5,
+          });
+        }
+        if (reqUrl.includes("/v3/lock/queryElectricQuantity")) {
+          return Response.json({ errcode: 0, electricQuantity: 83 });
+        }
+        if (reqUrl.includes("/v3/lock/queryOpenState")) {
+          return Response.json({ errcode: 0, state: 0 });
+        }
+        if (reqUrl.includes("/v3/gateway/listByLock")) {
+          return Response.json({
+            errcode: 0,
+            list: [{ gatewayId: 9, gatewayMac: "11:22", gatewayName: "前门网关", rssi: -52, isOnline: 1 }],
+          });
+        }
+        if (reqUrl.includes("/v3/lockRecord/list")) {
+          return Response.json({
+            errcode: 0,
+            pageNo: 1,
+            pageSize: 20,
+            pages: 1,
+            total: 1,
+            list: [
+              {
+                recordId: 77,
+                lockId: 101,
+                recordType: 4,
+                success: 1,
+                username: "player1",
+                keyboardPwd: "99887766",
+                electricQuantity: 82,
+                lockDate: 1_757_203_200_000,
+                serverDate: 1_757_203_201_000,
+              },
+            ],
+          });
+        }
+        if (reqUrl.includes("/v3/lock/getPassageModeConfiguration")) {
+          return Response.json({
+            errcode: 0,
+            passageMode: 1,
+            cyclicConfig: [{ isAllDay: 2, startTime: 540, endTime: 1320, weekDays: [1, 2, 3, 4, 5] }],
+            autoUnlock: 2,
+          });
+        }
+        if (
+          reqUrl.endsWith("/v3/lock/configurePassageMode") ||
+          reqUrl.endsWith("/v3/lock/unlock") ||
+          reqUrl.endsWith("/v3/lock/lock")
+        ) {
+          return Response.json({ errcode: 0 });
+        }
+        return Response.json({ errcode: -1, errmsg: "unexpected" });
+      },
+    });
+
+    const locks = await client.listLocks();
+    expect(locks.list[0]?.features?.remoteUnlock).toBe(true);
+    const detail = await client.getLockDetail(101);
+    expect(detail.modelNum).toBe("S2");
+    expect(await client.queryElectricQuantity(101)).toEqual({ electricQuantity: 83 });
+    expect(await client.queryOpenState(101)).toEqual({ state: 0, status: "locked" });
+    const gateways = await client.listGatewaysByLock(101);
+    expect(gateways).toHaveLength(1);
+    expect(gateways[0]?.isOnline).toBe(true);
+
+    const records = await client.listLockRecords(101, { startDate: 1000, endDate: 2000 });
+    expect(records.list[0]).toEqual({
+      recordId: 77,
+      lockId: 101,
+      recordType: 4,
+      recordTypeLabel: "密码开锁",
+      success: true,
+      username: "player1",
+      electricQuantity: 82,
+      lockDate: 1_757_203_200_000,
+      serverDate: 1_757_203_201_000,
+    });
+    expect("keyboardPwd" in (records.list[0] as Record<string, unknown>)).toBe(false);
+
+    expect(await client.getPassageMode(101)).toEqual({
+      enabled: true,
+      isAllDay: false,
+      startMinutes: 540,
+      endMinutes: 1320,
+      weekDays: [1, 2, 3, 4, 5],
+    });
+    await client.configPassageMode(101, {
+      enabled: true,
+      isAllDay: false,
+      startMinutes: 600,
+      endMinutes: 1200,
+      weekDays: [6, 7],
+    });
+    await client.unlock(101);
+    await client.lock(101);
+
+    // Check GET endpoints used query params rather than POST bodies
+    const getCalls = requests.filter((r) => r.method === "GET");
+    expect(getCalls.some((r) => r.url.includes("/v3/lock/list?"))).toBe(true);
+    expect(getCalls.some((r) => r.url.includes("/v3/lock/queryOpenState?"))).toBe(true);
+    expect(getCalls.some((r) => r.url.includes("/v3/lock/queryElectricQuantity?"))).toBe(true);
+    expect(getCalls.some((r) => r.url.includes("/v3/lockRecord/list?"))).toBe(true);
+    expect(getCalls.some((r) => r.url.includes("/v3/lock/getPassageModeConfiguration?"))).toBe(true);
+  });
+
+  it("translates known TTLock errors and retries -3003 gateway busy once", async () => {
+    let attempts = 0;
+    const retryClient = new TTLockClient({
+      connection: ttlockConnection,
+      busyRetryDelayMs: 0,
+      fetcher: async () => {
+        attempts += 1;
+        if (attempts === 1) return Response.json({ errcode: -3003, errmsg: "gateway busy" });
+        return Response.json({ errcode: 0 });
+      },
+    });
+    await expect(retryClient.unlock(101)).resolves.toEqual({ errcode: 0 });
+    expect(attempts).toBe(2);
+
+    const errClient = new TTLockClient({
+      connection: ttlockConnection,
+      busyRetryDelayMs: 0,
+      fetcher: async () => Response.json({ errcode: -4043, errmsg: "remote unlock disabled" }),
+    });
+    let thrown: unknown;
+    try {
+      await errClient.unlock(101);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(TTLockApiError);
+    expect((thrown as TTLockApiError).errcode).toBe(-4043);
+    expect((thrown as TTLockApiError).message).toContain("远程开锁");
+  });
+
+  it("serializes concurrent commands targeting the same lockId", async () => {
+    const trace: string[] = [];
+    await Promise.all([
+      enqueueLockCommand(999, async () => {
+        trace.push("start-1");
+        await new Promise((r) => setTimeout(r, 15));
+        trace.push("end-1");
+      }),
+      enqueueLockCommand(999, async () => {
+        trace.push("start-2");
+        await new Promise((r) => setTimeout(r, 5));
+        trace.push("end-2");
+      }),
+    ]);
+    expect(trace).toEqual(["start-1", "end-1", "start-2", "end-2"]);
   });
 });
 

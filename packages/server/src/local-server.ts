@@ -389,6 +389,23 @@ export function initializeLocalDatabase(
   // Upgrade databases created by the initial MCP release before creating family indexes.
   const mcpGrants = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_grants')").all();
   if (mcpGrants.length && !mcpGrants.some(column => column.name === "scope")) db.run("ALTER TABLE mcp_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'prism:read'");
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "requested_scope")) {
+    db.run("ALTER TABLE mcp_grants ADD COLUMN requested_scope TEXT NOT NULL DEFAULT 'prism:read'");
+    db.run("UPDATE mcp_grants SET requested_scope = scope WHERE requested_scope = 'prism:read' AND scope != 'prism:read'");
+  }
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "permissions_json")) db.run("ALTER TABLE mcp_grants ADD COLUMN permissions_json TEXT");
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "user_agent")) db.run("ALTER TABLE mcp_grants ADD COLUMN user_agent TEXT");
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "shop_ids_json")) {
+    db.run("ALTER TABLE mcp_grants ADD COLUMN shop_ids_json TEXT");
+    db.run("UPDATE mcp_grants SET shop_ids_json = json_array(shop_id) WHERE shop_ids_json IS NULL AND shop_id != ''");
+  }
+  const mcpAuthorizations = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_authorizations')").all();
+  if (mcpAuthorizations.length && !mcpAuthorizations.some(column => column.name === "shop_ids_json")) {
+    db.run("ALTER TABLE mcp_authorizations ADD COLUMN shop_ids_json TEXT NOT NULL DEFAULT '[]'");
+    if (mcpAuthorizations.some(column => column.name === "shop_id")) {
+      db.run("UPDATE mcp_authorizations SET shop_ids_json = json_array(shop_id) WHERE shop_ids_json = '[]' AND shop_id != ''");
+    }
+  }
   const mcpTokens = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_tokens')").all();
   if (mcpTokens.length && !mcpTokens.some(column => column.name === "family_id")) db.run("ALTER TABLE mcp_tokens ADD COLUMN family_id TEXT");
   if (mcpTokens.length && !mcpTokens.some(column => column.name === "scope")) db.run("ALTER TABLE mcp_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'prism:read'");
@@ -410,6 +427,40 @@ export function initializeLocalDatabase(
     db.run(statement);
   }
   db.run("UPDATE mcp_tokens SET family_id=lower(hex(randomblob(16))) WHERE family_id IS NULL");
+  db.run(`INSERT OR IGNORE INTO mcp_authorizations (
+    id, client_id, user_id, shop_ids_json, resource, redirect_uri, requested_scope, scope,
+    permissions_json, created_at, updated_at, expires_at
+  )
+  SELECT
+    t.family_id,
+    MIN(t.client_id),
+    MIN(t.user_id),
+    CASE
+      WHEN MIN(t.shop_id) IS NOT NULL AND MIN(t.shop_id) != '' THEN json_array(MIN(t.shop_id))
+      ELSE '[]'
+    END,
+    MIN(t.resource),
+    '',
+    MAX(t.scope),
+    MAX(t.scope),
+    CASE
+      WHEN instr(' ' || MAX(t.scope) || ' ', ' prism:write ') > 0
+        THEN '["read:players","read:billing","read:reports","read:resources","manage:authorizations","write:players","write:sessions","write:billing","write:resources","write:devices"]'
+      ELSE '["read:players","read:billing","read:reports","read:resources","manage:authorizations"]'
+    END,
+    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+    MAX(t.expires_at)
+  FROM (
+    SELECT family_id, client_id, user_id, shop_id, resource, scope, expires_at
+    FROM mcp_tokens
+    WHERE family_id IS NOT NULL
+    UNION ALL
+    SELECT family_id, client_id, user_id, shop_id, resource, scope, expires_at
+    FROM mcp_refresh_tokens
+    WHERE consumed_by IS NULL
+  ) t
+  GROUP BY t.family_id`);
   const reportExcluded = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='report_excluded'").get();
   if (!reportExcluded) db.run("ALTER TABLE players ADD COLUMN report_excluded INTEGER NOT NULL DEFAULT 0 CHECK (report_excluded IN (0,1))");
   const privacyMode = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='privacy_mode'").get();
@@ -594,7 +645,6 @@ export function initializeLocalDatabase(
   }
 }
 
-export const initializeSqliteSchema = initializeLocalDatabase;
 
 export type CreateLocalServerOptions = {
   db?: Database;

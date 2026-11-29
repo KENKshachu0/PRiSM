@@ -43,4 +43,10 @@ it("previews each refusal with a reason it really meets, and a refused checkout 
   expect(samples("checkout.refused").bill).not.toContain("结算账单");
   // A settled checkout still reads as its bill.
   expect(samples("checkout.settled").bill).toStartWith("🧾 结算账单");
+
+  // Every event template exposes Chinese parameter labels matching its samples.
+  const doorRecord = botAnnouncementTemplates.find((tpl) => tpl.key === "announce.door.record.message")!;
+  expect(doorRecord.paramLabels?.method).toBe("开锁方式");
+  expect(doorRecord.paramLabels?.battery).toBe("电量");
+  expect(Object.keys(doorRecord.samples)).toEqual(["player", "device", "where", "method", "actor", "result", "battery"]);
 });

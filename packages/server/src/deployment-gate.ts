@@ -211,6 +211,13 @@ async function tableNames(db: D1DatabaseLike): Promise<string[]> {
   return rows.results.map((row) => row.name);
 }
 
+/** Wrangler's own migration ledger, which a new database does not have yet. */
+async function ensureMigrationLedger(db: D1DatabaseLike): Promise<void> {
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)",
+  ).bind().run();
+}
+
 /** Whether `owner` is the token of the deploy run holding the turn now. */
 async function holdsDeployTurn(db: D1DatabaseLike, owner: string): Promise<boolean> {
   try {
@@ -352,6 +359,11 @@ export async function deploymentControl(
         409,
       );
     }
+    if (input.action === "applied" && env.PRISM_DEPLOY_PHASE === "maintenance") {
+      await ensureMigrationLedger(env.DB);
+      const rows = await env.DB.prepare("SELECT name FROM d1_migrations").bind().all<{ name: string }>();
+      return result({ ok: true, applied: rows.results.map((row) => row.name) });
+    }
     const guardedDB: D1DatabaseLike = {
       prepare: env.DB.prepare.bind(env.DB),
       batch: (statements: readonly D1BoundStatementLike[]) =>
@@ -366,11 +378,7 @@ export async function deploymentControl(
       ) {
         return result({ error: "Invalid migration" }, 400);
       }
-      await env.DB.prepare(
-        "CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)",
-      )
-        .bind()
-        .run();
+      await ensureMigrationLedger(env.DB);
       if (
         await env.DB.prepare("SELECT name FROM d1_migrations WHERE name=?")
           .bind(input.name)

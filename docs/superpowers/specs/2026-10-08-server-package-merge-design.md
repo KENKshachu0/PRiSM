@@ -1,3 +1,5 @@
+> 历史设计记录：2026-11-29 已删除单店 legacy 路由、RPC 和 `/api/*` 兼容转发。当前行为见 `docs/compatibility-audit.md`。
+
 # PRiSM 后端架构深度合并与 `@prism/server` 统一设计规范
 
 - **状态**: 待执行 (Approved by User, Ready for Planning)

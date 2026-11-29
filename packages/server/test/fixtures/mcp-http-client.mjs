@@ -8,6 +8,7 @@ try {
     requestInit: { headers: { Authorization: `Bearer ${process.env.PRISM_MCP_TEST_TOKEN}` } },
   }));
   const tools = await client.listTools();
+  assert.ok(tools.tools.some(tool => tool.name === "list_authorized_shops"));
   assert.ok(tools.tools.some(tool => tool.name === "get_player_assets"));
   assert.deepEqual(tools.tools.filter(tool => !tool.annotations.readOnlyHint).map(tool => tool.name), ["revoke_mcp_authorization"]);
   const result = await client.callTool({ name: "list_live_players", arguments: { limit: 5 } });

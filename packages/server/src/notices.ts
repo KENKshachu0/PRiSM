@@ -134,6 +134,14 @@ const CATALOG: Record<string, Entry> = {
   PLAYER_OPTIONS_SAVED: { presentation: "toast", body: t("已保存选项", "Options saved"), level: "success", display: "inline" },
   PLAYER_OPTION_FORBIDDEN: { presentation: "status", body: t("无权修改该玩家选项", "You cannot access or change that player option."), level: "error", display: "inline" },
   PRIVACY_MODE_DISABLED: { presentation: "status", body: t("店铺未启用隐私模式", "Privacy mode is disabled for this shop."), level: "error", display: "inline" },
+  OAUTH_AUTHORIZATION_NOT_FOUND: { presentation: "status", body: t("没有找到这个 OAuth 授权会话", "OAuth authorization session not found."), level: "error", display: "inline" },
+  OAUTH_SESSION_INACTIVE: { presentation: "status", body: t("该 OAuth 会话已失效，无法修改权限", "This OAuth session is inactive and cannot be modified."), level: "error", display: "inline" },
+  OAUTH_PERMISSION_EXCEEDS_GRANT: { presentation: "status", body: t("所选权限超出了该应用的原始授权范围", "Selected permissions exceed the original grant scope."), level: "error", display: "inline" },
+  OAUTH_OFFLINE_ACCESS_CANNOT_REENABLE: { presentation: "status", body: t("无法为未开启或已关闭续期的会话重新开启后台续期，请重新授权", "Background renewal cannot be re-enabled on this session; authorize the client again."), level: "error", display: "inline" },
+  OAUTH_PERMISSION_REQUIRED: { presentation: "status", body: t("至少需要保留一项权限", "At least one permission must stay selected."), level: "error", display: "inline" },
+  OAUTH_WRITE_ROLE_REQUIRED: { presentation: "status", body: t("所选店铺中均无写入权限，无法授予写权限", "None of the selected shops allow write permissions for your account."), level: "error", display: "inline" },
+  OAUTH_SHOP_REQUIRED: { presentation: "status", body: t("至少需要保留一个授权店铺", "At least one shop must remain authorized."), level: "error", display: "inline" },
+  OAUTH_SHOP_FORBIDDEN: { presentation: "status", body: t("包含无权管理的店铺，无法授权", "One or more selected shops cannot be authorized by your account."), level: "error", display: "inline" },
 };
 
 const GENERIC: Entry = { presentation: "toast", body: t("操作失败", "Something went wrong."), retry: true };

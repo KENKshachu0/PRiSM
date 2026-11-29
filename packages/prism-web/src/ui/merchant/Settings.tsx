@@ -9,14 +9,17 @@ import { Store, Receipt, Users, MapPin, Cpu, ShieldCheck, Database, BarChart3 } 
 import { useI18n } from "../../i18n";
 import { BillingSettings, shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { BindingPrompt } from "../SessionContent";
-import { api, type Shop } from "../../api";
+import { Api, api, type Shop } from "../../api";
 import {
   ActionForm,
+  CopyValue,
   Field,
   State,
+  button,
   primary,
   input,
   segment,
+  staffMessage,
   useMerchant,
   useResource,
   useStaffApi,
@@ -38,6 +41,7 @@ type Settings = {
     accessToken: string;
     refreshToken: string;
     accessTokenExpiresAt?: number | null;
+    callbackSecret?: string;
   };
   ttLockDevices?: {
     id: string;
@@ -336,6 +340,8 @@ export function SettingsPage({
                   </section>
                   <IdlePowerSettings />
                   <TTLockConnection
+                    shopId={shop.id}
+                    shopPublicId={shop.publicId}
                     settings={settings.data.settings}
                     reload={settings.reload}
                   />
@@ -511,22 +517,138 @@ function BindingPromptSettings({ shopCode }: { shopCode: string }) {
   );
 }
 
+const TTLOCK_PRESETS = [
+  { id: "cn", url: "https://cnapi.ttlock.com", label: "中国区（cnapi.ttlock.com）" },
+  { id: "global", url: "https://api.ttlock.com", label: "国际区 / 科学锁（api.ttlock.com）" },
+] as const;
+
+function randomSecretHex(bytesLength = 16): string {
+  const bytes = new Uint8Array(bytesLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 function TTLockConnection({
+  shopId,
+  shopPublicId,
   settings,
   reload,
 }: {
+  shopId: string;
+  shopPublicId: string;
   settings: Settings;
   reload: () => void;
 }) {
   const { t } = useI18n();
   const request = useStaffApi();
-  const [saved, setSaved] = useState(false);
   const connection = settings.ttLockConnection;
+  const [baseUrl, setBaseUrl] = useState(connection?.baseUrl || "https://cnapi.ttlock.com");
+  const [clientId, setClientId] = useState(connection?.clientId ?? "");
+  const [clientSecret, setClientSecret] = useState(connection?.clientSecret ?? "");
+  const [appAccount, setAppAccount] = useState(connection?.appAccount ?? "");
+  const [appPwd, setAppPwd] = useState(connection?.appPwd ?? "");
+  const [accessToken, setAccessToken] = useState(connection?.accessToken ?? "");
+  const [refreshToken, setRefreshToken] = useState(connection?.refreshToken ?? "");
+  const [callbackSecret, setCallbackSecret] = useState(connection?.callbackSecret ?? "");
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ count: number; names: string[] } | null>(null);
+
+  useEffect(() => {
+    setBaseUrl(connection?.baseUrl || "https://cnapi.ttlock.com");
+    setClientId(connection?.clientId ?? "");
+    setClientSecret(connection?.clientSecret ?? "");
+    setAppAccount(connection?.appAccount ?? "");
+    setAppPwd(connection?.appPwd ?? "");
+    setAccessToken(connection?.accessToken ?? "");
+    setRefreshToken(connection?.refreshToken ?? "");
+    setCallbackSecret(connection?.callbackSecret ?? "");
+  }, [
+    connection?.baseUrl,
+    connection?.clientId,
+    connection?.clientSecret,
+    connection?.appAccount,
+    connection?.appPwd,
+    connection?.accessToken,
+    connection?.refreshToken,
+    connection?.callbackSecret,
+  ]);
+
   const connected = !!(
     connection?.clientId &&
-    connection.clientSecret &&
-    (connection.accessToken || connection.appAccount)
+    (connection.accessToken ||
+      connection.refreshToken ||
+      (connection.clientSecret && connection.appAccount && connection.appPwd))
   );
+  const normalizedBase = baseUrl.trim().replace(/\/+$/, "");
+  const presetValue = TTLOCK_PRESETS.find((p) => p.url === normalizedBase)?.id ?? "custom";
+  const callbackOrigin = typeof window !== "undefined" ? window.location.origin : "";
+  const trimmedSecret = callbackSecret.trim();
+  const callbackUrl = `${callbackOrigin}/api/v1/integrations/ttlock/callback/${encodeURIComponent(shopPublicId)}${trimmedSecret ? `?secret=${encodeURIComponent(trimmedSecret)}` : ""}`;
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy || testing) return;
+    setBusy(true);
+    setSaved(false);
+    setError("");
+    try {
+      const current = await request<{ settings: Settings }>("settings");
+      await request("settings", "PUT", {
+        ...current.settings,
+        ttLockConnection: {
+          ...current.settings.ttLockConnection,
+          baseUrl: normalizedBase || "https://cnapi.ttlock.com",
+          clientId: clientId.trim(),
+          clientSecret: clientSecret.trim(),
+          appAccount: appAccount.trim(),
+          appPwd: appPwd.trim(),
+          accessToken: accessToken.trim(),
+          refreshToken: refreshToken.trim(),
+          accessTokenExpiresAt:
+            accessToken.trim() !== (connection?.accessToken ?? "")
+              ? null
+              : current.settings.ttLockConnection?.accessTokenExpiresAt ?? null,
+          callbackSecret: trimmedSecret,
+        },
+      });
+      setSaved(true);
+      reload();
+    } catch (caught) {
+      setError(caught instanceof Error ? staffMessage(caught) : t("保存失败"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testConnection() {
+    if (busy || testing) return;
+    setTesting(true);
+    setError("");
+    setTestResult(null);
+    try {
+      const res = await Api.ttlockTest(shopId, {
+        baseUrl: normalizedBase || "https://cnapi.ttlock.com",
+        clientId: clientId.trim(),
+        clientSecret: clientSecret.trim(),
+        appAccount: appAccount.trim(),
+        appPwd: appPwd.trim(),
+        accessToken: accessToken.trim(),
+        refreshToken: refreshToken.trim(),
+      });
+      setTestResult({
+        count: res.lockCount,
+        names: res.locks.slice(0, 5).map((lock) => lock.lockAlias || lock.lockName || `#${lock.lockId}`),
+      });
+    } catch (caught) {
+      setError(caught instanceof Error ? staffMessage(caught) : t("TTLock 连接测试失败"));
+    } finally {
+      setTesting(false);
+    }
+  }
+
   return (
     <details data-tour="settings-ttlock" className="rounded-xl border border-ink/10 bg-panel p-5">
       <summary className="cursor-pointer font-semibold">
@@ -536,76 +658,194 @@ function TTLockConnection({
         </span>
       </summary>
       <p className="mt-3 text-sm leading-relaxed text-ink/60">
-        {t("设备的「开门密码」能力用这个账号生成临时密码。Client ID 和 Client Secret 来自 TTLock 开放平台上创建的应用。")}
+        {t("设备的「门锁」能力使用这个账号生成临时密码、远程开关锁、同步网关与常开配置。Client ID 和 Client Secret 来自 TTLock 开放平台应用。")}
       </p>
-      <div className="mt-5">
-        <ActionForm
-          done={() => {
-            setSaved(true);
-            reload();
-          }}
-          submit={async (f) => {
-            const current = await request<{ settings: Settings }>("settings");
-            return request("settings", "PUT", {
-              ...current.settings,
-              ttLockConnection: {
-                ...current.settings.ttLockConnection,
-                baseUrl: f.get("baseUrl"),
-                clientId: f.get("clientId"),
-                clientSecret: f.get("clientSecret"),
-                appAccount: f.get("appAccount"),
-                appPwd: f.get("appPwd"),
-                accessToken: f.get("accessToken"),
-                refreshToken: f.get("refreshToken"),
-                accessTokenExpiresAt:
-                  current.settings.ttLockConnection?.accessTokenExpiresAt ??
-                  null,
-              },
-            });
-          }}
-        >
-          {(
-            [
-              ["baseUrl", "服务地址"],
-              ["clientId", "Client ID"],
-              ["clientSecret", "Client Secret"],
-              ["appAccount", "TTLock 账号"],
-              ["appPwd", "账号密码（MD5）"],
-              ["accessToken", "Access Token"],
-              ["refreshToken", "Refresh Token"],
-            ] as const
-          ).map(([key, label]) => (
-            <Field label={label} key={key}>
+      <p className="mt-1.5 text-xs leading-relaxed text-ink/50">
+        {t("远程开锁、闭锁、常开配置及实时电量读取需要门锁已绑定在线 TTLock 网关。")}
+      </p>
+      <form onSubmit={save} className="mt-5 grid gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="API 区域预设">
+            <select
+              className={input}
+              value={presetValue}
+              onChange={(e) => {
+                const chosen = TTLOCK_PRESETS.find((p) => p.id === e.target.value);
+                if (chosen) setBaseUrl(chosen.url);
+                setSaved(false);
+                setTestResult(null);
+              }}
+            >
+              {TTLOCK_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {t(preset.label)}
+                </option>
+              ))}
+              <option value="custom">{t("自定义地址")}</option>
+            </select>
+          </Field>
+          <Field label="服务地址">
+            <input
+              className={input}
+              type="url"
+              autoComplete="off"
+              value={baseUrl}
+              onChange={(e) => {
+                setBaseUrl(e.target.value);
+                setSaved(false);
+                setTestResult(null);
+              }}
+            />
+          </Field>
+          <Field label="Client ID">
+            <input
+              className={input}
+              type="text"
+              autoComplete="off"
+              value={clientId}
+              onChange={(e) => {
+                setClientId(e.target.value);
+                setSaved(false);
+                setTestResult(null);
+              }}
+            />
+          </Field>
+          <Field label="Client Secret">
+            <input
+              className={input}
+              type="password"
+              autoComplete="off"
+              value={clientSecret}
+              onChange={(e) => {
+                setClientSecret(e.target.value);
+                setSaved(false);
+                setTestResult(null);
+              }}
+            />
+          </Field>
+          <Field label="TTLock 账号">
+            <input
+              className={input}
+              type="text"
+              autoComplete="off"
+              value={appAccount}
+              onChange={(e) => {
+                setAppAccount(e.target.value);
+                setSaved(false);
+                setTestResult(null);
+              }}
+            />
+          </Field>
+          <div className="grid gap-1.5">
+            <Field label="账号密码">
               <input
                 className={input}
-                name={key}
-                type={
-                  [
-                    "clientSecret",
-                    "appPwd",
-                    "accessToken",
-                    "refreshToken",
-                  ].includes(key)
-                    ? "password"
-                    : key === "baseUrl"
-                      ? "url"
-                      : "text"
-                }
+                type="password"
                 autoComplete="off"
-                defaultValue={
-                  connection?.[key] ??
-                  (key === "baseUrl" ? "https://api.ttlock.com" : "")
-                }
+                value={appPwd}
+                onChange={(e) => {
+                  setAppPwd(e.target.value);
+                  setSaved(false);
+                  setTestResult(null);
+                }}
               />
             </Field>
-          ))}
-          {saved && (
-            <p role="status" className="text-sm text-mint">
-              {t("已保存")}
+            <p className="text-xs text-ink/50">
+              {t("可直接填写通通锁明文密码（自动计算 MD5），或填写 32 位小写 MD5。")}
             </p>
+          </div>
+          <Field label="Access Token">
+            <input
+              className={input}
+              type="password"
+              autoComplete="off"
+              value={accessToken}
+              onChange={(e) => {
+                setAccessToken(e.target.value);
+                setSaved(false);
+                setTestResult(null);
+              }}
+            />
+          </Field>
+          <Field label="Refresh Token">
+            <input
+              className={input}
+              type="password"
+              autoComplete="off"
+              value={refreshToken}
+              onChange={(e) => {
+                setRefreshToken(e.target.value);
+                setSaved(false);
+                setTestResult(null);
+              }}
+            />
+          </Field>
+        </div>
+
+        <div className="grid gap-3 rounded-xl border border-ink/10 bg-ink/[0.02] p-4">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <Field label="回调签名密钥（Webhook Secret）">
+                <input
+                  className={`${input} font-mono text-xs`}
+                  type="text"
+                  autoComplete="off"
+                  placeholder={t("留空则不启用回调推送校验")}
+                  value={callbackSecret}
+                  onChange={(e) => {
+                    setCallbackSecret(e.target.value);
+                    setSaved(false);
+                  }}
+                />
+              </Field>
+            </div>
+            <button
+              type="button"
+              className={button}
+              onClick={() => {
+                setCallbackSecret(randomSecretHex());
+                setSaved(false);
+              }}
+            >
+              {t("生成密钥")}
+            </button>
+          </div>
+          <CopyValue label="回调推送地址（Webhook）" value={callbackUrl} />
+          <p className="text-xs text-ink/50">
+            {t("在 TTLock 开放平台配置上述回调 URL（或通过 x-ttlock-secret 请求头传入密钥），可自动接收开锁记录与低电量告警。")}
+          </p>
+        </div>
+
+        {error && (
+          <p role="alert" className="text-sm text-coral">
+            {error}
+          </p>
+        )}
+        {testResult && (
+          <p role="status" className="text-sm text-mint">
+            {t("连接成功，共发现 {count} 把门锁", { count: testResult.count })}
+            {testResult.names.length > 0 ? `（${testResult.names.join("、")}${testResult.count > testResult.names.length ? "…" : ""}）` : ""}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="submit" className={primary} disabled={busy || testing}>
+            {t(busy ? "保存中…" : "保存")}
+          </button>
+          <button
+            type="button"
+            className={button}
+            disabled={busy || testing}
+            onClick={() => void testConnection()}
+          >
+            {t(testing ? "测试中…" : "测试连接")}
+          </button>
+          {saved && (
+            <span role="status" className="text-sm text-mint">
+              {t("已保存")}
+            </span>
           )}
-        </ActionForm>
-      </div>
+        </div>
+      </form>
     </details>
   );
 }

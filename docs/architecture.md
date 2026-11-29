@@ -15,7 +15,7 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
   - `redeem`：礼物兑换规则与礼物赠送。
   - `device-command`：设备动作授权、设施/游戏机器目标分类、执行器选择、投币冷却、响应确认（ACK）和过期状态流转。
   - `bot-message`：平台写给 Bot 说的话的格式（文字片段和玩家片段，玩家由 Bot 按聊天平台称呼），播报和各命令的回复（服务端 `resources/bot-replies.ts`，命令在 `resources/bot-commands.ts`）都用它。
-  - `shop-announcements`：Bot 可播报的类型目录（事件／请求／提醒三组，各带可读名称），以及 Bot 设置里的类型列表与旧版五个开关的互相换算。服务端、后台编辑器和兼容逻辑都读这一处。
+  - `shop-announcements`：自描述的店内事件与 Bot 播报注册表（每个事件就地声明标签 `tags`、类型 `attempt`/`fact`/`notice`、可读名称 `label`、默认文案 `text`、参数定义与提取器 `params` 及事件匹配规则 `match`），自动派生模板列表 `botAnnouncementTemplates`、`announcementTags` 与操作记录兜底标签 `announcementEventLabels`，服务端、操作历史和 Bot 后台面板都直接消费这一处。分类只使用 `tags`，不再导出 `AnnouncementTopic` / `announcementTopics` 或在事件上保留 `topic`；预览样例 `announcementSamplesOf(key)` 只从该事件合并后的参数声明派生，未知事件返回空对象，不再维护全局 `announcementSamples` 字典。
   - `storage-ports`：场次、资产、兑换记录、结算、设备命令、玩家和计费配置的仓储契约（Repository Ports）。
 - `packages/storage-sql`：兼容 SQLite/D1 的 DDL、写仓储和 SQL 读模型。需要聚合多张表的列表由这里用单条关联查询完成，再调用 core 的统一领域判断；运行时适配器仅提供 SQL 执行器。
 - `packages/page-protocol`：扫码页的区块类型、容器遍历与表单规则，服务端与网页共用同一份定义，不依赖任何运行时。见 [扫码页](player-page.md)。
@@ -35,7 +35,6 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
     - `system/`：系统探针路由（`health.ts`, `version.ts`）。
     - `web-assets.ts`：静态前端 SPA 资源代理与维护期拦截。
     - `shops/`：多租户店铺级业务路由（`player.ts`, `staff.ts`, `integration.ts`, `pricing.ts`, `assets.ts`, `cashier.ts`, `redeem.ts`）。依托 `tenantMiddleware` 依赖注入直接调用应用层服务，彻底废除了旧版的虚拟 HTTP 请求转发（`createPrismApp().fetch()`）。
-  - `src/legacy`：遗留单店 API 集中隔离与弃用管理模块。收拢旧版未携带 `:shopCode` 的单店 API（`/api/v1/player/*`, `/api/v1/staff/*`, `/api/v1/integration/*`, `/api/v1/setup/*`），自动附加 `X-API-Deprecated: true`、`X-API-Replacement`、`Link` 与 `Warning` 弃用标头，并提供回退租户解析与详细迁移指南，详见 [packages/server/src/legacy/README.md](../packages/server/src/legacy/README.md)。
   - `src/devices`：设备模型。`capabilities.ts` 是能力目录（电源、HINATA IO、门锁、麻将：配置校验、动作、设备回报、状态权威），`device.ts` 读取设备及其能力，`configure.ts` 写能力，`bus.ts` 是记录动作、回报与状态的唯一入口，`runtime.ts` 把动作接到硬件驱动，`actions.ts` 实现 Bot／员工／integration 的设备动作，`cabinet.ts` 从机台账本的两次快照推出投币、扣币与清零，并按账本判断投币上限，`legacy-registries.ts` 把旧版店铺设置里的设备注册表转成设备，`legacy-views.ts` 提供旧的设备状态与机台连接视图。详见 [集成与设备](integrations-and-machines.md)。
   - `src/events`：事件分发。设备 bus 写入的每条事件按事件名交给订阅者：`dispatcher.ts` 是分发器（`inline` 逐条听、在回答前跑完并可发出派生事件，`after` 在其后一起听），`subscribers.ts` 是写在代码里的订阅表：占用判定、Bot 播报、关机后通知 Hub、设备活动后重算闲置、账单变动后的页面与 Live Activity、店铺规则变动后的全店页面；`shop-facts.ts` 把入场、结账、调余额、订单、玩家资格和店铺规则的变动从店铺服务的返回值发布成事件，并记下来源。玩家的页面和手机只由这些事件通知。详见 [集成与设备](integrations-and-machines.md) 的「动作、副作用与事件」。
   - `src/hardware`：硬件驱动，只负责与设备通信：HINATA IO 外部中继（`hinata.ts`，PBKDF2/AES-GCM）、直连中继协议（`aimeio-relay.ts`）、TTLock 云 API（`ttlock.ts`）、Home Assistant（`home-assistant.ts`）。
@@ -64,7 +63,7 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
 
 员工后台不再创建 `player`、`bot` 或 `agent` API Token。玩家 Web 入口使用绑定到单个玩家的 player session；机器侧也使用 `machine` 语言，避免把 Home Assistant 设施控制和游戏机软件能力混在一个「Agent」概念里。
 
-玩家 Web 入口使用 `POST /rpc/player-auth/login/by-identity` 创建 `player_sessions`。会话记录只保存 token hash、玩家 ID、过期时间、最后使用时间和撤销时间；浏览器随后调用 `/rpc/player/*` 时只发送玩家会话 Token。后端从 token hash 查出唯一玩家，不接受浏览器提供的 `X-PRiSM-Player-Id` 来切换身份。机器人、自助入口和店内外部服务如果需要按 平台身份或 Aime 身份操作玩家，仍应使用 `integration` API 和结构化外部身份，而不是借用玩家会话。
+玩家与员工 Web 使用平台账号会话；玩家业务按 `/api/v1/shops/:shopCode/player/*` 隔离，员工按 `/api/v1/shops/:shopCode/staff/*` 隔离。单店自动租户回退、根路径 API 与 RPC 转发已移除。
 
 ## 核心原则
 
@@ -155,7 +154,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 - 员工前台覆盖结算（Checkout Override）：手动改单，溢出部分自动以 `staff.override` 存入调整记录。
 - 财务报表读模型：聚合收入、场次数量、正向资产流水笔数和出币次数；结账明细与玩家排行使用 `limit`/`offset` 分页并返回 `hasMore`，避免 Dashboard 把首屏结果误作完整数据。
 - 基于 Hono 的员工 API，以及 `packages/prism-web` React 后台。独立 API 的 `/admin` 保留部署提示页；统一平台的店铺后台使用 `/merchant`。
-- 现场运营读模型：`/rpc/staff/live-players` 将玩家、钱包、在场时间和未结 sessions 聚合为玩家优先的视图，同时批量读取只读 UTC 计费快照。统一平台的预估和时间轴由浏览器 Web Worker 复用应用层计费引擎生成，服务器保留结账核算；详见[在店计费预估](live-billing-performance.md)。未结 sessions 包含 active sessions，以及已经停止但仍是 unpaid 的 closed sessions；停止后的计时项仍留在玩家账单中，直到玩家级统一结账。每条 session 会带出当前结算预览中的 `pricingCharges`，展示该计时实际命中的计费方案、时段规则和金额；方案名称来自员工计费配置，取不到时才退回方案 ID。单条 `stop` 只停止某个 session 计时，不扣款；玩家级 `preview`/`confirm` 负责统一预览与结算。管理员加开计时时可指定这条计时使用哪些计费方案，后续资产计费效果也可以继续精确到这些方案和规则。
+- 现场运营读模型：`/api/v1/shops/:shopCode/staff/live-players` 将玩家、钱包、在场时间和未结 sessions 聚合为玩家优先的视图，同时批量读取只读 UTC 计费快照。统一平台的预估和时间轴由浏览器 Web Worker 复用应用层计费引擎生成，服务器保留结账核算；详见[在店计费预估](live-billing-performance.md)。未结 sessions 包含 active sessions，以及已经停止但仍是 unpaid 的 closed sessions；停止后的计时项仍留在玩家账单中，直到玩家级统一结账。每条 session 会带出当前结算预览中的 `pricingCharges`，展示该计时实际命中的计费方案、时段规则和金额；方案名称来自员工计费配置，取不到时才退回方案 ID。单条 `stop` 只停止某个 session 计时，不扣款；玩家级 `preview`/`confirm` 负责统一预览与结算。管理员加开计时时可指定这条计时使用哪些计费方案，后续资产计费效果也可以继续精确到这些方案和规则。
 
 ## 暂缓实现（Deferred）
 
@@ -196,7 +195,13 @@ iOS/App Clip 的 OAuth 回调使用 `hinata-prism-auth://callback?code=...&setup
 在 `@prism/server` 合并架构中，路由层通过清晰的子路由分层，直接依托应用层用例与纯粹的依赖注入：
 
 - **平台级认证路由 (`/api/v1/auth`)**：提供用户会话管理（登录、注册、注销）、WebAuthn Passkey 挑战生成与校验（`/passkey/options`, `/passkey/register`）。
-- **用户与账号路由 (`/api/v1/user`, `/api/v1/account`)**：暴露用户信息、店铺管理员归属判断、多认证身份（MuNET 等）及 Passkey 凭据的重命名与撤销管理。
+- **用户与账号路由 (`/api/v1/user`, `/api/v1/account`)**：暴露用户信息、店铺管理员归属判断、多认证身份（MuNET 等）、Passkey 凭据的重命名与撤销管理，以及统一 `/mcp` OAuth 会话的授权店铺、细粒度权限与撤销管理（`/api/v1/account/oauth-authorizations*`）。
 - **商户店铺路由 (`/api/v1/shops`, `/api/v1/merchant/shops`)**：支持店铺全生命周期（创建、查询、更新、删除）、基于经纬度的展示时区推导、初始账务设置与 Bot 令牌配置，并支持封面图的二进制分发与 `ETag` 304 缓存。
 - **系统运行路由 (`/health`, `/version`)**：提供无状态健康探针，以及 Worker 名称与 Git 提交号查询（没有发布版本号）。
 - **静态前端资源 (`web-assets.ts`)**：通过 `serveWebAssets` 挂载 Cloudflare `ASSETS`，并在维护期拦截和对 HTML 导航实施 SPA 回退。
+
+## TTLock 商户管理界面
+
+`DoorControls` 中的 `DoorManagement` 按服务端远程操作目录绘制分组选择、具名字段、有效期、每周时段和照片上传；管理参数与结果只保存在当前面板内，切换操作后销毁，不进入浏览器持久化存储。管理请求使用稳定 UUID 重试，执行期间禁止切换操作，避免丢失正在进行的请求。多时段常开与自动开锁由高级表单管理，原单时段控件不会覆盖它们。此界面仅用于商户后台，不新增玩家页或 App Clip 流程。详见 [TTLock 后台远程管理](ttlock-remote-management.md)。
+
+公告注册表继续使用自描述标签；Windows 主机动作统一显示“软重启/软关机”。Bot 播报编辑器的列内滚动在到达边界后继续向外层滚动，避免底部保存区遮挡末行。

@@ -11,13 +11,12 @@ import { assertNotBanned, getShopForMachine as getBillingShop, requireShopPlayer
 import type { ScannedResource as ScannedResource } from "./resource-ticket.js";
 import type { AppBindings } from "../../bindings.js";
 import { can, keysConfigOf, loadResource } from "../../resources/resource.js";
-import type { ResourceButton } from "../../resources/capabilities/catalog.js";
+import { actionSpec, type ActionName, type ResourceButton } from "../../resources/capabilities/catalog.js";
 import { createRuntimeBus } from "../../resources/capabilities/runtime.js";
 import { readClimate, readPower, type ClimateState } from "../../resources/capabilities/device-state.js";
 import { createCardStore } from "../../resources/cards.js";
 import { notice, requestLocale } from "../../notices.js";
 import { claimCoin } from "../../resources/capabilities/cabinet.js";
-import type { ActionName } from "../../resources/capabilities/catalog.js";
 import { logger } from "../../log.js";
 
 const log = logger("devices");
@@ -28,7 +27,8 @@ export const actionSchema=z.object({
   ticket:z.string().min(1),
   operationId:z.string().uuid(),
   action:z.enum([
-    "power.on","power.off","power.keep","aime.scan","coin","key.press","door.open",
+    "power.on","power.off","power.keep","aime.scan","coin","key.press",
+    "door.open","door.unlock","door.lock","door.passage_mode",
     "climate.on","climate.off","climate.set_mode","climate.set_temperature","climate.set_fan_mode",
     "table.join","table.leave","table.seat","table.unseat",
   ]),
@@ -42,6 +42,14 @@ export const actionSchema=z.object({
   mode:z.string().regex(/^[a-z_]{1,32}$/).optional(),
   temperature:z.number().finite().min(-20).max(60).optional(),
   fanMode:z.string().trim().min(1).max(40).optional(),
+  /** Door passage mode settings (`door.passage_mode`, staff only). */
+  passageMode:z.object({
+    enabled:z.boolean(),
+    isAllDay:z.boolean().default(true),
+    startMinutes:z.number().int().min(0).max(1439).nullable().optional(),
+    endMinutes:z.number().int().min(0).max(1439).nullable().optional(),
+    weekDays:z.array(z.number().int().min(1).max(7)).max(7).optional(),
+  }).optional(),
   consent:z.boolean().optional(),
   expectedRevision:z.string().optional(),
   location:z.unknown().optional(),
@@ -147,9 +155,30 @@ async function performResourceAction(
   const device = await loadResource(c.env.DB, shop.id, machine.id);
   if (!device || !can(device, action))
     jsonError(409, "这里不支持此操作", "DEVICE_ACTION_UNSUPPORTED");
-  const isDoor = action === "door.open";
+  if (!staff && actionSpec(action)?.staffOnly)
+    jsonError(403, "此操作需要店员权限", "FORBIDDEN");
+  const isDoor =
+    action === "door.open" ||
+    action === "door.unlock" ||
+    action === "door.lock" ||
+    action === "door.passage_mode";
   const isClimate = action.startsWith("climate.");
   const climate = isClimate ? climatePayload(body) : {};
+  const passagePayload =
+    action === "door.passage_mode"
+      ? (() => {
+          if (!body.passageMode) jsonError(400, "请填写常开模式配置", "PASSAGE_MODE_REQUIRED");
+          return {
+            enabled: body.passageMode.enabled,
+            isAllDay: body.passageMode.isAllDay,
+            startMinutes: body.passageMode.isAllDay ? null : (body.passageMode.startMinutes ?? 0),
+            endMinutes: body.passageMode.isAllDay ? null : (body.passageMode.endMinutes ?? 1439),
+            weekDays: body.passageMode.weekDays?.length
+              ? body.passageMode.weekDays
+              : [1, 2, 3, 4, 5, 6, 7],
+          };
+        })()
+      : {};
   if (!staff)
     await checkResourceLocation({
       db: c.env.DB,
@@ -248,6 +277,7 @@ async function performResourceAction(
         payload: {
           holder: player?.id ?? user.id,
           ...climate,
+          ...passagePayload,
           ...(pressed
             ? pressed.mode === "keyboard"
               ? { key: pressed.key, keyId: pressed.id, keyName: pressed.name, keyMode: "keyboard" }
@@ -259,11 +289,14 @@ async function performResourceAction(
         ...(accessCode ? { transient: { accessCode } } : {}),
       });
       if (done.operation.status !== "succeeded") {
+        const message = !staff
+          ? (isDoor ? "获取开门密码失败，请联系店员" : "设备连接失败，请联系店员检查设备或配置")
+          : (done.operation.failure || (isDoor ? "门锁操作失败，请检查门锁或网关状态" : "设备连接失败，请联系店员检查设备或配置"));
         return c.json(
           {
             error: {
               code: "DEVICE_UNAVAILABLE",
-              message: isDoor ? "获取开门密码失败，请联系店员" : "设备连接失败，请联系店员检查设备或配置",
+              message,
               details: { operationId: body.operationId },
             },
           },

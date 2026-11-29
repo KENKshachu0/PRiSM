@@ -3,9 +3,15 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { centsOfInteger, yuanOf } from "@prism/core";
 import type { AppBindings, TenantShop } from "../bindings.js";
-import { staffPrincipal } from "../middleware/auth.js";
 import { errorResponse } from "../http-errors.js";
 import { jsonError } from "../http.js";
+import {
+  hasWritePermission,
+  MCP_WRITE_PERMISSIONS,
+  type McpPermission,
+  type McpWritePermission,
+} from "../mcp-permissions.js";
+import { shopCodeSchema, type McpShopContext } from "./mcp.js";
 import { shopRouter } from "./shops/index.js";
 import { merchantResourceActionRouter } from "./platform/resource-session.js";
 import { runPlayerOperation } from "./shops/player-operation.js";
@@ -48,12 +54,21 @@ type WriteRequest = {
   resourceId?: string;
 };
 
+type WriteShopContext = {
+  shop: TenantShop;
+  base: string;
+};
+
 /** Call fixed normal API entrypoints with the authenticated MCP user, never caller-supplied credentials. */
 export function registerShopWriteTools(
   server: McpServer,
   c: Context<AppBindings>,
-  shop: TenantShop,
+  shopContext: McpShopContext,
+  permissions: ReadonlySet<McpPermission> = new Set<McpPermission>(
+    MCP_WRITE_PERMISSIONS,
+  ),
 ) {
+  if (!hasWritePermission(permissions)) return;
   const api = new Hono<AppBindings>();
   api.onError((error, inner) => errorResponse(inner, error, "mcp"));
   api.use("*", async (inner, next) => {
@@ -65,16 +80,21 @@ export function registerShopWriteTools(
   api.route("/api/v1/merchant", merchantResourceActionRouter);
   api.route("/api/v1/merchant", merchantResourceRouter);
   api.route("/api/v1/merchant", merchantResourceGroupRouter);
-  const base = `/api/v1/shops/${segment(shop.public_id)}`;
 
   function register<Shape extends z.ZodRawShape>(
+    permission: McpWritePermission,
     toolName: string,
     description: string,
     fields: Shape,
-    build: (input: z.output<z.ZodObject<Shape>>) => WriteRequest,
+    build: (
+      input: z.output<z.ZodObject<Shape>>,
+      ctx: WriteShopContext,
+    ) => WriteRequest,
   ) {
+    if (!permissions.has(permission)) return;
     const inputSchema: z.ZodRawShape = {
       ...fields,
+      shopCode: shopCodeSchema,
       operationId: z.string().uuid(),
     };
     server.registerTool(
@@ -90,10 +110,16 @@ export function registerShopWriteTools(
         },
       },
       async (args) => {
-        await staffPrincipal(c, shop, false);
+        const shopCode = shopCodeSchema.parse(
+          (args as { shopCode?: unknown }).shopCode,
+        );
+        const { shop } = await shopContext.resolveShop(shopCode, {
+          write: true,
+        });
         const operationId = z.string().uuid().parse(args.operationId);
         const input = z.object(fields).parse(args);
-        const target = build(input);
+        const base = `/api/v1/shops/${segment(shop.public_id)}`;
+        const target = build(input, { shop, base });
         const response = await runPlayerOperation(
           c,
           shop.id,
@@ -213,42 +239,51 @@ export function registerShopWriteTools(
   }
 
   register(
+    "write:players",
     "create_player",
     "Create a player using normal registration defaults.",
     { displayName: name },
-    (input) => ({ method: "POST", path: `${base}/staff/players`, body: input }),
+    (input, { base }) => ({
+      method: "POST",
+      path: `${base}/staff/players`,
+      body: input,
+    }),
   );
   register(
+    "write:players",
     "set_player_status",
     "Activate or disable a shop player.",
     { playerId: id, status: z.enum(["active", "disabled"]) },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "PATCH",
       path: `${base}/staff/players/${segment(playerId)}/status`,
       body,
     }),
   );
   register(
+    "write:players",
     "bind_player_identity",
     "Bind a platform identity to a player.",
     { playerId: id, provider: name, subject: name },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/identities`,
       body,
     }),
   );
   register(
+    "write:players",
     "unbind_player_identity",
     "Remove a player's exact platform identity binding.",
     { playerId: id, provider: name, subject: name },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "DELETE",
       path: `${base}/staff/players/${segment(playerId)}/identities`,
       body,
     }),
   );
   register(
+    "write:players",
     "adjust_wallet",
     "Add or deduct wallet balance. amount is signed CNY yuan, positive additions follow the staff API's free balance default. A reason is required.",
     {
@@ -259,23 +294,25 @@ export function registerShopWriteTools(
         .refine((value) => value !== 0),
       reason: name,
     },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/wallet/adjustment`,
       body,
     }),
   );
   register(
+    "write:players",
     "grant_player_assets",
     "Grant assets to a player. Currency grant amounts are CNY yuan.",
     { playerId: id, grants: z.array(grant).min(1).max(100), reason: name },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/assets/grants`,
       body,
     }),
   );
   register(
+    "write:players",
     "adjust_player_assets",
     "Adjust asset holdings with signed natural quantities, using CNY yuan for currency.",
     {
@@ -295,41 +332,45 @@ export function registerShopWriteTools(
         .min(1)
         .max(100),
     },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/assets/adjustments`,
       body,
     }),
   );
   register(
+    "write:sessions",
     "start_player_session",
     "Activate a billing plan. Use preview_session_change first to obtain expectedRevision.",
     { playerId: id, pricingConfigId: id, expectedRevision: z.string() },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/session/start`,
       body,
     }),
   );
   register(
+    "write:sessions",
     "stop_player_session",
     "Stop one player's billing session.",
     { playerId: id, sessionId: id },
-    ({ playerId, sessionId }) => ({
+    ({ playerId, sessionId }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/sessions/${segment(sessionId)}/stop`,
     }),
   );
   register(
+    "write:sessions",
     "checkout_player",
     "Settle a player's outstanding sessions using the normal checkout rules and wallet balance.",
     { playerId: id },
-    ({ playerId }) => ({
+    ({ playerId }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/checkout/confirm`,
     }),
   );
   register(
+    "write:sessions",
     "override_player_checkout",
     "Settle a player at an explicitly overridden final CNY yuan amount with a reason.",
     {
@@ -337,33 +378,36 @@ export function registerShopWriteTools(
       finalTotal: z.number().finite().nonnegative(),
       reason: name,
     },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/checkout/override`,
       body,
     }),
   );
   register(
+    "write:sessions",
     "recharge_and_checkout_player",
     "Add paid balance and settle the player in one normal atomic checkout transaction. amount is CNY yuan.",
     { playerId: id, amount: z.number().finite().positive() },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/players/${segment(playerId)}/checkout/recharge`,
       body,
     }),
   );
   register(
+    "write:sessions",
     "set_checkout_archived",
     "Archive or restore a checkout in reports.",
     { checkoutId: id, archived: z.boolean() },
-    ({ checkoutId, ...body }) => ({
+    ({ checkoutId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/staff/reports/checkouts/${segment(checkoutId)}/archive`,
       body,
     }),
   );
   register(
+    "write:players",
     "set_player_report_options",
     "Change a player's report exclusion and privacy options.",
     {
@@ -371,25 +415,35 @@ export function registerShopWriteTools(
       excludeFromReports: z.boolean().optional(),
       privacyMode: z.boolean().optional(),
     },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "PUT",
       path: `${base}/staff/players/${segment(playerId)}/options`,
       body,
     }),
   );
   register(
+    "write:resources",
     "set_report_settings",
     "Set the effective stay cap in hours using the report API. Owner permission is required.",
     { stayCapHours: z.number().int().positive() },
-    (body) => ({ method: "PUT", path: `${base}/staff/reports/settings`, body }),
+    (body, { base }) => ({
+      method: "PUT",
+      path: `${base}/staff/reports/settings`,
+      body,
+    }),
   );
   register(
+    "write:sessions",
     "checkout_all_players",
     "Settle all active players using normal per-player checkout rules. This operation can partially complete, so inspect its operation status and bills if the outcome is uncertain.",
     {},
-    () => ({ method: "POST", path: `${base}/staff/sessions/active/checkout` }),
+    (_input, { base }) => ({
+      method: "POST",
+      path: `${base}/staff/sessions/active/checkout`,
+    }),
   );
   register(
+    "write:resources",
     "update_shop_settings",
     "Update shop entry, privacy and cashier settings. Owner permission is required.",
     {
@@ -404,7 +458,7 @@ export function registerShopWriteTools(
       checkoutGeo: z.boolean().optional(),
       machineGeo: z.boolean().optional(),
     },
-    (body) => ({ method: "PUT", path: `${base}/settings`, body }),
+    (body, { base }) => ({ method: "PUT", path: `${base}/settings`, body }),
   );
   const resourceFields = {
     name,
@@ -416,20 +470,22 @@ export function registerShopWriteTools(
     capacity: z.number().int().min(0).max(16).optional(),
   };
   register(
+    "write:resources",
     "create_resource",
     "Create a resource identity, capacity and billing binding. Hardware connections can be configured through the merchant UI.",
     resourceFields,
-    (body) => ({
+    (body, { shop }) => ({
       method: "POST",
       path: "/api/v1/merchant/machines",
       body: { ...body, shopId: shop.id },
     }),
   );
   register(
+    "write:resources",
     "update_resource",
     "Update a resource's name, kind, enabled flag, aliases, capacity and billing binding. Supply the intended full name/kind/enabled/aliases values.",
     { resourceId: id, ...resourceFields },
-    ({ resourceId, ...body }) => ({
+    ({ resourceId, ...body }, { shop }) => ({
       method: "PATCH",
       path: `/api/v1/merchant/machines/${segment(resourceId)}`,
       body: { ...body, shopId: shop.id },
@@ -437,6 +493,7 @@ export function registerShopWriteTools(
     }),
   );
   register(
+    "write:resources",
     "delete_resource",
     "Delete an unused resource. The normal API rejects resources with usage history.",
     { resourceId: id },
@@ -447,6 +504,7 @@ export function registerShopWriteTools(
     }),
   );
   register(
+    "write:resources",
     "create_resource_group",
     "Create a resource group and its default billing plan.",
     {
@@ -454,13 +512,14 @@ export function registerShopWriteTools(
       enabled: z.boolean().default(true),
       defaultPricingConfigId: id.nullable().default(null),
     },
-    (body) => ({
+    (body, { shop }) => ({
       method: "POST",
       path: "/api/v1/merchant/resource-groups",
       body: { ...body, shopId: shop.id },
     }),
   );
   register(
+    "write:resources",
     "update_resource_group",
     "Update a resource group and its default billing plan.",
     {
@@ -469,40 +528,48 @@ export function registerShopWriteTools(
       enabled: z.boolean().optional(),
       defaultPricingConfigId: id.nullable().optional(),
     },
-    ({ groupId, ...body }) => ({
+    ({ groupId, ...body }, { shop }) => ({
       method: "PATCH",
       path: `/api/v1/merchant/resource-groups/${segment(groupId)}`,
       body: { ...body, shopId: shop.id },
     }),
   );
   register(
+    "write:resources",
     "delete_resource_group",
     "Delete an unused non-default resource group.",
     { groupId: id },
-    ({ groupId }) => ({
+    ({ groupId }, { shop }) => ({
       method: "DELETE",
       path: `/api/v1/merchant/resource-groups/${segment(groupId)}?shopId=${segment(shop.id)}`,
     }),
   );
   register(
+    "write:sessions",
     "register_cashier_profile",
     "Register a cashier card profile using its card kind and UID.",
     {
       displayName: name,
       card: z.object({ kind: z.enum(["type-a", "felica"]), uid: name }),
     },
-    (body) => ({ method: "POST", path: `${base}/cashier/register`, body }),
+    (body, { base }) => ({
+      method: "POST",
+      path: `${base}/cashier/register`,
+      body,
+    }),
   );
   register(
+    "write:sessions",
     "start_cashier_visit",
     "Start the cashier-associated player's visit using the configured cashier resource.",
     { playerId: id },
-    ({ playerId }) => ({
+    ({ playerId }, { base }) => ({
       method: "POST",
       path: `${base}/cashier/profiles/${segment(playerId)}/entry`,
     }),
   );
   register(
+    "write:sessions",
     "settle_cashier_checkout",
     "Record an external payment and settle a cashier visit against its preview. expectedTotal is CNY yuan.",
     {
@@ -512,7 +579,7 @@ export function registerShopWriteTools(
       expectedTotal: z.number().finite().nonnegative(),
       sessionIds: z.array(id).min(1).max(100),
     },
-    ({ playerId, ...body }) => ({
+    ({ playerId, ...body }, { base }) => ({
       method: "POST",
       path: `${base}/cashier/profiles/${segment(playerId)}/checkout/confirm`,
       body,
@@ -520,6 +587,7 @@ export function registerShopWriteTools(
   );
 
   register(
+    "write:billing",
     "save_asset_definition",
     "Create or update an asset definition.",
     {
@@ -532,13 +600,14 @@ export function registerShopWriteTools(
       expiresAt: date,
       metadata,
     },
-    ({ assetType, assetCode, ...body }) => ({
+    ({ assetType, assetCode, ...body }, { base }) => ({
       method: "PUT",
       path: `${base}/staff/asset-definitions/${segment(assetType)}/${segment(assetCode)}`,
       body,
     }),
   );
   register(
+    "write:billing",
     "save_pricing_effect",
     "Create or update an asset pricing effect using the staff API representation.",
     {
@@ -553,29 +622,32 @@ export function registerShopWriteTools(
       expiresAt: date,
       config: z.record(z.unknown()).optional(),
     },
-    ({ effectId, ...body }) => ({
+    ({ effectId, ...body }, { base }) => ({
       method: "PUT",
       path: `${base}/staff/pricing-effects/${segment(effectId)}`,
       body,
     }),
   );
   register(
+    "write:billing",
     "create_pricing_config",
     "Create a billing plan. Provider fields use the same units and schema as the pricing API.",
     { kind: z.enum(["time.priority", "time.cap", "charge.fixed"]), ...pricing },
-    (body) => ({ method: "POST", path: `${base}/pricing`, body }),
+    (body, { base }) => ({ method: "POST", path: `${base}/pricing`, body }),
   );
   register(
+    "write:billing",
     "update_pricing_config",
     "Update a billing plan and synchronize its pricing history.",
     { pricingConfigId: id, ...pricing },
-    ({ pricingConfigId, ...body }) => ({
+    ({ pricingConfigId, ...body }, { base }) => ({
       method: "PATCH",
       path: `${base}/pricing/${segment(pricingConfigId)}`,
       body,
     }),
   );
   register(
+    "write:billing",
     "save_pricing_change",
     "Create or update a scheduled pricing change. Null effectiveAt applies a new change immediately. Plan provider fields follow the pricing API.",
     {
@@ -600,13 +672,14 @@ export function registerShopWriteTools(
         .default({}),
       note: z.string().max(200).nullable().optional(),
     },
-    ({ changeId, effectiveAt, ...body }) => ({
+    ({ changeId, effectiveAt, ...body }, { base }) => ({
       method: changeId ? "PATCH" : "POST",
       path: `${base}/pricing/changes${changeId ? `/${segment(changeId)}` : ""}`,
       body: { ...body, effectiveAt: effectiveAt ?? null },
     }),
   );
   register(
+    "write:billing",
     "create_present",
     "Create a gift definition and its asset grants.",
     {
@@ -616,9 +689,14 @@ export function registerShopWriteTools(
       activeAt: date,
       expiresAt: date,
     },
-    (body) => ({ method: "POST", path: `${base}/redeem/presents`, body }),
+    (body, { base }) => ({
+      method: "POST",
+      path: `${base}/redeem/presents`,
+      body,
+    }),
   );
   register(
+    "write:billing",
     "create_redemption_code",
     "Create a redemption code for an existing gift. The result contains the usable code.",
     {
@@ -628,9 +706,14 @@ export function registerShopWriteTools(
       activeAt: date,
       expiresAt: date,
     },
-    (body) => ({ method: "POST", path: `${base}/redeem/codes`, body }),
+    (body, { base }) => ({
+      method: "POST",
+      path: `${base}/redeem/codes`,
+      body,
+    }),
   );
   register(
+    "write:billing",
     "create_redemption_code_batch",
     "Create a batch of gift redemption codes. The result contains the usable codes.",
     {
@@ -641,18 +724,24 @@ export function registerShopWriteTools(
       activeAt: date,
       expiresAt: date,
     },
-    (body) => ({ method: "POST", path: `${base}/redeem/codes/batch`, body }),
+    (body, { base }) => ({
+      method: "POST",
+      path: `${base}/redeem/codes/batch`,
+      body,
+    }),
   );
   register(
+    "write:billing",
     "revoke_redemption_code",
     "Revoke a gift redemption code.",
     { codeId: id },
-    ({ codeId }) => ({
+    ({ codeId }, { base }) => ({
       method: "POST",
       path: `${base}/redeem/codes/${segment(codeId)}/revoke`,
     }),
   );
   register(
+    "write:billing",
     "create_business_item",
     "Create a business item using the normal catalogue API. price is CNY yuan.",
     {
@@ -665,92 +754,106 @@ export function registerShopWriteTools(
       expiresAt: date,
       metadata,
     },
-    (body) => ({ method: "POST", path: `${base}/staff/business-items`, body }),
+    (body, { base }) => ({
+      method: "POST",
+      path: `${base}/staff/business-items`,
+      body,
+    }),
   );
   register(
+    "write:billing",
     "fulfill_business_order",
     "Mark a business order fulfilled.",
     { orderId: id },
-    ({ orderId }) => ({
+    ({ orderId }, { base }) => ({
       method: "POST",
       path: `${base}/staff/business-item-orders/${segment(orderId)}/fulfill`,
     }),
   );
   register(
+    "write:billing",
     "cancel_business_order",
     "Cancel a business order using its normal refund rules.",
     { orderId: id },
-    ({ orderId }) => ({
+    ({ orderId }, { base }) => ({
       method: "POST",
       path: `${base}/staff/business-item-orders/${segment(orderId)}/cancel`,
     }),
   );
   for (const action of ["archive", "restore"] as const) {
     register(
+      "write:billing",
       `${action}_asset_definition`,
       `${action} an asset definition.`,
       { assetType: id, assetCode: id },
-      ({ assetType, assetCode }) => ({
+      ({ assetType, assetCode }, { base }) => ({
         method: "POST",
         path: `${base}/staff/asset-definitions/${segment(assetType)}/${segment(assetCode)}/${action}`,
       }),
     );
     register(
+      "write:billing",
       `${action}_pricing_effect`,
       `${action} an asset pricing effect.`,
       { effectId: id },
-      ({ effectId }) => ({
+      ({ effectId }, { base }) => ({
         method: "POST",
         path: `${base}/staff/pricing-effects/${segment(effectId)}/${action}`,
       }),
     );
     register(
+      "write:billing",
       `${action}_pricing_config`,
       `${action} a billing plan. Existing usage constraints still apply.`,
       { pricingConfigId: id },
-      ({ pricingConfigId }) => ({
+      ({ pricingConfigId }, { base }) => ({
         method: "POST",
         path: `${base}/pricing/${segment(pricingConfigId)}/${action}`,
       }),
     );
     register(
+      "write:billing",
       `${action}_present`,
       `${action} a gift definition.`,
       { presentId: id },
-      ({ presentId }) => ({
+      ({ presentId }, { base }) => ({
         method: "POST",
         path: `${base}/redeem/presents/${segment(presentId)}/${action}`,
       }),
     );
     register(
+      "write:billing",
       `${action}_business_item`,
       `${action} a business item.`,
       { businessItemId: id },
-      ({ businessItemId }) => ({
+      ({ businessItemId }, { base }) => ({
         method: "POST",
         path: `${base}/staff/business-items/${segment(businessItemId)}/${action}`,
       }),
     );
   }
   register(
+    "write:billing",
     "cancel_pricing_change",
     "Cancel a pending pricing change.",
     { changeId: id },
-    ({ changeId }) => ({
+    ({ changeId }, { base }) => ({
       method: "POST",
       path: `${base}/pricing/changes/${segment(changeId)}/cancel`,
     }),
   );
   register(
+    "write:billing",
     "apply_pricing_change",
     "Apply a pending pricing change immediately.",
     { changeId: id },
-    ({ changeId }) => ({
+    ({ changeId }, { base }) => ({
       method: "POST",
       path: `${base}/pricing/changes/${segment(changeId)}/apply-now`,
     }),
   );
   register(
+    "write:devices",
     "request_device_action",
     "Operate one resource: power, door, coin, card scan, named key, climate or table seating. Physical execution may be pending; inspect operation records before retrying.",
     {
@@ -766,19 +869,28 @@ export function registerShopWriteTools(
     }),
   );
 
+  const statusInputSchema: z.ZodRawShape = {
+    shopCode: shopCodeSchema,
+    operationId: z.string().uuid(),
+  };
   server.registerTool(
     "get_operation_status",
     {
       description:
         "Read the status and saved result of your MCP operation in this shop. An unknown or pending outcome must be investigated using operation records before submitting a new operation ID.",
-      inputSchema: { operationId: z.string().uuid() },
+      inputSchema: statusInputSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false,
       },
     },
-    async ({ operationId }) => {
+    async (args) => {
+      const shopCode = shopCodeSchema.parse(
+        (args as { shopCode?: unknown }).shopCode,
+      );
+      const operationId = z.string().uuid().parse(args.operationId);
+      const { shop } = await shopContext.resolveShop(shopCode);
       const operation = await c.env.DB.prepare(
         "SELECT kind,status,result_json,created_at FROM player_operations WHERE shop_id=? AND user_id=? AND id=? AND kind LIKE 'mcp/%'",
       )

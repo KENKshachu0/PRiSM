@@ -489,58 +489,6 @@ describe("Worker Entrypoint & Root Application Suite", () => {
       expect(pricingData.data.pricingConfigs.length).toBeGreaterThan(0);
     });
 
-    it("falls through to legacy router for un-prefixed player routes with deprecation headers", async () => {
-      const { env, sqlite, db } = createTestEnvironment();
-      const testApp = createApp();
-
-      const shopId = "legacy_shop_id";
-      const publicId = "default-store";
-      const userId = "bob_user_id";
-
-      sqlite.run("INSERT INTO users (id, role) VALUES (?, 'user')", [userId]);
-      sqlite.run(
-        "INSERT INTO shops (id, public_id, name, latitude, longitude, radius_meters, created_by) VALUES (?, ?, 'Default Store', 31.2, 121.4, 80, ?)",
-        [shopId, publicId, userId],
-      );
-      sqlite.run(
-        "INSERT INTO shop_billing_settings (shop_id, billing_enabled, identity_binding_required) VALUES (?, 1, 0)",
-        [shopId],
-      );
-
-      const playerId = "p_bob";
-      sqlite.run(
-        "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, ?, 'Bob', 'active', CURRENT_TIMESTAMP)",
-        [shopId, playerId],
-      );
-      sqlite.run(
-        "INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'web-account')",
-        [shopId, userId, playerId],
-      );
-
-      const tokenHash = await sha256("bob_token_raw");
-      sqlite.run(
-        "INSERT INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES ('sess_bob', ?, ?, datetime('now', '+7 days'))",
-        [userId, tokenHash],
-      );
-
-      // Legacy player endpoint
-      const legacyRes = await testApp.request(
-        "https://prism.test/api/v1/player/me",
-        {
-          headers: {
-            authorization: "Bearer bob_token_raw",
-            "x-prism-shop-code": publicId,
-          },
-        },
-        env,
-      );
-
-      expect(legacyRes.status).toBe(200);
-      expect(legacyRes.headers.get("deprecation")).toBe("true");
-      expect(legacyRes.headers.get("sunset")).toBeDefined();
-      expect(legacyRes.headers.get("link")).toContain("successor-version");
-    });
-
     it("returns centralized 404 for unknown routes", async () => {
       const { env } = createTestEnvironment();
       const testApp = createApp();
@@ -934,7 +882,7 @@ describe("Worker Entrypoint & Root Application Suite", () => {
       expect(versionRes.status).toBe(200);
       expect(assetsFetched).toBe(false);
 
-      // 3. /rpc/* must reach legacyRouter, not ASSETS
+      // Removed API paths must still be kept out of the SPA asset handler.
       assetsFetched = false;
       await worker.fetch(
         new Request("https://prism.test/rpc/player/assets"),

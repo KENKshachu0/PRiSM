@@ -1,14 +1,14 @@
 # PRiSM platform merge
 
-The unified platform lives in `packages/platform` (Worker) and `packages/prism-web` (React). The standalone runtime remains available for API compatibility; React is the sole merchant management client. HINATA Go and its App Clip use device links for the complete native in-store flow. Account settings and merchant management belong to Web.
+The unified platform lives in `packages/server` (Worker) and `packages/prism-web` (React). Bun and Worker share the multi-tenant API; React is the sole merchant management client. HINATA Go and its App Clip use device links for the complete native in-store flow. Account settings and merchant management belong to Web.
 
 ## API
 
-Canonical JSON APIs use `/api/v1`, successful `{ data: ... }` responses and failed `{ error: { code, message, details? } }` responses with HTTP status codes. Redirects, association documents and binary assets are not wrapped. `/rpc` and the imported platform's unversioned `/api` are temporary compatibility adapters. New clients must use v1. Hosted billing routes are scoped under `/api/v1/shops/:shopCode/{player,staff,integration}`. The platform resolves the shop and identity before constructing billing dependencies; a body-supplied player or shop ID is not authentication.
+Canonical JSON APIs use `/api/v1`, successful `{ data: ... }` responses and failed `{ error: { code, message, details? } }` responses with HTTP status codes. Redirects, association documents and binary assets are not wrapped. The former `/rpc`, single-store root APIs and unversioned `/api` adapters have been removed. Clients use v1. Hosted billing routes are scoped under `/api/v1/shops/:shopCode/{player,staff,integration}`. The platform resolves the shop and identity before constructing billing dependencies; a body-supplied player or shop ID is not authentication.
 
 ## Storage and migration
 
-All 29 billing tables use `shop_id`. Primary/unique keys, foreign keys, reads, writes, reports and operation leases are scoped. Standalone compatibility defaults to the explicit `legacy` scope. Hosted code must pass the authorized shop ID. D1 and SQLite use the same schema and repository implementation. Migration 0016 rebuilds tables and copies existing rows into `legacy`; 0017 adds global account/platform tables without resetting existing account data. Existing ArcadeLink auth `sessions` must be imported as `auth_sessions`.
+All 29 billing tables use `shop_id`. Primary/unique keys, foreign keys, reads, writes, reports and operation leases are scoped. There is no automatic single-store tenant fallback. Hosted code must pass the authorized shop ID. D1 and SQLite use the same schema and repository implementation. Migration 0016 rebuilds tables and copies existing rows into `legacy`; 0017 adds global account/platform tables without resetting existing account data. Existing ArcadeLink auth `sessions` must be imported as `auth_sessions`.
 
 Stop old writers and take a backup before production migration. Do not apply migration 0017 to an ArcadeLink database: the destination is a migrated PRiSM database. Import ArcadeLink rows separately with explicit columns, preserving IDs. The merger starts every imported shop with optional location checks off; the owner enables the unified policy after reviewing the mapping. Store mapping and staff-account mapping must be explicit. Do not merge by nickname or external identities across shops.
 
@@ -131,8 +131,8 @@ Bot acceptance includes platform binding, roster, billing and legacy device comm
 ## Cloudflare beta deployment
 
 The `prism-link-beta` branch deploys to the separate `prism-link-beta` Worker.
-Workers Builds uses repository root `/`, build command `bun run build:web`, and
-deploy command `bun run deploy:beta`. Disable non-production branch builds. The deployment entry points also reject Workers Builds branches other than `PRISM_DEPLOY_BRANCH` (default `main`) before changing the live Worker or D1.
+Workers Builds uses repository root `/`, an empty build command, and
+deploy command `bun run deploy:beta` (which builds the web app itself). Disable non-production branch builds. The deployment entry points also reject Workers Builds branches other than `PRISM_DEPLOY_BRANCH` (default `main`) before changing the live Worker or D1.
 Deployment runs `scripts/generate-wrangler-config.ts --platform`, reading
 build variables documented in `.env.example`. The generated
 `wrangler.generated.jsonc` is ignored by Git. Resource IDs, domains and client

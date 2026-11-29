@@ -147,9 +147,9 @@ HINATA IO 的判断：
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /rpc/staff/roster`、`GET /rpc/integration/roster` | `{total, groups}`。每组有 `kind`（`resource` 或 `plan`）、`id`、`name`、`members`，资源组另有 `capacity`。带 `?name=` 时按资源名、别名或方案名只列一项：资源列出上面的所有人，方案列出所有在计费这个方案的人；找不到返回 404 `ROSTER_TARGET_NOT_FOUND` |
-| `POST /rpc/integration/players/by-identity/presence` | 一位玩家：`{inShop, plans, occupying}` |
-| `GET /rpc/staff/live-players` | 额外带 `roster`，网页「在店」页的「按位置分组」使用它 |
+| `GET /api/v1/shops/:shopCode/staff/roster`、`GET /api/v1/shops/:shopCode/integration/roster` | `{total, groups}`。每组有 `kind`（`resource` 或 `plan`）、`id`、`name`、`members`，资源组另有 `capacity`。带 `?name=` 时按资源名、别名或方案名只列一项：资源列出上面的所有人，方案列出所有在计费这个方案的人；找不到返回 404 `ROSTER_TARGET_NOT_FOUND` |
+| `POST /api/v1/shops/:shopCode/integration/players/by-identity/presence` | 一位玩家：`{inShop, plans, occupying}` |
+| `GET /api/v1/shops/:shopCode/staff/live-players` | 额外带 `roster`，网页「在店」页的「按位置分组」使用它 |
 | `GET /api/v1/merchant/machines/occupancy?shopId=` | 每个可占用资源当前的占用者、人数和容量；资源页的卡片显示这些，点玩家名打开他在「在店」页的详情和账单（`/merchant/:shop/live?player=`）。另带 `powerOffAt`：正在闲置倒计时的设备何时自动关机，卡片上显示为「HH:MM 自动关机（N 分钟后）」，见 [集成与设备](integrations-and-machines.md#闲置自动关机) |
 | `GET /api/v1/merchant/machines/:id/occupancy` | 一个资源的占用记录，最新的在前，可带 `limit`、`before`；资源卡片「操作记录」弹窗（`xl` 宽版双栏）左侧显示占用记录、右侧显示设备操作记录，各带独立滚动区域并按本地日期分组，滚动接近底部时自动按 `before` 懒加载更早记录 |
 

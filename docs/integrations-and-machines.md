@@ -56,9 +56,9 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
   - 玩家发命令（含 `/bind`）时，命令帧 `from.name` 带他在该平台的名字（插件取 QQ 昵称）。
   - **批量补名**：插件连上后约一分钟、之后每 6 小时，读它所在每个群的成员列表，把每人的昵称（不是群名片，群名片每个群不一样）用 `{"type":"names","names":[{"provider":"onebot","subject":"12345","name":"昵称"}]}` 分批发给平台（每帧至多 500 条，插件每帧发 200 条）。平台只保留本店已绑定身份的人的名字，其他人直接忽略；只接受声明了 `commands` 的 Bot 发来的名单。插件配置 `syncNames: false` 可以关掉。
 - `{"type":"hello","commands":1}`：插件按命令协议工作（见下文「命令协议」），平台替它判断、写话，并按 Bot 的播报组把店内动态和闲置提醒交给它说。没有声明 `commands` 的连接收不到任何店内动态，平台也不为它安排闲置提醒。
-- **店内动态**：发生在店里、Bot 可以播报的事。目录在 `@prism/core` 的 `announcementCatalog`，是唯一定义处，**按事件本身命名**：规则、文案和播报都用事件的类型名（`deviceEventType`），不另起一套播报类型。每项属于一个话题（开关机、刷卡与上机、投币、账单、门禁与环境、主机与硬件、其他），并且是下面三类之一：
-  - **尝试**：有人（或平台自己的规则）要求做某件事，以及结果如何。每个结果是一项：`<动作>.sent`（已发出：硬件接受了调用，不代表现场真的完成）、`<动作>.refused`（被拒绝：店铺的规则不让做，比如没入场、达到投币上限、余额不足）、`<动作>.failed`（失败：硬件没响应或拒绝了，`unanswered` 也算在这里）。设备尝试有开机 `power.on`、关机 `power.off`、延迟关机 `power.keep`、虚拟刷卡 `aime.scan`、投币 `coin`；店铺尝试有入场 `entry`、结账 `checkout`、调整余额 `wallet.adjust`、兑换 `redeem`，它们成功时由对应的事实说，只有 `refused` 一项。机台按键 `key.press`、开门 `door.open`、空调 `climate.on`／`.off`／`.set_temperature`、主机 `host.switch`／`.reboot`／`.shutdown` 也是尝试（主机三项没有「被拒绝」）。另有三项是平台自己做的，单独成项：闲置自动关机 `power.off.idle.sent`（来源 `system` 的关机）、闲置自动关空调 `climate.off.idle.sent`（来源 `system` 的关空调，失败不播）和自动投币 `coin.auto.sent`（刷卡后自动投的币，`payload.cause` 为 `card`），它们不算在「关机」「投币」里。
-  - **事实**：真的发生了的事，来自现场硬件或店铺账目：设备开机／关机 `power.changed.on`／`.off`（Home Assistant 看到电源从关到开或从开到关，首份快照、从 `unavailable` 恢复不算；需要实时连接）、刷卡 `card.consumed`（游戏读到卡，实体卡和虚拟刷卡都算，需要直连的 HINATA IO）、上机 `occupancy.started`、添加卡片 `card.bound`、机台入币 `cabinet.coin`、开局扣币 `cabinet.consumed`、投币计数清零 `cabinet.reset`，以及入场 `session.started`、停止计费 `session.stopped`、结账 `checkout.settled`、调整余额 `wallet.adjusted`、兑换礼物 `gift.redeemed`、调整资产 `assets.adjusted`、商品订单 `order.created`／`.fulfilled`／`.cancelled`、桌游上下桌 `seat.joined`／`.left`、读卡器插拔 `reader.connected`／`.disconnected`、硬件节点上下线 `node.online`／`.offline`，以及 PRiSM Launcher 上报的 `download.completed`／`.failed`／`.captcha_required`、`archive.completed`／`.failed` 和 `game.restarted`。
+- **店内动态**：发生在店里、Bot 可以播报的事。由 `@prism/core` 的自描述事件注册表 `announcementCatalog` 统一定义：**每个事件自身声明 `tags`（多标签分类，首标签为主分组，支持「告警」「闲置」等跨分类筛选）、`label`、`text` 默认文案、参数表 `params`（含中文说明、预览示例与 `from(payload)` 自动提取器）及 `match` 匹配规则**；模板校验/编辑器（`botAnnouncementTemplates`）、服务端参数抽取（`extractAnnouncementValues`）与后台操作历史兜底标题（`announcementEventLabels`）均自动消费这份注册表，新增事件只需在注册表单点声明即可直接出现在后台面板。每项属于下面三类之一：
+  - **尝试**：有人（或平台自己的规则）要求做某件事，以及结果如何。每个结果是一项：`<动作>.sent`（已发出：硬件接受了调用，不代表现场真的完成）、`<动作>.refused`（被拒绝：店铺的规则不让做，比如没入场、达到投币上限、余额不足）、`<动作>.failed`（失败：硬件没响应或拒绝了，`unanswered` 也算在这里）。设备尝试有开机 `power.on`、关机 `power.off`、延迟关机 `power.keep`、虚拟刷卡 `aime.scan`、投币 `coin`、门锁 `door.open` / `door.unlock` / `door.lock` / `door.passage_mode`；店铺尝试有入场 `entry`、结账 `checkout`、调整余额 `wallet.adjust`、兑换 `redeem`，它们成功时由对应的事实说，只有 `refused` 一项。机台按键 `key.press`、空调 `climate.on`／`.off`／`.set_temperature`、主机 `host.switch`／`.reboot`／`.shutdown` 也是尝试（主机三项没有「被拒绝」）。另有三项是平台自己做的，单独成项：闲置自动关机 `power.off.idle.sent`（来源 `system` 的关机）、闲置自动关空调 `climate.off.idle.sent`（来源 `system` 的关空调，失败不播）和自动投币 `coin.auto.sent`（刷卡后自动投的币，`payload.cause` 为 `card`），它们不算在「关机」「投币」里。
+  - **事实**：真的发生了的事，来自现场硬件或店铺账目：设备开机／关机 `power.changed.on`／`.off`（Home Assistant 看到电源从关到开或从开到关，首份快照、从 `unavailable` 恢复不算；需要实时连接）、刷卡 `card.consumed`（游戏读到卡，实体卡和虚拟刷卡都算，需要直连的 HINATA IO）、上机 `occupancy.started`、添加卡片 `card.bound`、机台入币 `cabinet.coin`、开局扣币 `cabinet.consumed`、投币计数清零 `cabinet.reset`、门锁记录 `door.record`、门锁异常告警 `door.alert`（撬锁 `29` / 密码锁定 `48`）、门锁低电量告警 `door.battery.low`（首次跨入 `<= 20%` 时触发一次），以及入场 `session.started`、停止计费 `session.stopped`、结账 `checkout.settled`、调整余额 `wallet.adjusted`、兑换礼物 `gift.redeemed`、调整资产 `assets.adjusted`、商品订单 `order.created`／`.fulfilled`／`.cancelled`、桌游上下桌 `seat.joined`／`.left`、读卡器插拔 `reader.connected`／`.disconnected`、硬件节点上下线 `node.online`／`.offline`，以及 PRiSM Launcher 上报的 `download.completed`／`.failed`／`.captcha_required`、`archive.completed`／`.failed` 和 `game.restarted`。
     有几项只在事情确实发生时说：
     - **上下桌**：一次上下桌会给同桌的每个人各记一条 `seat.changed`（用来刷新他们的页面），只有 `moved: true`（动了的那个人）那条播报。
     - **订单**：对已交付或已取消的订单再操作一次，订单没有变化，`order.changed` 不带 `action`，不播报。
@@ -90,7 +90,7 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
 
 - **发到**：每行一个目的地，群和人写法一样；要私聊店员，就把店员的 `平台:private:用户号` 写进来。
 - **忽略玩家隐私模式**：每组可勾选 `ignorePrivacyMode`（店铺未开启隐私模式时禁用且不生效）。仅当店铺开启 `privacyModeEnabled` 且玩家开启 `privacyMode` 时，未勾选该选项的播报组会将该玩家名称掩码为「匿名玩家」；勾选该选项的播报组（如店员群）仍播报真实玩家身份。
-- **一整张事件表**：左侧按话题（开关机、刷卡与上机、投币、账单、其他）列出播报目录里的每一项，话题内再分「尝试」「事实」「提醒」；每项前面的圆点表示这一组播不播它，改过文案的后面有 ✎。点开一项，右侧是它的设置：尝试按结果（已发出、被拒绝、失败）分别有开关和文案，事实和提醒各一份；每份文案上方是按示例数据渲染的预览（被拒绝、失败各配它真会遇到的原因，例如入场被拒是「当前不在营业时段」；结账被拒预览的是余额不足时那张「⛔ 结账失败」账单，而不是结算账单），「编辑文案」展开编辑器，可插入变量、恢复默认。事实会注明需要什么硬件才会发生。下方是这一项只听哪些来源。桌面宽度下两栏各自滚动、固定在弹窗标题栏和保存按钮之间，事件表翻到底也不会把右侧设置挤出视野。
+- **按标签组织与筛选的事件表**：播报面板顶部支持按事件声明的 `tags`（如「全部标签」「开关机」「门锁」「告警」「闲置」等）筛选；左侧按主标签分组列出目录里的每一项（组内按「尝试」「事实」「提醒」归类），每项前面的圆点表示这一组播不播它，改过文案的后面有 ✎。点开一项，右侧展示标签徽章与该项设置：尝试按结果（已发出、被拒绝、失败）分别有开关和文案，事实和提醒各一份；每份文案上方是按示例数据渲染的预览（被拒绝、失败各配它真会遇到的原因，例如入场被拒是「当前不在营业时段」；结账被拒预览的是余额不足时那张「⛔ 结账失败」账单，而不是结算账单），「编辑文案」展开编辑器，变量按钮同时展示 `{变量}` 与中文参数说明（来自事件的 `params` 定义），可插入变量或恢复默认。事实会注明需要什么硬件才会发生。下方是这一项只听哪些来源。桌面宽度下两栏各自滚动、固定在弹窗标题栏和保存按钮之间，事件表翻到底也不会把右侧设置挤出视野。
 - 手机宽度下，点开的那一项直接在它下面展开，不用滚到列表底部。
 
 数据存在 Bot 能力的 `announceGroups`：每组是 `{id, name, to, events, templates, ignorePrivacyMode?}`，`events` 以播报目录的项为键，值是 `{on, sources}`（没有的项就是不播），`templates` 是这一组自己的文案，键与下文「播报消息模板」相同。一个 Bot 最多 10 组；未知的事件、来源，或不是播报的文案键，保存时拒绝。Bot 级的 `replyTemplates` 只存默认命令回复，不再接受播报文案。迁移 `0054` 把每条旧的监听规则变成一个播报组（「播报组 1」「播报组 2」……），事件、来源、目的地原样保留；勾了「私聊店员」的规则，把迁移时本店的店员（本店成员和启用中的店员账号所绑定的聊天平台身份）逐个写成 `平台:private:用户号` 加进目的地，以后店员变动要手动改。Bot 原来的播报文案复制到每一组里，然后删掉 `announceRules`。迁移 `0060`（`0060_receipts_to_staff_group.sql`）把原本开启了旧开关「结账回执发给店员」（`receiptsToStaff`）的 Bot 追加一组名为「结账回执」的播报组（订阅全部来源的 `checkout.settled`，目的地为迁移时本店成员及启用中店员账号绑定的私聊），并移除 `receiptsToStaff` 字段。
@@ -169,15 +169,15 @@ Bot 和其他资源一样属于一个资源组，也可以设置专属方案（�
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /rpc/integration/roster` | 在店的人，每人只列一处（见上文）。每位成员带 `displayName` 与 `identities` (provider+subject)；认不出主人的刷卡不产生占用，不会出现在这里。机器人在 `/list` 里用 `identities` 中的 `subject`（平台用户 ID）去调用聊天平台 API 拉昵称，而不是直接显示后台存的 `displayName`。 |
-| `GET /rpc/integration/sessions/active` | 列出在场所有活跃 session，含 `playerDisplayName`、`identities`、`startedAt`、`label`、`elapsedMinutes`、`pricingConfigId`、`planName`。 |
-| `GET /rpc/integration/device-states` | 列出每台已启用、绑定了电源的设备的电源状态。设备所在的 HA 连接处于事件驱动时读存储的事实，**不去问 Home Assistant**；无状态时才现场读取 Home Assistant 且不记录（电源可能在平台外被改动，所以这时每次请求都会现查，会变慢）。`state` 为 `on`/`off`；读不到时 `status` 为 `offline`、`state` 为 `unknown`（无状态时存储里残留的旧值是历史，不是当前状态，不再拿来顶替）。`metadata.aliases` 为设备别名。bot 的 `/show` 直接消费。（插件原来的无人自动关机 `powerOffInterval` 已删除，改为后台的「闲置自动关机」。） |
+| `GET /api/v1/shops/:shopCode/integration/roster` | 在店的人，每人只列一处（见上文）。每位成员带 `displayName` 与 `identities` (provider+subject)；认不出主人的刷卡不产生占用，不会出现在这里。机器人在 `/list` 里用 `identities` 中的 `subject`（平台用户 ID）去调用聊天平台 API 拉昵称，而不是直接显示后台存的 `displayName`。 |
+| `GET /api/v1/shops/:shopCode/integration/sessions/active` | 列出在场所有活跃 session，含 `playerDisplayName`、`identities`、`startedAt`、`label`、`elapsedMinutes`、`pricingConfigId`、`planName`。 |
+| `GET /api/v1/shops/:shopCode/integration/device-states` | 列出每台已启用、绑定了电源的设备的电源状态。设备所在的 HA 连接处于事件驱动时读存储的事实，**不去问 Home Assistant**；无状态时才现场读取 Home Assistant 且不记录（电源可能在平台外被改动，所以这时每次请求都会现查，会变慢）。`state` 为 `on`/`off`；读不到时 `status` 为 `offline`、`state` 为 `unknown`（无状态时存储里残留的旧值是历史，不是当前状态，不再拿来顶替）。`metadata.aliases` 为设备别名。bot 的 `/show` 直接消费。（插件原来的无人自动关机 `powerOffInterval` 已删除，改为后台的「闲置自动关机」。） |
 
 平台昵称的取法因适配器而异：Koishi 走 `session.bot.getUser(qq)`，AstrBot 在 aiocqhttp 走 `bot.call_action("get_stranger_info", user_id=qq)`，telegram、微信、Aime 等按对应适配器提供的方法拉取；取不到则退化为后台存的玩家名。机器人不要把后台存的 displayName 直接写进消息，避免不同身份来源的玩家出现 `Player 123` 这种开发者命名。
 
 ### 按外部身份的玩家动作
 
-Integration player actions 都在 `/rpc/integration/players/by-identity/*` 下：
+Integration player actions 都在 `/api/v1/shops/:shopCode/integration/players/by-identity/*` 下：
 
 | 路由 | 用途 |
 | --- | --- |
@@ -196,7 +196,7 @@ Integration player actions 都在 `/rpc/integration/players/by-identity/*` 下�
 示例：平台用户第一次发送 `/入场`，不存在就自动注册，并开始这个 Bot 的计费方案：
 
 ```bash
-curl -X POST https://prism.example.com/rpc/integration/players/by-identity/session/start \
+curl -X POST https://prism.example.com/api/v1/shops/:shopCode/integration/players/by-identity/session/start \
   -H "Authorization: Bearer <integration-token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -219,7 +219,7 @@ curl -X POST https://prism.example.com/rpc/integration/players/by-identity/sessi
 没有单独的客户端 SDK；集成直接调用 HTTP API。以下示例使用平台原生 `fetch`：
 
 ```ts
-await fetch("https://prism.example.com/rpc/integration/players/by-identity/session/start", {
+await fetch("https://prism.example.com/api/v1/shops/:shopCode/integration/players/by-identity/session/start", {
   method: "POST",
   headers: {
     Authorization: `Bearer ${process.env.PRISM_INTEGRATION_TOKEN}`,
@@ -252,7 +252,7 @@ await client.requestScanByIdentity(
 
 `coin`、`aime.scan`、`power.on` 和 `power.off` 都要求玩家当前至少有一条正在运行的计费 session。未入场时接口返回 `DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION`。Bot 不接收游戏机内部 ID 或 Aime 卡号：游戏机通过后台配置的 `name` / `aliases` 解析，刷卡用的是玩家在本店最近用过的卡（加密保存在 `player_cards`，见 [卡片、占用与查人](occupancy.md#1-卡片)）；请求指明卡号时只在它属于该玩家时使用。Bot 配置为关机仅管理员可用时，只允许白名单管理员提交 `power.off` 请求，并附加 `staffOverride: true`；`power.on` 仍要求玩家已入场。后端将覆盖请求记录为员工动作。该覆盖只接受 `power.on/off`，不能用于投币、刷卡或其他设施动作。
 
-旧的 `botToken + playerToken + staffToken` 普通命令模式已经废弃。Integration Token 可调用受限的管理员快捷操作接口：按外部身份调整玩家资产（`POST /rpc/integration/players/by-identity/assets/adjustments`）和按指定总价立即结账（`POST /rpc/integration/players/by-identity/checkout/override`）。这两个接口不授予完整 Staff API 权限；机器人仍必须在自身配置中限制可发起该操作的平台管理员。麻将上桌、下桌这类玩家业务命令不需要额外权限。
+旧的 `botToken + playerToken + staffToken` 普通命令模式已经废弃。Integration Token 可调用受限的管理员快捷操作接口：按外部身份调整玩家资产（`POST /api/v1/shops/:shopCode/integration/players/by-identity/assets/adjustments`）和按指定总价立即结账（`POST /api/v1/shops/:shopCode/integration/players/by-identity/checkout/override`）。这两个接口不授予完整 Staff API 权限；机器人仍必须在自身配置中限制可发起该操作的平台管理员。麻将上桌、下桌这类玩家业务命令不需要额外权限。
 
 ---
 
@@ -394,11 +394,20 @@ Bot、员工和 integration API 用 `target.ref` 引用设备，匹配设备 ID�
 
 ### TTLock
 
-TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_connection`（字段兼容旧 `prism-neo`：`baseUrl`、`clientId`、`clientSecret`、`appAccount`、`appPwd`、`accessToken`、`refreshToken`、`accessTokenExpiresAt`）。设备上绑定 `door` 能力并填写 `lockId`。`door.open` 调用 `/v3/keyboardPwd/add` 创建 8 位随机临时密码，有效期 3 分钟；access token 过期时先用 `refreshToken`，失败后用账号密码重新获取，并把新 token 写回设置。
+TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_connection`（`baseUrl` 默认 `https://cnapi.ttlock.com`，预设中国区 `cnapi.ttlock.com` 与国际区 `api.ttlock.com`；另含 `clientId`、`clientSecret`、`appAccount`、`appPwd`、`accessToken`、`refreshToken`、`accessTokenExpiresAt` 及回调校验密钥 `callbackSecret`）。`appPwd` 既可直接填明文（驱动只在认证时通过 `normalizeTTLockPasswordMd5` 做一次 MD5，避免对已有 32 位 hex MD5 二次加密），也可直接填 32 位 hex MD5；access token 过期时先用 `refreshToken`，失败后用账号密码重新获取并写回设置。
+
+资源绑定 `door` 能力并填写 `lockId`（编辑页支持按店拉取 `GET /api/v1/merchant/ttlock/locks?shopId=` 下拉选择并预览网关与特性）：
+
+- **能力与权限边界**：`door.open`（玩家扫码页、Bot `/lock` 与后台通用）调用 `/v3/keyboardPwd/add` 生成 8 位、3 分钟有效的随机临时密码；新增的远程开锁 `door.unlock`（`/v3/lock/unlock`）、远程闭锁 `door.lock`（`/v3/lock/lock`）与常开模式配置 `door.passage_mode`（`/v3/lock/configPassageMode`）标记为 `staffOnly: true`，仅允许在后台工作台调用，玩家扫码页与 `/api/v1/devices/session/actions` 会以 `403` 拒绝（玩家侧页面协议不变）。驱动对同一 `lockId` 通过 `enqueueLockCommand` 串行排队，对网关忙 `-3003` 单次重试，并将常见错误码翻译为中文提示（`TTLockApiError`）。
+- **状态缓存与防耗电策略（零 BLE 轮询）**：设备状态表 `device_state` 的 `door/summary` 键缓存锁别名、MAC、电量（`electricQuantity`，`<= 20` 标记低电量并触发仪表板与资源卡告警）、网关绑定（`hasGateway`）、锁舌状态（`locked`/`unlocked`/`unknown`）、常开模式（`passageMode`）、特性位（`parseTTLockFeatures`）及固件型号。`GET /api/v1/merchant/machines` 只读缓存、`DoorControls` 弹窗打开时仅发 `GET /api/v1/merchant/machines/:id/door?sync=cloud` 同步云端详情与网关（15 分钟缓存 TTL）；真实蓝牙读取电量（`POST /api/v1/merchant/machines/:id/door/refresh` `{ mode: "battery" }`，60 秒冷却 `429 TTLOCK_BATTERY_COOLDOWN`）和锁舌状态（`{ mode: "open_state" }`，15 秒冷却 `429 TTLOCK_OPEN_STATE_COOLDOWN`）仅在店员手动点击时触发。
+- **完整远程管理**：后台「更多远程功能」覆盖锁设置、工作/常开时段、密码/IC 卡/已有指纹/电子钥匙/二维码/人脸/已有掌静脉与可远程更新的配件。权限、归属校验、敏感参数与重试规则及 81 项操作目录见 [TTLock 后台远程管理](ttlock-remote-management.md)。
+- **连接测试、记录读取与回调推送**：`POST /api/v1/merchant/ttlock/test?shopId=` 使用提交的未保存凭据测试拉取门锁列表，不覆写已保存设置；`GET /api/v1/merchant/machines/:id/door/records` 按需分页读取开锁记录；回调入口 `POST /api/v1/integrations/ttlock/callback/:shopPublicId` 校验 `?secret=` 或请求头 `x-ttlock-secret` 与 `callbackSecret` 一致后，按顶层或单条记录中的 `lockId` 路由匹配资源，精确返回纯文本 `"success"`（绕过 JSON 包装），按 `(deviceId, lockDate, recordType, success)` 去重记为 `door.record` 事件（其中撬锁 `29` / 密码锁定 `48` 自动匹配 Bot 播报的 `door.alert` 告警），并在电量首次跨入 `<= 20%` 时触发一次 `door.battery.low` 低电量告警信号及刷新缓存电量与 `lockMac`。所有云端查询及回调日志均经 `sanitizeTTLockRecord` 剔除 `keyboardPwd`，不存储或返回键盘密码明文。
 
 ### HINATA IO：外部中继
 
 `transport: "external"` 时平台通过 HTTP 访问外部 relay（`secret.url`）。有连接密码时按 Hinata IO 协议用 PBKDF2-HMAC-SHA256 与 AES-256-GCM 生成 `E2EE_V1`：投币向 `<url>/event` 发送有效期 30 秒、带去重 ID 的 `KEY_PRESS`；刷卡向 `<url>` 发送一次性 `SET_CARD`。投币必须有密码，按键码 1–65535。relay 的 HTTP 拒绝记为失败（状态码写入结果事件和登录审计），无响应记为结果未知。外部 relay 的「已接收」不等于机台真正读到了卡。
+
+启动器的 Windows 电源操作在按钮、确认提示、操作历史与默认 Bot 播报中统一称为「软重启」和「软关机」（`host.reboot` / `host.shutdown`），与 Home Assistant 的电源开关、断电关机区分。
 
 ### 边缘节点直连（内嵌中继：HINATA IO / PRiSM Launcher / IoT 控制器）
 
@@ -573,7 +582,7 @@ Hub 只在计时器到点时被唤醒，到点后不再读取店里的状态去�
 
 ### 旧接口
 
-`/rpc/machine/ws`（原生机器软件 WebSocket 与 `machine_ws` 执行器，只有本地 Bun 服务端提供过，Worker 部署从未开放）已移除；机台改用 `/io/ws` 直连。`GET /rpc/staff/machine-connections` 保留，内容改为直连机台的 `link` 状态。`/api/v1/merchant/device-bindings` 保留但总是返回空列表（注册表已自动转为设备）。旧的 `device_commands`、`device_states`、`machine_connections` 表与 `machines` 上的能力列由迁移 0037 复制到新表后不再写入，保留一个版本以便回滚。
+`/rpc/machine/ws`（原生机器软件 WebSocket 与 `machine_ws` 执行器，只有本地 Bun 服务端提供过，Worker 部署从未开放）已移除；机台改用 `/io/ws` 直连。旧 `/staff/machine-connections` 路由已移除，设备连接状态从当前资源与节点接口读取。`/api/v1/merchant/device-bindings` 保留但总是返回空列表（注册表已自动转为设备）。旧的 `device_commands`、`device_states`、`machine_connections` 表与 `machines` 上的能力列由迁移 0037 复制到新表后不再写入，保留一个版本以便回滚。
 
 Cloudflare Workers 运行时通过保持原生 `fetch` 调用上下文的包装函数访问 Home Assistant，避免把运行时函数作为普通对象方法调用而触发 `Illegal invocation`。
 

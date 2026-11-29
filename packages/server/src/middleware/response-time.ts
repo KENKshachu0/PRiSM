@@ -178,25 +178,6 @@ export async function wrapApiResponse(
   return Response.json(body, { status: response.status, headers });
 }
 
-export async function unwrapLegacyResponse(
-  response: Response,
-): Promise<Response> {
-  const headers = new Headers(response.headers);
-  headers.set("deprecation", "true");
-  headers.delete("content-length");
-  if (
-    headers.get("content-disposition")?.startsWith("attachment;") ||
-    !headers.get("content-type")?.includes("application/json")
-  ) {
-    return new Response(response.body, { status: response.status, headers });
-  }
-  const body = (await response.json()) as ApiResponse<unknown>;
-  return Response.json("data" in body ? body.data : body, {
-    status: response.status,
-    headers,
-  });
-}
-
 export const responseTimeMiddleware: MiddlewareHandler<AppBindings> = async (
   c,
   next,

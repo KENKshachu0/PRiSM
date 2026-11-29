@@ -57,6 +57,7 @@ import {
   type ResourceLocationOverride,
 } from "../../resources/location.js";
 import { createRuntimeBus } from "../../resources/capabilities/runtime.js";
+import { presentDoorSummary, readDoorSummaries } from "../../resources/capabilities/ttlock-service.js";
 import { createOccupancy } from "../../resources/occupancy/service.js";
 import { capabilityWrites, storedCapabilities, type StoredCapability } from "../../resources/capabilities/configure.js";
 import {
@@ -368,13 +369,15 @@ async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<stri
 
 async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicId: string, canConfigure: boolean) {
   const shopId = devices[0]?.shopId;
-  const [statuses, bindings, bots, io, nodeBindings, locationSettings] = await Promise.all([
+  const doorDeviceIds = devices.filter((device) => device.capabilities.has("door")).map((device) => device.id);
+  const [statuses, bindings, bots, io, nodeBindings, locationSettings, doorSummaries] = await Promise.all([
     liveNodeStatuses(c, devices),
     billingBindings(c, devices),
     shopId && devices.some((device) => device.capabilities.has("bot")) ? connectedBots(c.env, shopId) : null,
     ioSummaries(c, devices),
     shopId ? bindingsByNode(c.env.DB, shopId) : new Map<string, NodeResourceBinding[]>(),
     shopId ? readShopLocationSettings(c.env.DB, shopId) : null,
+    shopId && doorDeviceIds.length ? readDoorSummaries(c.env.DB, shopId, doorDeviceIds) : new Map(),
   ]);
   return Promise.all(devices.map(async (device) => {
     const locOverride = locationSettings
@@ -385,8 +388,14 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
     const liveHost = statuses.host.get(device.id);
     const liveIot = statuses.iot.get(device.id);
     const binding = bindings.get(device.id);
+    const doorCfg = doorConfigOf(device);
+    const rawDoorSummary = doorCfg ? doorSummaries.get(device.id) : undefined;
+    const door = rawDoorSummary && rawDoorSummary.lockId === doorCfg!.lockId
+      ? presentDoorSummary(rawDoorSummary)
+      : null;
     return {
       ...presented,
+      door,
       resourceGroupId: binding?.groupId ?? DEFAULT_RESOURCE_GROUP_ID,
       pricingConfigOverrideId: binding?.overrideId ?? null,
       capacity: binding?.capacity ?? 0,
@@ -979,12 +988,6 @@ const machineInput = z.object({
     feedbackEdge: z.enum(["falling", "rising", "both"]).optional(),
     feedbackDebounceMs: z.number().int().min(1).max(2000).optional(),
     feedbackSignal: z.enum(["cabinet.coin", "cabinet.consumed", "cabinet.activity"]).optional(),
-    // Legacy compatibility fields (converted to a GPIO button in `keys`).
-    method: z.enum(["key", "gpio"]).optional(),
-    nodeId: z.string().min(1).nullable().optional(),
-    pin: z.number().int().min(0).max(255).nullable().optional(),
-    pulseMs: z.number().int().min(10).max(5000).optional(),
-    activeLow: z.boolean().optional(),
   }).nullable().optional(),
   hinataNodeId: z.string().min(1).nullable().optional(),
   /** Managed PC host capability (`host`) — auto-owns a 1:1 `launcher` node unless `nodeId` is given. */
@@ -1460,52 +1463,24 @@ async function nextCapabilities(
   if (body.coin === null) {
     coinNext = null;
   } else if (body.coin !== undefined) {
-    // Support legacy GPIO coin payloads by auto-adding a GPIO button to `keys`.
-    if (body.coin.method === "gpio" && body.coin.nodeId && body.coin.pin != null) {
-      const nodeId = resolveIotRef(body.coin.nodeId)!;
-      const list = buttons ?? [];
-      const existingCoinBtn = list.find((b) => b.id === "coin");
-      const coinBtn: ResourceButton = {
-        id: existingCoinBtn?.id ?? "coin",
-        name: existingCoinBtn?.name ?? "投币",
-        mode: "gpio",
-        nodeId,
-        pin: body.coin.pin,
-        pulseMs: body.coin.pulseMs ?? 80,
-        activeLow: body.coin.activeLow ?? true,
-      };
-      buttons = existingCoinBtn ? list.map((b) => (b.id === coinBtn.id ? coinBtn : b)) : [...list, coinBtn];
-      next.set("keys", { config: { buttons }, secrets: {}, credentialHash: null });
-      coinNext = capabilities.coin.config.parse({
-        keyId: coinBtn.id,
-        cap: null,
-        afterSwipe: false,
-        feedbackNodeId: body.coin.feedbackPin != null ? nodeId : null,
-        feedbackPin: body.coin.feedbackPin ?? null,
-        feedbackEdge: body.coin.feedbackEdge ?? "falling",
-        feedbackDebounceMs: body.coin.feedbackDebounceMs ?? 50,
-        feedbackSignal: body.coin.feedbackSignal ?? "cabinet.coin",
-      });
-    } else {
-      const chosenKeyId = body.coin.keyId ?? null;
-      const chosenBtn = chosenKeyId ? (buttons ?? []).find((b) => b.id === chosenKeyId) : undefined;
-      const allowFeedback = chosenBtn?.mode === "gpio";
-      const feedbackPin = allowFeedback ? (body.coin.feedbackPin ?? null) : null;
-      const feedbackNodeId = feedbackPin !== null ? resolveIotRef(body.coin.feedbackNodeId ?? null) : null;
-      if (feedbackPin !== null && !feedbackNodeId) {
-        jsonError(422, "配置硬件回报引脚时请选择 IoT 控制器", "INVALID_COIN_GPIO");
-      }
-      coinNext = capabilities.coin.config.parse({
-        keyId: chosenKeyId,
-        cap: body.coin.cap ?? null,
-        afterSwipe: body.coin.afterSwipe ?? false,
-        feedbackNodeId,
-        feedbackPin,
-        feedbackEdge: body.coin.feedbackEdge ?? "falling",
-        feedbackDebounceMs: body.coin.feedbackDebounceMs ?? 50,
-        feedbackSignal: body.coin.feedbackSignal ?? "cabinet.coin",
-      });
+    const chosenKeyId = body.coin.keyId ?? null;
+    const chosenBtn = chosenKeyId ? (buttons ?? []).find((b) => b.id === chosenKeyId) : undefined;
+    const allowFeedback = chosenBtn?.mode === "gpio";
+    const feedbackPin = allowFeedback ? (body.coin.feedbackPin ?? null) : null;
+    const feedbackNodeId = feedbackPin !== null ? resolveIotRef(body.coin.feedbackNodeId ?? null) : null;
+    if (feedbackPin !== null && !feedbackNodeId) {
+      jsonError(422, "配置硬件回报引脚时请选择 IoT 控制器", "INVALID_COIN_GPIO");
     }
+    coinNext = capabilities.coin.config.parse({
+      keyId: chosenKeyId,
+      cap: body.coin.cap ?? null,
+      afterSwipe: body.coin.afterSwipe ?? false,
+      feedbackNodeId,
+      feedbackPin,
+      feedbackEdge: body.coin.feedbackEdge ?? "falling",
+      feedbackDebounceMs: body.coin.feedbackDebounceMs ?? 50,
+      feedbackSignal: body.coin.feedbackSignal ?? "cabinet.coin",
+    });
   } else if (body.coinKey !== undefined) {
     if (body.coinKey === 0) {
       coinNext = null;
