@@ -1,7 +1,15 @@
 import { readProofRecipients, proofRecipientsSchema, PROOF_RECIPIENTS_KEY, proofVerificationEnabled, PROOF_VERIFICATION_KEY, reviewPaymentProof } from "../../resources/proof-verification.js";
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
-import { readShopModel, shopModelSchema, SHOP_MODEL_KEY } from "../../resources/shop-model.js";
+import {
+  listShopModels,
+  modelEndpointSchema,
+  readShopModel,
+  SHOP_MODEL_KEY,
+  ShopModelError,
+  shopModelSchema,
+  testShopModel,
+} from "../../resources/shop-model.js";
 import { publishShopFacts } from "../../events/shop-facts.js";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -77,6 +85,60 @@ staffRouter.put("/model", async (c) => {
       .bind(shop.id, SHOP_MODEL_KEY, JSON.stringify(model), new Date().toISOString()).run();
   }
   return c.json({ ok: true });
+});
+
+function resolveStaffModelApiKey(
+  endpoint: string,
+  providedKey: string | undefined,
+  existing: { endpoint: string; apiKey: string } | null,
+): string {
+  const trimmed = providedKey?.trim() ?? "";
+  if (trimmed) return trimmed;
+  if (!existing) jsonError(400, "请先填写 API Key", "API_KEY_REQUIRED");
+  if (new URL(endpoint).origin !== new URL(existing.endpoint).origin) {
+    jsonError(400, "更换接口地址后请重新填写 API Key", "API_KEY_REQUIRED");
+  }
+  return existing.apiKey;
+}
+
+staffRouter.post("/model/models", async (c) => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop);
+  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  await enforceRateLimits(c, [{ key: `model-list:${shop.id}:${principal.staffId}`, limit: 15 }]);
+  const body = z.object({
+    endpoint: modelEndpointSchema,
+    apiKey: z.string().trim().max(4000).optional(),
+  }).parse(await c.req.json());
+  const existing = await readShopModel(c.env.DB, shop.id);
+  const apiKey = resolveStaffModelApiKey(body.endpoint, body.apiKey, existing);
+  try {
+    const result = await listShopModels({ endpoint: body.endpoint, apiKey });
+    return c.json(result);
+  } catch (error) {
+    const message = error instanceof ShopModelError ? error.message : "获取模型列表失败";
+    jsonError(502, message, "MODEL_LIST_FAILED");
+  }
+});
+
+staffRouter.post("/model/test", async (c) => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop);
+  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以测试大模型连接", "FORBIDDEN");
+  await enforceRateLimits(c, [{ key: `model-test:${shop.id}:${principal.staffId}`, limit: 10 }]);
+  const body = z.object({
+    endpoint: modelEndpointSchema.optional(),
+    model: z.string().trim().min(1, "请填写或选择模型名称").max(200).optional(),
+    apiKey: z.string().trim().max(4000).optional(),
+  }).parse(await c.req.json());
+  const existing = await readShopModel(c.env.DB, shop.id);
+  const endpoint = body.endpoint ?? existing?.endpoint;
+  const model = body.model ?? existing?.model;
+  if (!endpoint) jsonError(400, "请先填写接口地址", "MODEL_NOT_CONFIGURED");
+  if (!model) jsonError(400, "请先填写或选择模型名称", "MODEL_NOT_CONFIGURED");
+  const apiKey = resolveStaffModelApiKey(endpoint, body.apiKey, existing);
+  const result = await testShopModel({ endpoint, model, apiKey });
+  return c.json({ result });
 });
 
 staffRouter.get("/model/receipt-settings", async c => {

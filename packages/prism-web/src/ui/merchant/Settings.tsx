@@ -5,7 +5,7 @@ import { ShopDataTransfer } from "./ShopDataTransfer";
 import { IdentityConverter } from "./IdentityConverter";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Store, Receipt, Users, MapPin, Cpu, ShieldCheck, Database, BarChart3 } from "lucide-react";
+import { Store, Receipt, Users, MapPin, Cpu, ShieldCheck, Database, BarChart3, Sparkles } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { BillingSettings, shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { BindingPrompt } from "../SessionContent";
@@ -95,7 +95,7 @@ const groups = [
     id: "model",
     label: "大模型",
     description: "配置店铺共用的多模态模型连接，供凭证审核等功能调用。",
-    icon: Cpu,
+    icon: Sparkles,
   },
   {
     id: "reports",

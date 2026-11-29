@@ -1,4 +1,9 @@
-import { shopModelSchema } from "../src/resources/shop-model.js";
+import {
+  normalizeModelEndpoint,
+  resolveChatCompletionsUrl,
+  resolveModelsUrl,
+  shopModelSchema,
+} from "../src/resources/shop-model.js";
 import { expect, test } from "bun:test";
 import { validateReceipt } from "../src/resources/proof-verification.js";
 const receipt = { status: "ok" as const, amountCents: 1000, platform: "wechat" as const, orderNumber: "12345678901234567890", paymentTime: "2026-11-28T23:55:00", tampering: "none" as const };
@@ -29,6 +34,20 @@ test("receipts without a status bar clock are accepted when payment details are 
 });
 test("model configuration requires HTTPS and rejects credentials and local addresses", () => {
   for (const endpoint of ["http://example.com", "https://localhost", "https://127.0.0.1", "https://user:pass@example.com"]) expect(shopModelSchema.safeParse({ endpoint, model: "vision", apiKey: "key" }).success).toBe(false);
+});
+
+test("model endpoint normalizes base URLs and resolves completions and models paths", () => {
+  expect(normalizeModelEndpoint("https://ai.neri.moe/")).toBe("https://ai.neri.moe");
+  expect(normalizeModelEndpoint("https://ai.neri.moe/v1/")).toBe("https://ai.neri.moe/v1");
+  expect(normalizeModelEndpoint("https://ai.neri.moe/v1/chat/completions")).toBe("https://ai.neri.moe/v1");
+  expect(normalizeModelEndpoint("https://ai.neri.moe/v1/models")).toBe("https://ai.neri.moe/v1");
+  expect(resolveChatCompletionsUrl("https://ai.neri.moe")).toBe("https://ai.neri.moe/v1/chat/completions");
+  expect(resolveChatCompletionsUrl("https://ai.neri.moe/v1")).toBe("https://ai.neri.moe/v1/chat/completions");
+  expect(resolveChatCompletionsUrl("https://ai.neri.moe/v1/chat/completions")).toBe("https://ai.neri.moe/v1/chat/completions");
+  expect(resolveChatCompletionsUrl("https://ark.example.com/api/v3")).toBe("https://ark.example.com/api/v3/chat/completions");
+  expect(resolveModelsUrl("https://ai.neri.moe")).toBe("https://ai.neri.moe/v1/models");
+  expect(resolveModelsUrl("https://ai.neri.moe/v1")).toBe("https://ai.neri.moe/v1/models");
+  expect(resolveModelsUrl("https://ark.example.com/api/v3")).toBe("https://ark.example.com/api/v3/models");
 });
 
 test("recipient keywords apply to both platforms and require visible recipient details", () => {

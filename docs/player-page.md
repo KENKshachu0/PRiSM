@@ -311,7 +311,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 ### 商店转账凭证智能审核
 
-店主在「店铺设置 → 大模型」配置店铺共用的多模态模型 HTTPS Chat Completions 完整地址、模型名称和 API Key；在线商店管理凭证审核开关、收款方关键词和凭证识别测试。密钥只在服务端保存，读取配置不返回密钥；编辑时密钥留空保留原值，关闭审核不删除共用连接，移除连接需在设置中保存取消配置。模型须支持 `messages` 中的 `image_url` 数据 URL 和纯 JSON 文本输出。图片会发送给该服务商。
+店主在「店铺设置 → 大模型」配置店铺共用的多模态模型 HTTPS 接口地址（填写服务商根地址或 `/v1` 路径即可，服务端自动规范化并拼接 `/chat/completions` 与 `/models`，兼容完整 completions 地址）、模型名称和 API Key，并支持直接获取服务商模型列表进行选择及一键快速测试连接；在线商店管理凭证审核开关、收款方关键词和凭证识别测试。密钥只在服务端保存，读取配置不返回密钥；编辑时密钥留空保留原值（更换接口域名时须重新填写密钥），关闭审核不删除共用连接，移除连接需在设置中确认移除。模型须支持 `messages` 中的 `image_url` 数据 URL 和纯 JSON 文本输出。图片会发送给该服务商。
 
 支付时间按**店铺时区**解析，与服务端当前时间比较。店铺时区取自店铺资料（`store.profile.timeZone`，随店铺位置自动设置，缺省 `Asia/Shanghai`）。购买接口不接收客户端的时区或时间，也不需要 GPS 或定位权限：谁能指定时区，谁就能让旧付款看起来像刚付的。代价是支付截图按其他时区显示时间的玩家（例如身在异地、手机时区与店铺不同）会因时间不符被拒，需联系 staff。
 
@@ -326,7 +326,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 部署前应用 `0073_payment_proof_verification.sql`，本地 SQLite schema 同步建表。模型连接直接保存为店铺级 `ai.model`，不保留本轮开发过程中的中间配置格式或字段。未显式设置审核开关时，配置模型默认启用审核；显式关闭后不影响其他模型功能。启用审核但连接缺失时拒绝购买，不降级直接发货。截图来自玩家，模型识别不能证明转账真实到账。
 
 
-店铺级模型接口为 `GET /staff/model` 与 `PUT /staff/model`（店主权限），读接口只返回地址、模型名和空密钥；写接口接受 `{ model: { endpoint, model, apiKey } | null }`。密钥留空保留已保存密钥，首次保存必须提供密钥。各功能在服务端调用 `readShopModel(db, shopId)`、`completeShopModel(config, messages)` 共用连接，保持各功能自己的系统提示词和输出校验。在线商店接口使用独立的 `proofVerificationEnabled` 布尔值，不再读写连接密钥。
+店铺级模型接口为 `GET /staff/model`、`PUT /staff/model`、`POST /staff/model/models` 与 `POST /staff/model/test`（店主权限）。读接口只返回规范化后的基础地址、模型名和空密钥；写接口接受 `{ model: { endpoint, model, apiKey } | null }` 并自动去除尾部 `/chat/completions` 与 `/models`。密钥留空保留已保存密钥，首次保存必须提供密钥。`POST /staff/model/models` 与 `POST /staff/model/test` 接受当前表单中的接口地址、模型名与可选密钥（仅在同一接口域名下才允许复用已保存密钥），分别用于拉取 OpenAI 兼容 `/models` 列表和执行轻量连通性测试。各功能在服务端调用 `readShopModel(db, shopId)`、`completeShopModel(config, messages)` 共用连接，保持各功能自己的系统提示词和输出校验。在线商店接口使用独立的 `proofVerificationEnabled` 布尔值，不再读写连接密钥。
 
 #### 收款方关键词与后台测试
 

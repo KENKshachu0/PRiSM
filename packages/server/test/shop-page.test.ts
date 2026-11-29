@@ -918,14 +918,15 @@ it("manages a shop-wide model as owner, redacts and retains its key, and keeps s
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }), env);
     const model = { endpoint: "https://model.example/v1/chat/completions", model: "vision", apiKey: "secret" };
+    const normalizedModel = { endpoint: "https://model.example/v1", model: "vision", apiKey: "secret" };
     expect((await request("model", "PUT", { model })).status).toBe(200);
     const read = await request("model");
     const text = await read.text();
     expect(text).not.toContain("secret");
-    expect(JSON.parse(text).data.model).toEqual({ ...model, apiKey: "" });
-    expect((await request("model", "PUT", { model: { ...model, model: "vision-2", apiKey: "" } })).status).toBe(200);
+    expect(JSON.parse(text).data.model).toEqual({ ...normalizedModel, apiKey: "" });
+    expect((await request("model", "PUT", { model: { ...normalizedModel, model: "vision-2", apiKey: "" } })).status).toBe(200);
     const saved = sqlite.query<{ value_json: string }, []>("SELECT value_json FROM app_settings WHERE shop_id='shop' AND key='ai.model'").get();
-    expect(JSON.parse(saved!.value_json)).toEqual({ ...model, model: "vision-2" });
+    expect(JSON.parse(saved!.value_json)).toEqual({ ...normalizedModel, model: "vision-2" });
     const store = await (await request("gift-store")).json() as { data: { modelConfigured: boolean; proofVerificationEnabled: boolean } };
     expect(store.data).toMatchObject({ modelConfigured: true, proofVerificationEnabled: true });
     expect((await request("model", "PUT", { model: null })).status).toBe(200);
@@ -940,7 +941,57 @@ it("manages a shop-wide model as owner, redacts and retains its key, and keeps s
     sqlite.run("UPDATE shop_members SET role='member' WHERE shop_id='shop' AND user_id='u1'");
     expect((await request("model")).status).toBe(403);
     expect((await request("model", "PUT", { model })).status).toBe(403);
+    expect((await request("model/models", "POST", { endpoint: "https://model.example", apiKey: "secret" })).status).toBe(403);
+    expect((await request("model/test", "POST", { endpoint: "https://model.example", model: "vision", apiKey: "secret" })).status).toBe(403);
   } finally { sqlite.close(); }
+});
+
+it("lists available models and runs quick connection tests with origin-safe saved key reuse", async () => {
+  clearShopDependenciesCache();
+  const { sqlite, env, app } = await createShopPageFixture();
+  const mock = spyOn(globalThis, "fetch");
+  try {
+    sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,created_at) VALUES ('model-tools-owner','shop','u1','owner',?)", [NOW]);
+    const request = (path: string, method = "GET", body?: unknown) => app.fetch(new Request(`https://prism.test/api/v1/shops/shop-code/staff/${path}`, {
+      method, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }), env);
+
+    const seenUrls: string[] = [];
+    mock.mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      if (url.endsWith("/models")) {
+        return Response.json({ data: [{ id: "deepseek-flash", owned_by: "deepseek" }, { id: "gpt-4o-mini", owned_by: "openai" }] });
+      }
+      return Response.json({ model: "deepseek-v4.1-flash", choices: [{ message: { content: "OK", reasoning_content: "ok" } }] });
+    }, { preconnect: globalThis.fetch.preconnect }));
+
+    // Draft fetch models & quick test before saving (root domain auto-appends /v1).
+    const listed = await (await request("model/models", "POST", { endpoint: "https://ai.example.test", apiKey: "sk-test" })).json() as {
+      data: { models: Array<{ id: string }>; endpoint: string };
+    };
+    expect(listed.data.endpoint).toBe("https://ai.example.test/v1/models");
+    expect(listed.data.models.map((item) => item.id)).toEqual(["deepseek-flash", "gpt-4o-mini"]);
+
+    const tested = await (await request("model/test", "POST", { endpoint: "https://ai.example.test", model: "deepseek-flash", apiKey: "sk-test" })).json() as {
+      data: { result: { ok: boolean; model: string; reply: string; endpoint: string; latencyMs: number } };
+    };
+    expect(tested.data.result).toMatchObject({
+      ok: true,
+      model: "deepseek-v4.1-flash",
+      reply: "OK",
+      endpoint: "https://ai.example.test/v1/chat/completions",
+    });
+
+    // Save normalized base URL, then reuse saved key on same origin, and refuse on different origin.
+    expect((await request("model", "PUT", { model: { endpoint: "https://ai.example.test", model: "deepseek-flash", apiKey: "sk-saved" } })).status).toBe(200);
+    expect((await request("model/models", "POST", { endpoint: "https://ai.example.test/v1" })).status).toBe(200);
+    expect((await request("model/test", "POST", { endpoint: "https://ai.example.test/v1", model: "deepseek-flash" })).status).toBe(200);
+    expect((await request("model/models", "POST", { endpoint: "https://evil.example.test" })).status).toBe(400);
+    expect((await request("model/test", "POST", { endpoint: "https://evil.example.test", model: "deepseek-flash" })).status).toBe(400);
+    expect(seenUrls.every((url) => url.startsWith("https://ai.example.test/"))).toBe(true);
+  } finally { mock.mockRestore(); sqlite.close(); }
 });
 
 it("tests receipt recognition using saved recipient rules without granting or reserving the payment", async () => {
