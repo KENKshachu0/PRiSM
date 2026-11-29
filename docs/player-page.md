@@ -2,9 +2,11 @@
 
 扫码页长什么样只由平台决定。`packages/server/src/resources/page.ts` 是唯一决定页面内容的地方，客户端（网页、App Clip）只负责把它画出来。日常改按钮、文案、表单、布局或显示条件不需要发客户端。
 
+启动器游戏（切换、文字输入、开放范围与身份组）的规则见 `docs/identity-groups.md`。
+
 ## 页面只在服务端拼
 
-任何玩家页面和流程都在服务端用预设组件组合出来，网页和 App Clip 只实现组件本身。不要在 `prism-web` 里为某个业务手写页面或绕过页面接口直接拼数据：那样 App Clip 看不到它。这样一次服务端改动两端同时生效，App Clip 不需要过 Apple 审核。只有现有组件确实表达不了时才新增组件，新组件应当通用（不绑定某个业务），两端一起实现；新组件本身需要发一次 App Clip。
+任何玩家页面和流程都在服务端用预设组件组合出来，网页和 App Clip 只实现组件本身。不要在 `prism-web` 里为某个业务手写页面或绕过页面接口直接拼数据：那样 App Clip 看不到它。这样一次服务端改动两端同时生效，App Clip 不需要过 Apple 审核。只有现有组件确实表达不了时才新增组件，新组件应当通用（不绑定某个业务），两端一起实现；新组件本身需要发一次 App Clip。新增的字段同样要由服务端说了算：放在哪由区块顺序（或 `footer`）决定，长什么样由 `style` 等字段决定，按下做什么由动作与能力字段决定。客户端不按内容猜布局或样式，也不为某一端单独加规则；各端只决定用本平台的什么控件画出同一个意思。
 
 ## 代码在哪
 
@@ -135,8 +137,9 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 
 ### `button` 扩展能力
 
-- `icon`: 支持语义图标 `coin` | `power` | `door` | `plus` | `refresh` | `check` | `lock` | `info` | `warning` | `close` | `arrow-right`。
-- `style`: `"primary"` | `"destructive"`（危险/取消动作样式）。
+- `icon`: 支持语义图标 `coin` | `power` | `door` | `plus` | `refresh` | `game` | `check` | `lock` | `info` | `warning` | `close` | `arrow-right`。
+- `style`: `"primary"` | `"destructive"`（危险/取消动作样式）| `"capsule"`（按标签宽度居中的小胶囊，用于页面不鼓励的次要操作；网页与 App Clip 各用本平台的材质绘制）。
+- `menu?: { title, field, selected?, options: Array<{ value, label, detail?, disabled?, confirm? }> }`: 按下后列出选项，按钮带上下箭头；它只决定按下后做什么，长什么样仍由 `style` 决定。网页用 `PlayerDialog` 底部弹层列出，App Clip 用系统 `Menu`，`selected` 打勾，选它不做任何事。选其他项时弹该项的 `confirm`（没有则用按钮的 `confirm`，都没有则直接发送），所选值以 `field` 为键放进 `payload`（静态 `payload` 仍覆盖它）。不认识 `menu` 的旧客户端会画成普通按钮且不带所选值，服务端须拒绝缺少该值的请求。扫码页的游戏切换是 `style: "capsule"` 加 `menu` 的按钮，作为 `blocks` 的最后一块下发（`docs/identity-groups.md`）。
 - `collect?: string[]`: 声明提交时需要校验并采集的表单块 `id` 列表（支持 `input`、`select`、`toggle`、`consent`）。
 - `confirm?: { title, body, confirmLabel, cancelLabel, destructive? }`: 点击后先弹出原生确认弹窗（Web 使用 `PlayerDialog`，iOS 使用 `.alert`），用户确认后才发送 `/session/action`。
 
@@ -222,6 +225,7 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | 设备 | 机台到达或离开投币上限，包括 IO 掉线 | `coin` |
 | 设备 | 直连 IO 连上或断开，页面在「等待机台连接」和刷卡、投币之间切换 | `link` |
 | 设备 | 电源、空调状态变化 | `device` |
+| 设备 | 启动器上线、离线、换游戏、进出维护模式 | `link` / `device` |
 | 全店 | 改资源、资源组、定价方案、店铺设置 | `shop` |
 
 不发的情况：单纯投币且没有跨过上限（币数不在页面上）、账单金额变化、时间流逝。
@@ -249,7 +253,7 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | `gift.purchase` | `POST /api/v1/shops/:code/player/self-service-gifts`（被拒绝时返回同一项目的确认页） |
 | `sheet.close` | 认识它的客户端不发请求，自己关闭账号面板；旧客户端发来时平台回答重新读取的当前视图 |
 | `page.refresh` | 重新读取当前 `view` |
-| 其他扫码操作 | `POST /api/v1/devices/session/actions` |
+| `game.switch`、`game.text`、`game.key` 等其他扫码操作 | `POST /api/v1/devices/session/actions` |
 
 这样挂在旧路由上的东西都不会漏：`operationId` 防重复、限流、实时活动、闲置倒计时、位置校验。玩家能做什么也和直接调旧路由完全一样。
 

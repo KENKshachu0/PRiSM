@@ -97,7 +97,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 }
 ```
 
-- `program`：Launcher 填写当前运行程序名（无则为 `null`）。
+- `program`：Launcher 填写当前运行程序名（无则为 `null`）。Launcher 每执行完一个指令立即补发一次心跳。平台在 `program` 或 `maintenance` 变化时通知该机台的扫码页；`host.switch` / `host.stop` 成功时不等心跳，直接记下结果。下发给 Launcher 的程序列表只有 `name` 与 `path`（玩家可见的名称、操作和开放范围留在平台，见 [`identity-groups.md`](identity-groups.md)）。
 - `ha`：IoT 节点参与 Home Assistant 监听时上报各 HA 连接健康状态；无当前任务时发空数组 `[]`，服务端会按需重新分配。
 
 ### 3.2 配置推送（平台 → 节点）

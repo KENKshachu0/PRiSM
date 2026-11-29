@@ -328,6 +328,11 @@ export function coinKeyOf(device: Resource): ResourceButton | null {
   return keysConfigOf(device)?.buttons.find((button) => button.id === coin.keyId) ?? null;
 }
 
+/** What to call a launcher's program where people read it: its game name, or the identifier without one. */
+export function programLabel(device: Resource | null, name: string): string {
+  return (device && hostConfigOf(device)?.programs.find((program) => program.name === name)?.title) || name;
+}
+
 export function hostConfigOf(device: Resource): HostConfig | null {
   return (device.capabilities.get("host")?.config as HostConfig | undefined) ?? null;
 }

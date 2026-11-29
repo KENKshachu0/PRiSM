@@ -6,7 +6,7 @@ import { hinataIo } from "../resources/capabilities/catalog.js";
 import { createRuntimeBus } from "../resources/capabilities/runtime.js";
 import type { AwaitSpec, Awaited } from "../resources/capabilities/bus.js";
 import { cabinetChanges, coinGate, coinLimit, isCabinetBooks, type CabinetBooks } from "../resources/capabilities/cabinet.js";
-import { can, coinConfigOf, hinataConfigOf, loadResource } from "../resources/resource.js";
+import { can, coinConfigOf, hinataConfigOf, loadResource, programLabel } from "../resources/resource.js";
 import { cardRead, pagesChanged, shopHub } from "./shop-hub-client.js";
 import { createCardStore, reportedCard, withoutCardNumber } from "../resources/cards.js";
 import { bindReaderCard, type CardCapture, type CardCaptureResult } from "../resources/card-capture.js";
@@ -118,6 +118,7 @@ type Attachment = ClientCapabilities & {
   version?: string | null;
   model?: string | null;
   program?: string | null;
+  maintenance?: boolean;
 };
 
 const NODE_CALL_TIMEOUT_MS = 35_000;
@@ -245,7 +246,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     if (TEXT_ENCODER.encode(frame).byteLength > MAX_NODE_FRAME_BYTES) {
       return { ok: false, error: "指令负载超过 WebSocket 传输上限" };
     }
-    return new Promise((resolve) => {
+    const answered = new Promise<NodeCallReply>((resolve) => {
       const finish = (reply: NodeCallReply) => {
         clearTimeout(timer);
         this.nodeCalls.delete(id);
@@ -259,6 +260,29 @@ export class MachineRelay extends BaseDurableObject<Env> {
         finish({ ok: false, error: "节点已断线" });
       }
     });
+    const reply = await answered;
+    if (reply.ok) await this.noteCommanded(ws, method, params);
+    return reply;
+  }
+
+  private async launcherPageChanged() {
+    const channel = await this.channel();
+    if (!channel) return;
+    const machineId = await this.resolveMachineId(channel);
+    if (machineId) await pagesChanged(this.env, channel.shopId, { device: machineId }, "device");
+  }
+
+  /**
+   * What a switch or stop that succeeded left running, known before the
+   * launcher's next beat: the page read right after the action shows it.
+   */
+  private async noteCommanded(ws: WebSocket, method: string, params: Record<string, unknown>) {
+    const program = method === "host.switch" && typeof params.name === "string" ? params.name : method === "host.stop" ? null : undefined;
+    if (program === undefined) return;
+    const attachment = (ws.deserializeAttachment() ?? {}) as Attachment;
+    if ((attachment.program ?? null) === program) return;
+    ws.serializeAttachment({ ...attachment, program } satisfies Attachment);
+    await this.launcherPageChanged();
   }
 
   /**
@@ -378,6 +402,11 @@ export class MachineRelay extends BaseDurableObject<Env> {
       // Without a link the books no longer count, so the coin button is no longer held by them.
       await this.judgeCoinLimit();
       // A page shows the IO's actions only while it is connected.
+      await pagesChanged(this.env, boundChannel.shopId, { device: boundChannel.machineId }, "link");
+      return;
+    }
+    if (kind === "launcher") {
+      // A page shows the games' controls only while the launcher is connected.
       await pagesChanged(this.env, boundChannel.shopId, { device: boundChannel.machineId }, "link");
       return;
     }
@@ -773,9 +802,14 @@ export class MachineRelay extends BaseDurableObject<Env> {
       ws.serializeAttachment({
         ...previous,
         ...("program" in inbound.heartbeat ? { program: inbound.heartbeat.program ?? null } : {}),
+        ...(typeof inbound.heartbeat.maintenance === "boolean" ? { maintenance: inbound.heartbeat.maintenance } : {}),
         seenAt: Date.now(),
       } satisfies Attachment);
       const channel = await this.channel();
+      const programChanged = kind === "launcher" && "program" in inbound.heartbeat
+        && (previous.program ?? null) !== (inbound.heartbeat.program ?? null);
+      const maintenanceChanged = kind === "launcher" && typeof inbound.heartbeat.maintenance === "boolean"
+        && (previous.maintenance ?? false) !== inbound.heartbeat.maintenance;
       if (kind === "launcher" && typeof inbound.heartbeat.maintenance === "boolean" && channel) {
         const machineId = await this.resolveMachineId(channel);
         if (machineId) {
@@ -789,6 +823,8 @@ export class MachineRelay extends BaseDurableObject<Env> {
           });
         }
       }
+      // After the maintenance state is written: the page reads it.
+      if (programChanged || maintenanceChanged) await this.launcherPageChanged();
       if (channel?.channel && previous.ha && inbound.heartbeat.ha !== undefined) {
         const key = watcherKeyOf(channel);
         const session = await this.ctx.storage.get<string>(HA_SESSION_KEY);
@@ -896,14 +932,15 @@ export class MachineRelay extends BaseDurableObject<Env> {
       const last = await this.ctx.storage.get<{ program: string; at: number }>(LAST_RESTART_KEY);
       await this.ctx.storage.put(LAST_RESTART_KEY, { program: inbound.program, at });
       const repeat = last?.program === inbound.program && at - last.at < RESTART_RUN_MS;
-      await this.record("game.restarted", (bus, bound) =>
-        bus.signal({
+      await this.record("game.restarted", async (bus, bound) => {
+        const device = await loadResource(this.env.DB, bound.shopId, bound.machineId).catch(() => null);
+        await bus.signal({
           device: { id: bound.machineId },
           capability: "host",
           name: "game.restarted",
-          payload: { program: inbound.program, ...(repeat ? { repeat: true } : {}) },
-        }),
-      );
+          payload: { program: programLabel(device, inbound.program), ...(repeat ? { repeat: true } : {}) },
+        });
+      });
       return;
     }
 
