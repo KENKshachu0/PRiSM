@@ -26,7 +26,7 @@
 bun scripts/swift-page-fixtures.ts clients/hinata_go/test/native/fixtures/prism-page
 ```
 
-数据由服务端真实的 `renderPage` 生成；检查会解码每一页，Swift 模型读不懂任何一个区块就失败。新增场景加在脚本里。
+数据由服务端真实的 `renderPage` 生成；检查会解码每一页，Swift 模型读不懂任何一个区块就失败。新增场景加在脚本里。通知截图数据的 `action: card` 必须搭配含卡片区块的 `cardsCapture` 页面，包括不显示文字、只刷新状态的 `COIN_UNKNOWN`。`display: none` 的通知不应断言其 body 出现在屏幕上。
 
 ## 接口
 
