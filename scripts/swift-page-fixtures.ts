@@ -132,10 +132,12 @@ const sampleReceipt = {
 };
 
 const rechargeOffers = [
-  { id: "p50", name: "50 元余额", price: 5000, paymentQrLinks: ["wxp://f2f0example", "https://qr.alipay.com/example"], section: "余额充值" },
-  { id: "p100", name: "100 元余额", price: 10000, paymentQrLinks: ["wxp://f2f0example", "https://qr.alipay.com/example"], section: "余额充值" },
-  { id: "pass", name: "月卡", price: 19900, paymentQrLinks: ["wxp://f2f0example", "https://qr.alipay.com/example"], section: "通行证" },
+  { id: "p50", name: "50 元余额", price: 5000, section: "余额充值", limit: 99 },
+  { id: "p100", name: "100 元余额", price: 10000, section: "余额充值", limit: 99 },
+  { id: "pass", name: "月卡", price: 19900, section: "通行证", limit: 0 },
 ];
+const paymentQrLinks = ["wxp://f2f0example", "https://qr.alipay.com/example"];
+const rechargeCart = [{ offer: rechargeOffers[0]!, quantity: 2 }, { offer: rechargeOffers[1]!, quantity: 1 }];
 const rechargeItems = [{ assetType: "currency", assetCode: "paid", name: "充值余额", quantity: 50, owned: 150 }];
 const rechargeSheet = (recharge: NonNullable<Parameters<typeof renderAccountSheetPage>[0]["recharge"]>) =>
   renderAccountSheetPage({ locale: "zh", view: "redeem", head: shopHead, checkoutGeo: false, recharge });
@@ -150,9 +152,10 @@ const shopPages = {
   billSheet: renderAccountSheetPage({ locale: "zh", view: "bill", head: shopHead, checkoutGeo: true, liveBill: { preview: { settlementPreview: { total: 12 }, chargeItems: [{ id: "c1", label: "入场费", amount: 12 }], adjustments: [] } } }),
   redeemForm: renderAccountSheetPage({ locale: "zh", view: "redeem", head: shopHead, checkoutGeo: false }),
   redeemDone: rechargeSheet({ receipt: { source: "redeem", presentName: "50 元余额", items: rechargeItems } }),
-  rechargeCode: rechargeSheet({ offers: rechargeOffers, channels: [{ label: "店家商城", url: "https://example.com/store" }] }),
-  rechargeStore: rechargeSheet({ item: "store", offers: rechargeOffers }),
-  rechargeConfirm: rechargeSheet({ item: "offer:p50", offers: rechargeOffers }),
+  rechargeCode: rechargeSheet({ offers: rechargeOffers, paymentQrLinks, channels: [{ label: "店家商城", url: "https://example.com/store" }] }),
+  rechargeStore: rechargeSheet({ item: "store", offers: rechargeOffers, paymentQrLinks }),
+  rechargePicked: rechargeSheet({ item: "store", offers: rechargeOffers, paymentQrLinks, cart: rechargeCart }),
+  rechargeCheckout: rechargeSheet({ item: "checkout", offers: rechargeOffers, paymentQrLinks, cart: rechargeCart, quote: "fixture-quote" }),
   rechargeDone: rechargeSheet({ receipt: { source: "purchase", presentName: "50 元余额", price: 5000, orderId: "6f1c2e0a-0000-4000-8000-000000000001", items: rechargeItems } }),
   historyList: renderAccountSheetPage({
     locale: "zh",

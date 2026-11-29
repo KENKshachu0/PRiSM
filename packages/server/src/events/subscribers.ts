@@ -13,6 +13,7 @@
  * - a table's seats: joining and leaving tell the table's pages
  *   themselves (`routes/platform/table.ts`).
  */
+import { readGiftOrderProofs } from "../resources/self-service-gifts.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createDeviceEventRepository } from "@prism/storage-sql";
 import type { Env } from "../bindings.js";
@@ -157,7 +158,8 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
       if (key === "gift.purchased") values.bill = [
         ...botMessage("自助购买（已发放，待店家核账）\n", ...(who ? [who] : []),
           `\n礼物：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n订单：${payload.orderId}\n`),
-        { image: String(payload.proof) },
+        // The event carries the order's number; its receipts are too big to be kept in it.
+        ...(await readGiftOrderProofs(context.db, context.shopId, String(payload.orderId))).map((image) => ({ image })),
       ];
       // A checkout is told as its bill, worded as the bot words its own checkout's; a refused one
       // by the bill as it stands when the balance fell short of it, otherwise in a line.

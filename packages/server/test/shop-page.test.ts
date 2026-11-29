@@ -1,3 +1,4 @@
+import { allPageBlocks, walkPageBlocks } from "@prism/page-protocol";
 import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
@@ -766,10 +767,12 @@ describe("shop player page routes", () => {
 
 describe("recharge sheet", () => {
   const offers = [
-    { id: "p50", name: "50 元余额", price: 5000, paymentQrLinks: ["https://example.com/pay", "https://example.com/pay2"], section: "余额" },
-    { id: "pass", name: "月卡", price: 19900, paymentQrLinks: ["https://example.com/pay"], section: "通行证" },
-    { id: "p100", name: "100 元余额", price: 10000, paymentQrLinks: ["https://example.com/pay"], section: "余额" },
+    { id: "p50", name: "50 元余额", price: 5000, section: "余额", limit: 99 },
+    { id: "pass", name: "月卡", price: 19900, section: "通行证", limit: 0 },
+    { id: "p100", name: "100 元余额", price: 10000, section: "余额", limit: 1 },
   ];
+  const paymentQrLinks = ["https://example.com/pay", "https://example.com/pay2"];
+  const cart = [{ offer: offers[0]!, quantity: 2 }, { offer: offers[2]!, quantity: 1 }];
   const channels = [{ label: "店家商城", url: "https://example.com/store" }];
   const sheet = (recharge: Parameters<typeof renderAccountSheetPage>[0]["recharge"]) =>
     renderAccountSheetPage({ locale: "zh", view: "redeem", head: HEAD, checkoutGeo: false, recharge });
@@ -777,53 +780,63 @@ describe("recharge sheet", () => {
 
   it("keeps code redemption first, with tabs only when the shop sells something", () => {
     expect(kinds(sheet({}))).toEqual(["input", "button"]);
-    const page = sheet({ offers, channels });
+    // Without a code to be paid with there is nothing to sell.
+    expect(kinds(sheet({ offers }))).toEqual(["input", "button"]);
+    const page = sheet({ offers, paymentQrLinks, channels });
     expect(page.title).toBe("充值");
     expect(kinds(page)).toEqual(["segments", "input", "button", "links"]);
     expect(page.blocks[0]).toMatchObject({ selected: "code", items: [{ label: "兑换码" }, { label: "自助购买", open: { view: "redeem", item: "store" } }] });
     expect(page.blocks[3]).toMatchObject({ title: "购买兑换码", items: [channels[0]] });
   });
 
-  it("lays products out in two columns, grouped and filterable by section", () => {
-    const all = sheet({ item: "store", offers });
-    expect(kinds(all)).toEqual(["segments", "segments", "list"]);
-    expect(all.blocks[2]).toMatchObject({
-      layout: "grid",
-      items: [
-        { id: "p50", group: "余额", trailing: "¥50.00", open: { view: "redeem", item: "offer:p50" } },
-        { id: "p100", group: "余额" },
-        { id: "pass", group: "通行证" },
-      ],
-    });
-    const filtered = sheet({ item: "store:通行证", offers });
-    expect(filtered.blocks[1]).toMatchObject({ selected: "section:通行证" });
-    expect((filtered.blocks[2] as { items: Array<{ id: string }> }).items.map((item) => item.id)).toEqual(["pass"]);
-    expect(sheet({ item: "store", offers: [] }).blocks[1]).toMatchObject({ style: "status", text: "暂无可选项目" });
+  it("lays items out two to a row, with the cart's total in a bar", () => {
+    const empty = sheet({ item: "store", offers, paymentQrLinks });
+    expect(kinds(empty)).toEqual(["segments", "segments", "section", "section"]);
+    expect(empty.footer).toBeUndefined();
+    expect(empty.blocks[2]).toMatchObject({ title: "余额", blocks: [{ kind: "row", layout: "grid", blocks: [
+      { id: "offer:p50", style: "tile", title: "50 元余额", subtitle: "¥50.00" }, { id: "offer:p100" },
+    ] }] });
+    const buttons = (page: Page) => walkPageBlocks(allPageBlocks(page)).flatMap((block) => block.kind === "button" ? [block] : []);
+    // Nothing in the cart offers only adding; what is already the player's cannot be added.
+    expect(buttons(empty).map((button) => [button.id, button.enabled]))
+      .toEqual([["add-p50", true], ["add-p100", true], ["add-pass", false]]);
+    const filled = sheet({ item: "store:余额", offers, paymentQrLinks, cart });
+    expect(filled.blocks[1]).toMatchObject({ selected: "section:余额" });
+    expect(kinds(filled)).toEqual(["segments", "segments", "row"]);
+    expect(buttons(filled).map((button) => [button.id, button.enabled])).toEqual([
+      ["remove-p50", true], ["add-p50", true], ["remove-p100", true], ["add-p100", false], ["gift-checkout", true],
+    ]);
+    expect(buttons(filled)[0]!.payload).toEqual({ presentId: "p50", item: "store:余额" });
+    expect(walkPageBlocks(filled.footer!).find((block) => block.id === "gift-cart-total")).toMatchObject({ title: "¥200.00", subtitle: "已选 3 件" });
+    expect(buttons(filled).at(-1)).toMatchObject({ action: "page.open", open: { view: "redeem", item: "checkout" } });
+    expect(sheet({ item: "store", offers: [], paymentQrLinks }).blocks[1]).toMatchObject({ style: "status", text: "暂无可选项目" });
   });
 
-  it("confirms one product on its own step, with the receipt required to submit", () => {
-    const page = sheet({ item: "offer:p50", offers });
+  it("pays the whole cart on one step, with receipts required to submit", () => {
+    const page = sheet({ item: "checkout", offers, cart, quote: "q", paymentQrLinks });
     expect(page.title).toBe("确认购买");
     expect(page.backLabel).toBe("返回选择项目");
     expect(kinds(page)).toEqual(["kv", "qr", "upload"]);
+    expect(page.blocks[0]).toMatchObject({ items: [
+      { label: "50 元余额 × 2", value: "¥100.00" }, { label: "100 元余额 × 1", value: "¥100.00" }, { label: "合计", value: "¥200.00" },
+    ] });
     // A link that names no app is only numbered; picking between codes is the client's, one block for all of them.
     expect(page.blocks[1]).toMatchObject({
-      id: "payment-qr:p50",
+      id: "payment-qr",
       items: [{ label: "收款码 1", value: "https://example.com/pay" }, { label: "收款码 2", value: "https://example.com/pay2" }],
     });
-    expect(page.blocks[2]).toMatchObject({ id: "proof:p50", name: "proof", required: true });
-    const labels = (paymentQrLinks: string[]) =>
-      (sheet({ item: "offer:p50", offers: [{ ...offers[0]!, paymentQrLinks }] }).blocks[1] as { items: Array<{ label: string }> }).items.map((item) => item.label);
-    expect(labels(["wxp://f2f0example", "https://qr.alipay.com/example"])).toEqual(["微信", "支付宝"]);
-    expect(labels(["https://payapp.weixin.qq.com/a", "alipays://platformapi/a", "weixin://wxpay/b", "https://alipay.com.example.com/c"]))
+    expect(page.blocks[2]).toMatchObject({ id: "proofs", name: "proofs", required: true, maxFiles: 4 });
+    const codes = (links: string[]) =>
+      (sheet({ item: "checkout", offers, cart, paymentQrLinks: links }).blocks[1] as { items: Array<{ label: string; color?: string }> }).items;
+    expect(codes(["wxp://f2f0example", "https://qr.alipay.com/example"]).map((item) => item.label)).toEqual(["微信", "支付宝"]);
+    expect(codes(["https://payapp.weixin.qq.com/a", "alipays://platformapi/a", "weixin://wxpay/b", "https://alipay.com.example.com/c"]).map((item) => item.label))
       .toEqual(["微信 1", "支付宝", "微信 2", "收款码 4"]);
-    expect(labels(["https://example.com/pay"])).toEqual(["收款码"]);
+    expect(codes(["https://example.com/pay"]).map((item) => item.label)).toEqual(["收款码"]);
     // The app's brand colour rides along; a code that names no app has none.
-    const colors = (paymentQrLinks: string[]) =>
-      (sheet({ item: "offer:p50", offers: [{ ...offers[0]!, paymentQrLinks }] }).blocks[1] as { items: Array<{ color?: string }> }).items.map((item) => item.color);
-    expect(colors(["wxp://f2f0example", "https://qr.alipay.com/example", "https://example.com/pay"])).toEqual(["#07c160", "#1677ff", undefined]);
-    expect(page.footer).toMatchObject([{ kind: "button", action: "gift.purchase", collect: ["proof:p50"], payload: { presentId: "p50" } }]);
-    expect(sheet({ item: "offer:gone", offers }).blocks[0]).toMatchObject({ style: "status", text: "该项目已停止开放" });
+    expect(codes(["wxp://f2f0example", "https://qr.alipay.com/example", "https://example.com/pay"]).map((item) => item.color))
+      .toEqual(["#07c160", "#1677ff", undefined]);
+    expect(page.footer).toMatchObject([{ kind: "button", action: "gift.purchase", collect: ["proofs"], payload: { quote: "q" } }]);
+    expect(sheet({ item: "checkout", offers, paymentQrLinks }).blocks[0]).toMatchObject({ style: "status", text: "购物车还是空的" });
   });
 
   it("ends redeeming and buying on one receipt that says what came in and what is held now", () => {
@@ -863,31 +876,51 @@ describe("self-service purchase through the page action", () => {
     const { sqlite, env, app } = await createShopPageFixture();
     try {
       sqlite.run(
-        "INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json,section,sort_order) VALUES ('shop','gift',1,5000,'[\"https://example.com/pay\"]','余额',0)",
+        "INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,section,sort_order) VALUES ('shop','gift',1,5000,'余额',0)",
       );
+      sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','store.payment_qr_links','[\"https://example.com/pay\"]',?)", [NOW]);
       const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
       const read = async (query: string) =>
         ((await (await app.fetch(new Request(`https://prism.test/api/v1/shops/shop-code/player/page?${query}`, { headers }), env)).json()) as { data: Page }).data;
-      const press = async (payload: Record<string, unknown>, operationId: string = crypto.randomUUID()) => {
+      const press = async (payload: Record<string, unknown>, operationId: string = crypto.randomUUID(), action = "gift.purchase") => {
         const response = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/player/action", {
           method: "POST", headers,
-          body: JSON.stringify({ view: "redeem", operationId, action: "gift.purchase", payload }),
+          body: JSON.stringify({ view: "redeem", operationId, action, payload }),
         }), env);
         expect(response.status).toBe(200);
         return ((await response.json()) as { data: { ok: boolean; page: Page; notices: Array<{ code: string }> } }).data;
       };
 
-      expect((await read("view=redeem&item=store")).blocks.map((block) => block.kind)).toEqual(["segments", "list"]);
-      expect((await read("view=redeem&item=offer%3Agift")).blocks.map((block) => block.kind)).toEqual(["kv", "qr", "upload"]);
+      expect((await read("view=redeem&item=store")).blocks.map((block) => block.kind)).toEqual(["segments", "row"]);
+      const add = () => press({ presentId: "gift", item: "store" }, crypto.randomUUID(), "gift.cart.add");
+      await add();
+      const added = await add();
+      expect(added.ok).toBe(true);
+      expect(walkPageBlocks(added.page.footer!).find((block) => block.id === "gift-cart-total")).toMatchObject({ title: "¥100.00", subtitle: "已选 2 件" });
+      const checkout = await read("view=redeem&item=checkout");
+      expect(checkout.blocks.map((block) => block.kind)).toEqual(["kv", "qr", "upload"]);
+      const quoteOf = (page: Page) => (page.footer![0] as unknown as { payload: { quote: string } }).payload.quote;
 
-      const payload = { presentId: "gift", proof: "data:image/png;base64,YQ==" };
+      const proofs = ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="];
+      // A price changed under the player: nothing is bought at a sum they did not see.
+      sqlite.run("UPDATE self_service_gift_offers SET price=6000");
+      const stale = await press({ quote: quoteOf(checkout), proofs });
+      expect(stale.notices.map((item) => item.code)).toEqual(["GIFT_CART_CHANGED"]);
+      expect(stale.page.blocks[0]).toMatchObject({ items: [{ value: "¥120.00" }, { label: "合计", value: "¥120.00" }] });
+
+      const payload = { quote: quoteOf(stale.page), proofs };
       const operationId = crypto.randomUUID();
       const granted = await press(payload, operationId);
       expect(granted.ok).toBe(true);
       expect(granted.page.blocks[0]).toMatchObject({ icon: "success", text: "充值成功" });
-      expect(granted.page.blocks[1]).toMatchObject({ blocks: [{ items: [{ value: "+5", badge: "现有 10005" }] }] });
+      expect(granted.page.blocks[1]).toMatchObject({ blocks: [{ items: [{ value: "+10", badge: "现有 10010" }] }] });
+      expect(granted.page.blocks[2]).toMatchObject({ items: [{ value: expect.stringContaining("×2") }, { value: "¥120.00" }, {}] });
       // The same operation again answers the same receipt without granting twice.
       expect((await press(payload, operationId)).page.blocks).toEqual(granted.page.blocks);
+      expect(sqlite.query("SELECT data FROM self_service_gift_order_proofs ORDER BY position").all()).toEqual(proofs.map((data) => ({ data })));
+      expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_cart_items").get()).toEqual({ n: 0 });
+      // The record names the order; the pictures are read from it, not kept in the event.
+      expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name LIKE 'gift.%' AND payload_json LIKE '%base64%'").get()).toEqual({ n: 0 });
       // A client that does not know `sheet.close` sends it: it gets the form back, not an error.
       const closed = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/player/action", {
         method: "POST", headers,
@@ -897,11 +930,15 @@ describe("self-service purchase through the page action", () => {
         .toEqual(["segments", "input", "button"]);
       expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 1 });
 
+      // A once-only item already claimed cannot go in the cart again.
       sqlite.run("UPDATE presents SET once_per_player=1 WHERE id='gift'");
-      const refused = await press(payload);
+      const refused = await add();
       expect(refused.ok).toBe(false);
-      expect(refused.notices.map((item) => item.code)).toEqual(["PRESENT_ONCE_PER_PLAYER_REDEEMED"]);
-      expect(refused.page.blocks.map((block) => block.kind)).toEqual(["kv", "qr", "upload"]);
+      expect(refused.notices.map((item) => item.code)).toEqual(["PRESENT_NOT_AVAILABLE"]);
+      expect(refused.page.blocks.map((block) => block.kind)).toEqual(["segments", "row"]);
+      const emptied = await press(payload);
+      expect(emptied.notices.map((item) => item.code)).toEqual(["GIFT_CART_EMPTY"]);
+      expect(emptied.page.blocks[0]).toMatchObject({ style: "status", text: "购物车还是空的" });
     } finally {
       sqlite.close();
     }
@@ -1013,7 +1050,7 @@ it("tests receipt recognition using saved recipient rules without granting or re
     // The fixture shop names no zone, so it is on Asia/Shanghai: eight hours ahead of UTC all year.
     const paid = new Date(Date.now() - 60_000 + 8 * 3_600_000).toISOString().slice(0, 19);
     let recipient = "月见游戏室";
-    mock.mockImplementation(Object.assign(async () => Response.json({ choices: [{ message: { content: JSON.stringify({ status: "ok", amountCents: 1000, platform: "wechat", orderNumber: "12345678901234567890", paymentTime: paid, recipient, tampering: "none" }) } }] }), { preconnect: globalThis.fetch.preconnect }));
+    mock.mockImplementation(Object.assign(async () => Response.json({ choices: [{ message: { content: JSON.stringify({ status: "ok", amountCents: 1000, platform: "wechat", orderNumber: "12345678901234567890", paymentTime: paid, recipient, tampering: "none", orderNumberTime: "match" }) } }] }), { preconnect: globalThis.fetch.preconnect }));
     const input = { expectedAmountCents: 1000, proof: "data:image/png;base64,YQ==" };
     const test = async () => (await (await request("model/test-receipt", "POST", input)).json() as { data: { result: { passed: boolean; reasons: string[]; extracted: { recipient: string } } } }).data.result;
     const passed = await test();
@@ -1033,12 +1070,12 @@ it("tests receipt recognition using saved recipient rules without granting or re
   } finally { mock.mockRestore(); sqlite.close(); }
 });
 
-it("saves store products, channels and review flags independently", async () => {
+it("saves store products, receiving codes, channels and review flags independently", async () => {
   clearShopDependenciesCache();
   const { sqlite, env, app } = await createShopPageFixture();
   try {
     sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,created_at) VALUES ('store-settings-owner','shop','u1','owner',?)", [NOW]);
-    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json) VALUES ('shop','gift',1,1000,'[\"https://example.com/pay\"]')");
+    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price) VALUES ('shop','gift',1,1000)");
     const save = (body: unknown) => app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/staff/gift-store", {
       method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body),
     }), env);
@@ -1046,16 +1083,15 @@ it("saves store products, channels and review flags independently", async () => 
     expect(sqlite.query("SELECT price FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ price: 1000 });
     expect((await save({ proofVerificationEnabled: false })).status).toBe(200);
     expect(sqlite.query("SELECT price FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ price: 1000 });
-    const offer = { presentId: "gift", enabled: true, price: 1000, section: "", sortOrder: 0 };
-    expect((await save({ offers: [{ ...offer, paymentQrLinks: ["javascript:alert(1)"] }] })).status).toBe(422);
+    expect((await save({ paymentQrLinks: ["javascript:alert(1)"] })).status).toBe(422);
     const paymentQrLinks = ["wxp://f2f/example", "https://qr.alipay.com/example"];
-    expect((await save({ offers: [{ ...offer, paymentQrLinks }] })).status).toBe(200);
-    expect(sqlite.query("SELECT payment_qr_links_json FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ payment_qr_links_json: JSON.stringify(paymentQrLinks) });
+    expect((await save({ paymentQrLinks })).status).toBe(200);
     expect((await save({ offers: [] })).status).toBe(200);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_offers WHERE shop_id='shop'").get()).toEqual({ n: 0 });
-    const settings = sqlite.query<{ key: string; value_json: string }, []>("SELECT key,value_json FROM app_settings WHERE shop_id='shop' AND key IN ('store.proof_verification','store.recharge_channels') ORDER BY key").all();
+    const settings = sqlite.query<{ key: string; value_json: string }, []>("SELECT key,value_json FROM app_settings WHERE shop_id='shop' AND key LIKE 'store.%' ORDER BY key").all();
     expect(settings.map(row => [row.key, JSON.parse(row.value_json)])).toEqual([
-      ["store.proof_verification", false], ["store.recharge_channels", [{ label: "购买", url: "https://example.com/codes" }]],
+      ["store.payment_qr_links", paymentQrLinks], ["store.proof_verification", false],
+      ["store.recharge_channels", [{ label: "购买", url: "https://example.com/codes" }]],
     ]);
     expect((await save({})).status).toBe(422);
   } finally { sqlite.close(); }

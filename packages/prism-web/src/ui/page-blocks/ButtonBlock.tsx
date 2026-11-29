@@ -26,7 +26,7 @@ export const BUTTON_ICONS: Record<PageButtonIcon, typeof Coins> = {
 };
 
 export function ButtonBlock({ block }: { block: PageButton }) {
-  const { page, form, actions, addingCard, noticeAboveButton, closeSheet } = usePageContext();
+  const { page, form, actions, addingCard, noticeAboveButton, closeSheet, openTarget } = usePageContext();
   // Asked here, so a button that leaves the page takes its question with it.
   const [confirming, setConfirming] = useState<{ ask: PageButtonConfirm; picked?: string } | null>(null);
   const [choosing, setChoosing] = useState(false);
@@ -56,6 +56,7 @@ export function ButtonBlock({ block }: { block: PageButton }) {
   const submit = (picked?: string) => {
     // The one action the client runs itself.
     if (block.action === "sheet.close") return closeSheet?.();
+    if (block.open) return openTarget?.(block.open);
     void actions.run(block.id, block.action, buildButtonPayload(block, blocks, form.values, picked), block.needsLocation, block.wait);
   };
   const pick = (value: string, ask?: PageButtonConfirm) => {

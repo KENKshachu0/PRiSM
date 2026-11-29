@@ -1,5 +1,5 @@
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
-import { purchaseSelfServiceGift } from "../../resources/self-service-gifts.js";
+import { changeGiftCart, purchaseGiftCart, PROOF_MAX_FILES } from "../../resources/self-service-gifts.js";
 import { publishShopFacts } from "../../events/shop-facts.js";
 import { z } from "zod";
 import { activityBill, refreshActivityBill } from "../../durable-objects/live-activity-billing.js";
@@ -686,21 +686,35 @@ async function handleLiveActivityRoute(
   jsonError(404, "未知的实时活动操作");
 }
 
+playerRouter.post("/gift-cart", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  const body = z.object({
+    operationId: z.string().uuid(),
+    presentId: z.string().min(1).max(200),
+    delta: z.union([z.literal(1), z.literal(-1)]),
+  }).parse(await c.req.json());
+  return runPlayerOperation(c, shop.id, "gift.cart", body, async () => {
+    await changeGiftCart(c.env.DB, shop.id, player.id, body.presentId, body.delta);
+    return c.json({ ok: true });
+  });
+});
+
 playerRouter.post("/self-service-gifts", async (c) => {
   const shop = getShop(c);
   const player = await requireShopPlayer(c, shop);
   await enforceRateLimits(c, [{ key: `gift-purchase:${shop.id}:${player.id}`, limit: 5 }]);
   const body = z.object({
     operationId: z.string().uuid(),
-    presentId: z.string().min(1).max(200),
-    // Base64 of at most PROOF_MAX_BYTES, behind the data URL's prefix.
-    proof: z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32)
-      .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
+    quote: z.string().min(1).max(200),
+    // Base64 of at most PROOF_MAX_BYTES each, behind the data URL's prefix.
+    proofs: z.array(z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32)
+      .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/)).min(1).max(PROOF_MAX_FILES),
   }).parse(await c.req.json());
   return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
-    const order = await purchaseSelfServiceGift(c.env.DB, shop, player.id, body);
+    const order = await purchaseGiftCart(c.env.DB, shop, player.id, body);
     await publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
-      [{ name: "gift.purchased", playerId: player.id, payload: { ...order, proof: body.proof } }]);
+      [{ name: "gift.purchased", playerId: player.id, payload: { ...order } }]);
     return c.json({ order }, 201);
   });
 });

@@ -72,6 +72,7 @@ const labels: Record<string, string> = {
   shop_nodes: "直连节点",
   self_service_gift_offers: "自助礼物上架",
   self_service_gift_orders: "自助礼物订单",
+  self_service_gift_order_proofs: "自助礼物订单凭证",
   pricing_changes: "调价记录",
 };
 export function ShopDataTransfer() {

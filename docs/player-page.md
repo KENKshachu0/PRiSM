@@ -111,8 +111,8 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 
 - `bill`: `{ kind: "bill", id, mode: "live" | "settled", timeZone?, billingInputs?, preview?, settledAt?, balanceAfter?, labels }` — 账单展示块；实时计费默认下发 `billingInputs` 由浏览器 Web Worker / App Clip `PrismCheckoutEngine` 本地算价预览，服务端插件运行时不支持离线算价时退回下发 `preview`，已结账单直接带 `preview`、`settledAt` 与 `balanceAfter`。
 - `list`: `{ kind: "list", id, items, timeZone?, emptyText?, emptyIcon?, moreLabel?, moreTarget? }` — 列表块（如结账记录）；列表项支持 `group`（连续同组名合并为带标题的轻卡片分组）、`titleMeta`（标题右侧浅灰补充，如停留时长）、`trailingStrikethrough`（右侧金额下方删除线原价）、`titleTimestamp` / `subtitleTimestamp`、`subtitlePrefix`（副标题前缀，对普通副标题与时间戳副标题都生效）、下钻跳转 `open: { view, item? }` 以及分页加载 `moreTarget: { view, cursor? }`（网页端与 App Clip 均按 `MAX_PAGE_DEPTH` 递归合并 `section`/`row` 内的分页列表）。其中「记录」页按门店时区的结账日（`settledAt`）以轻卡片分组，并在副标题展示结算方式、多段项数与（跨分钟时）实际结账时刻。
-- `section`: `{ kind: "section", id, title?, subtitle?, style?: "card" | "plain" | "item", blocks: PageBlock[] }` — 纵向容器；`style: "card"` 渲染圆角面板；`style: "item"` 是一个条目的文字（如商品名与价格），标题更小、各部分紧排；`titleSize: "large"` 让 `title` 成为当前画面的大标题（如购物车）。`section` 没有子块时只画标题与副标题。嵌套在 `card` 分区或 Sheet 弹窗内的输入框与内层卡片控件（含网页与 App Clip）会自动切换为浅层嵌入式填充色并保持分组标题左对齐，确保与外层卡片形成清晰边界。
-- `row`: `{ kind: "row", id, layout?, blocks: PageBlock[] }` — 横向排列容器。不带 `layout` 时子块等宽（窄屏 Web 自动换行，iOS 使用 `HStack`）。带 `layout` 时不换行、垂直居中：`trailing` 让最后一个子块只占自身宽度、其余子块分剩下的宽度（如「商品信息 + 数量控件」「合计 + 主按钮」）；`inline` 让每个子块都只占自身宽度并紧挨着（如两个按钮夹一个数字）。`layout` 只管摆放：子块长什么样由各自的 `style` 决定，客户端不按所在位置改样式。`row` 还可带 `swipe`（见下文「左滑动作」）。
+- `section`: `{ kind: "section", id, title?, subtitle?, style?: "card" | "plain" | "item" | "tile", blocks: PageBlock[] }` — 纵向容器；`style: "card"` 渲染圆角面板；`style: "item"` 是一个条目的文字（如商品名与价格），标题更小、各部分紧排；`style: "tile"` 是网格里的一张小卡片：上面是条目的文字（标题与副标题），子块（如数量控件）贴着卡片底部靠末端排列；`titleSize: "large"` 让 `title` 成为当前画面的大标题（如购物车）。`section` 没有子块时只画标题与副标题。页脚里的 `card` 分区浮在滚动内容上，App Clip 在卡片填充下垫一层系统材质（卡片填充本身是半透明的，否则下面的内容会透上来）。嵌套在 `card` 分区或 Sheet 弹窗内的输入框与内层卡片控件（含网页与 App Clip）会自动切换为浅层嵌入式填充色并保持分组标题左对齐，确保与外层卡片形成清晰边界。
+- `row`: `{ kind: "row", id, layout?, blocks: PageBlock[] }` — 横向排列容器。不带 `layout` 时子块等宽（窄屏 Web 自动换行，iOS 使用 `HStack`）。带 `layout` 时不换行、垂直居中：`trailing` 让最后一个子块只占自身宽度、其余子块分剩下的宽度（如「商品信息 + 数量控件」「合计 + 主按钮」）；`inline` 让每个子块都只占自身宽度并紧挨着（如两个按钮夹一个数字）；`grid` 是等宽等高的两列，窄屏也不换行，只有一个子块时仍只占一列（超过两个子块时服务端分成多行下发）。`layout` 只管摆放：子块长什么样由各自的 `style` 决定，客户端不按所在位置改样式。`row` 还可带 `swipe`（见下文「左滑动作」）。
 - `kv`: `{ kind: "kv", id, items: Array<{ id?, label, value, tone?: "default" | "muted" | "accent" | "success" | "warning" | "error" | "purple", icon?: "wallet" | "gift" | "coins" | "coupon" | "pass" | "ticket" | "asset", badge?: string, badgeTone?: PageTone }> }` — 键值对列表（身份、钱包资产、状态摘要）；携带 `icon` 或 `badge` 时渲染左图标与标签胶囊。
 - `banner`: `{ kind: "banner", id, title?, body, level?: "info" | "success" | "warning" | "error" }` — 带图标的提示横幅。
 - `divider`: `{ kind: "divider", id }` — 分割线。
@@ -125,7 +125,7 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 - `select`: `{ kind: "select", id, name?, label?, style?: "list" | "segmented", options: Array<{ value, label, detail?, disabled? }>, defaultValue?, required?, enabled? }` — 单选列表或分段选择器。
 - `toggle`: `{ kind: "toggle", id, name?, label, description?, defaultValue?, required?, enabled? }` — 开关控件。
 
-- `upload`: `{ kind: "upload", id, name?, label, hint?, required?, enabled?, maxBytes, previewLabel, replaceLabel, removeLabel, closeLabel, errors: { unsupported, tooLarge, unreadable } }` — 图片字段。值和提交值都是 `image/png`、`image/jpeg` 或 `image/webp` 的 data URL；原图超过 `maxBytes`（或 App Clip 上是 HEIC）时客户端先缩小并转成 JPEG，仍超过才显示 `tooLarge`。网页支持点选和拖入，App Clip 用系统照片选择器 `PhotosPicker`。`required` 时未选图片按钮保持禁用。每个 `id` 各自保存，换一个字段不会带走已选图片。
+- `upload`: `{ kind: "upload", id, name?, label, hint?, required?, enabled?, maxFiles, maxBytes, addLabel, previewLabel, removeLabel, closeLabel, errors: { unsupported, tooLarge, unreadable, tooMany } }` — 图片字段，最多 `maxFiles` 张。值和提交值总是按选择顺序排列的数组，元素是 `image/png`、`image/jpeg` 或 `image/webp` 的 data URL；每张原图超过 `maxBytes`（或 App Clip 上是 HEIC）时客户端先缩小并转成 JPEG，仍超过才显示 `tooLarge`。手机截图是竖的，所以两端都画成一排 4 个 9:16 的竖版缩略图，后面是添加格（满了就不显示）；点缩略图看大图，右上角移除。超过 `maxFiles` 时只收前几张并显示 `tooMany`，内容完全相同的图片只收一次。网页支持多选和拖入，App Clip 用系统照片选择器 `PhotosPicker`。`required` 时一张都没有按钮保持禁用。每个 `id` 各自保存，换一个字段不会带走已选图片。
 
 ### 页签、复制与外链
 
@@ -150,6 +150,7 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 
 ### `button` 扩展能力
 
+- `open?: PageTarget`: 按下后像点列表项一样下钻打开这一页（带返回），不向服务端发送动作；此时 `action` 固定为 `page.open`。只在账号面板里有效。
 - `size`: `compact` 是只占自身宽度的小胶囊按钮（如底部栏末端的操作）；`icon` 是 36pt 圆形、44pt 点按区域的图标按钮，只画 `icon`，`label` 作为无障碍名称（没有可识别的图标时按小胶囊画出文字）。小按钮只在 `enabled: false` 或表单条件不满足时变淡，其他操作进行中虽不可点但不变色。`size` 只决定外观，提示显示在哪里看 `answerAsToast`。
 - `answerAsToast?: boolean`: 这个按钮的回答（包括拦下它的错误）显示为 toast，不贴在按钮旁边，用于旁边放不下提示的按钮；`page`、`field` 提示仍在各自位置。客户端不按尺寸或位置推断，需要时由服务端写明。
 - `icon`: 支持语义图标 `coin` | `power` | `door` | `plus` | `refresh` | `game` | `check` | `lock` | `info` | `warning` | `close` | `arrow-right` | `minus` | `trash` | `back`（返回，按各平台的返回箭头画）。
@@ -213,7 +214,7 @@ const blocks = [
 - 账号面板的页脚只有在页面含 `bill` 块时才浮在滚动内容上（账单的结账按钮）。其他页脚（确认购买、回执）网页端排在内容下方；App Clip 仍是浮动底栏，所以这类页面一出现就把面板展开到大高度，避免半屏时按钮盖住内容。
 - 账号面板内的下钻（如「记录」→ 账单详情）返回时恢复离开前的页面（已加载的分页与滚动位置），不重新请求第 1 页；「加载更多」失败时错误显示在该列表的按钮下方。
 - `bill` 块本地估算失败时，「重试」会重新读取页面以获取新的 `billingInputs`，而不是用同一份输入重算。
-- 动作的 `operationId` 在收到回答前跨刷新保留（网页存 `sessionStorage`，App Clip 存 `UserDefaults`），同一动作无论在哪个视图按下都复用同一个 id，刷新或重开后重试不会重复执行。区分动作用的是动作名和 `payload`；超过 512 字符（带图片）时只存摘要。带图片的动作单次请求超时放宽到 60 秒。
+- 动作的 `operationId` 在收到回答前跨刷新保留（网页存 `sessionStorage`，App Clip 存 `UserDefaults`），同一动作无论在哪个视图按下都复用同一个 id，刷新或重开后重试不会重复执行。区分动作用的是动作名和 `payload`；超过 512 字符（带图片）时只存摘要。带图片的动作单次请求超时放宽到 120 秒。
 - 账号面板（Sheet）不再渲染「绑定身份」引导：直接访问账号面板视图但尚未完成平台身份绑定时返回 `403 PLATFORM_BINDING_REQUIRED`（`flow: "refresh"`），客户端关闭面板并刷新宿主页面（`/t/:shopCode` 与 `/m` 扫码页都会重读）；打开 `bill` 视图时同步将最新 `billingActive` 状态回写给宿主页面。
 - 客户端完全遵循服务端在各个按钮与区块上下发的 `needsLocation`（为 `true` 时才采集并附带 `location`），不自行读取店铺级位置开关。服务端按操作类型独立判断是否校验（入场与门禁看 `checkin_geo`，离场结账看 `checkout_geo`，其余资源操作看 `machine_geo`，单个资源的覆盖设置优先生效），并按「资源限定在线信标 → 全店在线信标池 → 店铺 GPS 围栏」自动选择定位方式；IoT 信标上下线时自动推送 `shop` 刷新页面。
 - `code` 显示在按钮上方直到过期，它只存在于这次回答里，重读页面不会再给。`againLabel` 在此期间替换按钮文字。
@@ -265,7 +266,8 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | `card.swipe` | `POST /api/v1/machines/login` |
 | `checkout.confirm` | `POST /api/v1/shops/:code/player/checkout/confirm` |
 | `redeem.submit` | `POST /api/v1/shops/:code/player/redeem` |
-| `gift.purchase` | `POST /api/v1/shops/:code/player/self-service-gifts`（被拒绝时返回同一项目的确认页） |
+| `gift.cart.add` / `gift.cart.remove` | `POST /api/v1/shops/:code/player/gift-cart`（回答停在 `payload.item` 指的那一页） |
+| `gift.purchase` | `POST /api/v1/shops/:code/player/self-service-gifts`（被拒绝时返回结算页） |
 | `sheet.close` | 认识它的客户端不发请求，自己关闭账号面板；旧客户端发来时平台回答重新读取的当前视图 |
 | `page.refresh` | 重新读取当前 `view` |
 | `game.switch`、`game.text`、`game.key` 等其他扫码操作 | `POST /api/v1/devices/session/actions` |
@@ -288,7 +290,7 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 
 页面通过 `clientNotices` 预下发定位、网络和结果不确定等客户端故障的完整提示，按钮 `wait.notice` 下发超时提示。`durationMs` 决定常规展示时长，`controlDurationMs` 决定按钮反馈及禁用时间。明确的 `presentation` 优先于按钮的默认展示位置。首屏尚未取得页面、以及旧服务端缺少新字段时，客户端保留兼容兜底。
 
-充值面板在原生端另有一个连真实本地服务器的 UI 测试（`hinata_go` 的 `test/native/scan-preview`，`testLiveRecharge`）：走完选项目、系统相册选凭证、提交、回执和钱包，再用兑换码兑换一次走到同一张回执，逐步截图，并检查面板展开高度、页脚是否遮挡内容、回执不能返回。兑换码经 `PRISM_PREVIEW_REDEEM_CODE` 传入，它应发放与「50 元余额」相同的内容。它需要 `PRISM_API_ORIGIN`、`PRISM_PREVIEW_SESSION`、`PRISM_PREVIEW_LINK`、`PRISM_PREVIEW_WAIT_FOR`（店铺名）和 `PRISM_PREVIEW_RECHARGE=1`（经 `xcodebuild` 时都加 `TEST_RUNNER_` 前缀），店铺须上架「50 元余额」和「100 元余额」，模拟器相册里最新的一张是测试凭证；缺少 `PRISM_PREVIEW_RECHARGE` 时跳过。
+充值面板在原生端另有一个连真实本地服务器的 UI 测试（`hinata_go` 的 `test/native/scan-preview`，`testLiveRecharge`）：走完加购、结算、系统相册选凭证、提交、回执和钱包，再用兑换码兑换一次走到同一张回执，逐步截图，并检查面板展开高度、页脚是否遮挡内容、回执不能返回。兑换码经 `PRISM_PREVIEW_REDEEM_CODE` 传入，它应发放与「50 元余额」相同的内容。它需要 `PRISM_API_ORIGIN`、`PRISM_PREVIEW_SESSION`、`PRISM_PREVIEW_LINK`、`PRISM_PREVIEW_WAIT_FOR`（店铺名）和 `PRISM_PREVIEW_RECHARGE=1`（经 `xcodebuild` 时都加 `TEST_RUNNER_` 前缀），店铺须配置收款码、上架「50 元余额」和「100 元余额」，模拟器相册里最新的一张是测试凭证；缺少 `PRISM_PREVIEW_RECHARGE` 时跳过。
 
 Web 与 iOS 共用服务端生成的截图清单，覆盖玩家适用的目录提示和读卡、页面状态。截图通过实际渲染器展示合成数据。Web Toast 支持向上、向左和向右拖动关闭，向下保留；iOS 使用对应的原生拖动手势。离开页面会取消读卡并使用服务端下发的离开提示。
 
@@ -317,11 +319,15 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 模型提取人民币分金额、微信/支付宝平台、完整订单号、完整支付日期与时间（`YYYY-MM-DDTHH:mm:ss`）。玩家必须上传同时清晰展示这些信息的支付详情截图；支付时间必须是成功支付时间，不能用订单创建时间替代，不能猜日期或从订单号推断。支付时间按截图显示的时间、以店铺时区解析，截图未显示秒时可补 `00`。不读取、不要求手机状态栏时间，系统隐藏或抹掉状态栏不影响审核。
 
+模型还核对订单号与支付时间是否匹配，返回 `orderNumberTime: "match" | "mismatch" | "none"`。微信、支付宝订单号通常内嵌下单日期；下单到支付的正常间隔和跨午夜的相邻两天算相符，认不出时间信息为 `none`。`mismatch` 拒绝自动发货；模型漏填这一项按信息不完整处理，不能跳过核对。这项核对不改变 `paymentTime`，它仍只取截图上显示的时间。服务端不自行解析订单号格式，这项判断以模型结果为准。
+
+提示词要求模型：具备可实际调用的 SynthID 检测工具时（例如接口背后接的是带该工具的网页版反代）必须用它检测图片，返回 `synthid: "detected" | "not_detected" | "unavailable"`。只有 `detected` 拒绝发货；没有能力、调用失败、漏填或填了其他值都按 `unavailable` 放行。服务端无法核实模型是否真的调用过工具，`not_detected` 不能证明图片不是生成的。模型可能先调用工具再回答，因此单张凭证的模型超时为 90 秒，下单持有的玩家资产锁为 150 秒，两端上传请求超时为 120 秒。
+
 模型同时检查金额、订单号、支付时间等区域的可见篡改迹象，返回 `tampering: "none" | "suspected" | "uncertain"`。`none` 仅表示未发现可见迹象，不能证明真实；疑似篡改或明确无法判断时拒绝自动发货，转联系 staff。正常主题、字体差异、压缩或系统隐藏状态栏本身不应作为篡改证据。
 
-服务端要求金额精确等于商品价格，**支付时间**处于服务端当前时间的过去 30 分钟内，检查完整日期并拒绝未来时间和旧日期订单。信息缺失、模糊或不完整时返回 `PAYMENT_PROOF_INCOMPLETE` 弹窗，要求先重新上传完整清晰的支付详情截图，保留购买页供更换图片；明确无效、疑似篡改、金额/时间不符、重复或模型服务失败则提示联系店铺 staff。任何拒绝都不发货。
+每张凭证是一笔独立付款，开启审核时逐张识别（并行请求模型）。服务端要求每一张都单独通过支付时间、收款方、篡改和订单号查重检查，同一订单号在一次提交里只能出现一次，且**各笔金额相加精确等于购物车合计**；**支付时间**须处于服务端当前时间的过去 30 分钟内，检查完整日期并拒绝未来时间和旧日期订单。任一张信息缺失、模糊或不完整时返回 `PAYMENT_PROOF_INCOMPLETE` 弹窗，要求重新上传完整清晰的支付详情截图；金额合计不符或同一笔付款传了两次返回 `PAYMENT_PROOF_AMOUNT_MISMATCH`，提示补齐每一笔；两者都保留结算页供更换图片。明确无效、疑似篡改、时间或收款方不符、订单号已用过或模型服务失败则提示联系店铺 staff。任何拒绝都不发货。
 
-已通过审核的 `(shop_id, platform, order_number)` 唯一，凭证记录（含完整支付时间）与发货在同一数据库事务提交，防止不同玩家并发复用。
+已通过审核的 `(shop_id, platform, order_number)` 唯一，每笔付款一条记录（含完整支付时间），与发货在同一数据库事务提交，防止不同玩家并发复用。
 
 部署前应用 `0073_payment_proof_verification.sql`，本地 SQLite schema 同步建表。模型连接直接保存为店铺级 `ai.model`，不保留本轮开发过程中的中间配置格式或字段。未显式设置审核开关时，配置模型默认启用审核；显式关闭后不影响其他模型功能。启用审核但连接缺失时拒绝购买，不降级直接发货。截图来自玩家，模型识别不能证明转账真实到账。
 
@@ -334,21 +340,21 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 「在线商店」的凭证审核区域使用一组共用的收款方关键词（`store.proof_recipients`，保存为 `{ keywords: string[] }`），不再区分微信与支付宝。输入方式与资源别名一致：每条关键词独立一行输入框，末尾空行用于添加，逐条移除；最多 40 个，每个最多 100 字。模型原样提取截图中的收款方名称或账号 ID，不能读取付款方代替。服务端做 Unicode NFKC、大小写与空白归一化后，包含任意一个关键词即匹配；关键词不提供给模型，避免引导识别。配置了关键词却未显示收款方时要求重新上传；收款方不匹配时拒绝发货。关键词留空时不校验收款方。配置仅使用统一的 `keywords` 格式，不保留分平台旧格式的兼容逻辑。
 
-收款方关键词与凭证识别测试仅在在线商店展示，店铺设置只管理共用模型连接。店主可通过 `GET/PUT /staff/model/receipt-settings` 管理关键词，通过 `POST /staff/model/test-receipt` 上传测试图片（`proof` 图片数据 URL，最多 1 MB）、`expectedAmountCents` 目标分金额，时区与真实购买一样取店铺时区。测试使用已保存的模型与关键词，共用真实购买的识别、金额、支付时间、收款方、篡改和历史订单查重逻辑，返回识别字段、是否通过和拒绝原因。测试不写入订单或凭证、不占用支付订单号、不发货；真实购买仍依赖唯一约束防止并发重复领取。测试每个店主每店每分钟最多 5 次。新增关键词配置不需要数据库迁移。
+收款方关键词与凭证识别测试仅在在线商店展示，店铺设置只管理共用模型连接。店主可通过 `GET/PUT /staff/model/receipt-settings` 管理关键词，通过 `POST /staff/model/test-receipt` 上传测试图片（`proof` 图片数据 URL，最多 2 MB）、`expectedAmountCents` 目标分金额，时区与真实购买一样取店铺时区。测试使用已保存的模型与关键词，共用真实购买的识别、金额、支付时间、收款方、篡改和历史订单查重逻辑，返回识别字段、是否通过和拒绝原因。测试不写入订单或凭证、不占用支付订单号、不发货；真实购买仍依赖唯一约束防止并发重复领取。测试每个店主每店每分钟最多 5 次。新增关键词配置不需要数据库迁移。
 
-商店页面采用两栏布局，不增加内部导航：左栏是完整的自助商店（商品、售价、上架状态和购买渠道入口），右栏是审核区域（审核开关、收款方规则及下方的凭证识别测试）。两栏始终同时展示，窄屏上下排列；审核区域内部不再另做左右分栏，也不使用审核弹窗。「购买渠道」仍使用独立编辑面板。审核开关与收款方关键词统一、原子保存；商品、渠道和审核分别保存，互不覆盖；空请求拒绝执行。收款方规则和识别测试仍由店主管理。
+商店页面采用两栏布局，不增加内部导航：左栏是完整的自助商店（商品、售价、上架状态，以及「收款码」「兑换码购买链接」两项设置行，各写明用途、当前状态和编辑按钮），右栏是审核区域（审核开关、收款方规则及下方的凭证识别测试）。两栏始终同时展示，窄屏上下排列；审核区域内部不再另做左右分栏，也不使用审核弹窗。两项设置各用独立编辑面板。审核开关与收款方关键词统一、原子保存；商品、收款码、购买链接和审核分别保存，互不覆盖；空请求拒绝执行。收款方规则和识别测试仍由店主管理。
 
 后台凭证测试不选时区，按店铺时区判断支付时间，结果与真实购买一致；结果下方显示所用时区。
 
 ### 凭证图片大小
 
-玩家选图时不限原图大小，页面也不提示大小限制。`upload` 块的 `maxBytes`（凭证为 1 MiB）限的是实际上传的内容：超过时 Web 和 App Clip 都在本机转为 JPEG，依次尝试最长边 3200（质量 0.9）、2400、1800、1400、1000，取第一个不超限的结果。第一档保留手机截图的原始分辨率，订单号等小字不会因缩放变糊。只有最后一档仍超限才报「图片过大」。凭证以 base64 内联保存在订单行里，D1 单行上限为 2,000,000 字节，因此不能把 `maxBytes` 提到约 1.4 MB 以上；要原样保存大图需改存 R2。
+玩家选图时不限原图大小，页面也不提示大小限制。`upload` 块的 `maxBytes`（凭证为每张 2 MiB，最多 4 张）限的是实际上传的内容：超过时 Web 和 App Clip 都在本机转为 JPEG，依次尝试最长边 3200（质量 0.9）、2400、1800、1400、1000，取第一个不超限的结果。第一档保留手机截图的原始分辨率，订单号等小字不会因缩放变糊。只有最后一档仍超限才报「图片过大」。上限取 2 MiB 是为了让多数手机截图原样上传：模型可能用 SynthID 检测 AI 生成水印，原图最可靠（Google 称该水印能经受有损压缩，但没有给出各压缩参数下的检出率）。凭证以 base64 data URL 保存；2 MiB 的图片约 2.8 MB，超过 D1 单行 2,000,000 字节的上限，所以每张按 900,000 字符切段，一段一行（`position` 是第几张，`part` 是第几段），读取时按顺序拼回。
 
 ### 自助购买收款码
 
-商品使用 `paymentQrLinks: string[]` 配置最多 4 个收款链接（HTTP(S)、wxp、weixin、alipay、alipays 协议），每个最多 2048 字符和 UTF-8 字节。后台可批量上传收款码图片（PNG/JPEG/WebP，每张最多 20 MB），在浏览器本地解析二维码，或逐条填写链接；原图不上传、不存储，重复链接去重。数据库 `payment_qr_links_json` 仅存链接数组。迁移 0074 将旧说明列改名并清空、下架旧商品，店家配置收款链接后重新上架；不兼容此前尚未发布的图片配置。
+收款码属于店铺：购物车按合计一次付清，所以不按商品配置，也应使用不带固定金额的收款码。`app_settings` 的 `store.payment_qr_links` 保存最多 4 个收款链接（HTTP(S)、wxp、weixin、alipay、alipays 协议），每个最多 2048 字符和 UTF-8 字节。后台可批量上传收款码图片（PNG/JPEG/WebP，每张最多 20 MB），在浏览器本地解析二维码，或逐条填写链接；原图不上传、不存储，重复链接去重。没有收款码时玩家端不提供自助购买。
 
-玩家确认购买页用一个通用 `qr` 块（`id`、`items: [{ id, label, value, color? }]`、可选 `caption`）绘制收款码。一次只显示一个码，宽度上限 176px；有多个码时用竖排胶囊按钮切换，放在二维码左侧（最宽 144px），整组居中，默认第一个。按钮固定 40px 高、间距 6px，在列内垂直居中，整列高度不超过二维码卡片，按钮放不下时在这一列内上下滚动（后面还有按钮的那一侧边缘做渐隐过渡，到头后恢复）（点选中项会滚到可见处）。选中项用该码的 `color`（`#RRGGBB`）填色、白字，未选中项为描边，每个按钮前有一个同色小圆点（选中时为白）；没有 `color` 的用灰色。二维码是方的，竖排利用左右空白，不再另占一行高度。选中项只由客户端保存，切换不请求服务器，已选的凭证图片保留；块 `id` 按商品区分（`payment-qr:<presentId>`），选择不会带到别的商品。只有一个码时不画分段按钮，改为在码上方显示其名称。分段名称由服务端按链接判断：`wxp:`、`weixin:` 协议或 `weixin.qq.com`、`tenpay.com` 域名为「微信」，`alipay:`、`alipays:` 协议或 `alipay.com` 域名为「支付宝」，同一应用有多个码时编号；判断不出的显示「收款码 N」（只有一个码时为「收款码」）。服务端同时给微信的码 `color: "#07c160"`、支付宝的码 `color: "#1677ff"`，判断不出的不带 `color`。Web 用 qrcode.react，App Clip 用 Core Image 本地绘制，两端在深色模式下也保持白底并保留留白。码下方一行说明提示截图保存、扫码付款后上传支付详情，无单独的提示框和收款说明复制按钮。通用图片块继续只接受允许的网络地址，不接受图片数据 URL。
+玩家确认购买页用一个通用 `qr` 块（`id`、`items: [{ id, label, value, color? }]`、可选 `caption`）绘制收款码。一次只显示一个码，宽度上限 176px；有多个码时用竖排胶囊按钮切换，放在二维码左侧（最宽 144px），整组居中，默认第一个。按钮固定 40px 高、间距 6px，在列内垂直居中，整列高度不超过二维码卡片，按钮放不下时在这一列内上下滚动（后面还有按钮的那一侧边缘做渐隐过渡，到头后恢复）（点选中项会滚到可见处）。选中项用该码的 `color`（`#RRGGBB`）填色、白字，未选中项为描边，每个按钮前有一个同色小圆点（选中时为白）；没有 `color` 的用灰色。二维码是方的，竖排利用左右空白，不再另占一行高度。选中项只由客户端保存，切换不请求服务器，已选的凭证图片保留；只有一个码时不画分段按钮，改为在码上方显示其名称。分段名称由服务端按链接判断：`wxp:`、`weixin:` 协议或 `weixin.qq.com`、`tenpay.com` 域名为「微信」，`alipay:`、`alipays:` 协议或 `alipay.com` 域名为「支付宝」，同一应用有多个码时编号；判断不出的显示「收款码 N」（只有一个码时为「收款码」）。服务端同时给微信的码 `color: "#07c160"`、支付宝的码 `color: "#1677ff"`，判断不出的不带 `color`。Web 用 qrcode.react，App Clip 用 Core Image 本地绘制，两端在深色模式下也保持白底并保留留白。码下方一行说明提示截图保存、扫码付款后上传支付详情，无单独的提示框和收款说明复制按钮。通用图片块继续只接受允许的网络地址，不接受图片数据 URL。
 
 ## 小卖铺资源
 

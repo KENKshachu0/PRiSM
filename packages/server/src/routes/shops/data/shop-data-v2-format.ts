@@ -210,7 +210,7 @@ const v7BusinessTables = [
  * history with its scheduled changes (`pricing_changes`), which an older file's
  * import clears instead of keeping: they point at the price list being replaced.
  */
-export const addedInV8 = ["identity_groups", "shop_nodes", "self_service_gift_offers", "self_service_gift_orders"] as const;
+export const addedInV8 = ["identity_groups", "shop_nodes", "self_service_gift_offers", "self_service_gift_orders", "self_service_gift_order_proofs"] as const;
 export const fullConfigurationTables = [
   ...v7ConfigurationTables,
   "identity_groups",
@@ -223,6 +223,7 @@ export const fullBusinessTables = [
   "shop_nodes",
   "self_service_gift_offers",
   "self_service_gift_orders",
+  "self_service_gift_order_proofs",
   "pricing_changes",
 ] as const;
 const v6BusinessTables = [

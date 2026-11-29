@@ -37,7 +37,8 @@ export function ReceiptProofSettings() {
     if (!file) return;
     setReading(true);
     try {
-      const picture = await pictureDataUrl(file, 1024 * 1024);
+      // The same limit as a player's upload, so the test sees the picture a purchase would.
+      const picture = await pictureDataUrl(file, 2 * 1024 * 1024);
       if (picture.ok) setProof(picture.url);
       else setProblem(t(picture.reason === "unsupported" ? "仅支持 PNG、JPEG 或 WebP 格式图片" : picture.reason === "tooLarge" ? "图片过大，无法压缩上传，请换一张截图" : "读取图片失败，请重新选择"));
     } finally { setReading(false); }
@@ -45,6 +46,7 @@ export function ReceiptProofSettings() {
   const fields = [
     ["platform", "支付平台"], ["amountCents", "识别金额"], ["recipient", "收款方名称 / ID"],
     ["orderNumber", "支付订单号"], ["paymentTime", "支付日期和时间"], ["tampering", "篡改检查"],
+    ["orderNumberTime", "订单号时间核对"], ["synthid", "SynthID 水印"],
   ] as const;
   return <div className="grid w-full gap-4">
     <section className="min-w-0 rounded-xl border border-ink/10 bg-panel p-5">
@@ -54,7 +56,7 @@ export function ReceiptProofSettings() {
     </header>
     <div className="py-5">
       <ActionForm label="保存审核设置" done={() => { setSaved(true); setResult(null); current.reload(); }} submit={() => request("model/receipt-settings", "PUT", { enabled, keywords: cleanKeywords(keywords) })}>
-        <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1 size-4 accent-[var(--color-mint)]" checked={enabled} disabled={!modelConfigured && !enabled} onChange={e => { setEnabled(e.target.checked); setSaved(false); }} /><span><span className="block font-medium">{t("启用模型审核")}</span><span className="mt-1 block text-xs leading-relaxed text-ink/55">{t("检查金额、支付时间、收款方、订单重复及可见篡改迹象。")}</span></span></label>
+        <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1 size-4 accent-[var(--color-mint)]" checked={enabled} disabled={!modelConfigured && !enabled} onChange={e => { setEnabled(e.target.checked); setSaved(false); }} /><span><span className="block font-medium">{t("启用模型审核")}</span><span className="mt-1 block text-xs leading-relaxed text-ink/55">{t("检查金额、支付时间、订单号与时间是否匹配、收款方、订单重复及可见篡改迹象；模型带有 SynthID 检测工具时一并检测 AI 生成水印。")}</span></span></label>
         {!modelConfigured && <p className="text-sm text-coral">{t("请先保存大模型连接")}</p>}
         <div className="mt-1 border-t border-ink/10 pt-4">
           <h4 className="text-sm font-medium">{t("收款方关键词")}</h4>
@@ -105,7 +107,11 @@ export function ReceiptProofSettings() {
         <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink/65">{result.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
         <dl className="mt-4 divide-y divide-ink/10 text-sm">{fields.map(([key, label]) => {
           const value = result.extracted?.[key];
-          const labels: Record<string, string> = { wechat: t("微信"), alipay: t("支付宝"), none: t("未发现可见篡改迹象"), suspected: t("疑似篡改"), uncertain: t("无法判断是否篡改") };
+          const labels: Record<string, string> = key === "orderNumberTime"
+            ? { match: t("订单号时间与支付时间相符"), mismatch: t("订单号时间与支付时间不符"), none: t("订单号里没有可核对的时间") }
+            : key === "synthid"
+              ? { detected: t("检测到 AI 生成水印"), not_detected: t("未检测到水印"), unavailable: t("模型没有检测能力，已跳过") }
+              : { wechat: t("微信"), alipay: t("支付宝"), none: t("未发现可见篡改迹象"), suspected: t("疑似篡改"), uncertain: t("无法判断是否篡改") };
           const text = key === "amountCents" && typeof value === "number" ? formatCents(value)
             : value == null ? t("未识别") : typeof value !== "string" ? JSON.stringify(value)
             : key === "platform" || key === "tampering" ? labels[value] ?? value : key === "paymentTime" ? value.replace("T", " ") : value;

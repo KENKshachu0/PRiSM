@@ -5,7 +5,7 @@ import { api, type DeviceEvent, type Resource } from "../../api";
 import { useI18n } from "../../i18n";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
 import { climateModeName } from "../ClimateControls";
-import { State, button, buttonQuiet, date, input, money, segment } from "./shared";
+import { State, button, buttonQuiet, date, input, money, segment, useResource } from "./shared";
 
 export type OperationScopeFilter = "all" | "non_resource" | "resource";
 export type OperationCategoryFilter = "all" | "checkout" | "session" | "wallet" | "redeem" | "device" | "shop";
@@ -186,6 +186,16 @@ const playerStatusLabels: Record<string, string> = {
   disabled: "已停用",
   banned: "已封禁",
 };
+
+/** A self-service order's transfer receipts, read when its record is on screen. */
+function OrderProofs({ orderId }: { orderId: string }) {
+  const proofs = useResource<{ proofs: string[] }>(`gift-store/orders/${encodeURIComponent(orderId)}/proofs`);
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {proofs.data?.proofs.map((proof, index) => <img key={index} src={proof} alt="转账凭证" className="max-h-48 max-w-full rounded-lg object-contain" />)}
+    </div>
+  );
+}
 
 function OperationEventRow({
   event: e,
@@ -375,8 +385,8 @@ function OperationEventRow({
     </span>
   );
 
-  const receipt = e.name === "gift.purchased" && typeof e.payload.proof === "string"
-    ? <img src={e.payload.proof} alt="转账凭证" className="mt-2 max-h-48 max-w-full object-contain" /> : null;
+  const receipt = e.name === "gift.purchased" && typeof e.payload.orderId === "string"
+    ? <OrderProofs orderId={e.payload.orderId} /> : null;
   if (timeZone !== undefined) {
     const statusBadgeTone = isBad
       ? "bg-coral/10 text-coral"

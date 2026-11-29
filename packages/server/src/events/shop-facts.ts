@@ -95,7 +95,7 @@ export async function publishShopFacts(runtime: FactRuntime, origin: FactOrigin,
   if (!facts.length) return;
   const at = new Date();
   const expanded: ShopFact[] = facts.flatMap(fact => fact.name === "gift.redeemed" || fact.name === "gift.purchased"
-    ? [fact, { ...fact, name: "gift.granted" as const, payload: { ...fact.payload, proof: undefined } }] : [fact]);
+    ? [fact, { ...fact, name: "gift.granted" as const, payload: fact.payload }] : [fact]);
   const events: DeviceEvent[] = expanded.map((fact) => ({
     id: crypto.randomUUID(),
     deviceId: fact.resourceId ?? null,

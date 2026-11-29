@@ -174,27 +174,29 @@ describe("page protocol rules", () => {
 
 describe("upload field", () => {
   const upload: PageBlock = {
-    kind: "upload", id: "proof:a", name: "proof", label: "上传", required: true, maxBytes: 1024,
-    previewLabel: "预览", replaceLabel: "更换", removeLabel: "移除", closeLabel: "关闭",
-    errors: { unsupported: "格式", tooLarge: "过大", unreadable: "读取失败" },
+    kind: "upload", id: "proofs", name: "proofs", label: "上传", required: true, maxFiles: 4, maxBytes: 1024,
+    addLabel: "添加", previewLabel: "预览", removeLabel: "移除", closeLabel: "关闭",
+    errors: { unsupported: "格式", tooLarge: "过大", unreadable: "读取失败", tooMany: "过多" },
   };
   const send: PageButton = {
     kind: "button", id: "send", label: "提交", enabled: true, action: "gift.purchase",
-    collect: ["proof:a"], payload: { presentId: "a" }, needsLocation: false,
+    collect: ["proofs"], payload: { quote: "q" }, needsLocation: false,
   };
 
-  test("starts empty, blocks submit until picked and is sent under its name", () => {
+  test("starts empty, blocks submit until picked and sends every picture under its name", () => {
     const blocks = [upload, send];
     const empty = reconcileFieldValues(blocks, {});
-    expect(empty).toEqual({ "proof:a": "" });
+    expect(empty).toEqual({ proofs: [] });
     expect(canSubmitButton(send, blocks, empty)).toBe(false);
-    const picked = { "proof:a": "data:image/png;base64,YQ==" };
+    const pictures = ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="];
+    const picked = reconcileFieldValues(blocks, { proofs: pictures });
+    expect(picked.proofs).toBe(pictures);
     expect(canSubmitButton(send, blocks, picked)).toBe(true);
-    expect(buildButtonPayload(send, blocks, picked)).toEqual({ proof: "data:image/png;base64,YQ==", presentId: "a" });
+    expect(buildButtonPayload(send, blocks, picked)).toEqual({ proofs: pictures, quote: "q" });
   });
 
-  test("does not carry a picture over to another field", () => {
-    expect(reconcileFieldValues([{ ...upload, id: "proof:b" } as PageBlock], { "proof:a": "data:image/png;base64,YQ==" }))
-      .toEqual({ "proof:b": "" });
+  test("does not carry pictures over to another field", () => {
+    expect(reconcileFieldValues([{ ...upload, id: "other" } as PageBlock], { proofs: ["data:image/png;base64,YQ=="] }))
+      .toEqual({ other: [] });
   });
 });

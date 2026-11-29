@@ -1,3 +1,4 @@
+import { readGiftOrderProofs, readStorePaymentQrLinks, STORE_PAYMENT_QR_KEY } from "../../resources/self-service-gifts.js";
 import { proofVerificationEnabled, PROOF_VERIFICATION_KEY } from "../../resources/proof-verification.js";
 import { readShopModel } from "../../resources/shop-model.js";
 import { readRechargeChannels, rechargeChannelsSchema, RECHARGE_CHANNELS_KEY } from "../../resources/recharge-channels.js";
@@ -41,23 +42,30 @@ redeemRouter.get("/presents", async (c) => {
 redeemRouter.get("/gift-store", async (c) => {
  const shop = getShop(c); await staffPrincipal(c, shop, true);
  const config = await readShopModel(c.env.DB, shop.id);
- const offers = await c.env.DB.prepare("SELECT present_id AS presentId,enabled,price,payment_qr_links_json AS paymentQrLinksJson,section,sort_order AS sortOrder FROM self_service_gift_offers WHERE shop_id=? ORDER BY sort_order,present_id")
- .bind(shop.id).all<{ presentId: string; enabled: number; price: number; paymentQrLinksJson: string; section: string; sortOrder: number }>(); return c.json({ modelConfigured: Boolean(config), proofVerificationEnabled: await proofVerificationEnabled(c.env.DB, shop.id, Boolean(config)), offers: (offers.results ?? []).map(({ paymentQrLinksJson, ...offer }) => ({ ...offer, paymentQrLinks: JSON.parse(String(paymentQrLinksJson)) })), purchaseChannels: await readRechargeChannels(c.env.DB, shop.id) });
+ const offers = await c.env.DB.prepare("SELECT present_id AS presentId,enabled,price,section,sort_order AS sortOrder FROM self_service_gift_offers WHERE shop_id=? ORDER BY sort_order,present_id")
+ .bind(shop.id).all<{ presentId: string; enabled: number; price: number; section: string; sortOrder: number }>();
+ return c.json({ modelConfigured: Boolean(config), proofVerificationEnabled: await proofVerificationEnabled(c.env.DB, shop.id, Boolean(config)), offers: offers.results ?? [], paymentQrLinks: await readStorePaymentQrLinks(c.env.DB, shop.id), purchaseChannels: await readRechargeChannels(c.env.DB, shop.id) });
 });
+redeemRouter.get("/gift-store/orders/:orderId/proofs", async (c) => {
+ const shop = getShop(c); await staffPrincipal(c, shop, true);
+ return c.json({ proofs: await readGiftOrderProofs(c.env.DB, shop.id, c.req.param("orderId")) });
+});
+const paymentQrLinksSchema = z.array(z.string().trim().url().max(2048).regex(/^(?:https?|wxp|weixin|alipay|alipays):\/\//i).refine(value => new TextEncoder().encode(value).length <= 2048)).max(4);
 redeemRouter.post("/gift-store", async (c) => {
  const shop = getShop(c); await staffPrincipal(c, shop);
- const body = z.object({ proofVerificationEnabled: z.boolean().optional(), purchaseChannels: rechargeChannelsSchema.optional(), offers: z.array(z.object({ presentId: z.string().min(1).max(200), enabled: z.boolean(), price: z.number().int().positive().max(100000000), paymentQrLinks: z.array(z.string().trim().url().max(2048).regex(/^(?:https?|wxp|weixin|alipay|alipays):\/\//i).refine(value => new TextEncoder().encode(value).length <= 2048)).min(1).max(4), section: z.string().max(100), sortOrder: z.number().int().min(0).max(10000) })).max(100).optional() }).refine(body => body.offers !== undefined || body.purchaseChannels !== undefined || body.proofVerificationEnabled !== undefined, "缺少要保存的商店配置").parse(await c.req.json());
+ const body = z.object({ proofVerificationEnabled: z.boolean().optional(), purchaseChannels: rechargeChannelsSchema.optional(), paymentQrLinks: paymentQrLinksSchema.optional(), offers: z.array(z.object({ presentId: z.string().min(1).max(200), enabled: z.boolean(), price: z.number().int().positive().max(100000000), section: z.string().max(100), sortOrder: z.number().int().min(0).max(10000) })).max(100).optional() }).refine(body => body.offers !== undefined || body.purchaseChannels !== undefined || body.paymentQrLinks !== undefined || body.proofVerificationEnabled !== undefined, "缺少要保存的商店配置").parse(await c.req.json());
  const presents = await getShopDeps(c).staffRedeemCommands.listPresents();
  if (new Set(body.offers?.map(o => o.presentId)).size !== (body.offers?.length ?? 0) || body.offers?.some(o => !presents.some(p => p.id === o.presentId))) jsonError(400,"礼物不存在或重复上架");
  if (body.proofVerificationEnabled && !await readShopModel(c.env.DB, shop.id)) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
+ const setting = (key: string, value: unknown) => c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
+ ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`).bind(shop.id,key,JSON.stringify(value),new Date().toISOString());
  await c.env.DB.batch([
- ...(body.proofVerificationEnabled === undefined ? [] : [c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?) ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`).bind(shop.id,PROOF_VERIFICATION_KEY,JSON.stringify(body.proofVerificationEnabled),new Date().toISOString())]),
- ...(body.purchaseChannels === undefined ? [] : [c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
- ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
- .bind(shop.id,RECHARGE_CHANNELS_KEY,JSON.stringify(body.purchaseChannels),new Date().toISOString())]),
+ ...(body.proofVerificationEnabled === undefined ? [] : [setting(PROOF_VERIFICATION_KEY, body.proofVerificationEnabled)]),
+ ...(body.purchaseChannels === undefined ? [] : [setting(RECHARGE_CHANNELS_KEY, body.purchaseChannels)]),
+ ...(body.paymentQrLinks === undefined ? [] : [setting(STORE_PAYMENT_QR_KEY, [...new Set(body.paymentQrLinks)])]),
  ...(body.offers === undefined ? [] : [c.env.DB.prepare("DELETE FROM self_service_gift_offers WHERE shop_id=?").bind(shop.id)]),
- ...(body.offers ?? []).map(o => c.env.DB.prepare(`INSERT INTO self_service_gift_offers (shop_id,present_id,enabled,price,payment_qr_links_json,section,sort_order) VALUES (?,?,?,?,?,?,?)`)
- .bind(shop.id,o.presentId,o.enabled ? 1 : 0,o.price,JSON.stringify([...new Set(o.paymentQrLinks)]),o.section,o.sortOrder))]);
+ ...(body.offers ?? []).map(o => c.env.DB.prepare(`INSERT INTO self_service_gift_offers (shop_id,present_id,enabled,price,section,sort_order) VALUES (?,?,?,?,?,?)`)
+ .bind(shop.id,o.presentId,o.enabled ? 1 : 0,o.price,o.section,o.sortOrder))]);
  return c.json({ ok: true });
 });
 

@@ -1,11 +1,14 @@
 import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent } from "react";
-import { CircleAlert, ImagePlus, Loader2, Maximize2, RefreshCw, Trash2, X } from "lucide-react";
+import { CircleAlert, Loader2, Plus, X } from "lucide-react";
 import type { PageUploadField } from "@prism/page-protocol";
 import { InlineNoticeLine } from "./notices";
 import { usePageContext } from "./page-context";
 import { pictureDataUrl, UPLOAD_TYPES } from "./picture";
 
-/** The preset picture field: pick or drop, preview, enlarge, replace or remove. Its words come with it. */
+/**
+ * The preset picture field: pick or drop, then enlarge or remove. Pictures sit as upright
+ * thumbnails in one row, with a slot to add more while there is room. Its words come with it.
+ */
 export function UploadBlock({ block }: { block: PageUploadField }) {
   const { form, actions } = usePageContext();
   const inputId = useId();
@@ -14,102 +17,100 @@ export function UploadBlock({ block }: { block: PageUploadField }) {
   const [reading, setReading] = useState(false);
   const [problem, setProblem] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [enlarged, setEnlarged] = useState(false);
+  const [enlarged, setEnlarged] = useState<string | null>(null);
   const raw = form.values[block.id];
-  const value = typeof raw === "string" ? raw : "";
+  const pictures = Array.isArray(raw) ? raw : [];
+  const room = block.maxFiles - pictures.length;
   const disabled = actions.blocked || block.enabled === false || reading;
 
   useEffect(() => {
     const dialog = lightbox.current;
     if (!dialog) return;
-    if (enlarged && value) {
+    if (enlarged) {
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
       dialog.close();
     }
-  }, [enlarged, value]);
+  }, [enlarged]);
 
-  function clear() {
-    form.setValue(block.id, "");
-    setEnlarged(false);
+  function remove(url: string) {
+    form.setValue(block.id, pictures.filter((picture) => picture !== url));
     setProblem("");
-    if (input.current) input.current.value = "";
   }
 
-  async function take(file: File | undefined) {
-    if (!file || disabled) return;
+  async function take(files: FileList | undefined | null) {
+    const picked = Array.from(files ?? []);
+    if (!picked.length || disabled) return;
     setReading(true);
-    setProblem("");
-    const picture = await pictureDataUrl(file, block.maxBytes);
+    setProblem(picked.length > room ? block.errors.tooMany : "");
+    const next = [...pictures];
+    for (const file of picked.slice(0, Math.max(0, room))) {
+      const picture = await pictureDataUrl(file, block.maxBytes);
+      if (!picture.ok) setProblem(block.errors[picture.reason]);
+      // The same picture twice is the same receipt twice.
+      else if (!next.includes(picture.url)) next.push(picture.url);
+    }
     setReading(false);
     if (input.current) input.current.value = "";
-    if (picture.ok) form.setValue(block.id, picture.url);
-    else {
-      form.setValue(block.id, "");
-      setProblem(block.errors[picture.reason]);
-    }
+    form.setValue(block.id, next);
   }
 
   function drop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     setDragging(false);
-    void take(event.dataTransfer.files?.[0]);
+    void take(event.dataTransfer.files);
   }
 
   /** The lightbox sits inside the sheet's dialog, which must not take its clicks and Escape as its own. */
   function dismiss(event: { stopPropagation(): void; preventDefault(): void }) {
     event.preventDefault();
     event.stopPropagation();
-    setEnlarged(false);
+    setEnlarged(null);
   }
 
   const note = actions.noteFor(block.id);
   return (
-    <div className="page-field page-upload">
+    <div
+      className="page-field page-upload"
+      onDragOver={(event) => {
+        event.preventDefault();
+        if (!disabled && room > 0) setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={drop}
+    >
       <input
         ref={input}
         id={inputId}
         type="file"
         accept={UPLOAD_TYPES.join(",")}
-        disabled={disabled}
+        multiple={room > 1}
+        disabled={disabled || room <= 0}
         className="sr-only"
-        onChange={(event) => void take(event.target.files?.[0])}
+        onChange={(event) => void take(event.target.files)}
       />
-      {!value ? (
-        <label
-          htmlFor={inputId}
-          className="page-upload-drop"
-          data-dragging={dragging}
-          data-disabled={disabled}
-          onDragOver={(event) => {
-            event.preventDefault();
-            if (!disabled) setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={drop}
-        >
-          {reading ? <Loader2 size={22} className="animate-spin" aria-hidden="true" /> : <ImagePlus size={22} aria-hidden="true" />}
-          <strong>{block.label}</strong>
-          {block.hint && <small>{block.hint}</small>}
-        </label>
-      ) : (
-        <div className="page-upload-preview">
-          <button type="button" className="page-upload-picture focus-ring" aria-label={block.previewLabel} onClick={() => setEnlarged(true)}>
-            <img src={value} alt={block.previewLabel} />
-            <Maximize2 size={15} aria-hidden="true" />
-          </button>
-          <div className="page-upload-actions">
-            <button type="button" className="focus-ring" disabled={disabled} onClick={() => input.current?.click()}>
-              <RefreshCw size={14} aria-hidden="true" />
-              {block.replaceLabel}
+      <div className="page-upload-head">
+        <strong>{block.label}</strong>
+        {block.maxFiles > 1 && <span>{pictures.length}/{block.maxFiles}</span>}
+        {block.hint && <small>{block.hint}</small>}
+      </div>
+      <div className="page-upload-tiles">
+        {pictures.map((url) => (
+          <div key={url} className="page-upload-tile">
+            <button type="button" className="page-upload-picture focus-ring" aria-label={block.previewLabel} onClick={() => setEnlarged(url)}>
+              <img src={url} alt={block.previewLabel} />
             </button>
-            <button type="button" className="focus-ring is-danger" disabled={disabled} onClick={clear}>
-              <Trash2 size={14} aria-hidden="true" />
-              {block.removeLabel}
+            <button type="button" className="page-upload-remove focus-ring" aria-label={block.removeLabel} disabled={disabled} onClick={() => remove(url)}>
+              <X size={14} aria-hidden="true" />
             </button>
           </div>
-        </div>
-      )}
+        ))}
+        {room > 0 && (
+          <label htmlFor={inputId} className="page-upload-tile page-upload-add" data-dragging={dragging} data-disabled={disabled} aria-label={block.addLabel}>
+            {reading ? <Loader2 size={22} className="animate-spin" aria-hidden="true" /> : <Plus size={24} aria-hidden="true" />}
+          </label>
+        )}
+      </div>
       {problem && (
         <p className="inline-notice" data-level="error" role="alert">
           <CircleAlert size={18} className="inline-notice-icon" aria-hidden="true" />
@@ -124,12 +125,12 @@ export function UploadBlock({ block }: { block: PageUploadField }) {
         onCancel={dismiss}
         onClick={(event: MouseEvent) => dismiss(event)}
       >
-        {value && (
+        {enlarged && (
           <>
             <button type="button" className="focus-ring" aria-label={block.closeLabel} onClick={dismiss}>
               <X size={20} />
             </button>
-            <img src={value} alt={block.previewLabel} />
+            <img src={enlarged} alt={block.previewLabel} />
           </>
         )}
       </dialog>

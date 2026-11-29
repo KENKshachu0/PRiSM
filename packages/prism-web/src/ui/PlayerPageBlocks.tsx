@@ -69,7 +69,9 @@ export function PlayerPageBlocks({
   // An error stays until the player acts again, and editing a field is acting.
   const { dropError } = actions;
   // By content: a page that comes back after an action rebuilds the values object.
-  const typedNow = JSON.stringify(form.values);
+  // Pictures are told apart by length and tail: serialising megabytes on every draw is slow.
+  const typedNow = JSON.stringify(form.values, (_key, value) =>
+    typeof value === "string" && value.length > 256 ? `${value.length}:${value.slice(-64)}` : value);
   const typed = useRef(typedNow);
   useEffect(() => {
     if (typed.current === typedNow) return;

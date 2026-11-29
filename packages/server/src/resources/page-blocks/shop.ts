@@ -4,6 +4,7 @@ import type { Locale } from "../../notices.js";
 import type { PageInput } from "../page.js";
 import { translator, type Translate } from "../page-text.js";
 import { pageUi as ui } from "../page-ui.js";
+import { quantityControl } from "./quantity-control.js";
 import { SHOP_CART_LIMIT, type ShopOrder } from "../shop-cart.js";
 import type { ShopConfig } from "../capabilities/catalog.js";
 
@@ -44,6 +45,11 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
   const total = amounts(lines.map(({ product, quantity }) => ({ assets: product.costs, times: quantity })));
   const countText = (template: string) => t(template).replace("{count}", String(count));
 
+  const control = (product: Product, quantity: number) => quantityControl(t, {
+    id: product.id, name: product.name, quantity, limit: SHOP_CART_LIMIT,
+    actions: { add: "shop.cart.add", remove: "shop.cart.remove" }, payload: { productId: product.id },
+  });
+
   if (input.shopView === "receipt" && input.shopOrder) {
     const order = [...input.shopOrder].sort((a, b) => listed(a.product.id) - listed(b.product.id));
     return receipt(order, { t, amounts, nameOf });
@@ -54,7 +60,7 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
       ...(index ? [ui.divider(`divider-${product.id}`)] : []),
       ui.row(`product-${product.id}`, [
         ui.section(`summary-${product.id}`, [], { style: "item", title: product.name, subtitle: priceOf(product) }),
-        quantityControl(product.id, product.name, quantityOf(product.id), t),
+        control(product, quantityOf(product.id)),
       ], "trailing"),
     ]);
     return {
@@ -84,7 +90,7 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
     ], "trailing", swipe)];
     return [...divider, ui.row(`cart-row-${item.productId}`, [
       ui.section(`cart-summary-${item.productId}`, [], { style: "item", title: product.name, subtitle: priceOf(product) }),
-      quantityControl(product.id, product.name, item.quantity, t),
+      control(product, item.quantity),
     ], "trailing", swipe)];
   });
   return {
@@ -139,18 +145,4 @@ function receipt(order: ShopOrder, { t, amounts, nameOf }: {
     ],
     footer: [],
   };
-}
-
-/** A round add button which grows into "− count +" once the product is in the cart. */
-function quantityControl(productId: string, name: string, quantity: number, t: Translate): PageBlock {
-  const labelled = (template: string) => t(template).replace("{name}", name);
-  return ui.row(`quantity-${productId}`, [
-    ...(quantity ? [
-      ui.button(`remove-${productId}`, labelled("减少 {name}"), "shop.cart.remove", { icon: "minus", size: "icon", answerAsToast: true, payload: { productId } }),
-      ui.text(`count-${productId}`, String(quantity), { style: "count" }),
-    ] : []),
-    ui.button(`add-${productId}`, labelled("添加 {name}"), "shop.cart.add", {
-      icon: "plus", size: "icon", style: "primary", enabled: quantity < SHOP_CART_LIMIT, answerAsToast: true, payload: { productId },
-    }),
-  ], "inline");
 }

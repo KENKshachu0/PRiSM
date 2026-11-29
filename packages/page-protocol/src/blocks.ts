@@ -132,6 +132,11 @@ export type PageButton = {
   wait?: PageButtonWait;
   /** Block IDs of form fields (`input`, `select`, `toggle`, `consent`) to validate and include in `payload`. */
   collect?: string[];
+  /**
+   * Pressing it opens this page one level down, with the way back the client draws, and sends nothing.
+   * `action` is then `page.open`.
+   */
+  open?: PageTarget;
   /** Confirmation modal shown before dispatching the action. */
   confirm?: PageButtonConfirm;
   menu?: PageButtonMenu;
@@ -171,8 +176,11 @@ export type PageSection = {
   id: string;
   title?: string;
   subtitle?: string;
-  /** `item` is the text of one entry, such as a product and its price: a smaller title, the rest close under it. */
-  style?: "card" | "plain" | "item";
+  /**
+   * `item` is the text of one entry, such as a product and its price: a smaller title, the rest close under it.
+   * `tile` is one entry as a small card, such as in a `grid` row: that text, then its blocks at the bottom end.
+   */
+  style?: "card" | "plain" | "item" | "tile";
   /** `large` makes `title` the heading of what is on screen, such as the cart's. */
   titleSize?: "large";
   blocks: PageBlock[];
@@ -185,9 +193,10 @@ export type PageRow = {
    * Without it the blocks share the width equally. Both layouts centre them vertically and never wrap:
    * `trailing` gives the last block only the width it needs and the others the rest;
    * `inline` gives every block only the width it needs, close together, such as a count between two buttons.
+   * `grid` is two columns of equal width and height, also on a narrow screen; a lone block keeps to its column.
    * A layout only places blocks; how each looks is its own `style`.
    */
-  layout?: "trailing" | "inline";
+  layout?: "trailing" | "inline" | "grid";
   /**
    * An action on the whole row, such as deleting it, which stays out of sight until the row is swiped
    * towards its start. A short swipe leaves the button showing, with its `icon`, `label` and `style`;
@@ -295,9 +304,8 @@ export type PageToggleField = {
 };
 
 /**
- * A picture the player picks from their device. Its value, and what a button collects, is an image
- * data URL (`image/png`, `image/jpeg` or `image/webp`). A client shrinks a larger picture to fit
- * `maxBytes` before refusing it.
+ * Pictures, shown as upright thumbnails (they are mostly phone screenshots). The value and what is
+ * submitted are always a list of image data URLs, in the order picked.
  */
 export type PageUploadField = {
   kind: "upload";
@@ -307,13 +315,15 @@ export type PageUploadField = {
   hint?: string;
   required?: boolean;
   enabled?: boolean;
-  /** Largest decoded image the value may carry. */
+  /** The most pictures it takes. */
+  maxFiles: number;
+  /** Largest decoded image each picture may be. */
   maxBytes: number;
+  addLabel: string;
   previewLabel: string;
-  replaceLabel: string;
   removeLabel: string;
   closeLabel: string;
-  errors: { unsupported: string; tooLarge: string; unreadable: string };
+  errors: { unsupported: string; tooLarge: string; unreadable: string; tooMany: string };
 };
 
 /** Text the player takes elsewhere, such as where to pay. */

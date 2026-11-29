@@ -1,4 +1,4 @@
-import { readProofRecipients, proofRecipientsSchema, PROOF_RECIPIENTS_KEY, proofVerificationEnabled, PROOF_VERIFICATION_KEY, reviewPaymentProof } from "../../resources/proof-verification.js";
+import { readProofRecipients, proofRecipientsSchema, PROOF_RECIPIENTS_KEY, proofVerificationEnabled, PROOF_VERIFICATION_KEY, reviewPaymentProofs } from "../../resources/proof-verification.js";
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
 import {
@@ -177,7 +177,8 @@ staffRouter.post("/model/test-receipt", async c => {
   }).parse(await c.req.json());
   const config = await readShopModel(c.env.DB, shop.id);
   if (!config) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
-  const result = await reviewPaymentProof(c.env.DB, shop.id, config, body.proof, body.expectedAmountCents, shop.time_zone);
+  const { extracted, ...reviewed } = await reviewPaymentProofs(c.env.DB, shop.id, config, [body.proof], body.expectedAmountCents, shop.time_zone);
+  const result = { ...reviewed, extracted: extracted[0] ?? null };
   return c.json({ result: { ...result, checkedAt: new Date().toISOString(), timeZone: shop.time_zone } });
 });
 

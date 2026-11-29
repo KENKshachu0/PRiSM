@@ -13,7 +13,7 @@ import type { Env } from "../src/bindings.js";
 const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
-const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders","pricing_changes"];
+const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders","self_service_gift_order_proofs","pricing_changes"];
 /** The tables of a v7 export of the same shop: v8 added some, and one column to seats. */
 function v7Tables(current:Tables):Tables{
   const tables=Object.fromEntries(Object.entries(current).filter(([table])=>!newInV8.includes(table)));
@@ -521,6 +521,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       player_sessions:"login sessions",
       resource_occupancies:"who is on a resource right now",
       resource_shop_cart_items:"players' unfinished kiosk carts",
+      self_service_gift_cart_items:"players' unfinished recharge carts",
       resource_shop_cart_views:"which kiosk screen a player is on, and a receipt kept for 10 minutes",
       shop_data_export_allowances:"the transfer's own records",
       shop_data_exports:"the transfer's own records",
@@ -557,13 +558,14 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at) VALUES ('source','m1',?,?,'{}',NULL,?,?)",[capability,JSON.stringify(config),now,now]);
     sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','staff','员工',?,?,?)",[JSON.stringify([{type:"item",code:"staff-card"}]),now,now]);
     sqlite.run("INSERT INTO presents(shop_id,id,name,grants_json,status) VALUES ('source','gift-1','Gift','[]','active')");
-    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json,section,sort_order) VALUES ('source','gift-1',1,500,'[\"https://qr.alipay.com/fkx1\"]','Top up',2)");
-    sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,present_id,present_name,price,grants_json,proof,created_at) VALUES ('source','order-1','p1','gift-1','Gift',500,'[]','proof',?)",[now]);
+    sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,section,sort_order) VALUES ('source','gift-1',1,500,'Top up',2)");
+    sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,items_json,price,created_at) VALUES ('source','order-1','p1','[]',500,?)",[now]);
+    sqlite.run("INSERT INTO self_service_gift_order_proofs(shop_id,order_id,position,part,data) VALUES ('source','order-1',0,0,'proof')");
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status) VALUES ('source','s1','p1',?,'closed','[]','paid')",[now]);
     sqlite.run("INSERT INTO table_seats(shop_id,player_id,machine_id,session_id,entry_session_id,entry_owned,joined_at) VALUES ('source','p1','m1','s1','s1',1,?)",[now]);
     return host;
   }
-  const newTables=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders"] as const;
+  const newTables=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders","self_service_gift_order_proofs"] as const;
   const exportBackup=async(app:ReturnType<typeof createApp>,env:Env,headers:Record<string,string>,scope:"business"|"configuration"="business")=>{
     const response=await app.fetch(new Request(`https://prism.test/api/v1/shops/source/data/export?scope=${scope}`,{headers}),env);
     expect(response.status).toBe(200);
@@ -612,8 +614,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       const now="2026-01-01T00:00:00.000Z";
       sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','old','旧身份组','[]',?,?)",[now,now]);
       sqlite.run("INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES ('destination','old','iot','Old',1,'iot_old',NULL,'{}',?,?)",[now,now]);
-      sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,payment_qr_links_json) VALUES ('destination','old-gift',1,1,'[]')");
-      sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,present_id,present_name,price,grants_json,proof,created_at) VALUES ('destination','old-order','old','old-gift','Old',1,'[]','',?)",[now]);
+      sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price) VALUES ('destination','old-gift',1,1)");
+      sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,items_json,price,created_at) VALUES ('destination','old-order','old','[]',1,?)",[now]);
+      sqlite.run("INSERT INTO self_service_gift_order_proofs(shop_id,order_id,position,part,data) VALUES ('destination','old-order',0,0,'')");
     };
     seed(to.sqlite);
     await restore(to.app,to.env,to.headers,"destination",backup);

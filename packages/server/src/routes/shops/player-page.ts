@@ -10,7 +10,7 @@ import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 import { shopBillsSql } from "../../resources/billed-sql.js";
 import { readRechargeChannels } from "../../resources/recharge-channels.js";
 import { buildRechargeReceipt, type RechargeDone } from "../../resources/recharge-receipt.js";
-import { listSelfServiceGiftOffers, type SelfServiceGiftOrder } from "../../resources/self-service-gifts.js";
+import { giftCartLines, giftCartQuote, listSelfServiceGiftOffers, readGiftCart, readStorePaymentQrLinks, type SelfServiceGiftOrder } from "../../resources/self-service-gifts.js";
 import { isLocationCheckRequired, readShopLocationSettings, resolveEffectiveLocationPolicy } from "../../resources/location.js";
 import { listShopBeacons } from "../../resources/nodes.js";
 import { checkoutCelebration, type SettledBillReceipt } from "../../resources/page-blocks/bill.js";
@@ -265,14 +265,17 @@ async function readShopView(
         recharge: { receipt: await buildRechargeReceipt(c.env.DB, shop.id, opts.recharged, holdings) },
       });
     }
-    await requireShopPlayer(c, shop);
-    const [offers, channels] = await Promise.all([
-      listSelfServiceGiftOffers(c.env.DB, shop.id),
+    const player = await requireShopPlayer(c, shop);
+    const [offers, held, paymentQrLinks, channels] = await Promise.all([
+      listSelfServiceGiftOffers(c.env.DB, shop.id, player.id),
+      readGiftCart(c.env.DB, shop.id, player.id),
+      readStorePaymentQrLinks(c.env.DB, shop.id),
       readRechargeChannels(c.env.DB, shop.id),
     ]);
+    const cart = giftCartLines(offers, held);
     return renderAccountSheetPage({
       locale, view: "redeem", head, checkoutGeo: false,
-      recharge: { item: opts.item, offers, channels },
+      recharge: { item: opts.item, offers, cart, quote: await giftCartQuote(cart), paymentQrLinks, channels },
     });
   }
 
@@ -391,10 +394,13 @@ export function createShopPlayerPageRouter(dispatch: (c: C, request: Request) =>
       };
     } else if (body.action === "gift.purchase") {
       targetPath = `/api/v1/shops/${encodeURIComponent(shop.public_id)}/player/self-service-gifts`;
-      const presentId = typeof body.payload?.presentId === "string" ? body.payload.presentId : "";
-      payload = { operationId: body.operationId, presentId, proof: body.payload?.proof };
-      // The same confirm step, so the receipt already picked stays picked.
-      refusedItem = `offer:${presentId}`;
+      payload = { operationId: body.operationId, quote: body.payload?.quote, proofs: body.payload?.proofs };
+      // The same checkout step, so the receipts already picked stay picked.
+      refusedItem = "checkout";
+    } else if (body.action === "gift.cart.add" || body.action === "gift.cart.remove") {
+      targetPath = `/api/v1/shops/${encodeURIComponent(shop.public_id)}/player/gift-cart`;
+      payload = { operationId: body.operationId, presentId: body.payload?.presentId, delta: body.action === "gift.cart.add" ? 1 : -1 };
+      refusedItem = typeof body.payload?.item === "string" ? body.payload.item : "store";
     } else if (body.action === "options.save") {
       method = "PUT";
       targetPath = `/api/v1/shops/${encodeURIComponent(shop.public_id)}/player/options`;
@@ -450,6 +456,10 @@ export function createShopPlayerPageRouter(dispatch: (c: C, request: Request) =>
         }),
         notices: [],
       });
+    }
+
+    if (body.action === "gift.cart.add" || body.action === "gift.cart.remove") {
+      return c.json({ ok: true, page: await readShopView(c, body.view, { item: refusedItem }), notices: [] });
     }
 
     if (body.action === "options.save") {

@@ -758,6 +758,9 @@ button.credential-row:not(:disabled):active {
 }
 .account-scroll {
   display: grid;
+  /* Rows keep their content's height: one that scrolls sideways, such as tabs, is not squeezed. */
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 24px;
   min-height: 0;
   overflow-y: auto;
@@ -1334,6 +1337,19 @@ button.credential-row:not(:disabled):active {
   background: var(--color-panel);
   box-shadow: inset 0 0 0 1px rgb(var(--color-ink) / 0.06);
 }
+/* One entry as a small card: its text, then its controls at the bottom end. */
+.page-section.is-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 18px;
+  background: rgb(var(--color-ink) / 0.03);
+  box-shadow: inset 0 0 0 1px rgb(var(--color-ink) / 0.07);
+}
+.page-section.is-tile > .page-section-head h2 { font-size: 0.9375rem; overflow-wrap: anywhere; }
+.page-section.is-tile > .page-section-body { justify-items: end; }
 /* One entry's text: its parts stay close. */
 .page-section.is-item {
   gap: 4px;
@@ -1377,6 +1393,11 @@ button.credential-row:not(:disabled):active {
 .page-row:is([data-layout="trailing"], [data-layout="inline"]) {
   flex-wrap: nowrap;
   align-items: center;
+}
+.page-row[data-layout="grid"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
 }
 .page-row[data-layout="trailing"] > * {
   flex: 1 1 0;
@@ -1987,18 +2008,21 @@ button.credential-row:not(:disabled):active {
 .page-links h3 { margin-bottom: 4px; font-size: 13px; color: rgb(var(--color-ink) / .5); }
 .page-links a { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; padding: 12px 14px; border: 1px solid rgb(var(--color-ink) / .1); border-radius: 12px; font-size: 14px; }
 .page-links a:hover { background: rgb(var(--color-ink) / .04); }
-.page-upload-drop { display: grid; justify-items: center; gap: 6px; padding: 22px 16px; text-align: center; border: 1px dashed rgb(var(--color-ink) / .2); border-radius: 16px; cursor: pointer; }
-.page-upload-drop:hover:not([data-disabled="true"]), .page-upload-drop[data-dragging="true"] { border-color: var(--color-mint); background: rgb(var(--color-ink) / .025); }
-.page-upload-drop[data-disabled="true"] { cursor: default; opacity: .55; }
-.page-upload-drop strong { font-size: 14px; font-weight: 600; }
-.page-upload-drop small { font-size: 12px; color: rgb(var(--color-ink) / .5); }
-.page-upload-preview { display: grid; gap: 8px; }
-.page-upload-picture { position: relative; display: grid; place-items: center; height: 160px; border-radius: 16px; overflow: hidden; background: rgb(var(--color-ink) / .04); }
-.page-upload-picture img { max-width: 100%; max-height: 160px; object-fit: contain; }
-.page-upload-picture svg { position: absolute; right: 10px; bottom: 10px; opacity: .55; }
-.page-upload-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.page-upload-actions button { display: inline-flex; align-items: center; gap: 4px; min-height: 34px; padding: 0 12px; border-radius: 999px; font-size: 13px; background: rgb(var(--color-ink) / .05); }
-.page-upload-actions button.is-danger { color: var(--color-coral); }
+.page-upload { display: grid; gap: 10px; }
+.page-upload-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 8px; text-align: left; }
+.page-upload-head strong { font-size: 14px; font-weight: 600; }
+.page-upload-head span { font-size: 12px; font-variant-numeric: tabular-nums; color: rgb(var(--color-ink) / .5); }
+.page-upload-head small { grid-column: 1 / -1; font-size: 12px; color: rgb(var(--color-ink) / .5); }
+/* Phone screenshots are upright, so their thumbnails are too. */
+.page-upload-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.page-upload-tile { position: relative; aspect-ratio: 9 / 16; min-width: 0; border-radius: 12px; }
+.page-upload-add { display: grid; place-items: center; color: rgb(var(--color-ink) / .5); border: 1px dashed rgb(var(--color-ink) / .22); cursor: pointer; }
+.page-upload-add:hover:not([data-disabled="true"]), .page-upload-add[data-dragging="true"] { border-color: var(--color-mint); background: rgb(var(--color-ink) / .025); }
+.page-upload-add[data-disabled="true"] { cursor: default; opacity: .55; }
+.page-upload-picture { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; background: rgb(var(--color-ink) / .05); }
+.page-upload-picture img { width: 100%; height: 100%; object-fit: contain; }
+.page-upload-remove { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #fff; background: #0008; }
+.page-upload-remove:disabled { opacity: .4; }
 .page-upload-lightbox { max-width: min(720px, calc(100% - 24px)); max-height: 92dvh; padding: 0; border: 0; border-radius: 16px; overflow: hidden; background: #000; }
 .page-upload-lightbox::backdrop { background: #000a; }
 .page-upload-lightbox img { display: block; max-width: 100%; max-height: 92dvh; object-fit: contain; }

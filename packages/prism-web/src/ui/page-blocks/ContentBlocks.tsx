@@ -38,7 +38,7 @@ export function TextBlock({ block }: { block: PageText }) {
 
 export function SectionBlock({ block, depth }: { block: PageSection; depth: number }) {
   return (
-    <section className={`page-section${block.style === "card" || block.style === "item" ? ` is-${block.style}` : ""}${block.titleSize === "large" ? " has-large-title" : ""}`}>
+    <section className={`page-section${block.style && block.style !== "plain" ? ` is-${block.style}` : ""}${block.titleSize === "large" ? " has-large-title" : ""}`}>
       {(block.title || block.subtitle) && (
         <header className="page-section-head">
           {block.title && <h2>{block.title}</h2>}

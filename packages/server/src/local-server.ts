@@ -383,9 +383,6 @@ export function initializeLocalDatabase(
     db.run("ALTER TABLE mahjong_seats RENAME TO table_seats");
   }
 
-  const storeColumns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('self_service_gift_offers')").all();
-  if (storeColumns.some(column => column.name === "instructions")) { db.run("ALTER TABLE self_service_gift_offers RENAME COLUMN instructions TO payment_qr_links_json"); db.run("UPDATE self_service_gift_offers SET payment_qr_links_json='[]', enabled=0"); }
-
   // Upgrade databases created by the initial MCP release before creating family indexes.
   const mcpGrants = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_grants')").all();
   if (mcpGrants.length && !mcpGrants.some(column => column.name === "scope")) db.run("ALTER TABLE mcp_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'prism:read'");

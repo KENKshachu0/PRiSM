@@ -191,8 +191,9 @@ export function operationKey(action: string, payload: Record<string, unknown> | 
 
 /** An action uploading a picture is given long enough to send it. */
 export function actionRetry(payload: Record<string, unknown> | undefined) {
-  const uploads = Object.values(payload ?? {}).some((value) => typeof value === "string" && value.length > 64_000);
-  return uploads ? { ...ACTION_RETRY, timeoutMs: 60_000 } : ACTION_RETRY;
+  const uploads = Object.values(payload ?? {}).flat().some((value) => typeof value === "string" && value.length > 64_000);
+  // Several pictures take time to send and to be reviewed.
+  return uploads ? { ...ACTION_RETRY, timeoutMs: 120_000 } : ACTION_RETRY;
 }
 
 /**

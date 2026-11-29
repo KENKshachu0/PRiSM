@@ -8,11 +8,12 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  FileText,
   Gift,
   Layers,
+  Link2,
   Pencil,
   Plus,
+  QrCode,
   RotateCcw,
   Save,
   Store,
@@ -53,7 +54,6 @@ type Offer = {
   presentId: string;
   enabled: boolean;
   price: number;
-  paymentQrLinks: string[];
   section: string;
   sortOrder: number;
 };
@@ -70,7 +70,6 @@ function normalizeOffers(raw: readonly ApiOffer[]): Offer[] {
       presentId: o.presentId,
       enabled: Boolean(o.enabled),
       price: o.price,
-      paymentQrLinks: o.paymentQrLinks ?? [],
       section: o.section ?? "",
       sortOrder: Number.isFinite(o.sortOrder) ? o.sortOrder : 0,
     })),
@@ -100,6 +99,71 @@ function presentWarning(present: Present | undefined, t: (key: string) => string
   return null;
 }
 
+function validPaymentQrLink(link: string): boolean {
+  try {
+    return ["http:", "https:", "wxp:", "weixin:", "alipay:", "alipays:"].includes(new URL(link).protocol)
+      && link.length <= 2048 && new TextEncoder().encode(link).length <= 2048;
+  } catch {
+    return false;
+  }
+}
+
+/** A setting of the store that is edited on its own: what it is, what it does and how it stands. */
+function StoreSetting({ icon: Icon, title, description, status, warn = false, action, onOpen }: {
+  icon: typeof QrCode; title: string; description: string; status: string; warn?: boolean; action: string; onOpen: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
+      <div className="flex min-w-0 flex-1 basis-60 items-start gap-3">
+        <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-ink/[0.05] text-ink/60" aria-hidden="true"><Icon size={16} /></span>
+        <div className="min-w-0 space-y-0.5">
+          <h4 className="text-sm font-semibold text-ink">{t(title)}</h4>
+          <p className="text-xs leading-relaxed text-ink/55">{t(description)}</p>
+          <p className={`text-xs font-medium ${warn ? "text-coral" : "text-ink/70"}`} role={warn ? "alert" : undefined}>{status}</p>
+        </div>
+      </div>
+      <button type="button" className={compactBtn} onClick={onOpen}>{t(action)}</button>
+    </div>
+  );
+}
+
+/** The shop's receiving codes: read from pictures in the browser, or typed in as links. */
+function PaymentQrFields({ links, disabled, onChange }: { links: string[]; disabled: boolean; onChange: (links: string[]) => void }) {
+  const { t } = useI18n();
+  const [error, setError] = useState("");
+  const change = (next: string[]) => {
+    setError("");
+    onChange(next);
+  };
+  return (
+    <fieldset disabled={disabled} className="grid gap-2">
+      <p className="text-xs text-ink/55">{t("上传收款码图片以提取链接，也可直接填写链接。仅保存链接，不保存原图；最多 4 个。")}</p>
+      {links.map((link, index) => <div key={index} className="flex items-center gap-2">
+        <input className={input} value={link} maxLength={2048} aria-label={`${t("收款码链接")} ${index + 1}`} onChange={event => change(links.map((value, i) => i === index ? event.target.value : value))} />
+        <button type="button" className={buttonQuiet} aria-label={t("移除")} onClick={() => change(links.filter((_, i) => i !== index))}><X size={16} /></button>
+      </div>)}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={buttonQuiet} disabled={links.length >= 4} onClick={() => change([...links, ""])}>{t("添加收款码链接")}</button>
+        <label className={`${buttonQuiet} cursor-pointer`}>{t("上传收款码图片")}
+          <input type="file" accept="image/png,image/jpeg,image/webp" multiple className="sr-only" onChange={async event => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            if (!files.length) return;
+            try {
+              const combined = [...new Set([...links.filter(Boolean), ...await readPaymentQrLinks(files)])];
+              if (combined.length > 4) { setError(t("请提供最多 4 个有效的收款码链接")); return; }
+              change(combined);
+            } catch { setError(t("未能识别有效收款码链接，请更换清晰图片或直接填写链接。")); }
+          }} />
+        </label>
+      </div>
+      {error && <p role="alert" className="text-sm text-coral">{error}</p>}
+      <div className="flex flex-wrap justify-center gap-4">{links.filter(link => link && new TextEncoder().encode(link).length <= 2048).map((link, index) => <QRCodeSVG key={index} value={link} size={144} marginSize={4} />)}</div>
+    </fieldset>
+  );
+}
+
 export function GiftStoreEditor({
   presents,
   assets = [],
@@ -110,11 +174,13 @@ export function GiftStoreEditor({
   onOpenGifts?: () => void;
 }) {
   const { t } = useI18n();
-  const resource = useResource<{ offers: ApiOffer[]; proofVerificationEnabled?: boolean; modelConfigured?: boolean; purchaseChannels?: PurchaseChannel[] }>("gift-store");
+  const resource = useResource<{ offers: ApiOffer[]; proofVerificationEnabled?: boolean; modelConfigured?: boolean; purchaseChannels?: PurchaseChannel[]; paymentQrLinks?: string[] }>("gift-store");
   const request = useStaffApi();
   const { canWrite, owner } = useMerchant();
 
-  const [settingsPanel, setSettingsPanel] = useState<"channels" | null>(null);
+  const [settingsPanel, setSettingsPanel] = useState<"channels" | "codes" | null>(null);
+  const [paymentQrLinks, setPaymentQrLinks] = useState<string[]>([]);
+  const [savedPaymentQrLinks, setSavedPaymentQrLinks] = useState<string[]>([]);
   const [proofVerificationEnabled, setProofVerificationEnabled] = useState(false);
   const [savedVerification, setSavedVerification] = useState(false);
   const [purchaseChannels, setPurchaseChannels] = useState<PurchaseChannel[]>([]);
@@ -137,6 +203,8 @@ export function GiftStoreEditor({
     setSavedVerification(resource.data.proofVerificationEnabled ?? false);
     setPurchaseChannels(resource.data.purchaseChannels ?? []);
     setSavedChannels(resource.data.purchaseChannels ?? []);
+    setPaymentQrLinks(resource.data.paymentQrLinks ?? []);
+    setSavedPaymentQrLinks(resource.data.paymentQrLinks ?? []);
   }, [resource.data]);
 
   const presentById = useMemo(
@@ -209,23 +277,9 @@ export function GiftStoreEditor({
   const disabledCount = sortedOffers.length - enabledCount;
   const sectionCount = existingSections.length + (hasUnassignedSection && sortedOffers.length > 0 ? 1 : 0);
 
-  const reusablePaymentQr = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Array<{ label: string; text: string[] }> = [];
-    for (const o of sortedOffers) {
-      const text = JSON.stringify(o.paymentQrLinks);
-      if (!o.paymentQrLinks.length || seen.has(text)) continue;
-      seen.add(text);
-      const name = presentById.get(o.presentId)?.name ?? o.presentId;
-      list.push({ label: name, text: o.paymentQrLinks });
-    }
-    return list;
-  }, [presentById, sortedOffers]);
-
   function openAddModal() {
     const first = availableToAdd[0];
     if (!first) return;
-    const defaultPaymentQr = reusablePaymentQr[0]?.text ?? [];
     const defaultSection = sectionFilter !== "__all__" ? sectionFilter : (existingSections[0] ?? "");
     const maxOrder = sortedOffers.reduce((acc, o) => Math.max(acc, o.sortOrder), -10);
     const nextOrder = Math.min(MAX_GIFT_STORE_SORT_ORDER, sortedOffers.length ? maxOrder + 10 : 0);
@@ -236,7 +290,6 @@ export function GiftStoreEditor({
         presentId: first.id,
         enabled: true,
         price: 1000,
-        paymentQrLinks: defaultPaymentQr,
         section: defaultSection,
         sortOrder: nextOrder,
       },
@@ -292,10 +345,6 @@ export function GiftStoreEditor({
         setFeedback({ level: "error", text: t("「{name}」的售价无效，请点击编辑修正", { name }) });
         return;
       }
-      if (!offer.paymentQrLinks.length) {
-        setFeedback({ level: "error", text: t("「{name}」缺少收款码，请点击编辑上传", { name }) });
-        return;
-      }
       if (!Number.isInteger(offer.sortOrder) || offer.sortOrder < 0 || offer.sortOrder > MAX_GIFT_STORE_SORT_ORDER) {
         setFeedback({ level: "error", text: t("「{name}」的排序超出 0–10000 范围", { name }) });
         return;
@@ -308,7 +357,6 @@ export function GiftStoreEditor({
         presentId: o.presentId,
         enabled: o.enabled,
         price: o.price,
-        paymentQrLinks: o.paymentQrLinks,
         section: o.section.trim(),
         sortOrder: o.sortOrder,
       }));
@@ -361,7 +409,6 @@ export function GiftStoreEditor({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className={buttonQuiet} onClick={() => setSettingsPanel("channels")}>{t("购买渠道")}</button>
           {canWrite && (
             <div className="flex flex-wrap items-center gap-2">
               {dirty && (
@@ -508,6 +555,28 @@ export function GiftStoreEditor({
         )}
       </div>
 
+      {/* What the player's recharge screen uses besides the items: each says what it is for. */}
+      <div className="divide-y divide-ink/10 overflow-hidden rounded-2xl border border-ink/10 bg-panel">
+        <StoreSetting
+          icon={QrCode}
+          title="收款码"
+          description="自助购买的付款页展示给玩家扫码付款，全店通用。"
+          status={savedPaymentQrLinks.length ? t("已配置 {count} 个", { count: savedPaymentQrLinks.length })
+            : t(enabledCount ? "未配置，玩家暂时无法自助购买" : "未配置")}
+          warn={enabledCount > 0 && !savedPaymentQrLinks.length}
+          action={canWrite ? "设置收款码" : "查看收款码"}
+          onOpen={() => setSettingsPanel("codes")}
+        />
+        <StoreSetting
+          icon={Link2}
+          title="兑换码购买链接"
+          description="如果你在网店等别处出售兑换码，把链接填在这里。玩家充值页的兑换码下方会显示「购买兑换码」，点开跳转到这些链接。"
+          status={savedChannels.length ? t("已添加 {count} 个链接", { count: savedChannels.length }) : t("未添加，玩家端不显示")}
+          action={canWrite ? "编辑链接" : "查看链接"}
+          onOpen={() => setSettingsPanel("channels")}
+        />
+      </div>
+
       {/* Feedback banner */}
       {feedback && (
         <div
@@ -548,7 +617,7 @@ export function GiftStoreEditor({
             <Store size={28} className="mx-auto mb-3 text-ink/35" aria-hidden="true" />
             <p className="font-medium">{t("自助商店还没有商品")}</p>
             <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-ink/55">
-              {t("从已有礼物中挑选要开放自助购买的项目，分别设置售价、展示分区与收款码。")}
+              {t("从已有礼物中挑选要开放自助购买的项目，分别设置售价与展示分区。")}
             </p>
             {canWrite && canAddMore && (
               <button type="button" className={`${primary} mt-5`} onClick={openAddModal}>
@@ -598,7 +667,6 @@ export function GiftStoreEditor({
                   const giftName = present?.name ?? offer.presentId;
                   const grantsText = presentSummary(present, assets, t);
                   const warning = presentWarning(present, t);
-                  const hasPaymentQr = Boolean(offer.paymentQrLinks.length);
                   const canMoveUp = statusFilter === "all" && idx > 0;
                   const canMoveDown = statusFilter === "all" && idx < group.items.length - 1;
 
@@ -643,7 +711,7 @@ export function GiftStoreEditor({
                         )}
                       </div>
 
-                      {/* Gift name, contents, paymentQr snippet */}
+                      {/* Gift name and contents */}
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className={`font-medium ${offer.enabled ? "text-ink" : "text-ink/60"}`}>
@@ -666,14 +734,6 @@ export function GiftStoreEditor({
                             {t("包含：{items}", { items: grantsText })}
                           </p>
                         )}
-                        <p className="flex items-center gap-1.5 text-xs text-ink/50">
-                          <FileText size={12} className="shrink-0 opacity-70" aria-hidden="true" />
-                          {hasPaymentQr ? (
-                            <span className="truncate">{t("已配置收款码")}</span>
-                          ) : (
-                            <span className="font-medium text-coral">{t("未上传收款码")}</span>
-                          )}
-                        </p>
                       </div>
 
                       {/* Price in yuan */}
@@ -778,19 +838,33 @@ export function GiftStoreEditor({
         </div>
       )}
 
+      {settingsPanel === "codes" && (
+        <Modal title="收款码" wide close={() => { setPaymentQrLinks(savedPaymentQrLinks); setSettingsPanel(null); }}>
+          <p className="mb-5 text-sm text-ink/55">{t("全店通用。玩家按购物车合计付款，请使用不带固定金额的收款码")}</p>
+          <ActionForm label="保存收款码" submitDisabled={!canWrite || JSON.stringify(paymentQrLinks) === JSON.stringify(savedPaymentQrLinks)} done={() => { setSettingsPanel(null); }} submit={async () => {
+            const links = [...new Set(paymentQrLinks.map(link => link.trim()).filter(Boolean))];
+            if (links.length > 4 || links.some(link => !validPaymentQrLink(link))) throw new Error(t("请提供最多 4 个有效的收款码链接"));
+            await request("gift-store", "POST", { paymentQrLinks: links });
+            setPaymentQrLinks(links);
+            setSavedPaymentQrLinks(links);
+          }}>
+            <PaymentQrFields links={paymentQrLinks} disabled={!canWrite} onChange={setPaymentQrLinks} />
+          </ActionForm>
+        </Modal>
+      )}
       {settingsPanel === "channels" && (
-        <Modal title="兑换码购买渠道" wide close={() => setSettingsPanel(null)}>
-          <p className="mb-5 text-sm text-ink/55">{t("显示在玩家充值的兑换码页，按添加顺序排列")}</p>
-          <ActionForm label="保存购买渠道" submitDisabled={!canWrite || JSON.stringify(purchaseChannels) === JSON.stringify(savedChannels)} done={() => { setSavedChannels(purchaseChannels); setSettingsPanel(null); }} submit={async () => {
-            if (purchaseChannels.some(channel => { try { return !channel.label.trim() || !/^https?:$/.test(new URL(channel.url).protocol); } catch { return true; } })) throw new Error(t("请填写渠道名称及有效的 HTTP/HTTPS 链接"));
+        <Modal title="兑换码购买链接" wide close={() => setSettingsPanel(null)}>
+          <p className="mb-5 text-sm text-ink/55">{t("玩家在充值页的兑换码下方看到「购买兑换码」，按添加顺序列出这些链接，点开在浏览器中打开。")}</p>
+          <ActionForm label="保存链接" submitDisabled={!canWrite || JSON.stringify(purchaseChannels) === JSON.stringify(savedChannels)} done={() => { setSavedChannels(purchaseChannels); setSettingsPanel(null); }} submit={async () => {
+            if (purchaseChannels.some(channel => { try { return !channel.label.trim() || !/^https?:$/.test(new URL(channel.url).protocol); } catch { return true; } })) throw new Error(t("请填写链接名称及有效的 HTTP/HTTPS 链接"));
             await request("gift-store", "POST", { purchaseChannels });
           }}>
             {purchaseChannels.map((channel, index) => <fieldset key={index} disabled={!canWrite} className="flex flex-wrap gap-2">
-              <input className={`${input} sm:!w-40`} aria-label={t("渠道名称")} placeholder={t("渠道名称")} maxLength={80} value={channel.label} onChange={e => setPurchaseChannels(old => old.map((v,i) => i === index ? {...v,label:e.target.value} : v))} />
-              <input className={`${input} min-w-0 flex-1 !w-auto`} aria-label={t("购买链接")} placeholder="https://" maxLength={2000} value={channel.url} onChange={e => setPurchaseChannels(old => old.map((v,i) => i === index ? {...v,url:e.target.value} : v))} />
-              {canWrite && <button type="button" className={buttonQuiet} aria-label={t("移除渠道")} onClick={() => setPurchaseChannels(old => old.filter((_,i) => i !== index))}><Trash2 size={16} /></button>}
+              <input className={`${input} sm:!w-40`} aria-label={t("链接名称")} placeholder={t("链接名称，如：淘宝店")} maxLength={80} value={channel.label} onChange={e => setPurchaseChannels(old => old.map((v,i) => i === index ? {...v,label:e.target.value} : v))} />
+              <input className={`${input} min-w-0 flex-1 !w-auto`} aria-label={t("链接地址")} placeholder="https://" maxLength={2000} value={channel.url} onChange={e => setPurchaseChannels(old => old.map((v,i) => i === index ? {...v,url:e.target.value} : v))} />
+              {canWrite && <button type="button" className={buttonQuiet} aria-label={t("移除链接")} onClick={() => setPurchaseChannels(old => old.filter((_,i) => i !== index))}><Trash2 size={16} /></button>}
             </fieldset>)}
-            {canWrite && <button type="button" className={`${button} justify-self-start`} disabled={purchaseChannels.length >= 20} onClick={() => setPurchaseChannels(old => [...old,{label:"",url:""}])}><Plus size={16} />{t("添加购买渠道")}</button>}
+            {canWrite && <button type="button" className={`${button} justify-self-start`} disabled={purchaseChannels.length >= 20} onClick={() => setPurchaseChannels(old => [...old,{label:"",url:""}])}><Plus size={16} />{t("添加链接")}</button>}
           </ActionForm>
         </Modal>
       )}
@@ -849,7 +923,6 @@ export function GiftStoreEditor({
           presentById={presentById}
           assets={assets}
           existingSections={existingSections}
-          reusablePaymentQr={reusablePaymentQr}
           onClose={() => setEditing(null)}
           onConfirm={(next) => applyEditedOffer(next, editing.mode)}
         />
@@ -877,12 +950,6 @@ export function GiftStoreEditor({
               <dt className="text-ink/55">{t("排序")}</dt>
               <dd className="text-ink tabular-nums">#{viewing.sortOrder}</dd>
             </div>
-            <div className="grid gap-1.5 pt-1">
-              <dt className="text-ink/55">{t("收款码")}</dt>
-              <dd className="whitespace-pre-wrap rounded-xl bg-ink/[0.03] p-3 text-sm leading-relaxed text-ink">
-                <div className="flex flex-wrap justify-center gap-4">{viewing.paymentQrLinks.map(link => <QRCodeSVG key={link} value={link} size={160} marginSize={4} />)}</div>
-              </dd>
-            </div>
           </dl>
         </Modal>
       )}
@@ -897,7 +964,6 @@ function OfferEditorModal({
   presentById,
   assets,
   existingSections,
-  reusablePaymentQr,
   onClose,
   onConfirm,
 }: {
@@ -907,7 +973,6 @@ function OfferEditorModal({
   presentById: Map<string, Present>;
   assets: Asset[];
   existingSections: string[];
-  reusablePaymentQr: Array<{ label: string; text: string[] }>;
   onClose: () => void;
   onConfirm: (offer: Offer) => void;
 }) {
@@ -917,13 +982,11 @@ function OfferEditorModal({
   const [section, setSection] = useState(initial.section);
   const [sortOrder, setSortOrder] = useState(initial.sortOrder);
   const [enabled, setEnabled] = useState(initial.enabled);
-  const [paymentQrLinks, setPaymentQrLinks] = useState(initial.paymentQrLinks);
   const [error, setError] = useState("");
 
   const selectedPresent = presentById.get(presentId);
   const parsedCents = parseYuanToCents(priceYuan);
   const grantsPreview = presentSummary(selectedPresent, assets, t);
-  const otherPaymentQr = reusablePaymentQr.filter((item) => JSON.stringify(item.text) !== JSON.stringify(paymentQrLinks));
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -943,19 +1006,10 @@ function OfferEditorModal({
       setError(t("展示分区最多 100 个字符"));
       return;
     }
-    if (!paymentQrLinks.length) {
-      setError(t("请上传收款码"));
-      return;
-    }
-    if (paymentQrLinks.length > 4 || paymentQrLinks.some(link => { try { return !["http:", "https:", "wxp:", "weixin:", "alipay:", "alipays:"].includes(new URL(link).protocol) || link.length > 2048 || new TextEncoder().encode(link).length > 2048; } catch { return true; } })) {
-      setError(t("请提供最多 4 个有效的收款码链接"));
-      return;
-    }
     onConfirm({
       presentId,
       enabled,
       price: parsedCents,
-      paymentQrLinks: [...new Set(paymentQrLinks.map(link => link.trim()))],
       section: section.trim(),
       sortOrder,
     });
@@ -1078,51 +1132,6 @@ function OfferEditorModal({
                   }`}
                 >
                   {sec}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="grid gap-2">
-          <label className="text-sm font-medium">{t("收款码")}</label>
-          <p className="text-xs text-ink/55">{t("上传收款码图片以提取链接，也可直接填写链接。仅保存链接，不保存原图；最多 4 个。")}</p>
-          {paymentQrLinks.map((link, index) => <div key={index} className="flex items-center gap-2">
-            <input className={input} value={link} maxLength={2048} aria-label={`${t("收款码链接")} ${index + 1}`} onChange={event => setPaymentQrLinks(paymentQrLinks.map((value, i) => i === index ? event.target.value : value))} />
-            <button type="button" className={buttonQuiet} aria-label={t("移除")} onClick={() => setPaymentQrLinks(paymentQrLinks.filter((_, i) => i !== index))}><X size={16} /></button>
-          </div>)}
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className={buttonQuiet} disabled={paymentQrLinks.length >= 4} onClick={() => setPaymentQrLinks([...paymentQrLinks, ""])}>{t("添加收款码链接")}</button>
-            <label className={`${buttonQuiet} cursor-pointer`}>{t("上传收款码图片")}
-              <input type="file" accept="image/png,image/jpeg,image/webp" multiple className="sr-only" onChange={async event => {
-                const files = Array.from(event.target.files ?? []);
-                event.target.value = "";
-                if (!files.length) return;
-                try {
-                  const links = await readPaymentQrLinks(files);
-                  const combined = [...new Set([...paymentQrLinks.filter(Boolean), ...links])];
-                  if (combined.length > 4) { setError(t("请提供最多 4 个有效的收款码链接")); return; }
-                  setPaymentQrLinks(combined);
-                  setError("");
-                } catch { setError(t("未能识别有效收款码链接，请更换清晰图片或直接填写链接。")); }
-              }} />
-            </label>
-          </div>
-          <div className="flex flex-wrap justify-center gap-4">{paymentQrLinks.filter(link => link && new TextEncoder().encode(link).length <= 2048).map((link, index) => <QRCodeSVG key={index} value={link} size={144} marginSize={4} />)}</div>
-          {otherPaymentQr.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-ink/45">{t("复用已有收款码：")}</span>
-              {otherPaymentQr.slice(0, 4).map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={() => {
-                    setPaymentQrLinks(item.text);
-                    setError("");
-                  }}
-                  className="focus-ring rounded-full border border-ink/15 px-2.5 py-0.5 text-ink/65 transition-colors hover:border-ink/30 hover:text-ink"
-                >
-                  {item.label}
                 </button>
               ))}
             </div>
