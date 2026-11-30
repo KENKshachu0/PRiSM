@@ -110,18 +110,35 @@ export async function requireResourcePlan(c:C,shop:TenantShop,resourceId:string)
 }
 
 async function recordLoginEvent(c:C,event:{
+  shopId:string;operationId:string;playerId:string|null;
   userId:string;cardId:string;machineId:string;ip:string;
   lat:number|null;lng:number|null;accuracy:number|null;result:string;
-  responseCode:number|null;errorMessage:string|null;
+  responseCode:number|null;errorMessage:string|null;occurredAt:string;
 }){
   await c.env.DB.prepare(
-    `INSERT INTO machine_login_events
-      (id,user_id,card_id,machine_id,ip,latitude,longitude,accuracy,distance_meters,
-       risk_result,result,response_code,error_message)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO shop_events
+      (shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at,via)
+      VALUES (?,?,?,'aime','signal','machine.login',?,NULL,'player',?,NULL,?,?,'page')`,
   ).bind(
-    crypto.randomUUID(),event.userId,event.cardId,event.machineId,event.ip,
-    event.lat,event.lng,event.accuracy,null,"ok",event.result,event.responseCode,event.errorMessage,
+    event.shopId,
+    crypto.randomUUID(),
+    event.machineId,
+    event.operationId,
+    event.playerId,
+    JSON.stringify({
+      userId: event.userId,
+      cardId: event.cardId,
+      ip: event.ip,
+      lat: event.lat,
+      lng: event.lng,
+      accuracy: event.accuracy,
+      distanceMeters: null,
+      riskResult: "ok",
+      result: event.result,
+      responseCode: event.responseCode,
+      errorMessage: event.errorMessage,
+    }),
+    event.occurredAt,
   ).run();
 }
 
@@ -182,9 +199,11 @@ async function handleLogin(c:C,routePublicId?:string) {
   const status=sent?"completed":scan.operation.status==="pending"?"unknown":"failed";
   const cardResult:CardOutcome|undefined=!sent?undefined:scan.awaited===undefined?"sent":scan.awaited?"read":"not_read";
   await recordLoginEvent(c,{
+    shopId:shop.id,operationId,playerId:cardPlayerId,
     userId:user.id,cardId:card.id,machineId:machine.id,ip,
     lat:body.lat??null,lng:body.lng??null,accuracy:body.accuracy??null,
     result:sent?"sent":"failed",responseCode:scan.httpStatus,errorMessage:scan.operation.failure,
+    occurredAt:nowIso(),
   });
   const response:{operationId:string;status:string;card?:CardOutcome}={operationId,status,...(cardResult?{card:cardResult}:{})};
   await c.env.DB.prepare(

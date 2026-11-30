@@ -14,9 +14,16 @@ const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
 const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_order_proofs","pricing_changes"];
+/** The tables of a v11 export of the same shop: cashier payments and checkout archive flags in separate tables. */
+function v11Tables(current:Tables):Tables{
+  const tables=Object.fromEntries(Object.entries(current).map(([table,rows])=>table==="player_checkouts"
+    ?[table,rows.map(({cashier_staff_id:_s,cashier_method:_m,cashier_collected_at:_c,...row})=>row)]
+    :[table,rows]));
+  return {...tables,...(current.players?{cashier_payments:[],checkout_report_states:[]}:{})};
+}
 /** The tables of a v10 export of the same shop: events under their older table name. */
 function v10Tables(current:Tables):Tables{
-  return Object.fromEntries(Object.entries(current).map(([table,rows])=>table==="shop_events"?["device_events",rows]:[table,rows]));
+  return Object.fromEntries(Object.entries(v11Tables(current)).map(([table,rows])=>table==="shop_events"?["device_events",rows]:[table,rows]));
 }
 /** The tables of a v9 export of the same shop: claims of presents under their older name. */
 function v9Tables(current:Tables):Tables{
@@ -116,7 +123,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(11);
+    expect(current.version).toBe(12);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -184,7 +191,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(11);
+    expect(backup.version).toBe(12);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -221,7 +228,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(11);
+    expect(backup.version).toBe(12);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -387,7 +394,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(11);
+    expect(backup.version).toBe(12);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -491,9 +498,6 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     // A new table with shop data must join the backup, or say here why it does not.
     const leftOut:Record<string,string>={
       admin_sessions:"login sessions",
-      device_commands:"retired by migration 0037",
-      device_states:"retired by migration 0037",
-      machine_connections:"retired by migration 0037",
       ha_event_connections:"which Home Assistant connections are watched right now",
       live_activity_tokens:"push tokens of players' phones",
       mcp_grants:"authorised clients",
@@ -562,7 +566,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(11);
+    expect(backup.version).toBe(12);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.

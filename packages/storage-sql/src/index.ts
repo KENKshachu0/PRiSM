@@ -197,47 +197,6 @@ export const sqliteSchema = [
     FOREIGN KEY (shop_id, code_id) REFERENCES redeem_codes(shop_id, id),
     PRIMARY KEY (shop_id, id)
   )`,
-  `CREATE TABLE IF NOT EXISTS device_commands (
-    shop_id TEXT NOT NULL DEFAULT 'legacy',
-    id TEXT NOT NULL,
-    type TEXT NOT NULL CHECK (type IN ('power.on', 'power.off', 'ac.set_temperature', 'coin', 'aime.scan', 'door.open')),
-    device_id TEXT,
-    target_kind TEXT NOT NULL CHECK (target_kind IN ('facility', 'game_machine')),
-    executor_kind TEXT NOT NULL CHECK (executor_kind IN ('home_assistant', 'machine_ws', 'hinata_io', 'ttlock')),
-    player_id TEXT,
-    staff_id TEXT,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'acked', 'expired', 'rejected')),
-    payload_json TEXT,
-    requested_at TEXT NOT NULL,
-    acked_at TEXT,
-    expired_at TEXT,
-    FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
-    PRIMARY KEY (shop_id, id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS device_states (
-    shop_id TEXT NOT NULL DEFAULT 'legacy',
-    device_id TEXT NOT NULL,
-    type TEXT NOT NULL CHECK (type IN ('power.on', 'power.off', 'ac.set_temperature', 'coin', 'aime.scan', 'door.open')),
-    target_kind TEXT NOT NULL CHECK (target_kind IN ('facility', 'game_machine')),
-    executor_kind TEXT NOT NULL CHECK (executor_kind IN ('home_assistant', 'machine_ws', 'hinata_io', 'ttlock')),
-    label TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('online', 'offline', 'degraded')),
-    state TEXT NOT NULL,
-    metadata_json TEXT,
-    reported_at TEXT NOT NULL,
-    reported_by TEXT NOT NULL,
-    PRIMARY KEY (shop_id, device_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS machine_connections (
-    shop_id TEXT NOT NULL DEFAULT 'legacy',
-    machine_id TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('online', 'offline')),
-    capabilities_json TEXT NOT NULL,
-    connected_at TEXT NOT NULL,
-    last_seen_at TEXT NOT NULL,
-    disconnected_at TEXT,
-    PRIMARY KEY (shop_id, machine_id)
-  )`,
   `CREATE TABLE IF NOT EXISTS player_checkouts (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
     id TEXT NOT NULL,
@@ -246,6 +205,9 @@ export const sqliteSchema = [
     total INTEGER NOT NULL CHECK (typeof(total) = 'integer'),
     status TEXT NOT NULL CHECK (status IN ('settled')),
     settled_at TEXT NOT NULL,
+    cashier_staff_id TEXT,
+    cashier_method TEXT CHECK (cashier_method IN ('wechat', 'alipay', 'cash', 'other')),
+    cashier_collected_at TEXT,
     FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
     PRIMARY KEY (shop_id, id)
   )`,
@@ -291,15 +253,6 @@ export const sqliteSchema = [
     amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
     PRIMARY KEY (shop_id, session_id, id),
     FOREIGN KEY (shop_id, session_id) REFERENCES sessions(shop_id, id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS checkout_report_states (
-    shop_id TEXT NOT NULL DEFAULT 'legacy',
-    checkout_id TEXT NOT NULL,
-    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
-    updated_at TEXT NOT NULL,
-    updated_by TEXT NOT NULL,
-    PRIMARY KEY (shop_id, checkout_id),
-    FOREIGN KEY (shop_id, checkout_id) REFERENCES player_checkouts(shop_id, id)
   )`,
   `CREATE TABLE IF NOT EXISTS pricing_history_entries (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
@@ -362,10 +315,6 @@ export const sqliteSchema = [
   `CREATE INDEX IF NOT EXISTS idx_asset_holdings_player ON asset_holdings(shop_id, player_id)`,
   `CREATE INDEX IF NOT EXISTS idx_present_claims_code ON present_claims(shop_id, code_id)`,
   `CREATE INDEX IF NOT EXISTS idx_present_claims_player_present ON present_claims(shop_id, player_id, present_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_device_commands_status_requested ON device_commands(shop_id, status, requested_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_device_commands_player_requested ON device_commands(shop_id, player_id, requested_at, type, status)`,
-  `CREATE INDEX IF NOT EXISTS idx_device_states_reported_at ON device_states(shop_id, reported_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_machine_connections_status_seen ON machine_connections(shop_id, status, last_seen_at)`,
   `CREATE INDEX IF NOT EXISTS idx_player_checkouts_player_settled ON player_checkouts(shop_id, player_id, settled_at)`,
   `CREATE INDEX IF NOT EXISTS idx_settlements_checkout ON settlements(shop_id, checkout_id)`,
   `CREATE INDEX IF NOT EXISTS idx_pricing_configs_enabled_updated ON pricing_configs(shop_id, enabled, updated_at)`,

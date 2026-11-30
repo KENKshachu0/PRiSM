@@ -204,22 +204,6 @@ export const platformSchema = [
     claimed_at TEXT,
     operation_id TEXT
   )`,
-  `CREATE TABLE IF NOT EXISTS machine_login_events (
-    id TEXT PRIMARY KEY,
-    user_id TEXT,
-    card_id TEXT,
-    machine_id TEXT,
-    ip TEXT,
-    latitude REAL,
-    longitude REAL,
-    accuracy REAL,
-    distance_meters REAL,
-    risk_result TEXT NOT NULL DEFAULT 'allow',
-    result TEXT NOT NULL DEFAULT 'success',
-    response_code INTEGER,
-    error_message TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
   `CREATE TABLE IF NOT EXISTS bans (
     id TEXT PRIMARY KEY,
     subject_type TEXT NOT NULL,
@@ -402,6 +386,40 @@ export function initializeLocalDatabase(
   }
   db.run("DROP INDEX IF EXISTS device_events_effects");
   db.run("DROP INDEX IF EXISTS device_events_player_effects");
+
+  const checkoutColumns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_checkouts')").all();
+  if (checkoutColumns.length && !checkoutColumns.some((c) => c.name === "cashier_staff_id")) {
+    db.run("ALTER TABLE player_checkouts ADD COLUMN cashier_staff_id TEXT");
+    db.run("ALTER TABLE player_checkouts ADD COLUMN cashier_method TEXT CHECK (cashier_method IN ('wechat', 'alipay', 'cash', 'other'))");
+    db.run("ALTER TABLE player_checkouts ADD COLUMN cashier_collected_at TEXT");
+  }
+  if (db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cashier_payments'").get()) {
+    db.run(`UPDATE player_checkouts SET
+      cashier_staff_id = (SELECT p.staff_id FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id),
+      cashier_method = (SELECT p.method FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id),
+      cashier_collected_at = (SELECT p.collected_at FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id)
+      WHERE EXISTS (SELECT 1 FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id)`);
+    db.run("DROP TABLE cashier_payments");
+  }
+  if (db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'checkout_report_states'").get()) {
+    db.run(`INSERT OR IGNORE INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at)
+      SELECT a.shop_id, 'checkout-archive:' || a.checkout_id, NULL, 'shop', 'signal',
+        CASE WHEN a.archived = 1 THEN 'checkout.archived' ELSE 'checkout.restored' END,
+        'staff', c.player_id, a.updated_by, json_object('checkoutId', a.checkout_id), a.updated_at
+      FROM checkout_report_states a JOIN player_checkouts c ON c.shop_id = a.shop_id AND c.id = a.checkout_id`);
+    db.run("DROP TABLE checkout_report_states");
+  }
+  if (db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'machine_login_events'").get()) {
+    db.run(`INSERT OR IGNORE INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at, via)
+      SELECT m.shop_id, 'machine-login:' || e.id, e.machine_id, 'aime', 'signal', 'machine.login', 'player', NULL, NULL,
+        json_object('userId', e.user_id, 'cardId', e.card_id, 'ip', e.ip, 'lat', e.latitude, 'lng', e.longitude, 'accuracy', e.accuracy, 'distanceMeters', e.distance_meters, 'riskResult', e.risk_result, 'result', e.result, 'responseCode', e.response_code, 'errorMessage', e.error_message),
+        e.created_at, 'page'
+      FROM machine_login_events e JOIN machines m ON m.id = e.machine_id`);
+    db.run("DROP TABLE machine_login_events");
+  }
+  db.run("DROP TABLE IF EXISTS device_commands");
+  db.run("DROP TABLE IF EXISTS device_states");
+  db.run("DROP TABLE IF EXISTS machine_connections");
 
   const legacySeatTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mahjong_seats'").get();
   const tableSeatTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'table_seats'").get();

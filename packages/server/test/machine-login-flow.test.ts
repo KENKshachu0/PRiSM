@@ -75,7 +75,7 @@ describe("pre-fork authenticated Aime machine login",()=>{
         "SELECT status FROM player_operations WHERE id=?",
       ).get(reply.data.operationId) as {status:string}|null;
       expect(op?.status).toBe("completed");
-      const event=sqlite.query("SELECT result,card_id FROM machine_login_events ORDER BY created_at DESC LIMIT 1")
+      const event=sqlite.query("SELECT json_extract(payload_json,'$.result') AS result, json_extract(payload_json,'$.cardId') AS card_id FROM shop_events WHERE name='machine.login' ORDER BY occurred_at DESC LIMIT 1")
         .get() as {result:string;card_id:string}|null;
       expect(event).toEqual({result:"sent",card_id:"card-one"});
     }finally{responseFetch.mockRestore(); sqlite.close();}
@@ -103,7 +103,7 @@ describe("pre-fork authenticated Aime machine login",()=>{
       ).get(operationId) as {status:string}|null;
       expect(operation?.status).toBe("failed");
       const audit=sqlite.query(
-        "SELECT result,response_code FROM machine_login_events WHERE machine_id='machine-id'",
+        "SELECT json_extract(payload_json,'$.result') AS result, json_extract(payload_json,'$.responseCode') AS response_code FROM shop_events WHERE name='machine.login' AND device_id='machine-id'",
       ).get() as {result:string;response_code:number}|null;
       expect(audit).toEqual({result:"failed",response_code:503});
     }finally{responseFetch.mockRestore();sqlite.close();}

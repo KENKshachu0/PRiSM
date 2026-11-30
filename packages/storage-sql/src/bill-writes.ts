@@ -26,14 +26,17 @@ async function writePlayerCheckout(
   checkout: Bill["checkout"],
 ): Promise<void> {
   await executor.run(
-    `INSERT INTO player_checkouts (shop_id, id, player_id, subtotal, total, status, settled_at)
-     VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO player_checkouts (shop_id, id, player_id, subtotal, total, status, settled_at, cashier_staff_id, cashier_method, cashier_collected_at)
+     VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(shop_id, id) DO UPDATE SET
        player_id = excluded.player_id,
        subtotal = excluded.subtotal,
        total = excluded.total,
        status = excluded.status,
-       settled_at = excluded.settled_at`,
+       settled_at = excluded.settled_at,
+       cashier_staff_id = COALESCE(excluded.cashier_staff_id, player_checkouts.cashier_staff_id),
+       cashier_method = COALESCE(excluded.cashier_method, player_checkouts.cashier_method),
+       cashier_collected_at = COALESCE(excluded.cashier_collected_at, player_checkouts.cashier_collected_at)`,
     [
       checkout.id,
       checkout.playerId,
@@ -41,14 +44,11 @@ async function writePlayerCheckout(
       checkout.total,
       checkout.status,
       checkout.settledAt.toISOString(),
+      checkout.externalPayment?.staffId ?? null,
+      checkout.externalPayment?.method ?? null,
+      checkout.externalPayment?.collectedAt.toISOString() ?? null,
     ],
   );
-  if (checkout.externalPayment) {
-    await executor.run(
-      `INSERT INTO cashier_payments (shop_id, checkout_id, staff_id, method, collected_at) VALUES (${sqlShop(executor)}, ?, ?, ?, ?)`,
-      [checkout.id, checkout.externalPayment.staffId, checkout.externalPayment.method, checkout.externalPayment.collectedAt.toISOString()],
-    );
-  }
   if (checkout.timeline) {
     await executor.run(
       `INSERT INTO checkout_timelines (shop_id, checkout_id, timeline_json) VALUES (${sqlShop(executor)}, ?, ?)

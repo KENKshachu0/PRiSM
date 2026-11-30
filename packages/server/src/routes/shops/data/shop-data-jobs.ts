@@ -684,8 +684,9 @@ async function applyJob(
   if (v2Devices) statements.push(...v2Devices.capabilities);
   for (const table of tables) {
     if (table === "machines" || table === "account_links" || !rowsCount[table]) continue;
-    // Not stored as they are: they become events below.
+    // Not stored as they are: they become events or columns on player_checkouts below.
     if ((assetHistoryTables as readonly string[]).includes(table)) continue;
+    if (table === "cashier_payments" || table === "checkout_report_states") continue;
     // v2 history tables are converted with the machines above; their devices must exist first.
     if (table === "device_commands" || table === "device_states" || table === "machine_connections") continue;
     const targetTable = importTarget(table);
@@ -790,6 +791,29 @@ async function applyJob(
     );
   }
   if (v2Devices) statements.push(...v2Devices.history);
+  // v1-v11 files keep cashier payments and checkout report archive flags in separate tables.
+  if (rowsCount.cashier_payments) {
+    statements.push(db.prepare(
+      `UPDATE player_checkouts SET
+         cashier_staff_id = (SELECT json_extract(r.payload_json,'$.staff_id') FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id),
+         cashier_method = (SELECT json_extract(r.payload_json,'$.method') FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id),
+         cashier_collected_at = (SELECT json_extract(r.payload_json,'$.collected_at') FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id)
+       WHERE shop_id=? AND EXISTS (SELECT 1 FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id)`,
+    ).bind(job.id, job.id, job.id, shop.id, job.id));
+  }
+  if (rowsCount.checkout_report_states) {
+    statements.push(db.prepare(
+      `INSERT OR IGNORE INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at)
+       SELECT ?, 'checkout-archive:' || json_extract(r.payload_json,'$.checkout_id'), NULL, 'shop', 'signal',
+         CASE WHEN json_extract(r.payload_json,'$.archived') = 1 THEN 'checkout.archived' ELSE 'checkout.restored' END,
+         'staff', c.player_id, json_extract(r.payload_json,'$.updated_by'),
+         json_object('checkoutId', json_extract(r.payload_json,'$.checkout_id')),
+         json_extract(r.payload_json,'$.updated_at')
+       FROM shop_data_rows r
+       JOIN player_checkouts c ON c.shop_id=? AND c.id=json_extract(r.payload_json,'$.checkout_id')
+       WHERE r.job_id=? AND r.table_name='checkout_report_states'`,
+    ).bind(shop.id, shop.id, job.id));
+  }
   // An embedded HINATA IO repeats its node's channel, which a copy may just have renamed.
   if (rowsCount.shop_nodes) {
     const nodeOf = `FROM shop_nodes n WHERE n.shop_id=device_capabilities.shop_id

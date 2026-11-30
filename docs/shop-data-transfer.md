@@ -1,6 +1,6 @@
 # 店铺 JSON 数据备份与迁移
 
-店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**，v8 格式还需要 **0072_shop_backup_v8_tables.sql**，v9 还需要 **20261130041402_asset_changes_into_events.sql** 和 **20261130044745_orders_from_events.sql**，v10 还需要 **20261130064102_present_claims.sql**，v11 还需要 **20261130075500_rename_device_events_to_shop_events.sql**（新纳入备份或改名的表在导出时加写锁、改动时让已检查的导入失效）。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
+店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**，v8 格式还需要 **0072_shop_backup_v8_tables.sql**，v9 还需要 **20261130041402_asset_changes_into_events.sql** 和 **20261130044745_orders_from_events.sql**，v10 还需要 **20261130064102_present_claims.sql**，v11 还需要 **20261130075500_rename_device_events_to_shop_events.sql**，v12 还需要 **20261130083000_drop_redundant_tables.sql**（新纳入备份或改名的表在导出时加写锁、改动时让已检查的导入失效）。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
 
 ## 备份范围
 
@@ -37,7 +37,7 @@ v2／v3 恢复来源店铺的资料及设置，保留目标店铺的编号、所
 ```json
 {
   "format": "prism-shop-data",
-  "version": 11,
+  "version": 12,
   "scope": "business",
   "exportedAt": "2026-10-06T00:00:00.000Z",
   "source": {
@@ -61,7 +61,9 @@ v2／v3 恢复来源店铺的资料及设置，保留目标店铺的编号、所
 
 旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）和 `self_service_gift_orders`（订单就是购买事件，见迁移 `20261130044745_orders_from_events.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；
 
-当前导出 **v11**。与 v10 相比把事件日志表 `device_events` 改名为 `shop_events`，列结构不变。导入 v1–v10 文件时，`device_events` 的行按原样写入 `shop_events`。
+当前导出 **v12**。与 v11 相比去掉 `cashier_payments` 和 `checkout_report_states` 两张表：前台收款信息并入 `player_checkouts` 的 `cashier_staff_id` / `cashier_method` / `cashier_collected_at` 列，结账归档状态改为 `shop_events` 中的 `checkout.archived` / `checkout.restored` 事件（并删除旧表 `machine_login_events`、`device_commands`、`device_states`、`machine_connections`）。导入 v1–v11 文件时，`cashier_payments` 自动回填到 `player_checkouts`，`checkout_report_states` 自动转为 `shop_events` 事件。
+
+**v11**：与 v10 相比把事件日志表 `device_events` 改名为 `shop_events`，列结构不变。导入 v1–v10 文件时，`device_events` 的行按原样写入 `shop_events`。
 
 **v10**：与 v9 相比只改了礼物领取记录：表 `redeem_records` 换成 `present_claims`，`redeemed_at` 改名 `claimed_at`，`code_id` 可以为空。导入 v1–v9 文件时，`redeem_records` 的行按原样写入 `present_claims`。
 

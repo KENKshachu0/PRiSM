@@ -36,7 +36,6 @@ export function replaceBusinessStatements(
     "shop_events",
     "device_operations",
     "device_state",
-    "checkout_report_states",
   ])
     remove(table);
   if (full) {
