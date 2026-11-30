@@ -96,7 +96,7 @@ export function createRedeemService(dependencies: RedeemServiceDependencies): Re
         }];
       });
 
-      // The record is what counts the code as used, so it goes in with what it gave.
+      // The claim is what counts the code as used, so it goes in with what it gave.
       await dependencies.events.commit({
         id: `asset-tx:gift.redeem:${code.id}:${input.playerId}`,
         name: "gift.redeemed",
@@ -111,7 +111,7 @@ export function createRedeemService(dependencies: RedeemServiceDependencies): Re
         },
       }, [
         assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries),
-        { kind: "redemption", record: result.redeemRecord },
+        { kind: "claim", claim: { playerId: input.playerId, presentId: present.id, codeId: code.id, claimedAt: result.redeemRecord.redeemedAt } },
       ]);
 
       return {

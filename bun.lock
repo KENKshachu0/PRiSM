@@ -41,16 +41,6 @@
         "@photostructure/tz-lookup": "11.7.0",
       },
     },
-    "packages/migration": {
-      "name": "@prism/migration",
-      "version": "0.0.0",
-      "dependencies": {
-        "@prism/adapter-sqlite": "workspace:*",
-        "@prism/core": "workspace:*",
-        "@prism/server": "workspace:*",
-        "@prism/storage-sql": "workspace:*",
-      },
-    },
     "packages/page-protocol": {
       "name": "@prism/page-protocol",
       "version": "0.0.0",
@@ -352,8 +342,6 @@
     "@prism/application": ["@prism/application@workspace:packages/application"],
 
     "@prism/core": ["@prism/core@workspace:packages/core"],
-
-    "@prism/migration": ["@prism/migration@workspace:packages/migration"],
 
     "@prism/page-protocol": ["@prism/page-protocol@workspace:packages/page-protocol"],
 

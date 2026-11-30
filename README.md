@@ -17,7 +17,6 @@ The current implementation covers the planned replacement scope:
 - React admin and player UI in `packages/prism-web`, including store creation, devices, player-first live operations, front desk cashier, checkout, pricing, assets, permissions, settings and reports.
 - Shared RPC contract for Player, Staff, Integration, and Machine clients.
 - Koishi Bot package, bot-client helpers, and Machine WebSocket delivery.
-- Tested migration plan and SQL importer from `prism-neo` export-shaped data.
 
 Player Web supports device QR/NFC flows and the shop page for bills, redemption, history and wallets.
 
@@ -33,12 +32,11 @@ packages/adapter-d1      Cloudflare D1 adapter.
 packages/server          Unified server API, multi-tenant & legacy routes, hardware drivers, Worker & Bun entrypoints.
 packages/prism-web       React admin and player UI, built with Vite.
 packages/koishi-plugin   Koishi plugin (git submodule, standalone repo koishi-plugin-prism)
-packages/migration       prism-neo conversion plan and importer.
 clients/hinata_go        HINATA Go mobile & iOS App Clip client (git submodule, standalone repo Project-HINATA/hinata_go).
 clients/hinata-io        HINATA IO machine client (git submodule, standalone repo nerimoe/hinata-io).
 clients/prism-launcher   Desktop/machine launcher client.
 migrations               D1 migration SQL.
-docs                     Architecture, deployment, API, integration, and migration docs.
+docs                     Architecture, deployment, API, integration docs.
 ```
 
 ## Quick Start: Local Platform
@@ -98,7 +96,6 @@ bun run dev:worker
 bun run deploy:worker
 bun run db:migrate:local
 bun run db:migrate:remote
-bun run migration:import-json --input ./exports/prism-neo-export.json --sqlite ./data/prism-next-staging.sqlite
 bun run typecheck
 bun test
 bun run dev:all
@@ -136,7 +133,6 @@ The root `package.json` owns the release SemVer. `bun run version:bump patch|min
 - [Integrations And Machines](docs/integrations-and-machines.md)
 - [Extension Guide](docs/extensions.md)
 - [Money Precision](docs/money.md)
-- [Migration From prism-neo](docs/migration-from-prism-neo.md)
 - [Roadmap](docs/roadmap.md)
 
 ## Production Notes

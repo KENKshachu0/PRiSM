@@ -22,6 +22,7 @@ import {
   fullHeaderSchema,
   fullTables,
   importColumns,
+  importTarget,
   schemasFor,
   uploadBytes,
   validateRows,
@@ -573,12 +574,6 @@ function v2DeviceStatements(db: D1Database, shopId: string, jobId: string, merge
   return { capabilities, history };
 }
 
-/**
- * A partial import replaced the shop's plans but kept its resource groups and
- * resources, so their plan references may point at plans that are gone: those
- * become free. The file's own plan, if it names one, bills the default group,
- * as the shop it came from billed every visit by it.
- */
 /** The asset history of a file written before v9, read from its staged rows, as events. */
 function assetHistoryStatements(db: D1Database, shopId: string, jobId: string) {
   const rows = (table: string, columns: string[]) =>
@@ -588,21 +583,6 @@ function assetHistoryStatements(db: D1Database, shopId: string, jobId: string) {
     rows("asset_transactions", ["id", "player_id", "kind", "ref_id", "created_at", "metadata_json"]),
     rows("asset_ledger_entries", ["id", "player_id", "transaction_id", "asset_type", "asset_code", "delta", "reason", "ref_id", "created_at"]),
   ).map((sql) => db.prepare(sql).bind(shopId, jobId));
-}
-
-function partialPricingStatements(db: D1Database, shopId: string, planId: string | null) {
-  const gone = (column: string) =>
-    `${column} IS NOT NULL AND ${column} NOT IN (SELECT id FROM pricing_configs WHERE shop_id=?)`;
-  return [
-    db.prepare(`UPDATE resource_groups SET default_pricing_config_id=NULL WHERE shop_id=? AND ${gone("default_pricing_config_id")}`)
-      .bind(shopId, shopId),
-    db.prepare(`UPDATE machines SET pricing_config_override_id=NULL WHERE shop_id=? AND ${gone("pricing_config_override_id")}`)
-      .bind(shopId, shopId),
-    ...(planId
-      ? [db.prepare("UPDATE resource_groups SET default_pricing_config_id=?,updated_at=? WHERE shop_id=? AND id=?")
-          .bind(planId, new Date().toISOString(), shopId, DEFAULT_RESOURCE_GROUP_ID)]
-      : []),
-  ];
 }
 
 async function applyJob(
@@ -672,10 +652,8 @@ async function applyJob(
   if (header.scope === "business" && triggers.length !== restoreTriggerNames.length)
     jsonError(409, "计费数据库结构不完整，无法恢复历史版本", "IMPORT_SCHEMA_MISMATCH");
   statements.push(...triggers.map((t) => db.prepare(`DROP TRIGGER ${t.name}`)));
-  // A partial file replaces business data only; a full one restores the whole shop.
-  const partial = header.partial === true;
   if (header.scope === "business")
-    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2 && !partial, header.version));
+    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2, header.version));
   // Machines have global IDs. The preflight stores collision mappings in D1, not Worker memory.
   if (rowsCount.machines) {
     const cols = sourceColumns("machines"),
@@ -710,9 +688,13 @@ async function applyJob(
     if ((assetHistoryTables as readonly string[]).includes(table)) continue;
     // v2 history tables are converted with the machines above; their devices must exist first.
     if (table === "device_commands" || table === "device_states" || table === "machine_connections") continue;
-    const targetTable: FullTable = table === "mahjong_seats" ? "table_seats" : table;
+    const targetTable = importTarget(table);
     const cols = importColumns(table, header.version),
       expressions = cols.map((col) => `json_extract(payload_json,'$.${col}')`);
+    if (table === "redeem_records") {
+      cols.push("claimed_at");
+      expressions.push("json_extract(payload_json,'$.redeemed_at')");
+    }
     let filter = "";
     if (table === "player_identities") filter = " AND json_extract(payload_json,'$.provider')!='web-account'";
     if (table === "staff_users")
@@ -854,7 +836,7 @@ async function applyJob(
           shop.id,
         ),
     );
-  if (!partial) statements.push(
+  statements.push(
     db
       .prepare(
         `INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,'store.profile',?,?)
@@ -900,7 +882,6 @@ async function applyJob(
   // The default group: stored by newer files, otherwise made here with the plan
   // older files kept as the shop's default plan.
   statements.push(ensureDefaultGroupStatement(db, shop.id, header.settings.entryPricingIds?.[0] ?? null));
-  if (partial) statements.push(...partialPricingStatements(db, shop.id, header.settings.entryPricingIds?.[0] ?? null));
   // After the file's own events, so that neither displaces the other.
   if (assetHistoryTables.some((table) => rowsCount[table])) statements.push(...assetHistoryStatements(db, shop.id, job.id));
   statements.push(...missingFrontDeskStatements(db, shop.id));

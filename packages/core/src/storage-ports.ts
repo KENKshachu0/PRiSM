@@ -7,7 +7,7 @@ import type {
   DeviceStateValue,
 } from "./device-events";
 import type { PricingConfig } from "./pricing-config";
-import type { Present, RedeemCode, RedeemRecord } from "./redeem";
+import type { Present, PresentClaim, RedeemCode } from "./redeem";
 import type { Session } from "./session";
 import type { PastAppliedAdjustment, SettlementRecord } from "./settlement";
 import type { Cents } from "./money";
@@ -215,10 +215,11 @@ export type RedeemRepository = {
   saveRedeemCode(code: RedeemCode): Promise<void>;
   saveRedeemCodes?(codes: readonly RedeemCode[]): Promise<void>;
   listRedeemCodes(): Promise<RedeemCode[]>;
-  listRedeemRecords(): Promise<RedeemRecord[]>;
+  listPresentClaims(): Promise<PresentClaim[]>;
   getRedemptionCounts(codeId: string, playerId: string, presentId: string): Promise<{ codeUses: number; playerPresentUses: number }>;
   countRedeemCodeUses(codeId: string): Promise<number>;
-  hasPlayerRedeemedPresent(playerId: string, presentId: string): Promise<boolean>;
+  /** How often the player has had a present, by whatever way. */
+  countPresentClaims(playerId: string, presentId: string): Promise<number>;
 };
 
 /** A state value to write only if it differs from what is stored. */

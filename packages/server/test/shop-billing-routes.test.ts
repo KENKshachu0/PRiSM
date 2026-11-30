@@ -2497,7 +2497,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
 
     // Add a redemption on WELCOME2026 so it becomes "partial", and revoke one noPrefix code
     sqlite.run(
-      "INSERT INTO redeem_records(shop_id, id, player_id, code_id, present_id, redeemed_at) VALUES (?, 'rr-1', 'p_redeemer', ?, 'pres-a', '2026-01-01T00:00:00.000Z')",
+      "INSERT INTO present_claims(shop_id, id, player_id, code_id, present_id, claimed_at) VALUES (?, 'rr-1', 'p_redeemer', ?, 'pres-a', '2026-01-01T00:00:00.000Z')",
       [shopId, createdCustom.redeemCode.id],
     );
     const revokeRes = await app.fetch(

@@ -59,6 +59,7 @@ describe("sqliteSchema", () => {
       "player_identities",
       "player_sessions",
       "players",
+      "present_claims",
       "presents",
       "pricing_cap_history_entries",
       "pricing_changes",
@@ -70,7 +71,6 @@ describe("sqliteSchema", () => {
       "pricing_releases",
       "prism_data_migrations",
       "redeem_codes",
-      "redeem_records",
       "resource_occupancies",
       "resource_shop_cart_items",
       "resource_shop_cart_views",
@@ -283,7 +283,7 @@ describe("sqliteSchema", () => {
       ["code-1", "PRISM-2026", "present-1", 1],
     );
     db.run(
-      "INSERT INTO redeem_records (id, player_id, code_id, present_id, redeemed_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO present_claims (id, player_id, code_id, present_id, claimed_at) VALUES (?, ?, ?, ?, ?)",
       ["redeem-1", "player-1", "code-1", "present-1", "2026-06-07T10:06:00.000Z"],
     );
     db.run(

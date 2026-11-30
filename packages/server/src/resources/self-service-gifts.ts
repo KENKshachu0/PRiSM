@@ -2,7 +2,7 @@ import { readShopModel } from "./shop-model.js";
 import { proofVerificationEnabled, reviewPaymentProofs, invalidProof, incompleteProof, mismatchedProofs, recognizedPayments, PROOF_MODEL_TIMEOUT_MS, type RecognizedPayment } from "./proof-verification.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createSqlRepositories, proofStatements, sqlShop } from "@prism/storage-sql";
-import { assetEffect, assetQuantityToNatural, diffAssetHoldings, redeemGift, PrismDomainError, type AssetHolding, type AssetLedgerEntry, type EventEffect } from "@prism/core";
+import { assetEffect, assetQuantityToNatural, claimPresent, diffAssetHoldings, PrismDomainError, type AssetHolding, type AssetLedgerEntry, type EventEffect } from "@prism/core";
 import { assertPresentGrantAssetDefinitionsActive, withOperationLease } from "@prism/application";
 import { sha256 } from "../crypto.js";
 import type { RechargeGrant } from "./recharge-receipt.js";
@@ -41,7 +41,7 @@ export async function readStorePaymentQrLinks(db: D1DatabaseLike, shopId: string
 /** What the shop sells this player now, in the shop's order. */
 export async function listSelfServiceGiftOffers(db: D1DatabaseLike, shopId: string, playerId: string, now = new Date()): Promise<SelfServiceGiftOffer[]> {
   const rows = await db.prepare(`SELECT o.present_id AS id,p.name,o.price,o.section,
-    (p.once_per_player=1 AND EXISTS(SELECT 1 FROM redeem_records r WHERE r.shop_id=o.shop_id AND r.player_id=? AND r.present_id=o.present_id)) AS owned,
+    (p.once_per_player=1 AND EXISTS(SELECT 1 FROM present_claims r WHERE r.shop_id=o.shop_id AND r.player_id=? AND r.present_id=o.present_id)) AS owned,
     p.once_per_player AS once
     FROM self_service_gift_offers o JOIN presents p ON p.shop_id=o.shop_id AND p.id=o.present_id
     WHERE o.shop_id=? AND o.enabled=1 AND p.status='active'
@@ -177,21 +177,19 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
     const existingHoldings = await repos.assets.listAssetHoldings(playerId);
     let holdings: AssetHolding[] = [...existingHoldings];
     const ledger: AssetLedgerEntry[] = [];
-    const redemptions: EventEffect[] = [];
+    const claims: EventEffect[] = [];
     for (const [index, { offer, quantity }] of lines.entries()) {
       const present = presents[index]!;
       await assertPresentGrantAssetDefinitionsActive({ assetDefinitions: repos.assetDefinitions }, present.grants, now);
-      const { playerPresentUses } = await repos.redeems.getRedemptionCounts(`self:${input.operationId}`, playerId, present.id);
-      // Each unit is a redemption of its own, so per-player limits count them one by one.
+      const priorClaims = await repos.redeems.countPresentClaims(playerId, present.id);
+      // Each unit is a claim of its own, so per-player limits count them one by one.
       for (let unit = 0; unit < quantity; unit++) {
-        const id = `self:${input.operationId}:${offer.id}:${unit + 1}`;
-        const code = { id, code: id, presentId: present.id, activeAt: null, expiresAt: null, maxUseCount: 1 };
-        let result: ReturnType<typeof redeemGift>;
+        let result: ReturnType<typeof claimPresent>;
         try {
-          result = redeemGift({ playerId, present, code, existingHoldings: holdings, now, idFactory: () => crypto.randomUUID(),
-            redemptionCounts: { codeUses: 0, playerPresentUses: playerPresentUses + unit } });
+          result = claimPresent({ playerId, present, existingHoldings: holdings, priorClaims: priorClaims + unit,
+            source: { reason: "gift.purchase", refId: input.operationId }, now, idFactory: () => crypto.randomUUID() });
         } catch (error) {
-          // Said as an item being unavailable: the player is buying one, not redeeming a code.
+          // Said as an item being unavailable: that is what it is to someone buying it.
           if (error instanceof PrismDomainError && ["PRESENT_NOT_ACTIVE", "PRESENT_EXPIRED"].includes(error.code)) {
             throw notAvailable("项目当前不可购买");
           }
@@ -200,7 +198,7 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
         if (!result.assetLedgerEntries.length) throw notAvailable("项目当前没有可发放内容");
         holdings = [...result.holdings];
         ledger.push(...result.assetLedgerEntries);
-        redemptions.push({ kind: "redemption", record: result.redeemRecord, mint: code });
+        claims.push({ kind: "claim", claim: result.claim });
       }
     }
     const { items, presentName } = orderSummary(lines);
@@ -212,7 +210,7 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
     try {
       await journaled(repos.events).commit({ id: `self:${input.operationId}`, name: "gift.purchased", playerId, occurredAt: now,
         payload: { ...order, ...(payments.length ? { payments, timeZone: shop.time_zone } : {}) } },
-        [...receipts, assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...redemptions,
+        [...receipts, assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...claims,
           { kind: "proofs", orderId: input.operationId, proofs: input.proofs }]);
     } catch (error) {
       if (review && String(error).includes("verified_payment_receipts")) throw Object.assign(invalidProof("该平台订单号已用于领取商品"), { payments });

@@ -229,7 +229,7 @@ export async function normalizePricingConfigDraft(
 
 /**
  * A period with an absolute start and end (`dateTimeRange`) only comes from
- * prism-neo imports; when a price list changes from a date on, that is a
+ * imported plans; when a price list changes from a date on, that is a
  * scheduled change. A save may keep such a period exactly as stored, but not
  * add one or move its dates.
  */

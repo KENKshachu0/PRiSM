@@ -1030,8 +1030,8 @@ function Optional({
     },
     {
       icon: Database,
-      title: "数据备份与从 prism-neo 迁移",
-      description: "导出恢复 JSON 备份，或导入 prism-neo 的玩家余额与规则。",
+      title: "数据备份与恢复",
+      description: "导出 JSON 备份，需要时导入恢复。",
       to: `${base}/settings?group=data`,
     },
   ];

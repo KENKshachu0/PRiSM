@@ -52,7 +52,9 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
   sqlite.run("CREATE TRIGGER fail_order BEFORE INSERT ON device_events WHEN NEW.name='gift.purchased' BEGIN SELECT RAISE(ABORT, 'order failed'); END");
   await expect(purchaseGiftCart(db, SHOP, "player", await order(db, "player"))).rejects.toThrow("order failed");
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
-  expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get()).toEqual({ n: 1 });
+  // Buying is claiming a present: no code is made up for it.
+  expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(code_id) AS coded FROM present_claims").get()).toEqual({ n: 1, coded: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_codes").get()).toEqual({ n: 0 });
   sqlite.run("DROP TRIGGER fail_order");
   const next = await order(db, "player");
   sqlite.run("UPDATE self_service_gift_offers SET enabled=0");
@@ -153,7 +155,9 @@ test("one order buys several items by the unit and holds once-only items to one"
   expect(bought).toMatchObject({ price: 2500, presentName: "充值 ×2、新手礼包",
     items: [{ presentId: "gift", quantity: 2, price: 1000 }, { presentId: "once", quantity: 1, price: 500 }] });
   expect((await repos.assets.listAssetHoldings("p1")).reduce((sum, holding) => sum + holding.quantity, 0)).toBe(3000);
-  expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get()).toEqual({ n: 3 });
+  // Buying is claiming a present: no code is made up for it.
+  expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(code_id) AS coded FROM present_claims").get()).toEqual({ n: 3, coded: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_codes").get()).toEqual({ n: 0 });
   expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
   expect((await listSelfServiceGiftOffers(db, "shop", "p1")).map((offer) => offer.limit)).toEqual([99, 0]);
   await expect(purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }]))).rejects.toThrow("购物车是空的");

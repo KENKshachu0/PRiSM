@@ -186,13 +186,13 @@ export const sqliteSchema = [
     grants_json TEXT NOT NULL,
     PRIMARY KEY (shop_id, id)
   )`,
-  `CREATE TABLE IF NOT EXISTS redeem_records (
+  `CREATE TABLE IF NOT EXISTS present_claims (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
     id TEXT NOT NULL,
     player_id TEXT NOT NULL,
-    code_id TEXT NOT NULL,
     present_id TEXT NOT NULL,
-    redeemed_at TEXT NOT NULL,
+    code_id TEXT,
+    claimed_at TEXT NOT NULL,
     FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
     FOREIGN KEY (shop_id, code_id) REFERENCES redeem_codes(shop_id, id),
     PRIMARY KEY (shop_id, id)
@@ -360,8 +360,8 @@ export const sqliteSchema = [
   `CREATE INDEX IF NOT EXISTS idx_player_identities_player ON player_identities(shop_id, player_id)`,
   `CREATE INDEX IF NOT EXISTS idx_player_sessions_token ON player_sessions(shop_id, token_hash)`,
   `CREATE INDEX IF NOT EXISTS idx_asset_holdings_player ON asset_holdings(shop_id, player_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_redeem_records_code ON redeem_records(shop_id, code_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_redeem_records_player_present ON redeem_records(shop_id, player_id, present_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_present_claims_code ON present_claims(shop_id, code_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_present_claims_player_present ON present_claims(shop_id, player_id, present_id)`,
   `CREATE INDEX IF NOT EXISTS idx_device_commands_status_requested ON device_commands(shop_id, status, requested_at)`,
   `CREATE INDEX IF NOT EXISTS idx_device_commands_player_requested ON device_commands(shop_id, player_id, requested_at, type, status)`,
   `CREATE INDEX IF NOT EXISTS idx_device_states_reported_at ON device_states(shop_id, reported_at)`,

@@ -130,11 +130,11 @@ describe("bot connection", () => {
       expect(replies.filter((reply) => reply.status === 200)).toHaveLength(Math.min(limit, 20));
       expect(replies.filter((reply) => reply.status !== 200).map((reply) => reply.body.error.code))
         .toEqual(Array(Math.max(20 - limit, 0)).fill("REDEEM_CODE_MAX_USE_REACHED"));
-      const firstPlayer = (sqlite.query(`SELECT i.subject FROM redeem_records r JOIN player_identities i ON i.shop_id=r.shop_id AND i.player_id=r.player_id LIMIT 1`).get() as { subject: string }).subject;
+      const firstPlayer = (sqlite.query(`SELECT i.subject FROM present_claims r JOIN player_identities i ON i.shop_id=r.shop_id AND i.player_id=r.player_id LIMIT 1`).get() as { subject: string }).subject;
       await redeem("repeat", firstPlayer);
       const repeat = JSON.parse(ws.sent.at(-1)!);
       expect(repeat.body.error.code).toBe(limit === 5 ? "REDEEM_CODE_MAX_USE_REACHED" : "PRESENT_ONCE_PER_PLAYER_REDEEMED");
-      expect((sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get() as { n: number }).n).toBe(Math.min(limit, 20));
+      expect((sqlite.query("SELECT COUNT(*) AS n FROM present_claims").get() as { n: number }).n).toBe(Math.min(limit, 20));
       expect((sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE effects_json IS NOT NULL").get() as { n: number }).n).toBe(Math.min(limit, 20));
       expect((sqlite.query("SELECT COUNT(*) AS n FROM operation_locks").get() as { n: number }).n).toBe(0);
     } finally { sqlite.close(); }

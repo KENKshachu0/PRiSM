@@ -686,7 +686,7 @@ function PeriodCard({
                 />
               </Field>
               {rule.dateTimeRange && (
-                // Only prism-neo imports carry an absolute start and end. Dates a
+                // Only imported plans carry an absolute start and end. Dates a
                 // price list changes from are a scheduled change now, so this
                 // is shown, not edited; the period can still be removed.
                 <p className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-ink/15 px-3 py-2 text-xs text-ink/60">

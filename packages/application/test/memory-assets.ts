@@ -5,7 +5,7 @@ import type {
   DeviceEvent,
   EventEffect,
   Player,
-  RedeemRecord,
+  PresentClaim,
   ShopEvent,
   ShopEventStore,
 } from "@prism/core";
@@ -16,7 +16,7 @@ export class MemoryAssetRepository implements AssetRepository, ShopEventStore {
   /** What the asset effects said had changed, in commit order. */
   ledgerEntries: AssetLedgerEntry[] = [];
   events: ShopEvent[] = [];
-  private readonly others: { redemption?: (record: RedeemRecord) => Promise<void>; player?: (player: Player) => Promise<void> } = {};
+  private readonly others: { claim?: (claim: PresentClaim) => Promise<void>; player?: (player: Player) => Promise<void> } = {};
 
   constructor(private readonly holdings: AssetHolding[] = []) {}
 
@@ -34,7 +34,7 @@ export class MemoryAssetRepository implements AssetRepository, ShopEventStore {
     if (this.events.some((committed) => committed.id === event.id)) throw new Error(`Event ${event.id} was committed already`);
     this.events.push({ ...event });
     for (const effect of effects) {
-      if (effect.kind === "redemption") await this.others.redemption?.(effect.record);
+      if (effect.kind === "claim") await this.others.claim?.(effect.claim);
       if (effect.kind === "player") await this.others.player?.(effect.player);
       if (effect.kind !== "asset") continue;
       const next = this.holdings

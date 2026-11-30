@@ -163,7 +163,7 @@ bun test packages/server/test/shop-data-transfer.test.ts
 - 迁移 `0045_default_group_and_front_desk.sql` 把每家店的默认计费方案搬到默认资源组这一行，清空 `entry_pricing_ids_json`（列保留但不再读写），并给已开前台收银的店铺建「前台」资源。
 - 扫码票据的资源视图新增 `billed`（该资源是否计费）。查询里的判定见 `packages/server/src/resources/billed-sql.ts`。
 - **App Clip 兼容字段**：已发布的 App Clip（`hinata_go/ios/PrismClip/Models.swift`）把店铺概览 `GET /api/v1/shops/:shopCode` 的 `shop.billingEnabled` 当作必填字段解码，缺失会导致整页读取失败；扫码资源视图的 `shop.billingEnabled` 用来区分「无硬件但需确认计费」和「无事可做」。因此这两处仍返回只读的 `billingEnabled`，背后没有开关：店铺概览里表示是否有任一资源计费（`shopBillsSql`），扫码资源视图里等于该资源的 `billed`。平台和网页不再据此做任何判断；App Clip 改用 `billed` 并发布后才能删除。
-- 迁移 `0044_retire_shop_billing_switch.sql` 清空所有未启用计费店铺的默认方案、资源组方案和资源专属方案，让它们保持免费，而不会因残留的方案（例如以停用状态导入的 prism-neo 规则）突然开始计费。`billing_enabled` 列保留但不再读写，因为 D1 结构变更在 `deploy:beta` 中先于数据转换执行，不能简单删列。
+- 迁移 `0044_retire_shop_billing_switch.sql` 清空所有未启用计费店铺的默认方案、资源组方案和资源专属方案，让它们保持免费，而不会因残留的方案（例如以停用状态导入的旧规则）突然开始计费。`billing_enabled` 列保留但不再读写，因为 D1 结构变更在 `deploy:beta` 中先于数据转换执行，不能简单删列。
 - 备份文件的 `settings.billingEnabled` 改为可选并已停用：新导出不再写入；导入旧文件时若为 `false`，会同样清空该店所有方案设置（`freeShopStatements`）。
 
 

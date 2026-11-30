@@ -39,7 +39,7 @@ import type {
   PricingHistoryRepository,
   Present,
   RedeemCode,
-  RedeemRecord,
+  PresentClaim,
   RedeemRepository,
   Session,
   SessionRepository,
@@ -716,7 +716,7 @@ const redeemCodeSelectSql = (executor: SqlExecutor) => `SELECT rc.id,
        rc.max_use_count,
        COUNT(rr.id) AS usage_count
 FROM (SELECT * FROM redeem_codes WHERE shop_id = ${sqlShop(executor)}) rc
-LEFT JOIN (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(executor)}) rr ON rr.code_id = rc.id`;
+LEFT JOIN (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(executor)}) rr ON rr.code_id = rc.id`;
 
 function createRedeemRepository(
   input: CreateSqlRepositoriesInput,
@@ -819,16 +819,16 @@ function createRedeemRepository(
       return rows.map(toRedeemCode);
     },
 
-    async listRedeemRecords() {
-      const rows = await input.executor.all<RedeemRecordRow>(
-        `SELECT player_id, code_id, present_id, redeemed_at FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)})`,
+    async listPresentClaims() {
+      const rows = await input.executor.all<PresentClaimRow>(
+        `SELECT player_id, present_id, code_id, claimed_at FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)})`,
       );
-      return rows.map(toRedeemRecord);
+      return rows.map(toPresentClaim);
     },
 
     async countRedeemCodeUses(codeId) {
       const row = await input.executor.first<{ count: number }>(
-        `SELECT COUNT(*) AS count FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) WHERE code_id = ?`,
+        `SELECT COUNT(*) AS count FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) WHERE code_id = ?`,
         [codeId],
       );
       return row?.count ?? 0;
@@ -837,19 +837,19 @@ function createRedeemRepository(
     async getRedemptionCounts(codeId, playerId, presentId) {
       const row = await input.executor.first<{ codeUses: number; playerPresentUses: number }>(
         `SELECT
-           (SELECT COUNT(*) FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)} AND code_id = ?) AS codeUses,
-           (SELECT COUNT(*) FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)} AND player_id = ? AND present_id = ?) AS playerPresentUses`,
+           (SELECT COUNT(*) FROM present_claims WHERE shop_id = ${sqlShop(input.executor)} AND code_id = ?) AS codeUses,
+           (SELECT COUNT(*) FROM present_claims WHERE shop_id = ${sqlShop(input.executor)} AND player_id = ? AND present_id = ?) AS playerPresentUses`,
         [codeId, playerId, presentId],
       );
       return row!;
     },
 
-    async hasPlayerRedeemedPresent(playerId, presentId) {
+    async countPresentClaims(playerId, presentId) {
       const row = await input.executor.first<{ count: number }>(
-        `SELECT COUNT(*) AS count FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) WHERE player_id = ? AND present_id = ?`,
+        `SELECT COUNT(*) AS count FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) WHERE player_id = ? AND present_id = ?`,
         [playerId, presentId],
       );
-      return (row?.count ?? 0) > 0;
+      return row?.count ?? 0;
     },
   };
 }
@@ -1197,11 +1197,11 @@ type PresentRow = {
   grants_json: string;
 };
 
-type RedeemRecordRow = {
+type PresentClaimRow = {
   player_id: string;
-  code_id: string;
   present_id: string;
-  redeemed_at: string;
+  code_id: string | null;
+  claimed_at: string;
 };
 
 type SettlementRow = {
@@ -1477,12 +1477,12 @@ function toOptionalDateValue(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function toRedeemRecord(row: RedeemRecordRow): RedeemRecord {
+function toPresentClaim(row: PresentClaimRow): PresentClaim {
   return {
     playerId: row.player_id,
-    codeId: row.code_id,
     presentId: row.present_id,
-    redeemedAt: new Date(row.redeemed_at),
+    codeId: row.code_id,
+    claimedAt: new Date(row.claimed_at),
   };
 }
 

@@ -16,7 +16,7 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
   - `device-command`：设备动作授权、设施/游戏机器目标分类、执行器选择、投币冷却、响应确认（ACK）和过期状态流转。
   - `bot-message`：平台写给 Bot 说的话的格式（文字片段和玩家片段，玩家由 Bot 按聊天平台称呼），播报和各命令的回复（服务端 `resources/bot-replies.ts`，命令在 `resources/bot-commands.ts`）都用它。
   - `shop-announcements`：自描述的店内事件与 Bot 播报注册表（每个事件就地声明标签 `tags`、类型 `attempt`/`fact`/`notice`、可读名称 `label`、默认文案 `text`、参数定义与提取器 `params` 及事件匹配规则 `match`），自动派生模板列表 `botAnnouncementTemplates`、`announcementTags` 与操作记录兜底标签 `announcementEventLabels`，服务端、操作历史和 Bot 后台面板都直接消费这一处。分类只使用 `tags`，不再导出 `AnnouncementTopic` / `announcementTopics` 或在事件上保留 `topic`；预览样例 `announcementSamplesOf(key)` 只从该事件合并后的参数声明派生，未知事件返回空对象，不再维护全局 `announcementSamples` 字典。
-  - `storage-ports`：场次、资产、兑换记录、结算、设备命令、玩家和计费配置的仓储契约（Repository Ports）。
+  - `storage-ports`：场次、资产、礼物领取记录、结算、设备命令、玩家和计费配置的仓储契约（Repository Ports）。
 - `packages/storage-sql`：兼容 SQLite/D1 的 DDL、写仓储和 SQL 读模型。需要聚合多张表的列表由这里用单条关联查询完成，再调用 core 的统一领域判断；运行时适配器仅提供 SQL 执行器。
 - `packages/page-protocol`：扫码页的区块类型、容器遍历与表单规则，服务端与网页共用同一份定义，不依赖任何运行时。见 [扫码页](player-page.md)。
 - `packages/adapter-sqlite`：本地部署下的 Bun SQLite 执行器包装。
@@ -120,7 +120,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
   | 副作用 | 做什么 | 事件上记什么 |
   | --- | --- | --- |
   | `asset` | 改 `asset_holdings` | 每笔变化的资产、`delta`、`reason`（`reason` 只用来区分同一事件里的几笔，如优惠券抵扣与扣余额） |
-  | `redemption` | 写兑换记录，限次按它计算；自助购买每一份还带上为它生成的一次性兑换码 | 兑换码与礼物编号 |
+  | `claim` | 写礼物领取记录（`present_claims`）：谁领了哪个礼物，每人限领按它计算；只有用兑换码领取时才记兑换码，购买等其他方式为空 | 礼物编号与兑换码编号（可空） |
   | `player` | 建玩家，用于带赠礼的建档 | 仅类型 |
   | `payment` | 用掉一笔转账：写入付款订单号查重表，同一笔不能付两次 | 平台与订单号 |
   | `visit` | 停止（只作用于仍在计费的）、开始、标记已付 `sessions`；唯一索引和版本触发器拒绝时整次提交失败 | 每条场次一条：`closed`／`opened`／`paid`、场次与方案编号 |

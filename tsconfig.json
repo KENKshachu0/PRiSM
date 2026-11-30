@@ -23,9 +23,6 @@
       "path": "./packages/server"
     },
     {
-      "path": "./packages/migration"
-    },
-    {
       "path": "./packages/prism-web"
     }
   ]

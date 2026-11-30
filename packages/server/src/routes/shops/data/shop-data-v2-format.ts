@@ -5,6 +5,7 @@ import {
   backupSchema,
   businessTables,
   configurationTables,
+  redeemRecordsTable,
   tableSchemas,
   type DataRow,
 } from "./shop-data-format.js";
@@ -257,8 +258,8 @@ const v2BusinessTables = [
   "account_links",
   "checkout_report_states",
 ] as const;
-export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number];
-/** The tables the current format (v9) carries; export writes exactly these. */
+export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable;
+/** The tables the current format (v10) carries; export writes exactly these. */
 export const currentTablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? fullBusinessTables : fullConfigurationTables;
 const v7TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
@@ -314,7 +315,7 @@ function buildSchemas(tables: readonly FullTable[], ddl: readonly string[]) {
   return result;
 }
 
-/** The current (v9) table shapes. */
+/** The current (v10) table shapes. */
 export const schemas = buildSchemas(fullBusinessTables, [...sqliteSchema, ...extraSchema]);
 // A machine may only name a group the backup also carries.
 schemas.machines = {
@@ -345,9 +346,9 @@ v3Schemas.device_operations = v4Operations;
 v3Schemas.device_events = v5Events;
 const v2Schemas = buildSchemas(v2BusinessTables, [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v6SeatSchema]);
 
-export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 export function schemasFor(version: FormatVersion): Record<FullTable, TableSchema> {
-  return version === 9
+  return version >= 9
     ? schemas
     : version === 8
     ? v8Schemas
@@ -364,20 +365,25 @@ export function schemasFor(version: FormatVersion): Record<FullTable, TableSchem
             : v2Schemas;
 }
 
+/** The table a file's table is written to, when a later format renamed it. */
+export const importTarget = (table: FullTable): FullTable =>
+  table === "mahjong_seats" ? "table_seats" : table === redeemRecordsTable ? "present_claims" : table;
+
 /**
  * The columns of a file's row that the current table still has. A column the
  * format dropped since the file was written is left out instead of failing
  * the insert.
  */
 export function importColumns(table: FullTable, version: FormatVersion): string[] {
-  const target = table === "mahjong_seats" ? "table_seats" : table;
+  const target = importTarget(table);
+  // `redeemed_at` is the claim's time under its older name; the importer reads it as `claimed_at`.
   const current = new Set(schemas[target]?.columns.map((c) => c.name) ?? []);
   return schemasFor(version)[table].columns.map((c) => c.name).filter((name) => current.size === 0 || current.has(name));
 }
 export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10)]),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -388,17 +394,9 @@ export const fullHeaderSchema = backupSchema
       })
       .strict()
       .optional(),
-    /**
-     * A file converted from another system (prism-neo) that carries business
-     * data only: players, balances, pricing and history. Importing it replaces
-     * those and keeps everything the file knows nothing about: the shop's name,
-     * cover, location and time zone, its settings, resources, resource groups,
-     * bots, staff and device configuration.
-     */
-    partial: z.literal(true).optional(),
   })
   .strict()
-  .refine((value) => value.version === 1 || value.partial || !!value.shopProfile, "v2 and later require shopProfile");
+  .refine((value) => value.version === 1 || !!value.shopProfile, "v2 and later require shopProfile");
 export type FullHeader = z.infer<typeof fullHeaderSchema>;
 export const uploadBytes = 2 * 1024 * 1024 - 8192;
 function baseTables(header: FullHeader): readonly FullTable[] {
@@ -418,10 +416,12 @@ function baseTables(header: FullHeader): readonly FullTable[] {
 }
 /** The tables a file of this header carries. */
 export function fullTables(header: FullHeader): readonly FullTable[] {
-  const tables = baseTables(header);
+  const tables = header.version < 10
+    ? baseTables(header).map((table) => (table === "present_claims" ? redeemRecordsTable : table))
+    : baseTables(header);
   return header.version < 9 && header.scope === "business" ? [...tables, ...assetHistoryTables] : tables;
 }
-export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 9): string[] {
+export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 10): string[] {
   const errors: string[] = [],
     schema = schemasFor(version)[table];
   const columns = schema.columns

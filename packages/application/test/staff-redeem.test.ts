@@ -4,7 +4,7 @@ import type {
   AssetDefinitionRepository,
   Present,
   RedeemCode,
-  RedeemRecord,
+  PresentClaim,
   RedeemRepository,
 } from "@prism/core";
 import { createStaffRedeemService } from "../src/index";
@@ -59,7 +59,7 @@ class MemoryRedeemRepository implements RedeemRepository {
     return this.savedCodes;
   }
 
-  async listRedeemRecords(): Promise<RedeemRecord[]> {
+  async listPresentClaims(): Promise<PresentClaim[]> {
     return [];
   }
 
@@ -71,11 +71,9 @@ class MemoryRedeemRepository implements RedeemRepository {
     return { codeUses: 0, playerPresentUses: 0 };
   }
 
-  async hasPlayerRedeemedPresent(): Promise<boolean> {
-    return false;
+  async countPresentClaims(): Promise<number> {
+    return 0;
   }
-
-  async saveRedeemRecord(): Promise<void> {}
 }
 
 class MemoryAssetDefinitionRepository implements AssetDefinitionRepository {

@@ -7,6 +7,7 @@ import {
   normalizeRedeemCodePrefix,
   PrismDomainError,
   REDEEM_CODE_ALPHABET,
+  claimPresent,
   redeemGift,
 } from "../src/index";
 
@@ -448,5 +449,28 @@ describe("redeemGift", () => {
         );
       }
     });
+  });
+});
+
+describe("claimPresent", () => {
+  const present = { id: "present-1", name: "Gift", status: "active" as const, oncePerPlayer: false, grants: [
+    { assetType: "currency", assetCode: "paid", amount: 5, mergeStrategy: "stack" as const, activeAt: null, expiresAt: null },
+    { assetType: "item", assetCode: "welcome", amount: 1, mergeStrategy: "stack" as const, activeAt: null, expiresAt: null, maxPerPlayer: 1 },
+  ] };
+  const claim = (priorClaims: number, oncePerPlayer = false) => claimPresent({
+    playerId: "player-1", present: { ...present, oncePerPlayer }, existingHoldings: [], priorClaims,
+    source: { reason: "gift.purchase", refId: "order-1" }, now: new Date("2026-06-07T10:00:00.000Z"), idFactory: () => crypto.randomUUID(),
+  });
+
+  it("gives a present without a code, for the reason its caller says", () => {
+    const result = claim(0);
+    expect(result.claim).toEqual({ playerId: "player-1", presentId: "present-1", codeId: null, claimedAt: new Date("2026-06-07T10:00:00.000Z") });
+    expect(result.assetLedgerEntries.map((entry) => [entry.assetCode, entry.reason, entry.refId]))
+      .toEqual([["paid", "gift.purchase", "order-1"], ["welcome", "gift.purchase", "order-1"]]);
+  });
+
+  it("counts earlier claims against each limit, however they came about", () => {
+    expect(claim(1).assetLedgerEntries.map((entry) => entry.assetCode)).toEqual(["paid"]);
+    expect(() => claim(1, true)).toThrow(expect.objectContaining({ code: "PRESENT_ONCE_PER_PLAYER_REDEEMED" }));
   });
 });

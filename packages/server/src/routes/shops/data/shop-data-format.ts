@@ -9,7 +9,7 @@ export const configurationTables = [
 export const businessTables = [
   ...configurationTables, "pricing_config_versions", "pricing_releases", "pricing_release_heads",
   "players", "player_identities", "cashier_profiles", "sessions", "session_pricing_releases",
-  "asset_holdings", "redeem_codes", "redeem_records",
+  "asset_holdings", "redeem_codes", "present_claims",
   "player_checkouts", "checkout_timelines", "settlements", "settlement_charge_items",
   "settlement_adjustments", "pricing_history_entries", "pricing_cap_history_entries",
   "cashier_payments",
@@ -21,7 +21,20 @@ export const retiredTables: readonly string[] = ["business_items", "business_ite
  * what they changed; an import turns the rows into events instead of storing them.
  */
 export const assetHistoryTables = ["asset_transactions", "asset_ledger_entries"] as const;
-export type TableName = typeof businessTables[number] | typeof assetHistoryTables[number];
+/** Files up to v9 name the claims of presents `redeem_records`; an import writes them to `present_claims`. */
+export const redeemRecordsTable = "redeem_records";
+export type TableName = typeof businessTables[number] | typeof assetHistoryTables[number] | typeof redeemRecordsTable;
+const redeemRecordsSchema = `CREATE TABLE IF NOT EXISTS redeem_records (
+    shop_id TEXT NOT NULL DEFAULT 'legacy',
+    id TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    code_id TEXT NOT NULL,
+    present_id TEXT NOT NULL,
+    redeemed_at TEXT NOT NULL,
+    FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
+    FOREIGN KEY (shop_id, code_id) REFERENCES redeem_codes(shop_id, id),
+    PRIMARY KEY (shop_id, id)
+  )`;
 const assetHistorySchema = [
   `CREATE TABLE IF NOT EXISTS asset_transactions (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
@@ -80,8 +93,8 @@ export const backupSchema = z.object({
 }).strict();
 export type ShopBackup = z.infer<typeof backupSchema>;
 // Read only trusted, checked-in SQL. Imported table/column names never become SQL identifiers.
-export const tableSchemas = Object.fromEntries([...businessTables, ...assetHistoryTables].map(table => {
-  const sql = [...sqliteSchema, ...assetHistorySchema].find(sql => sql.startsWith(`CREATE TABLE IF NOT EXISTS ${table} (`));
+export const tableSchemas = Object.fromEntries([...businessTables, ...assetHistoryTables, redeemRecordsTable].map(table => {
+  const sql = [...sqliteSchema, ...assetHistorySchema, redeemRecordsSchema].find(sql => sql.startsWith(`CREATE TABLE IF NOT EXISTS ${table} (`));
   if (!sql) throw new Error(`Missing backup schema: ${table}`);
   const columns = [...sql.matchAll(/\b([a-z_]+)\s+(TEXT|INTEGER|REAL)\b(\s+NOT NULL)?/g)]
     .filter(match => match[1] !== "shop_id")

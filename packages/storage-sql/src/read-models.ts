@@ -469,10 +469,10 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
            rr.code_id,
            rr.player_id,
            p.display_name AS player_display_name,
-           rr.redeemed_at
-         FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) rr
+           rr.claimed_at AS redeemed_at
+         FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)} AND code_id IS NOT NULL) rr
          INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p ON p.id = rr.player_id
-         ORDER BY rr.redeemed_at DESC, rr.code_id`,
+         ORDER BY rr.claimed_at DESC, rr.code_id`,
       );
       return rows.map((row) => ({
         codeId: row.code_id,
@@ -535,7 +535,7 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
           rc.max_use_count,
           COUNT(rr.id) AS usage_count
         FROM (SELECT rowid, * FROM redeem_codes WHERE shop_id = ${sqlShop(input.executor)}) rc
-        LEFT JOIN (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) rr ON rr.code_id = rc.id
+        LEFT JOIN (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) rr ON rr.code_id = rc.id
         ${cteConditions.length ? `WHERE ${cteConditions.join(" AND ")}` : ""}
         GROUP BY rc.rowid, rc.id, rc.code, rc.present_id, rc.active_at, rc.expires_at, rc.max_use_count
       )`;
@@ -566,11 +566,11 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
                rr.code_id,
                rr.player_id,
                p.display_name AS player_display_name,
-               rr.redeemed_at
-             FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) rr
+               rr.claimed_at AS redeemed_at
+             FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) rr
              INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p ON p.id = rr.player_id
              WHERE rr.code_id IN (SELECT value FROM json_each(?))
-             ORDER BY rr.redeemed_at DESC, rr.code_id`,
+             ORDER BY rr.claimed_at DESC, rr.code_id`,
             [JSON.stringify(codeIds)],
           )
         : [];
@@ -1407,12 +1407,12 @@ async function listPlayerRedeemRecords(
        rc.code,
        rr.present_id,
        pr.name AS present_name,
-       rr.redeemed_at
-     FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) rr
+       rr.claimed_at AS redeemed_at
+     FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) rr
      INNER JOIN (SELECT * FROM redeem_codes WHERE shop_id = ${sqlShop(input.executor)}) rc ON rc.id = rr.code_id
      INNER JOIN (SELECT * FROM presents WHERE shop_id = ${sqlShop(input.executor)}) pr ON pr.id = rr.present_id
      WHERE rr.player_id = ?
-     ORDER BY rr.redeemed_at DESC, rr.code_id`,
+     ORDER BY rr.claimed_at DESC, rr.code_id`,
     [playerId],
   );
   return rows.map((row) => ({

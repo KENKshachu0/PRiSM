@@ -27,6 +27,7 @@ const RECORDED_TITLES: Record<string, string> = {
   ...PART_TITLES,
   "session.settlement": "结账",
   "gift.redeem": "兑换码",
+  "gift.purchase": "充值购买",
   "shop.exchange": "小卖铺兑换",
   "staff.asset.grant": "发放资产",
   "admin.grant": "发放资产",

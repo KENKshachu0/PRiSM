@@ -38,18 +38,12 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       ...assetHoldingDeleteStatements(input.executor, event.playerId, effect.holdings.deleteIds),
     ],
   }),
-  redemption: ({ record, mint }, _event, input) => ({
-    records: [{ kind: "redemption", codeId: record.codeId, presentId: record.presentId }],
-    statements: [
-      ...(mint ? [{
-        sql: `INSERT INTO redeem_codes (shop_id, id, code, present_id, active_at, expires_at, max_use_count) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?, ?)`,
-        params: [mint.id, mint.code, mint.presentId, mint.activeAt?.toISOString() ?? null, mint.expiresAt?.toISOString() ?? null, mint.maxUseCount],
-      }] : []),
-      {
-        sql: `INSERT INTO redeem_records (shop_id, id, player_id, code_id, present_id, redeemed_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?)`,
-        params: [input.id(), record.playerId, record.codeId, record.presentId, record.redeemedAt.toISOString()],
-      },
-    ],
+  claim: ({ claim }, _event, input) => ({
+    records: [{ kind: "claim", presentId: claim.presentId, codeId: claim.codeId }],
+    statements: [{
+      sql: `INSERT INTO present_claims (shop_id, id, player_id, present_id, code_id, claimed_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?)`,
+      params: [input.id(), claim.playerId, claim.presentId, claim.codeId, claim.claimedAt.toISOString()],
+    }],
   }),
   player: ({ player }, _event, input) => ({
     records: [{ kind: "player" }],

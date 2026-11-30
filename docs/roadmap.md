@@ -74,7 +74,7 @@
 - [x] **API 分层设计**：Dashboard 和机器人调用 Hono HTTP API，机器软件使用独立的 Machine WebSocket 协议。
 - [x] **CF Worker 云端组装**：在 `@prism/adapter-d1` 与运行时模块的配合下，无需更改业务代码即可在 D1/Worker 上发布。
 - [x] **本地 Bun 组装**：通过 `@prism/adapter-sqlite` 实现在小主机或店长电脑上双击 Bun 即可本地运行。
-- [x] **双平移数据迁移工具**：`@prism/migration` 模块包含 Postgres 和 SQLite 导出指令，可直接将旧的 postgresql pg_dump 包转换后写入新库。
+- [x] **旧系统数据迁移工具**：曾提供从 prism-neo 导出并写入新库的工具与后台导入；旧系统已无人使用，相关代码已删除。
 
 ### J. 金额精度纪律
 - [x] **统一比较入口**：`packages/core/src/money.ts` 提供 `compareMoney` / `isPositiveQuantity` / `isZeroQuantity` / `normalizeQuantity`，替换全项目所有 `quantity > 0`、`amount === 0`、`available < amount` 这类在 `REAL` 列上不可靠的精确比较。

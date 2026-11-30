@@ -597,11 +597,11 @@ describe("createD1Repositories", () => {
       oncePerPlayer: true,
     });
 
-    await repositories.events.commit({ id: "redeemed-1", name: "gift.redeemed", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} }, [{ kind: "redemption", record: {
+    await repositories.events.commit({ id: "redeemed-1", name: "gift.redeemed", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} }, [{ kind: "claim", claim: {
       playerId: "player-1",
       codeId: "code-1",
       presentId: "present-1",
-      redeemedAt: new Date("2026-06-07T10:00:00.000Z"),
+      claimedAt: new Date("2026-06-07T10:00:00.000Z"),
     } }]);
 
     await expect(
@@ -616,8 +616,8 @@ describe("createD1Repositories", () => {
       ],
     );
     await expect(
-      repositories.redeems.hasPlayerRedeemedPresent("player-1", "present-1"),
-    ).resolves.toBe(true);
+      repositories.redeems.countPresentClaims("player-1", "present-1"),
+    ).resolves.toBe(1);
   });
 
   it("rolls back a D1 asset batch when a ledger statement fails", async () => {

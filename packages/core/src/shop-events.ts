@@ -1,6 +1,6 @@
 import type { AssetHoldingChanges, AssetLedgerEntry } from "./assets";
 import type { DeviceEvent, DeviceEventVia } from "./device-events";
-import type { RedeemCode, RedeemRecord } from "./redeem";
+import type { PresentClaim } from "./redeem";
 import type { Session } from "./session";
 import type { PlayerCheckout, SettlementRecord } from "./settlement";
 import type { Player, PricingCapHistoryEntry, PricingHistoryEntry } from "./storage-ports";
@@ -32,11 +32,8 @@ export type ShopEvent = {
 export type EventEffect =
   /** The player's holdings move. `changes` is what moved, `holdings` how the stored rows end up. */
   | { kind: "asset"; holdings: AssetHoldingChanges; changes: readonly AssetLedgerEntry[] }
-  /**
-   * A gift was taken: what use limits of codes and once-per-player gifts count.
-   * `mint` is a code made for this redemption alone, as each unit of a purchase has.
-   */
-  | { kind: "redemption"; record: RedeemRecord; mint?: RedeemCode }
+  /** A present was had: what use limits of codes and per-player limits count. */
+  | { kind: "claim"; claim: PresentClaim }
   /** The player the event is about was created. */
   | { kind: "player"; player: Player }
   /** A transfer paid for this and can pay for nothing else. */
@@ -85,7 +82,7 @@ export type PaymentReceipt = {
 export type EventEffectRecord =
   /** `delta` is in stored units; `reason` tells the changes of one event apart, such as a coupon from the payment. */
   | { kind: "asset"; assetType: string; assetCode: string; delta: number; reason: string }
-  | { kind: "redemption"; codeId: string; presentId: string }
+  | { kind: "claim"; presentId: string; codeId: string | null }
   | { kind: "player" }
   | { kind: "payment"; platform: PaymentReceipt["platform"]; orderNumber: string }
   /** One visit effect leaves a record per change. */

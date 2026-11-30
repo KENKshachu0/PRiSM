@@ -11,7 +11,7 @@ import type {
   ShopEventStore,
   Present,
   RedeemCode,
-  RedeemRecord,
+  PresentClaim,
   RedeemRepository,
   SessionRepository,
   SettlementRecord,
@@ -53,7 +53,7 @@ class InMemoryAssetRepository implements AssetRepository, ShopEventStore {
   private assets = new Map<string, AssetHolding[]>();
   readonly events: DeviceEvent[] = [];
 
-  constructor(private readonly redeems?: { records: RedeemRecord[] }) {}
+  constructor(private readonly redeems?: { records: PresentClaim[] }) {}
 
   async listAssetHoldings(playerId: string): Promise<AssetHolding[]> {
     return this.assets.get(playerId)?.map((holding) => ({ ...holding })) ?? [];
@@ -62,9 +62,9 @@ class InMemoryAssetRepository implements AssetRepository, ShopEventStore {
   async commit(event: ShopEvent, effects: readonly EventEffect[]): Promise<DeviceEvent> {
     const records: EventEffectRecord[] = [];
     for (const effect of effects) {
-      if (effect.kind === "redemption") {
-        this.redeems?.records.push(effect.record);
-        records.push({ kind: "redemption", codeId: effect.record.codeId, presentId: effect.record.presentId });
+      if (effect.kind === "claim") {
+        this.redeems?.records.push(effect.claim);
+        records.push({ kind: "claim", presentId: effect.claim.presentId, codeId: effect.claim.codeId });
       }
       if (effect.kind !== "asset") continue;
       const next = (this.assets.get(event.playerId) ?? [])
@@ -88,7 +88,7 @@ class InMemoryAssetRepository implements AssetRepository, ShopEventStore {
 }
 
 class InMemoryRedeemRepository implements RedeemRepository {
-  records: RedeemRecord[] = [];
+  records: PresentClaim[] = [];
 
   async findRedeemCodeByCode() {
     return null;
@@ -114,7 +114,7 @@ class InMemoryRedeemRepository implements RedeemRepository {
     return [];
   }
 
-  async listRedeemRecords(): Promise<RedeemRecord[]> {
+  async listPresentClaims(): Promise<PresentClaim[]> {
     return this.records;
   }
 
@@ -129,8 +129,8 @@ class InMemoryRedeemRepository implements RedeemRepository {
     };
   }
 
-  async hasPlayerRedeemedPresent(playerId: string, presentId: string): Promise<boolean> {
-    return this.records.some((record) => record.playerId === playerId && record.presentId === presentId);
+  async countPresentClaims(playerId: string, presentId: string): Promise<number> {
+    return this.records.filter((record) => record.playerId === playerId && record.presentId === presentId).length;
   }
 
 }
@@ -173,7 +173,7 @@ describe("storage ports", () => {
         holdings: { upserts: [{ id: "holding-1", assetType: "currency", assetCode: "paid", quantity: centsOf(100) }], deleteIds: [] },
         changes: [{ assetType: "currency", assetCode: "paid", delta: centsOf(100), reason: "gift.redeem", refId: "code-1" }],
       },
-      { kind: "redemption", record: { playerId: "player-1", codeId: "code-1", presentId: "present-1", redeemedAt: new Date("2026-06-07T10:06:00.000Z") } },
+      { kind: "claim", claim: { playerId: "player-1", codeId: "code-1", presentId: "present-1", claimedAt: new Date("2026-06-07T10:06:00.000Z") } },
     ]);
     await settlements.saveSettlement({
       settlement: {
@@ -213,10 +213,10 @@ describe("storage ports", () => {
     // What changed is read off the event that changed it.
     expect(assets.events.map((event) => event.effects)).toEqual([[
       { kind: "asset", assetType: "currency", assetCode: "paid", delta: centsOf(100), reason: "gift.redeem" },
-      { kind: "redemption", codeId: "code-1", presentId: "present-1" },
+      { kind: "claim", presentId: "present-1", codeId: "code-1" },
     ]]);
     await expect(redeems.countRedeemCodeUses("code-1")).resolves.toBe(1);
-    await expect(redeems.hasPlayerRedeemedPresent("player-1", "present-1")).resolves.toBe(true);
+    await expect(redeems.countPresentClaims("player-1", "present-1")).resolves.toBe(1);
     await expect(settlements.findSettlementBySessionId("session-1")).resolves.toEqual({
       settlement: {
         sessionId: "session-1",

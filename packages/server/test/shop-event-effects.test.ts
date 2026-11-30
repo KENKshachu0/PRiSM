@@ -50,7 +50,7 @@ async function fixture() {
 test("a redeemed code, what it gave and the record that uses it up are one commit, told without anyone publishing it", async () => {
   const { sqlite, repos, deps, events, announced } = await fixture();
   // The record that counts the code as used cannot be written: nothing may have been given.
-  sqlite.run("CREATE TRIGGER no_record BEFORE INSERT ON redeem_records BEGIN SELECT RAISE(ABORT, 'record failed'); END");
+  sqlite.run("CREATE TRIGGER no_record BEFORE INSERT ON present_claims BEGIN SELECT RAISE(ABORT, 'record failed'); END");
   await expect(deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" })).rejects.toThrow("record failed");
   expect(await repos.assets.listAssetHoldings("p1")).toEqual([]);
   expect(await events()).toEqual([]);
@@ -63,7 +63,7 @@ test("a redeemed code, what it gave and the record that uses it up are one commi
     payload: { presentId: "gift", presentName: "开业礼包", codeId: "code", code: "OPEN-1", granted: [{ name: "兑换券", quantity: 3 }] },
     effects: [
       { kind: "asset", assetType: "item", assetCode: "ticket", delta: 3, reason: "gift.redeem" },
-      { kind: "redemption", codeId: "code", presentId: "gift" },
+      { kind: "claim", presentId: "gift", codeId: "code" },
     ],
   }]);
   expect(announced.map((event) => event.key)).toEqual(["gift.redeemed"]);

@@ -14,9 +14,15 @@ const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
 const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_order_proofs","pricing_changes"];
+/** The tables of a v9 export of the same shop: claims of presents under their older name. */
+function v9Tables(current:Tables):Tables{
+  return Object.fromEntries(Object.entries(current).map(([table,rows])=>table==="present_claims"
+    ?["redeem_records",rows.map(({claimed_at,...row})=>({...row,redeemed_at:claimed_at!}))]
+    :[table,rows]));
+}
 /** The tables of a v8 export of the same shop: the asset history in two tables of its own, and events that did not say what changed. */
 function v8Tables(current:Tables):Tables{
-  return {...current,
+  return {...v9Tables(current),
     ...(current.players?{asset_transactions:[],asset_ledger_entries:[]}:{}),
     ...(current.device_events?{device_events:current.device_events.map(({effects_json:_effects,...row})=>row)}:{})};
 }
@@ -105,7 +111,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(9);
+    expect(current.version).toBe(10);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -173,7 +179,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(9);
+    expect(backup.version).toBe(10);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -210,7 +216,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(9);
+    expect(backup.version).toBe(10);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -376,7 +382,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(9);
+    expect(backup.version).toBe(10);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -551,7 +557,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(9);
+    expect(backup.version).toBe(10);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -689,44 +695,28 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     expect(applied.status).toBe(200);
   }
 
-  it("imports a prism-neo file as business data only, keeping the shop's own profile, settings and resources",async()=>{
+  it("keeps who had which present, from a current file and from one that called it redeem_records",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
-    const now=new Date().toISOString();
-    // A configured shop: its own name, cover, place and time zone, settings, a bot,
-    // a door in a priced group, and plans of its own.
-    sqlite.run("UPDATE shops SET name='云谷店',latitude=22.54,longitude=114.06,radius_meters=120,hero_data='data:image/png;base64,AAAA' WHERE id='destination'");
-    sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('destination','store.profile',?,?)",[JSON.stringify({name:"云谷店",timeZone:"Asia/Shanghai"}),now]);
-    sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('destination','devices.ttlock_connection',?,?)",[JSON.stringify({clientId:"lock"}),now]);
-    sqlite.run("INSERT INTO shop_billing_settings(shop_id,auto_register,identity_binding_required,bot_contact) VALUES ('destination',0,1,'发送 {code}')");
-    sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('destination','bot-token','Bot','integration','prism_integration','hash','active',?)",[now]);
-    sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
-      VALUES ('destination','old-plan','time.priority','旧方案',1,'active',?,?,?)`,
-      [JSON.stringify({id:"old-plan",timeZone:"UTC",rules:[{id:"r",label:"全天",priority:0,timeRange:{start:"00:00",end:"00:00"},pricing:{unitMinutes:60,unitPrice:100,roundGraceMinutes:0,priceCap:0}}]}),now,now]);
-    sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,created_at,updated_at) VALUES ('destination','default','默认资源组',1,'old-plan',?,?),('destination','rest','休息区',1,'old-plan',?,?)",[now,now,now,now]);
-    sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted,resource_group_id) VALUES ('door','door-pub','destination','大门','','rest')");
+    const at="2026-01-02T00:00:00.000Z";
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','P','active',?)",[at]);
+    sqlite.run("INSERT INTO presents(shop_id,id,name,once_per_player,status,grants_json) VALUES ('source','gift','礼包',0,'active','[]')");
+    sqlite.run("INSERT INTO redeem_codes(shop_id,id,code,present_id,max_use_count) VALUES ('source','c1','SUMMER','gift',5)");
+    sqlite.run("INSERT INTO present_claims(shop_id,id,player_id,present_id,code_id,claimed_at) VALUES ('source','by-code','p1','gift','c1',?),('source','bought','p1','gift',NULL,?)",[at,at]);
+    const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
+    const current=await exported.json() as {tables:Tables;[key:string]:unknown};
+    const claims=(shop:string)=>sqlite.query("SELECT id,code_id AS code,claimed_at AS at FROM present_claims WHERE shop_id=? ORDER BY id").all(shop);
+    await restore(app,env,headers,"destination",current);
+    // A claim that came by no code says so.
+    expect(claims("destination")).toEqual([{id:"bought",code:null,at},{id:"by-code",code:"c1",at}]);
 
-    // What the web's prism-neo converter (prism-web/src/prism-neo-convert.ts) writes
-    // for one player and one night rule; the browser drops `counts` before upload.
-    const file=JSON.parse(readFileSync(resolve(import.meta.dir,"fixtures/prism-neo-converted.json"),"utf8")) as {tables:Tables;[key:string]:unknown};
-    expect(file.partial).toBe(true);
-    await restore(app,env,headers,"destination",file);
-
-    // The file's business data replaced the shop's.
-    expect(sqlite.query("SELECT id FROM players WHERE shop_id='destination'").all()).toEqual([{id:"legacy:user:7"}]);
-    expect(sqlite.query("SELECT id FROM pricing_configs WHERE shop_id='destination'").all()).toEqual([{id:"legacy:pricing-config:time-priority"}]);
-    // Everything prism-neo knows nothing about is kept.
-    expect(sqlite.query("SELECT name,latitude,longitude,radius_meters,hero_data IS NOT NULL AS hero FROM shops WHERE id='destination'").get())
-      .toEqual({name:"云谷店",latitude:22.54,longitude:114.06,radius_meters:120,hero:1});
-    const setting=(key:string)=>JSON.parse((sqlite.query("SELECT value_json FROM app_settings WHERE shop_id='destination' AND key=?").get(key) as {value_json:string}).value_json);
-    expect(setting("store.profile")).toEqual({name:"云谷店",timeZone:"Asia/Shanghai"});
-    expect(setting("devices.ttlock_connection")).toEqual({clientId:"lock"});
-    expect(sqlite.query("SELECT identity_binding_required AS binding,bot_contact AS contact FROM shop_billing_settings WHERE shop_id='destination'").get())
-      .toEqual({binding:1,contact:"发送 {code}"});
-    expect(sqlite.query("SELECT id FROM api_tokens WHERE shop_id='destination'").all()).toEqual([{id:"bot-token"}]);
-    expect(sqlite.query("SELECT id,resource_group_id AS groupId FROM machines WHERE shop_id='destination'").all()).toEqual([{id:"door",groupId:"rest"}]);
-    // The shop's old plan is gone: its group turns free, and the default group bills the imported plan.
-    expect(sqlite.query("SELECT id,default_pricing_config_id AS plan FROM resource_groups WHERE shop_id='destination' ORDER BY id").all())
-      .toEqual([{id:"default",plan:"legacy:pricing-config:time-priority"},{id:"rest",plan:null}]);
+    // An older file has only coded claims: its rows land in the same table.
+    const old=await transferFixture();
+    const coded={...current.tables,present_claims:current.tables.present_claims!.filter(row=>row.code_id!==null)};
+    await restore(old.app,old.env,old.headers,"destination",{...current,version:9,tables:v9Tables(coded)});
+    expect(old.sqlite.query("SELECT id,code_id AS code,claimed_at AS at FROM present_claims WHERE shop_id='destination'").all())
+      .toEqual([{id:"by-code",code:"c1",at}]);
+    sqlite.close();
+    old.sqlite.close();
   });
 
   it("carries device capabilities, secrets and history, and gives a copy its own relay identity",async()=>{
