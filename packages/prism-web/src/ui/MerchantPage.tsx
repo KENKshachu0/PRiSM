@@ -1,17 +1,36 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
+  Link,
   NavLink,
   Navigate,
   useNavigate,
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import { Plus, Store } from "lucide-react";
+import {
+  BarChart3,
+  Compass,
+  Cpu,
+  Gamepad2,
+  IdCard,
+  LayoutDashboard,
+  Menu,
+  Plus,
+  Receipt,
+  Settings,
+  Shield,
+  Store,
+  Ticket,
+  UserRound,
+  Users,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { Api, api, type Shop } from "../api";
 import { useI18n } from "../i18n";
 import { useAuth } from "./AuthContext";
+import { PlayerAccountMenu } from "./PlayerAccountMenu";
 import { RequireLogin } from "./RequireLogin";
-import { useScrollFade } from "./use-scroll-fade";
 import { shopApi } from "./BillingPages";
 import {
   MerchantContext,
@@ -59,7 +78,13 @@ function MerchantContent() {
     window.addEventListener("prism-shop-settings", refresh);
     return () => window.removeEventListener("prism-shop-settings", refresh);
   }, [load]);
-  if (!shops) return <State error={error} />;
+  if (!shops) {
+    return (
+      <MerchantShellLayout>
+        <State error={error} />
+      </MerchantShellLayout>
+    );
+  }
   const shop = shops.find((s) => s.publicId === shopCode);
   if (!shopCode && shops.length && !creating)
     return (
@@ -69,7 +94,7 @@ function MerchantContent() {
       />
     );
   return (
-    <section className="merchant-workspace mx-auto grid w-full min-w-0 gap-3">
+    <section className="merchant-workspace w-full min-w-0">
       {shop ? (
         <Workspace
           key={shop.id}
@@ -80,17 +105,19 @@ function MerchantContent() {
           reload={load}
         />
       ) : (
-        <div className="mx-auto grid max-w-lg gap-5 py-16 text-center">
-          <Store className="mx-auto text-mint" size={36} />
-          <h1 className="text-2xl font-semibold">{t("创建你的店铺")}</h1>
-          <p className="text-sm text-ink/60">
-            {t("创建后，开店指引会带你一步步把资源和计费接入店里。")}
-          </p>
-          <button className={primary} onClick={() => setCreating(true)}>
-            <Plus size={18} />
-            {t("新建店铺")}
-          </button>
-        </div>
+        <MerchantShellLayout create={() => setCreating(true)}>
+          <div className="mx-auto grid max-w-lg gap-5 py-16 text-center">
+            <Store className="mx-auto text-mint" size={36} />
+            <h1 className="text-2xl font-semibold">{t("创建你的店铺")}</h1>
+            <p className="text-sm text-ink/60">
+              {t("创建后，开店指引会带你一步步把资源和计费接入店里。")}
+            </p>
+            <button className={primary} onClick={() => setCreating(true)}>
+              <Plus size={18} />
+              {t("新建店铺")}
+            </button>
+          </div>
+        </MerchantShellLayout>
       )}
       {creating && (
         <Modal title="新建店铺" close={() => setCreating(false)} wide>
@@ -106,6 +133,225 @@ function MerchantContent() {
     </section>
   );
 }
+
+type MerchantTab = {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+};
+
+function MerchantShellLayout({
+  shop,
+  shops = [],
+  section,
+  tabs = [],
+  create,
+  children,
+}: {
+  shop?: Shop;
+  shops?: Shop[];
+  section?: string;
+  tabs?: MerchantTab[];
+  create?: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [shop?.publicId, section]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [mobileNavOpen]);
+
+  const shopSwitcher = shop && (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <select
+        aria-label={t("切换店铺")}
+        className="focus-ring min-w-0 flex-1 truncate rounded-lg border border-ink/15 bg-canvas/70 px-2.5 py-1.5 text-sm font-semibold text-ink"
+        value={shop.publicId}
+        onChange={(e) => navigate(`/merchant/${e.target.value}`)}
+      >
+        {shops.map((s) => (
+          <option value={s.publicId} key={s.id}>
+            {s.name}
+          </option>
+        ))}
+      </select>
+      {create && (
+        <button
+          type="button"
+          className="focus-ring grid size-8 shrink-0 place-items-center rounded-lg border border-ink/15 text-ink/65 transition-colors hover:bg-ink/5 hover:text-ink"
+          aria-label={t("新建店铺")}
+          title={t("新建店铺")}
+          onClick={create}
+        >
+          <Plus size={15} />
+        </button>
+      )}
+    </div>
+  );
+
+  const merchantNav = shop && tabs.length > 0 && (
+    <nav
+      aria-label={t("店家导航")}
+      className="flex-1 space-y-1 overflow-y-auto px-3 py-3"
+    >
+      {tabs.map(({ key, label, icon: Icon }) => (
+        <NavLink
+          key={key}
+          to={`/merchant/${shop.publicId}/${key}`}
+          aria-current={section === key ? "page" : undefined}
+          onClick={() => setMobileNavOpen(false)}
+          className={`focus-ring flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors ${
+            section === key
+              ? "bg-mint/10 font-semibold text-mint"
+              : "text-ink/70 hover:bg-ink/5 hover:text-ink"
+          }`}
+        >
+          <Icon size={17} className="shrink-0" aria-hidden="true" />
+          <span className="truncate">{t(label)}</span>
+        </NavLink>
+      ))}
+    </nav>
+  );
+
+  const siteLinks = (
+    <nav aria-label={t("主导航")} className="space-y-0.5">
+      <Link
+        to="/cards"
+        onClick={() => setMobileNavOpen(false)}
+        className="focus-ring flex items-center gap-2.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink/60 transition-colors hover:bg-ink/5 hover:text-ink"
+      >
+        <IdCard size={15} className="shrink-0" aria-hidden="true" />
+        <span>{t("卡片")}</span>
+      </Link>
+      {user?.role === "admin" && (
+        <Link
+          to="/admin"
+          onClick={() => setMobileNavOpen(false)}
+          className="focus-ring flex items-center gap-2.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink/60 transition-colors hover:bg-ink/5 hover:text-ink"
+        >
+          <Shield size={15} className="shrink-0" aria-hidden="true" />
+          <span>{t("管理")}</span>
+        </Link>
+      )}
+      {user && (
+        <Link
+          to="/settings"
+          onClick={() => setMobileNavOpen(false)}
+          className="focus-ring flex items-center gap-2.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink/60 transition-colors hover:bg-ink/5 hover:text-ink"
+        >
+          <UserRound size={15} className="shrink-0" aria-hidden="true" />
+          <span>{t("账号")}</span>
+        </Link>
+      )}
+    </nav>
+  );
+
+  return (
+    <div className="min-h-dvh lg:flex">
+      {/* Desktop persistent left sidebar — replaces both global and merchant top bars. */}
+      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-ink/10 lg:bg-panel">
+        <div className="space-y-3 border-b border-ink/10 px-4 py-4">
+          <Link to="/" className="site-brand focus-ring w-fit">
+            <span className="grid size-8 place-items-center rounded-xl bg-mint text-white">
+              <Gamepad2 size={17} />
+            </span>
+            PRiSM
+          </Link>
+          {shopSwitcher}
+        </div>
+        {merchantNav ?? <div className="flex-1" />}
+        <div className="space-y-2 border-t border-ink/10 px-3 py-3">
+          {siteLinks}
+          {user && (
+            <div className="merchant-sidebar-account pt-1">
+              <PlayerAccountMenu />
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Mobile / tablet single compact top bar + slide-over navigation drawer. */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="merchant-mobile-bar sticky top-0 z-20 flex items-center gap-2 border-b border-ink/10 px-3 py-2 lg:hidden">
+          <button
+            type="button"
+            className="focus-ring grid size-9 shrink-0 place-items-center rounded-xl text-ink/75 hover:bg-ink/5 hover:text-ink"
+            aria-label={t("打开菜单")}
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(true)}
+          >
+            <Menu size={19} aria-hidden="true" />
+          </button>
+          <div className="min-w-0 flex-1">
+            {shopSwitcher ?? (
+              <Link to="/" className="site-brand focus-ring w-fit">
+                <span className="grid size-7 place-items-center rounded-lg bg-mint text-white">
+                  <Gamepad2 size={15} />
+                </span>
+                PRiSM
+              </Link>
+            )}
+          </div>
+          {user && <PlayerAccountMenu />}
+        </header>
+
+        {mobileNavOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+              aria-hidden="true"
+              onClick={() => setMobileNavOpen(false)}
+            />
+            <aside
+              aria-label={t("店家导航")}
+              className="fixed inset-y-0 left-0 z-50 flex w-64 max-w-[82vw] flex-col border-r border-ink/10 bg-panel shadow-xl lg:hidden"
+            >
+              <div className="flex items-center justify-between border-b border-ink/10 px-4 py-3.5">
+                <Link
+                  to="/"
+                  onClick={() => setMobileNavOpen(false)}
+                  className="site-brand focus-ring w-fit"
+                >
+                  <span className="grid size-8 place-items-center rounded-xl bg-mint text-white">
+                    <Gamepad2 size={17} />
+                  </span>
+                  PRiSM
+                </Link>
+                <button
+                  type="button"
+                  className="focus-ring grid size-8 place-items-center rounded-lg text-ink/60 hover:bg-ink/5 hover:text-ink"
+                  aria-label={t("关闭菜单")}
+                  onClick={() => setMobileNavOpen(false)}
+                >
+                  <X size={17} aria-hidden="true" />
+                </button>
+              </div>
+              {merchantNav ?? <div className="flex-1" />}
+              <div className="border-t border-ink/10 px-3 py-3">{siteLinks}</div>
+            </aside>
+          </>
+        )}
+
+        <div className="min-w-0 flex-1 px-4 py-4 sm:px-6 sm:py-5 lg:px-8 lg:py-6">
+          <div className="mx-auto w-full max-w-[1440px] min-w-0">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Workspace({
   shop,
   shops,
@@ -119,9 +365,6 @@ function Workspace({
   create: () => void;
   reload: () => Promise<void>;
 }) {
-  const { t } = useI18n();
-  const navigate = useNavigate();
-  const navRef = useScrollFade<HTMLElement>();
   const [state, setState] = useState<{
     cashierEnabled: boolean;
     privacyModeEnabled: boolean;
@@ -158,7 +401,13 @@ function Workspace({
     return () => window.removeEventListener("prism-shop-settings", refresh);
   }, [load]);
   const setup = useSetupStatus(shop.publicId, shop.id, !!state?.owner);
-  if (!state || !setup.loaded) return <State error={error} />;
+  if (!state || !setup.loaded) {
+    return (
+      <MerchantShellLayout shop={shop} shops={shops} create={create}>
+        <State error={error} />
+      </MerchantShellLayout>
+    );
+  }
   // A bare shop URL opens where the owner has work left, otherwise on the
   // unified merchant homepage dashboard.
   if (!requested)
@@ -180,17 +429,17 @@ function Workspace({
   if (requested === "reports")
     return <Navigate replace to={`/merchant/${shop.publicId}/history${window.location.search}`} />;
   const section = requested;
-  const tabs = [
+  const tabs: MerchantTab[] = [
     ...(state.owner && setup.status && (!setup.status.complete || section === "guide")
-      ? [["guide", "开店指引"]]
+      ? [{ key: "guide", label: "开店指引", icon: Compass }]
       : []),
-    ["dashboard", "仪表板"],
-    ["players", "玩家"],
-    ["resources", "资源"],
-    ["pricing", "计费"],
-    ["assets", "资产"],
-    ["history", "历史"],
-    ...(state.owner ? [["settings", "设置"]] : []),
+    { key: "dashboard", label: "仪表板", icon: LayoutDashboard },
+    { key: "players", label: "玩家", icon: Users },
+    { key: "resources", label: "资源", icon: Cpu },
+    { key: "pricing", label: "计费", icon: Receipt },
+    { key: "assets", label: "资产", icon: Ticket },
+    { key: "history", label: "历史", icon: BarChart3 },
+    ...(state.owner ? [{ key: "settings", label: "设置", icon: Settings }] : []),
   ];
   return (
     <MerchantContext.Provider
@@ -211,86 +460,47 @@ function Workspace({
           reload={setup.reload}
           enabled={state.owner}
         >
-          {/* Shop switcher and merchant tabs share one compact bar on desktop. */}
-          <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-ink/10">
-            <div className="flex min-w-0 shrink-0 items-center gap-1.5 py-1">
-              <select
-                aria-label={t("切换店铺")}
-                className="focus-ring max-w-[14rem] truncate rounded-lg bg-transparent py-1 pr-6 text-lg font-semibold"
-                value={shop.publicId}
-                onChange={(e) => navigate(`/merchant/${e.target.value}`)}
-              >
-                {shops.map((s) => (
-                  <option value={s.publicId} key={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="focus-ring grid size-8 shrink-0 place-items-center rounded-lg border border-ink/15 text-ink/65 transition-colors hover:bg-ink/5 hover:text-ink"
-                aria-label={t("新建店铺")}
-                title={t("新建店铺")}
-                onClick={create}
-              >
-                <Plus size={15} />
-              </button>
+          <MerchantShellLayout
+            shop={shop}
+            shops={shops}
+            section={section}
+            tabs={tabs}
+            create={create}
+          >
+            <div key={section}>
+              {section === "guide" && state.owner ? (
+                <ShopGuide />
+              ) : section === "resources" ? (
+                <ResourcesPage />
+              ) : section === "cashier" ? (
+                <CashierRedirect shopCode={shop.publicId} />
+              ) : section === "dashboard" ? (
+                <DashboardPage />
+              ) : section === "players" ? (
+                <PlayerWorkspace />
+              ) : section === "pricing" ? (
+                <PricingPage />
+              ) : section === "assets" ? (
+                <AssetsPage />
+              ) : section === "history" ? (
+                <ReportsPage />
+              ) : section === "settings" && state.owner ? (
+                <div className="mx-auto w-full max-w-5xl">
+                  <SettingsPage
+                    shop={shop}
+                    onShopSaved={async () => { await reload(); }}
+                    shopDetails={<section className="rounded-xl border border-ink/10 bg-panel p-5">
+                      <ShopForm shop={shop} hideLocation onSaved={async () => { await reload(); }} />
+                    </section>}
+                    members={<StaffMembers shopId={shop.id} />}
+                    guide={!!setup.status}
+                  />
+                </div>
+              ) : (
+                <Navigate to={`/merchant/${shop.publicId}`} replace />
+              )}
             </div>
-            <span className="hidden h-5 w-px bg-ink/10 md:block" aria-hidden="true" />
-            {/* The fade lives on the wrapper: a pseudo-element inside a scrolling box
-                is painted at the scroll origin, so it would slide away with the tabs. */}
-            <div className="scroll-fade min-w-0 flex-1">
-              <nav
-                ref={navRef}
-                aria-label={t("店家导航")}
-                className="flex gap-1 overflow-x-auto"
-              >
-                {tabs.map(([key, label]) => (
-                  <NavLink
-                    key={key}
-                    to={`/merchant/${shop.publicId}/${key}`}
-                    aria-current={section === key ? "page" : undefined}
-                    className={`focus-ring whitespace-nowrap border-b-2 px-3 py-2.5 text-sm ${section === key ? "border-mint font-semibold text-ink" : "border-transparent text-ink/55 hover:text-ink"}`}
-                  >
-                    {t(label!)}
-                  </NavLink>
-                ))}
-              </nav>
-            </div>
-          </header>
-          <div key={section}>
-            {section === "guide" && state.owner ? (
-              <ShopGuide />
-            ) : section === "resources" ? (
-              <ResourcesPage />
-            ) : section === "cashier" ? (
-              <CashierRedirect shopCode={shop.publicId} />
-            ) : section === "dashboard" ? (
-              <DashboardPage />
-            ) : section === "players" ? (
-              <PlayerWorkspace />
-            ) : section === "pricing" ? (
-              <PricingPage />
-            ) : section === "assets" ? (
-              <AssetsPage />
-            ) : section === "history" ? (
-              <ReportsPage />
-            ) : section === "settings" && state.owner ? (
-              <div className="mx-auto w-full max-w-5xl">
-                <SettingsPage
-                  shop={shop}
-                  onShopSaved={async () => { await reload(); }}
-                  shopDetails={<section className="rounded-xl border border-ink/10 bg-panel p-5">
-                    <ShopForm shop={shop} hideLocation onSaved={async () => { await reload(); }} />
-                  </section>}
-                  members={<StaffMembers shopId={shop.id} />}
-                  guide={!!setup.status}
-                />
-              </div>
-            ) : (
-              <Navigate to={`/merchant/${shop.publicId}`} replace />
-            )}
-          </div>
+          </MerchantShellLayout>
         </SetupTourProvider>
       </SetupContext.Provider>
     </MerchantContext.Provider>

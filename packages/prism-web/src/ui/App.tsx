@@ -58,9 +58,10 @@ function Shell() {
   const { user } = useAuth();
   const { pathname } = useLocation();
   const machineSession = pathname === "/m" || pathname.startsWith("/m/") || /^\/t\/[^/]+\/?$/.test(pathname);
+  const merchantShell = Boolean(user) && (pathname === "/merchant" || pathname.startsWith("/merchant/"));
   return (
     <div className="min-h-screen bg-canvas text-ink">
-      {!machineSession && (
+      {!machineSession && !merchantShell && (
         <header className="site-header">
           <div className="site-header-inner">
             <Link to="/" className="site-brand focus-ring">
@@ -115,7 +116,15 @@ function Shell() {
           <PlayerAccountMenu />
         </div>
       )}
-      <main className={machineSession ? "session-main" : "site-main"}>
+      <main
+        className={
+          machineSession
+            ? "session-main"
+            : merchantShell
+              ? "merchant-shell-main"
+              : "site-main"
+        }
+      >
         {/* Keyed by area, not by full path: switching a merchant tab must not
             remount the page, or it drops its data and flashes a loading state. */}
         <PageErrorBoundary key={routeArea(pathname)}>
