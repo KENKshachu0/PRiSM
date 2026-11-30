@@ -99,6 +99,7 @@ export type IntegrationPlayerQueries = {
 export type IntegrationServiceDependencies = {
   players: PlayerRepository;
   playerIdentities: PlayerIdentityRepository;
+  events?: import("@prism/core").ShopEventStore;
   registerPlayer?: (input: { displayName: string }) => Promise<Player>;
   sessions?: SessionRepository;
   playerCommands: PlayerCommandService;
@@ -141,8 +142,19 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
       if (said) {
         await dependencies.playerIdentities.setName?.(identity.provider, identity.subject, said);
         if (said !== existing.displayName && isPlaceholderPlayerName(existing.displayName, identity)) {
+          const previousDisplayName = existing.displayName;
           existing.displayName = said;
-          await dependencies.players.save(existing);
+          if (dependencies.events) {
+            await dependencies.events.commit({
+              id: dependencies.id(),
+              name: "player.changed",
+              playerId: existing.id,
+              occurredAt: dependencies.now(),
+              payload: { displayName: said, previousDisplayName, source: "integration" },
+            }, [{ kind: "player_update", displayName: said }]);
+          } else {
+            await dependencies.players.save(existing);
+          }
         }
       }
       return existing;
@@ -161,13 +173,43 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
           status: "active" as const,
           createdAt: dependencies.now(),
         };
-    if (!dependencies.registerPlayer) await dependencies.players.save(player);
-    await dependencies.playerIdentities.save({
-      playerId: player.id,
-      provider: identity.provider,
-      subject: identity.subject,
-      createdAt: player.createdAt,
-    });
+    if (!dependencies.registerPlayer) {
+      if (dependencies.events) {
+        await dependencies.events.commit({
+          id: `player.created:${player.id}`,
+          name: "player.changed",
+          playerId: player.id,
+          occurredAt: player.createdAt,
+          payload: { displayName: player.displayName, source: "integration" },
+        }, [
+          { kind: "player", player },
+          { kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: player.createdAt },
+        ]);
+      } else {
+        await dependencies.players.save(player);
+        await dependencies.playerIdentities.save({
+          playerId: player.id,
+          provider: identity.provider,
+          subject: identity.subject,
+          createdAt: player.createdAt,
+        });
+      }
+    } else if (dependencies.events) {
+      await dependencies.events.commit({
+        id: dependencies.id(),
+        name: "player.changed",
+        playerId: player.id,
+        occurredAt: player.createdAt,
+        payload: { provider: identity.provider, subject: identity.subject, source: "integration" },
+      }, [{ kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: player.createdAt }]);
+    } else {
+      await dependencies.playerIdentities.save({
+        playerId: player.id,
+        provider: identity.provider,
+        subject: identity.subject,
+        createdAt: player.createdAt,
+      });
+    }
     if (said) await dependencies.playerIdentities.setName?.(identity.provider, identity.subject, said);
     return player;
   }

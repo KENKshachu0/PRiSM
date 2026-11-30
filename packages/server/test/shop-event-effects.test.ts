@@ -156,3 +156,49 @@ test("orders are the events a player got something in; staff void them without t
   expect((await call("orders", undefined, "viewer-token")).status).toBe(200);
   expect((await call(`orders/${encodeURIComponent(kiosk.id)}/void`, {}, "viewer-token")).status).toBe(403);
 });
+
+test("commits player status, options, and identity changes atomically as shop_events effects", async () => {
+  const { sqlite, repos } = await fixture();
+  const events = repos.events;
+  await events.commit({
+    id: "ev-status",
+    name: "player.changed",
+    playerId: "p1",
+    staffId: "s1",
+    occurredAt: new Date("2026-10-01T00:05:00.000Z"),
+    payload: { status: "disabled", reportExcluded: true, privacyMode: true },
+  }, [{ kind: "player_update", status: "disabled", reportExcluded: true, privacyMode: true }]);
+
+  const updated = sqlite.query("SELECT status, report_excluded, privacy_mode FROM players WHERE shop_id='shop' AND id='p1'")
+    .get() as { status: string; report_excluded: number; privacy_mode: number };
+  expect(updated).toEqual({ status: "disabled", report_excluded: 1, privacy_mode: 1 });
+
+  await events.commit({
+    id: "ev-bind",
+    name: "player.changed",
+    playerId: "p1",
+    staffId: "s1",
+    occurredAt: new Date("2026-10-01T00:06:00.000Z"),
+    payload: { provider: "qq", subject: "123456" },
+  }, [{ kind: "player_identity", action: "bind", provider: "qq", subject: "123456" }]);
+  expect(await repos.playerIdentities.findPlayerByIdentity("qq", "123456")).toMatchObject({ id: "p1" });
+
+  await events.commit({
+    id: "ev-unbind",
+    name: "player.changed",
+    playerId: "p1",
+    staffId: "s1",
+    occurredAt: new Date("2026-10-01T00:07:00.000Z"),
+    payload: { provider: "qq", subject: "123456" },
+  }, [{ kind: "player_identity", action: "unbind", provider: "qq", subject: "123456" }]);
+  expect(await repos.playerIdentities.findPlayerByIdentity("qq", "123456")).toBeNull();
+
+  const recorded = sqlite.query("SELECT id, effects_json FROM shop_events WHERE id IN ('ev-status','ev-bind','ev-unbind') ORDER BY occurred_at")
+    .all() as Array<{ id: string; effects_json: string }>;
+  expect(recorded.map((r) => [r.id, JSON.parse(r.effects_json)])).toEqual([
+    ["ev-status", [{ kind: "player_update", status: "disabled", reportExcluded: true, privacyMode: true }]],
+    ["ev-bind", [{ kind: "player_identity", action: "bind", provider: "qq", subject: "123456" }]],
+    ["ev-unbind", [{ kind: "player_identity", action: "unbind", provider: "qq", subject: "123456" }]],
+  ]);
+  sqlite.close();
+});

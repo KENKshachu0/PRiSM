@@ -531,6 +531,7 @@ export function createShopDependencies(input: {
   let integrationCommands = createIntegrationService({
     players: repos.players,
     playerIdentities: repos.playerIdentities,
+    events: repos.events,
     registerPlayer: (player) => staffPlayerCommands.createPlayer(player),
     sessions: repos.sessions,
     playerCommands,

@@ -240,11 +240,14 @@ async function updatePlayerOptionsHandler(c: Context<AppBindings>) {
   }
   const body = raw as Record<string, boolean>;
   if (body.privacyMode !== undefined) {
-    await c.env.DB.prepare(
-      "UPDATE players SET privacy_mode = ? WHERE shop_id = ? AND id = ?",
-    )
-      .bind(body.privacyMode ? 1 : 0, shop.id, player.id)
-      .run();
+    await getShopDeps(c).repositories.events.commit({
+      id: crypto.randomUUID(),
+      name: "player.changed",
+      playerId: player.id,
+      occurredAt: new Date(),
+      via: { channel: "page", resourceId: null },
+      payload: { privacyMode: body.privacyMode },
+    }, [{ kind: "player_update", privacyMode: body.privacyMode }]);
   }
   const row = await c.env.DB.prepare(
     "SELECT privacy_mode FROM players WHERE shop_id = ? AND id = ?",

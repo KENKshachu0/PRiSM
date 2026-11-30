@@ -228,12 +228,21 @@ staffRouter.get("/players/:playerId/report-settings", async c => {
 });
 staffRouter.put("/players/:playerId/report-settings", async c => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const staff = await staffPrincipal(c, shop);
   const body = z.object({ excluded: z.boolean() }).parse(await c.req.json());
   const [settings] = await reportPlayerFlags(c.env.DB, shop.id, c.req.param("playerId"));
   if (!settings) jsonError(404, "玩家不存在", "PLAYER_NOT_FOUND");
-  if (!settings.isStaff) await c.env.DB.prepare("UPDATE players SET report_excluded=? WHERE shop_id=? AND id=?")
-    .bind(body.excluded ? 1 : 0, shop.id, settings.id).run();
+  if (!settings.isStaff && settings.excluded !== body.excluded) {
+    await getShopDeps(c).repositories.events.commit({
+      id: crypto.randomUUID(),
+      name: "player.changed",
+      playerId: settings.id,
+      staffId: staff.staffId,
+      occurredAt: new Date(),
+      via: { channel: "merchant", resourceId: null },
+      payload: { reportExcluded: body.excluded },
+    }, [{ kind: "player_update", reportExcluded: body.excluded }]);
+  }
   return c.json({ excluded: settings.isStaff || body.excluded, isStaff: settings.isStaff });
 });
 
@@ -263,7 +272,7 @@ staffRouter.get("/players/:playerId/options", async c => {
 
 staffRouter.put("/players/:playerId/options", async c => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const staff = await staffPrincipal(c, shop);
   const body = z.object({
     excludeFromReports: z.boolean().optional(),
     privacyMode: z.boolean().optional(),
@@ -274,13 +283,23 @@ staffRouter.put("/players/:playerId/options", async c => {
     ? settings.excluded
     : settings.isStaff ? true : body.excludeFromReports;
   const nextPrivacyMode = body.privacyMode === undefined ? settings.privacyMode : body.privacyMode;
-  if (body.excludeFromReports !== undefined && !settings.isStaff) {
-    await c.env.DB.prepare("UPDATE players SET report_excluded=? WHERE shop_id=? AND id=?")
-      .bind(nextExcluded ? 1 : 0, shop.id, settings.id).run();
+  const update: { reportExcluded?: boolean; privacyMode?: boolean } = {};
+  if (body.excludeFromReports !== undefined && !settings.isStaff && settings.excluded !== nextExcluded) {
+    update.reportExcluded = nextExcluded;
   }
-  if (body.privacyMode !== undefined) {
-    await c.env.DB.prepare("UPDATE players SET privacy_mode=? WHERE shop_id=? AND id=?")
-      .bind(nextPrivacyMode ? 1 : 0, shop.id, settings.id).run();
+  if (body.privacyMode !== undefined && settings.privacyMode !== nextPrivacyMode) {
+    update.privacyMode = nextPrivacyMode;
+  }
+  if (update.reportExcluded !== undefined || update.privacyMode !== undefined) {
+    await getShopDeps(c).repositories.events.commit({
+      id: crypto.randomUUID(),
+      name: "player.changed",
+      playerId: settings.id,
+      staffId: staff.staffId,
+      occurredAt: new Date(),
+      via: { channel: "merchant", resourceId: null },
+      payload: update,
+    }, [{ kind: "player_update", ...update }]);
   }
   return c.json(staffPlayerOptionsView(
     { ...settings, excluded: nextExcluded, privacyMode: nextPrivacyMode },
@@ -335,10 +354,11 @@ staffRouter.post("/players", async (c) => {
 // Update Player Status
 staffRouter.patch("/players/:playerId/status", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const staff = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<{ status: "active" | "disabled" }>();
   const player = await deps.staffPlayerCommands.updatePlayerStatus({
+    staffId: staff.staffId,
     playerId: c.req.param("playerId"),
     status: body.status,
   });
@@ -419,10 +439,11 @@ staffRouter.post("/players/:playerId/wallet/adjustment", async (c) => {
 // Add Player Identity
 staffRouter.post("/players/:playerId/identities", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const staff = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<{ provider: string; subject: string }>();
   const identity = await deps.staffPlayerCommands.bindPlayerIdentity({
+    staffId: staff.staffId,
     playerId: c.req.param("playerId"),
     provider: body.provider,
     subject: body.subject,
@@ -432,18 +453,19 @@ staffRouter.post("/players/:playerId/identities", async (c) => {
 
 // The UI sends the stored key verbatim, including legacy spelling and URL dot segments.
 staffRouter.delete("/players/:playerId/identities", async (c) => {
-  await staffPrincipal(c, getShop(c));
+  const staff = await staffPrincipal(c, getShop(c));
   const key = z.object({ provider: z.string(), subject: z.string() }).parse(await c.req.json());
-  await getShopDeps(c).staffPlayerCommands.deletePlayerIdentity({ ...key, playerId: c.req.param("playerId"), exact: true });
+  await getShopDeps(c).staffPlayerCommands.deletePlayerIdentity({ ...key, staffId: staff.staffId, playerId: c.req.param("playerId"), exact: true });
   return c.json({ ok: true });
 });
 
 // Remove Player Identity
 staffRouter.delete("/players/:playerId/identities/:provider/:subject", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const staff = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   await deps.staffPlayerCommands.deletePlayerIdentity({
+    staffId: staff.staffId,
     playerId: c.req.param("playerId"),
     provider: c.req.param("provider"),
     subject: c.req.param("subject"),

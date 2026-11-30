@@ -305,7 +305,6 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     };
   };
   const { integrationCommands: integration, staffAssetCommands: assets, playerRedeemCommands: redeem, resourceBilling } = deps;
-  const { staffPlayerCommands: players } = deps;
   const { staffAssetDefinitionCommands: definitions, staffPricingEffectCommands: effects, staffPricingCommands: pricing } = deps;
   /** The shop's rules changed, as every page shows them and every running bill is priced by them. */
   const shopChanged = (what: string): ShopFact[] => [{ name: "shop.changed", payload: { what } }];
@@ -325,15 +324,6 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     playerRedeemCommands: {
       ...redeem,
       redeemCode: attempting("redeem", redeem.redeemCode.bind(redeem), (input) => input.playerId),
-    },
-    staffPlayerCommands: {
-      ...players,
-      createPlayer: after(players.createPlayer.bind(players), (player) => [{ name: "player.changed", playerId: player.id }]),
-      updatePlayerStatus: after(players.updatePlayerStatus.bind(players), (player) => [
-        { name: "player.changed", playerId: player.id, payload: { status: player.status } },
-      ]),
-      bindPlayerIdentity: after(players.bindPlayerIdentity.bind(players), (_identity, input) => [{ name: "player.changed", playerId: input.playerId }]),
-      deletePlayerIdentity: after(players.deletePlayerIdentity.bind(players), (_nothing, input) => [{ name: "player.changed", playerId: input.playerId }]),
     },
     staffAssetDefinitionCommands: {
       ...definitions,

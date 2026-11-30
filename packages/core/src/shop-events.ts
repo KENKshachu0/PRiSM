@@ -3,7 +3,7 @@ import type { DeviceEvent, DeviceEventVia } from "./device-events";
 import type { PresentClaim } from "./redeem";
 import type { Session } from "./session";
 import type { PlayerCheckout, SettlementRecord } from "./settlement";
-import type { Player, PricingCapHistoryEntry, PricingHistoryEntry } from "./storage-ports";
+import type { Player, PlayerStatus, PricingCapHistoryEntry, PricingHistoryEntry } from "./storage-ports";
 
 /**
  * Something that happened at a shop and changes what it keeps. The event is the
@@ -36,6 +36,10 @@ export type EventEffect =
   | { kind: "claim"; claim: PresentClaim }
   /** The player the event is about was created. */
   | { kind: "player"; player: Player }
+  /** The player's profile or shop-level options changed. */
+  | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
+  /** An external identity was bound to or removed from the player. */
+  | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string; createdAt?: Date }
   /** A transfer paid for this and can pay for nothing else. */
   | { kind: "payment"; receipt: PaymentReceipt }
   /**
@@ -84,6 +88,8 @@ export type EventEffectRecord =
   | { kind: "asset"; assetType: string; assetCode: string; delta: number; reason: string }
   | { kind: "claim"; presentId: string; codeId: string | null }
   | { kind: "player" }
+  | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
+  | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string }
   | { kind: "payment"; platform: PaymentReceipt["platform"]; orderNumber: string }
   /** One visit effect leaves a record per change. */
   | { kind: "visit"; change: "closed" | "opened" | "paid"; sessionId: string; planId: string | null }
