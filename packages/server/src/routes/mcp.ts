@@ -15,7 +15,6 @@ import {
   shopServices,
   tenantShop,
 } from "../middleware/tenant.js";
-import { toPlayerCheckoutPreviewView } from "./shops/views.js";
 import { sha256 } from "../crypto.js";
 import { mcpIssuer, mcpResource } from "./mcp-oauth.js";
 import { bodyLimit } from "hono/body-limit";
@@ -77,7 +76,7 @@ export function createShopMcpServer(
         )
       : permissionsOrCanWrite;
 
-  const server = new McpServer({ name: "prism", version: "0.3.0" });
+  const server = new McpServer({ name: "prism", version: "0.4.0" });
   const annotations = {
     readOnlyHint: true,
     destructiveHint: false,
@@ -114,71 +113,6 @@ export function createShopMcpServer(
     },
   );
 
-  if (permissions.has("read:players")) {
-    server.registerTool(
-      "list_live_players",
-      {
-        description:
-          "List current players and session summaries in the authorized shop. Monetary amounts are CNY yuan. Identity bindings are omitted.",
-        inputSchema: {
-          shopCode: shopCodeSchema,
-          limit: z.number().int().min(1).max(100).default(50),
-        },
-        annotations,
-      },
-      async ({ shopCode, limit }) => {
-        const { shop, deps } = await shopContext.resolveShop(shopCode);
-        const players = await deps.staffOperations.listLivePlayers({
-          summary: true,
-        });
-        const result = {
-          shop: { id: shop.public_id, name: shop.name, timeZone: shop.time_zone },
-          total: players.length,
-          players: players.slice(0, limit).map((player) => ({
-            playerId: player.playerId,
-            displayName: player.displayName,
-            walletTotal: player.walletTotal,
-            stayDurationMinutes: player.stayDurationMinutes,
-            sessions: player.sessions,
-          })),
-        };
-        return {
-          content: [{ type: "text", text: JSON.stringify(result) }],
-          structuredContent: result,
-        };
-      },
-    );
-    server.registerTool(
-      "preview_checkout",
-      {
-        description:
-          "Preview a player's checkout in the authorized shop without settling it. Monetary amounts are CNY yuan. This is an estimate at request time.",
-        inputSchema: {
-          shopCode: shopCodeSchema,
-          playerId: z.string().min(1).max(200),
-        },
-        annotations,
-      },
-      async ({ shopCode, playerId }) => {
-        const { deps } = await shopContext.resolveShop(shopCode);
-        if (
-          !(await deps.staffQueries.listPlayers({ playerIds: [playerId] })).length
-        ) {
-          return {
-            isError: true,
-            content: [{ type: "text", text: "PLAYER_NOT_FOUND" }],
-          };
-        }
-        const result = toPlayerCheckoutPreviewView(
-          await deps.staffCheckoutCommands.previewCheckout({ playerId }),
-        );
-        return {
-          content: [{ type: "text", text: JSON.stringify(result) }],
-          structuredContent: result,
-        };
-      },
-    );
-  }
   registerShopReadTools(server, shopContext, c, familyId, permissions);
   if (hasWritePermission(permissions)) {
     registerShopWriteTools(server, c, shopContext, permissions);

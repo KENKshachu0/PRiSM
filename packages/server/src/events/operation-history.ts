@@ -21,8 +21,11 @@ export type ShopOperationEventsQuery = {
   resourceId?: string;
   category?: string;
   capability?: string;
+  names?: readonly string[] | string;
   playerId?: string;
   onlyEffects?: string | boolean;
+  from?: string;
+  to?: string;
   limit?: string | number;
   before?: string;
 };
@@ -33,7 +36,29 @@ export function clampEventLimit(raw: string | number | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(Math.min(Math.max(parsed, 1), 200)) : 50;
 }
 
-/** Query shop-wide operation history with validated scope, category, resource, player, and cursor filters. */
+function parseIsoTimestamp(raw: string | undefined, label: string): Date | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    jsonError(400, `无效的${label}时间`, "INVALID_FILTER");
+  }
+  return parsed;
+}
+
+function parseEventNames(raw: readonly string[] | string | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  const list = (typeof raw === "string" ? raw.split(",") : raw)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!list.length) return undefined;
+  if (list.length > 50) {
+    jsonError(400, "事件名筛选数量超出上限", "INVALID_FILTER");
+  }
+  return [...new Set(list)];
+}
+
+/** Query shop-wide operation history with validated scope, category, resource, player, time-range, name, and cursor filters. */
 export async function listShopOperationEvents(
   db: D1DatabaseLike,
   shopId: string,
@@ -55,10 +80,30 @@ export async function listShopOperationEvents(
   if (before && before.length > 200) {
     jsonError(400, "无效的记录游标", "INVALID_CURSOR");
   }
+  const from = parseIsoTimestamp(query.from, "开始");
+  const to = parseIsoTimestamp(query.to, "结束");
+  if (from && to && from > to) {
+    jsonError(400, "开始时间不能晚于结束时间", "INVALID_FILTER");
+  }
+  const requestedNames = parseEventNames(query.names);
   const limit = clampEventLimit(query.limit);
   const capability = query.capability?.trim() || undefined;
   const playerId = query.playerId?.trim() || undefined;
   const onlyEffects = query.onlyEffects === true || query.onlyEffects === "1" || query.onlyEffects === "true";
+
+  let effectiveNames: readonly string[] | undefined = requestedNames;
+  if (category !== "all" && category !== "device") {
+    const categoryNames = eventLogCategoryNames[category];
+    if (requestedNames) {
+      const allowed = new Set(categoryNames);
+      effectiveNames = requestedNames.filter((name) => allowed.has(name));
+      if (!effectiveNames.length) {
+        return { nextCursor: null, events: [] };
+      }
+    } else {
+      effectiveNames = categoryNames;
+    }
+  }
 
   const events = await createDeviceEventRepository(createD1Executor(db, shopId)).listShopEvents!({
     scope,
@@ -66,12 +111,11 @@ export async function listShopOperationEvents(
     ...(capability ? { capability } : {}),
     ...(playerId ? { playerId } : {}),
     ...(onlyEffects ? { onlyEffects: true } : {}),
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
     excludeNames: [RECORDED_HISTORY_EVENT],
-    ...(category === "device"
-      ? { excludeCapabilities: ["shop", "occupancy"] }
-      : category !== "all"
-        ? { names: eventLogCategoryNames[category] }
-        : {}),
+    ...(category === "device" ? { excludeCapabilities: ["shop", "occupancy"] } : {}),
+    ...(effectiveNames ? { names: effectiveNames } : {}),
     limit: limit + 1,
     ...(before ? { before } : {}),
   });
