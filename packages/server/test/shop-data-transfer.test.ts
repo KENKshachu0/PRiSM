@@ -697,10 +697,12 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const call=async(path:string,body:unknown)=>app.fetch(new Request(`https://prism.test/api/v1/shops/${shop}/data${path}`,{
       method:"POST",headers:{...headers,"content-type":"application/json"},body:JSON.stringify(body),
     }),env);
-    const {tables,...header}=backup;
+    const {tables:carried,...header}=backup;
     const created=await call("/imports",header);
     expect(created.status).toBe(200);
-    const {jobId}=((await created.json()) as {data:{jobId:string}}).data;
+    const {jobId,ignoredTables}=((await created.json()) as {data:{jobId:string;ignoredTables:string[]}}).data;
+    // As the web client: tables the platform has removed are not uploaded.
+    const tables=Object.fromEntries(Object.entries(carried).filter(([name])=>!ignoredTables.includes(name)));
     let part=0;
     for(const [table,rows] of Object.entries(tables)){
       if(!rows.length)continue;

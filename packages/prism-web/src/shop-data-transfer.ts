@@ -229,13 +229,15 @@ export async function uploadShopBackup(
   digest: ShopBackupDigest,
   progress: (count: number) => void,
 ): Promise<{ jobId: string; counts: Record<string, number>; parts: number }> {
-  const job = await api<{ jobId: string; tables: string[] }>(`${path}/imports`, {
+  const job = await api<{ jobId: string; tables: string[]; ignoredTables?: string[] }>(`${path}/imports`, {
     method: "POST",
     body: JSON.stringify(digest.header),
   });
   const jobId = job.jobId;
   const tables = job.tables;
   const counts = { ...digest.counts };
+  // Older files carry tables the platform has since removed.
+  for (const table of job.ignoredTables ?? []) delete counts[table];
   // v2 business backups created before report archiving have no metadata table.
   if (
     digest.header.version === 2 &&
@@ -275,6 +277,7 @@ export async function uploadShopBackup(
     await readShopBackup(digest.file.stream(), {
       async header() {},
       async row(table, row) {
+        if (job.ignoredTables?.includes(table)) return;
         if (activeTable !== table) {
           await flush();
           activeTable = table;

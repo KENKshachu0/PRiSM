@@ -67,12 +67,6 @@ function services(calls: string[]) {
       async grantAssets() { return {}; },
     },
     playerRedeemCommands: { async redeemCode() { return { grantedAssets: [{ assetName: "券", quantity: 2, assetCode: "t", assetType: "ticket" }] }; } },
-    businessItemOrderCommands: {
-      async purchaseBusinessItem(input: { playerId: string }) { return { order: { id: "o1", playerId: input.playerId }, assetLedgerEntries: [] }; },
-      async fulfillBusinessItemOrder(input: { orderId: string }) { return { id: input.orderId, playerId: "p3" }; },
-      async cancelBusinessItemOrder(input: { orderId: string }) { return { id: input.orderId, playerId: "p3" }; },
-      async listBusinessItemOrders() { calls.push("orders"); return []; },
-    },
     staffPlayerCommands: {
       async createPlayer() { return { id: "p-new", status: "active" }; },
       async updatePlayerStatus(input: { playerId: string; status: string }) { return { id: input.playerId, status: input.status }; },
@@ -155,48 +149,19 @@ describe("shop facts", () => {
     sqlite.close();
   });
 
-  it("names what happened to an order only when something did", async () => {
-    const { sqlite, runtime, origin, facts } = fixture();
-    const merchant = origin({ channel: "merchant", resourceId: null });
-    const base = services([]);
-    const order = { id: "o3", playerId: "p3", businessItemName: "冰美式", status: "fulfilled" };
-    let settled = false;
-    const deps = withOrigin({
-      ...base,
-      businessItemOrderCommands: {
-        ...base.businessItemOrderCommands,
-        // As the service answers a second tap on "delivered": the order as it already stood.
-        fulfillBusinessItemOrder: async () => (settled ? { ...order, unchanged: true } : (settled = true, order)),
-      },
-    } as never, runtime, merchant);
-    await deps.businessItemOrderCommands.fulfillBusinessItemOrder({ orderId: "o3" });
-    await deps.businessItemOrderCommands.fulfillBusinessItemOrder({ orderId: "o3" });
-    expect(facts().map((row) => JSON.parse(row.payload_json!))).toEqual([
-      { orderId: "o3", action: "fulfilled", itemName: "冰美式", status: "fulfilled" },
-      { orderId: "o3", itemName: "冰美式", status: "fulfilled" },
-    ]);
-    await Promise.all(merchant.deferred);
-    sqlite.close();
-  });
-
-  it("says an order, a player's standing and the shop's own rules changed, and nothing for a read", async () => {
+  it("says a player's standing and the shop's own rules changed, and nothing for a read", async () => {
     const { sqlite, runtime, origin, facts } = fixture();
     const calls: string[] = [];
     const merchant = origin({ channel: "merchant", resourceId: null });
     const deps = withOrigin(services(calls), runtime, merchant);
-    await deps.businessItemOrderCommands.purchaseBusinessItem({ playerId: "p1", businessItemId: "b1" } as never);
-    await deps.businessItemOrderCommands.cancelBusinessItemOrder({ orderId: "o2" });
     await deps.staffPlayerCommands.updatePlayerStatus({ playerId: "p4", status: "disabled" } as never);
     await deps.staffPlayerCommands.deletePlayerIdentity({ playerId: "p4", provider: "onebot", subject: "1" } as never);
     await deps.staffPricingCommands.archivePricingConfig({ pricingConfigId: "plan" });
     await deps.staffAssetDefinitionCommands.saveAssetDefinition({} as never);
-    await deps.businessItemOrderCommands.listBusinessItemOrders();
     await deps.staffPricingCommands.listPricingConfigs();
     await deps.staffAssetDefinitionCommands.listAssetDefinitions();
-    expect(calls).toEqual(["orders", "plans", "definitions"]);
+    expect(calls).toEqual(["plans", "definitions"]);
     expect(facts().map((row) => [row.name, row.player_id, row.via, JSON.parse(row.payload_json!)])).toEqual([
-      ["order.changed", "p1", "merchant", { orderId: "o1", action: "created" }],
-      ["order.changed", "p3", "merchant", { orderId: "o2", action: "cancelled" }],
       ["player.changed", "p4", "merchant", { status: "disabled" }],
       ["player.changed", "p4", "merchant", {}],
       // The shop's rules are nobody's in particular.
@@ -448,8 +413,8 @@ describe("shop facts", () => {
     };
     const coin = heard("coin", { kind: "result", capability: "hinata_io", deviceId: "m1", playerId: null, payload: { outcome: "ok", forPlayerId: "p2" } });
 
-    // A bill or balance moved, an order changed, and a request made for a player was taken by the hardware.
-    await billingSubscriber.run(context, [heard("checkout.settled", { payload: { sessionIds: ["s1"] } }), heard("order.changed", { playerId: "p3" }), coin]);
+    // A bill or balance moved, assets changed, and a request made for a player was taken by the hardware.
+    await billingSubscriber.run(context, [heard("checkout.settled", { payload: { sessionIds: ["s1"] } }), heard("assets.adjusted", { playerId: "p3" }), coin]);
     expect(hub.pages).toEqual([[{ player: "p1" }, "billing"], [{ player: "p3" }, "billing"], [{ player: "p2" }, "billing"]]);
 
     // The shop's rules changed: every page shows them.

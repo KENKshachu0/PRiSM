@@ -65,10 +65,10 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
     group: "read",
     requiredScope: "prism:read",
     risk: "low",
-    title: { zh: "计费、商品与礼物查看", en: "Billing, catalog & gifts" },
+    title: { zh: "计费与礼物查看", en: "Billing & gifts" },
     description: {
-      zh: "查看计费方案、调价计划与模拟计费，以及商品、订单和礼物定义。",
-      en: "Read pricing plans, scheduled price changes, billing simulations, business items, orders, and gifts.",
+      zh: "查看计费方案、调价计划与模拟计费，以及礼物定义。",
+      en: "Read pricing plans, scheduled price changes, billing simulations, and gifts.",
     },
     tools: [
       "list_asset_definitions",
@@ -79,8 +79,6 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
       "simulate_billing",
       "list_presents",
       "list_redemption_codes",
-      "list_business_items",
-      "list_business_orders",
     ],
   },
   {
@@ -185,10 +183,10 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
     group: "write",
     requiredScope: "prism:write",
     risk: "high",
-    title: { zh: "计费方案、商品与兑换管理", en: "Pricing, catalog & redemptions" },
+    title: { zh: "计费方案与兑换管理", en: "Pricing & redemptions" },
     description: {
-      zh: "管理资产定义、计费效果、计费规则与调价、礼物兑换码及商品订单。",
-      en: "Manage asset definitions, pricing effects, pricing plans, scheduled changes, presents, codes, and orders.",
+      zh: "管理资产定义、计费效果、计费规则与调价，以及礼物兑换码。",
+      en: "Manage asset definitions, pricing effects, pricing plans, scheduled changes, presents, and codes.",
     },
     tools: [
       "save_asset_definition",
@@ -210,11 +208,6 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
       "create_redemption_code",
       "create_redemption_code_batch",
       "revoke_redemption_code",
-      "create_business_item",
-      "archive_business_item",
-      "restore_business_item",
-      "fulfill_business_order",
-      "cancel_business_order",
     ],
   },
   {

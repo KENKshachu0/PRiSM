@@ -16,23 +16,23 @@ Worker 部署前应用 `0068_mcp_oauth.sql` 与 `0070_mcp_oauth_sessions.sql`，
 
 ## 细粒度权限与用户页会话管理
 
-PRiSM 将 92 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度权限分类（5 项只读 / 自管理权限 + 5 项写入 / 设备控制权限）：
+PRiSM 将 85 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度权限分类（5 项只读 / 自管理权限 + 5 项写入 / 设备控制权限）：
 
 | 权限标识 | 所属 Scope | 说明 | 覆盖工具数 |
 | --- | --- | --- | --- |
 | 基础入口（始终可用） | `prism:read` | `list_authorized_shops`：查看当前会话已授权的店铺清单与角色 | 1 |
 | `read:players` | `prism:read` | 玩家、余额流水、场次历史与结账预览 | 12 |
-| `read:billing` | `prism:read` | 资产定义、计费方案、模拟计费、礼物与商品订单 | 10 |
+| `read:billing` | `prism:read` | 资产定义、计费方案、模拟计费、礼物定义 | 8 |
 | `read:reports` | `prism:read` | 营业汇总、分析报表、账单、结算与操作历史 | 7 |
 | `read:resources` | `prism:read` | 店铺设置、资源、资源组、占用、设备状态与节点 | 8 |
 | `manage:authorizations` | `prism:read` | 查询与撤销本人在各店铺的 MCP 授权 | 2 |
 | `write:players` | `prism:write` | 创建/启停玩家、身份绑定、余额与资产变更、玩家报表选项 | 8 |
 | `write:sessions` | `prism:write` | 开始/停止场次、结账与改价/充值结账、归档与前台收款 | 10 |
-| `write:billing` | `prism:write` | 资产定义、计费效果、计费规则、调价、礼物兑换码及商品订单 | 24 |
+| `write:billing` | `prism:write` | 资产定义、计费效果、计费规则、调价、礼物兑换码 | 19 |
 | `write:resources` | `prism:write` | 店铺与报表设置、资源及资源组增删改 | 8 |
 | `write:devices` | `prism:write` | 实体设备控制（`request_device_action`） | 1 |
 
-授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 92 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
+授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 85 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
 
 登录用户可在网页端「账号设置」（`/settings`）的 **OAuth 授权与会话** 面板统一复制 `/mcp` 接入地址并管理名下所有 MCP OAuth 会话：
 - 查看活跃/可续期会话与已过期/已撤销的历史记录，包含客户端名称、授权店铺标签与各店实时角色、已授权时间、最近使用时间（`lastUsedAt`）、最近续期时间（`lastRefreshedAt`）、回调地址、撤销原因及令牌有效期；
@@ -47,7 +47,7 @@ PRiSM 将 92 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 - **多店会话显式指定**：当前会话授权 2 家及以上店铺时，调用店铺作用域工具必须传入 `shopCode`；若省略会直接返回 `SHOP_CODE_REQUIRED` 错误并提示先调用 `list_authorized_shops`，避免 AI 误操作其他店铺。
 - **严格隔离**：传入不在当前会话已授权列表中的 `shopCode` 会立即被 `SHOP_NOT_AUTHORIZED` 拒绝；对混合授权中的只读成员店铺发起写调用会被目标店铺的实时权限检查拦截。
 
-完整权限下，只读授权提供 `list_authorized_shops`、37 个只读工具与 2 个本人授权管理自查工具（共 40 个）；写授权额外提供 51 个操作工具及 `get_operation_status`，合计 92 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
+完整权限下，只读授权提供 `list_authorized_shops`、35 个只读工具与 2 个本人授权管理自查工具（共 38 个）；写授权额外提供 46 个操作工具及 `get_operation_status`，合计 85 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
 
 | 功能 | 工具 |
 | --- | --- |
@@ -57,7 +57,7 @@ PRiSM 将 92 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 | 当前场次与资源 | `list_active_sessions`、`list_resources`、`list_resource_groups`、`list_resource_occupancy`、`list_occupancy_history` |
 | 设备与节点 | `list_device_states`、`list_machine_connections`、`list_nodes` |
 | 计费与资产定义 | `list_asset_definitions`、`list_pricing_effects`、`list_pricing_configs`、`list_pricing_changes`、`get_pricing_change` |
-| 礼物与商品 | `list_presents`、`list_redemption_codes`、`list_business_items`、`list_business_orders` |
+| 礼物 | `list_presents`、`list_redemption_codes` |
 | 账单与报表 | `get_reports_summary`、`get_reports_analytics`、`list_checkouts`、`get_checkout`、`list_report_players`、`list_settlements` |
 | 操作记录与预览 | `list_operation_events`、`preview_checkout`、`preview_session_change`、`simulate_billing` |
 | 本人授权管理 | `list_mcp_authorizations`、`revoke_mcp_authorization` |
@@ -85,7 +85,6 @@ PRiSM 将 92 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 | 资产定义 | `save_asset_definition`、`archive_asset_definition`、`restore_asset_definition`、`save_pricing_effect`、`archive_pricing_effect`、`restore_pricing_effect` |
 | 计费与调价 | `create_pricing_config`、`update_pricing_config`、`archive_pricing_config`、`restore_pricing_config`、`save_pricing_change`、`cancel_pricing_change`、`apply_pricing_change` |
 | 礼物与兑换码 | `create_present`、`archive_present`、`restore_present`、`create_redemption_code`、`create_redemption_code_batch`、`revoke_redemption_code` |
-| 商品与订单 | `create_business_item`、`archive_business_item`、`restore_business_item`、`fulfill_business_order`、`cancel_business_order` |
 | 设备 | `request_device_action` |
 
 写工具使用固定的现有商家 API 入口，继承员工角色校验、计费与资产规则、资源能力限制、事件发布和操作记录。资源创建和更新覆盖身份、启停、别名、容量和计费绑定。`request_device_action` 覆盖电源、门禁、投币、读卡、按键、空调及桌游入座动作。`create_redemption_code` 和批量创建会返回本次生成的可用兑换码，需写授权。
@@ -120,7 +119,7 @@ PRiSM 将 92 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 
 ## 验证
 
-`bun test packages/server/test/mcp.test.ts` 覆盖真实 SQLite 下的 92 个工具与权限映射完整性、统一 `/mcp` 资源发现与旧按店端点下线（404/400）、多店铺 OAuth 同意勾选与单店默认 / 多店强制 `shopCode` 规则、混合可写/只读角色跨店隔离、升级后的中英文授权 UI 与 CSP nonce、只读员工自动降级、细粒度权限子集授权与运行时立即生效、用户账号页 `/api/v1/account/oauth-authorizations*` 跨店查询/在线调整授权店铺与权限/关闭续期/单个及批量撤销/历史清理、操作幂等与丢失响应、角色降级、原 API 操作和审计、旧本地数据库及 `0070` D1 迁移升级、cron 过期清理、长 OAuth 登录回跳路径，以及动态注册、登录授权、PKCE、授权码并发消费、资源绑定、刷新轮换及重放撤销、MCP JSON-RPC 初始化与调用、未授权店铺拒绝、金额单位、只读工具、本人授权隔离、成员撤销和令牌撤销，也会启动真实 Bun HTTP 服务并用独立 Node 客户端验证网络请求体与协议兼容。构建检查使用 `bun run typecheck` 与 `bun run check:platform`。已用独立 Node SDK 客户端完成 HTTP OAuth 发现、动态注册、PKCE、刷新轮换及两个工具调用，MCP Inspector CLI 识别全部只读工具并调用授权查询；独立客户端通过公开 HTTPS 成功调用 34 个新增查询；测试数据为隔离数据库中的合成店铺与玩家。已通过当前 ChatGPT 自定义 MCP 连接调用在店玩家与结账预览。将合成测试库中仅 ChatGPT 的访问令牌设为过期后，再次调用成功，并确认新访问令牌签发、旧刷新令牌已消费，验证自动续期。
+`bun test packages/server/test/mcp.test.ts` 覆盖真实 SQLite 下的 85 个工具与权限映射完整性、统一 `/mcp` 资源发现与旧按店端点下线（404/400）、多店铺 OAuth 同意勾选与单店默认 / 多店强制 `shopCode` 规则、混合可写/只读角色跨店隔离、升级后的中英文授权 UI 与 CSP nonce、只读员工自动降级、细粒度权限子集授权与运行时立即生效、用户账号页 `/api/v1/account/oauth-authorizations*` 跨店查询/在线调整授权店铺与权限/关闭续期/单个及批量撤销/历史清理、操作幂等与丢失响应、角色降级、原 API 操作和审计、旧本地数据库及 `0070` D1 迁移升级、cron 过期清理、长 OAuth 登录回跳路径，以及动态注册、登录授权、PKCE、授权码并发消费、资源绑定、刷新轮换及重放撤销、MCP JSON-RPC 初始化与调用、未授权店铺拒绝、金额单位、只读工具、本人授权隔离、成员撤销和令牌撤销，也会启动真实 Bun HTTP 服务并用独立 Node 客户端验证网络请求体与协议兼容。构建检查使用 `bun run typecheck` 与 `bun run check:platform`。已用独立 Node SDK 客户端完成 HTTP OAuth 发现、动态注册、PKCE、刷新轮换及两个工具调用，MCP Inspector CLI 识别全部只读工具并调用授权查询；独立客户端通过公开 HTTPS 成功调用 34 个新增查询；测试数据为隔离数据库中的合成店铺与玩家。已通过当前 ChatGPT 自定义 MCP 连接调用在店玩家与结账预览。将合成测试库中仅 ChatGPT 的访问令牌设为过期后，再次调用成功，并确认新访问令牌签发、旧刷新令牌已消费，验证自动续期。
 
 独立 Node SDK 客户端已通过公开 HTTPS 取得写授权，识别全部写与只读工具，并完成创建玩家、12.34 元充值与重复请求、参数冲突拒绝、操作状态查询、计费配置、场次开始和停止、结账去重、账单归档、礼物及兑换码、资源与资源组增删改，以及刷新后保留写权限的验证。测试使用隔离合成店铺；未验证实体设备的实际执行。
 

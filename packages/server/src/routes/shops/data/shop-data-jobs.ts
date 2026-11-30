@@ -30,6 +30,7 @@ import {
 } from "./shop-data-v2-format.js";
 import type { DataRow } from "./shop-data-format.js";
 import { restoreTriggerNames, replaceBusinessStatements, configurationConflict } from "./shop-data-replace.js";
+import { retiredTables } from "./shop-data-format.js";
 import type { AppBindings } from "./compat.js";
 
 type C = Context<AppBindings, any, any>;
@@ -952,7 +953,7 @@ export function registerShopDataJobRoutes(app: Hono<AppBindings>) {
         ).bind(id, shop.id, requireUser(c).id, JSON.stringify(header), new Date().toISOString(), expiry()),
       ]);
     } catch (error) { shopExportError(error); }
-    return c.json({ jobId: id, tables: fullTables(header) });
+    return c.json({ jobId: id, tables: fullTables(header), ignoredTables: retiredTables });
   });
   app.post(base + "/imports/:jobId/parts", async (c) => {
     const { job, header } = await getJob(c, "import");

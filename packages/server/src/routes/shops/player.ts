@@ -1,6 +1,6 @@
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
-import { purchaseGiftCart, PROOF_MAX_FILES } from "../../resources/self-service-gifts.js";
-import { publishShopFacts } from "../../events/shop-facts.js";
+import { keepRefusedGiftPurchase, purchaseGiftCart, PROOF_MAX_FILES } from "../../resources/self-service-gifts.js";
+import { publishShopFacts, type ShopFact } from "../../events/shop-facts.js";
 import { z } from "zod";
 import { activityBill, refreshActivityBill } from "../../durable-objects/live-activity-billing.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
@@ -38,7 +38,6 @@ import {
   toSessionView,
   toStoppedSessionView,
   toDeviceCommandView,
-  toBusinessItemOrderView,
   toBillingChangeView,
 } from "./views.js";
 import { logger } from "../../log.js";
@@ -516,33 +515,6 @@ playerRouter.post("/device-commands", async (c) => {
   jsonError(409, "请扫描店内的二维码操作", "DEVICE_QR_REQUIRED");
 });
 
-// Purchase Business Item
-playerRouter.post("/business-items/:businessItemId/purchase", async (c) => {
-  const shop = getShop(c);
-  const player = await requireShopPlayer(c, shop);
-  const deps = getShopDeps(c);
-  const body = (await c.req.json<{ metadata?: Record<string, unknown> | null }>().catch(() => ({}))) as {
-    metadata?: Record<string, unknown> | null;
-  };
-  const result = await deps.businessItemOrderCommands.purchaseBusinessItem({
-    businessItemId: c.req.param("businessItemId"),
-    playerId: player.id,
-    metadata: body?.metadata ?? null,
-  });
-  return c.json({ order: toBusinessItemOrderView(result.order) }, 201);
-});
-
-// Business Item Orders
-playerRouter.get("/business-item-orders", async (c) => {
-  const shop = getShop(c);
-  const player = await requireShopPlayer(c, shop);
-  const deps = getShopDeps(c);
-  const orders = await deps.businessItemOrderCommands.listPlayerBusinessItemOrders({
-    playerId: player.id,
-  });
-  return c.json({ orders: orders.map(toBusinessItemOrderView) });
-});
-
 async function handleLiveActivityRoute(
   c: Context<AppBindings>,
   shop: TenantShop,
@@ -699,9 +671,17 @@ playerRouter.post("/self-service-gifts", async (c) => {
       .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/)).min(1).max(PROOF_MAX_FILES),
   }).parse(await c.req.json());
   return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
-    const order = await purchaseGiftCart(c.env.DB, shop, player.id, body);
-    await publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
-      [{ name: "gift.purchased", playerId: player.id, payload: { ...order } }]);
+    const publish = (fact: ShopFact) => publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"), [fact]);
+    const order = await purchaseGiftCart(c.env.DB, shop, player.id, body).catch(async (error: unknown) => {
+      // Recording the refusal must never replace what the player is told.
+      const refused = await keepRefusedGiftPurchase(c.env.DB, shop.id, player.id, body, error).catch((failure: unknown) => {
+        log.error("recording a refused purchase failed", { event: "refused_purchase_unrecorded", shopId: shop.id, playerId: player.id, error: failure });
+        return null;
+      });
+      if (refused) await publish({ name: "gift.purchase.refused", playerId: player.id, payload: { ...refused } });
+      throw error;
+    });
+    await publish({ name: "gift.purchased", playerId: player.id, payload: { ...order } });
     return c.json({ order }, 201);
   });
 });

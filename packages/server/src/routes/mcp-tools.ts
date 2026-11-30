@@ -31,8 +31,6 @@ import {
   toPricingEffectManagementView,
   toPricingConfigManagementView,
   toPresentManagementView,
-  toBusinessItemManagementView,
-  toBusinessItemOrderView,
   toStaffReportsSummaryView,
   toStaffReportsAnalyticsView,
   toStaffReportPlayerView,
@@ -680,41 +678,6 @@ export function registerShopReadTools(
           usageCount: code.usageCount ?? 0,
         })),
       });
-    },
-  );
-  registerShopTool(
-    "read:billing",
-    "list_business_items",
-    {
-      description: "Read shop business items. Prices are CNY yuan.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { deps }) =>
-      result(
-        page(
-          (await deps.staffBusinessItemCommands.listBusinessItems()).map(
-            toBusinessItemManagementView,
-          ),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:billing",
-    "list_business_orders",
-    {
-      description:
-        "Read paginated business orders, optionally for one player. Prices are CNY yuan.",
-      inputSchema: { ...pagination, playerId: id.optional() },
-      annotations,
-    },
-    async ({ limit, offset, playerId }, { deps }) => {
-      const orders = playerId
-        ? await deps.repositories.businessItemOrders.listByPlayerId(playerId)
-        : await deps.repositories.businessItemOrders.listAll();
-      return result(page(orders.map(toBusinessItemOrderView), limit, offset));
     },
   );
   registerShopTool(

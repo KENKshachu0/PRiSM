@@ -295,7 +295,7 @@ test("read tools use real shop services and preserve currency units and tenant b
     ["list_player_redemptions", { playerId: "p" }], ["list_player_checkouts", { playerId: "p" }],
     ["list_active_sessions", {}], ["list_roster", {}], ["list_resource_occupancy", {}], ["list_resources", {}], ["list_resource_groups", {}],
     ["list_device_states", {}], ["list_machine_connections", {}], ["list_nodes", {}], ["list_asset_definitions", {}], ["list_pricing_effects", {}],
-    ["list_pricing_configs", {}], ["list_pricing_changes", {}], ["list_occupancy_history", { resourceId: "missing" }], ["list_presents", {}], ["list_redemption_codes", {}], ["list_business_items", {}], ["list_business_orders", {}],
+    ["list_pricing_configs", {}], ["list_pricing_changes", {}], ["list_occupancy_history", { resourceId: "missing" }], ["list_presents", {}], ["list_redemption_codes", {}],
     ["get_checkout", { checkoutId: "bill" }], ["preview_session_change", { playerId: "p", pricingConfigId: "fixed" }],
     ["get_reports_analytics", { days: 7 }], ["list_operation_events", {}], ["list_mcp_authorizations", {}],
   ];
@@ -445,9 +445,6 @@ test("catalogue, pricing, resource and cashier write tools use their normal API 
   const codeId = returnedId(await mutate("create_redemption_code", { code: "MCP-TEST", presentId, maxUseCount: 1 }), "redeemCode");
   await mutate("revoke_redemption_code", { codeId });
   await mutate("create_redemption_code_batch", { prefix: "MCP-", presentId, maxUseCount: 1, count: 2 });
-  const businessItemId = returnedId(await mutate("create_business_item", { kind: "service.fee", name: "Service", price: 2, assetType: null, assetCode: null }), "businessItem");
-  await mutate("archive_business_item", { businessItemId });
-  await mutate("restore_business_item", { businessItemId });
   const pricingConfigId = returnedId(await mutate("create_pricing_config", { kind: "charge.fixed", name: "Admission", enabled: true, provider: { id: "admission", label: "Admission", amount: 2 } }), "pricingConfig");
   await mutate("update_pricing_config", { pricingConfigId, name: "Admission", enabled: true, provider: { id: "admission", label: "Admission", amount: 3 } });
   await mutate("archive_pricing_config", { pricingConfigId });
@@ -532,21 +529,9 @@ test("remaining player, asset, refund and settlement mutations preserve normal s
   db.run("INSERT INTO sessions (shop_id,id,player_id,started_at,status) VALUES ('a','bulk-session',?,?,'active')", [playerId, new Date().toISOString()]);
   await mutate("checkout_all_players", {});
   expect(db.query("SELECT count(*) AS count FROM sessions WHERE status='active'").get()).toEqual({ count: 0 });
-  db.run("INSERT INTO sessions (shop_id,id,player_id,started_at,status) VALUES ('a','order-session',?,?,'active')", [playerId, new Date().toISOString()]);
-  const item = await mutate("create_business_item", { kind: "service.fee", name: "Test order", price: 1, assetType: null, assetCode: null });
-  const businessItemId = (item.businessItem as { id: string }).id;
-  const adapter = createD1DatabaseFromSqlite(db);
-  const shop = (await readTenantShop(adapter, "a"))!;
-  const deps = getOrCreateShopDependencies(adapter, shop);
-  const first = await deps.businessItemOrderCommands.purchaseBusinessItem({ playerId, businessItemId, metadata: null });
-  const fulfilled = await mutate("fulfill_business_order", { orderId: first.order.id });
-  expect((fulfilled.businessItemOrder as { status: string }).status).toBe("fulfilled");
-  const second = await deps.businessItemOrderCommands.purchaseBusinessItem({ playerId, businessItemId, metadata: null });
-  const cancelled = await mutate("cancel_business_order", { orderId: second.order.id });
-  expect((cancelled.businessItemOrder as { status: string }).status).toBe("cancelled");
 });
 
-test("permission catalog maps every single MCP tool cleanly (92 tools total)", async () => {
+test("permission catalog maps every single MCP tool cleanly (85 tools total)", async () => {
   const { tokens } = await writerTokens();
   const listed = await request("/mcp", {
     method: "POST",
@@ -561,7 +546,7 @@ test("permission catalog maps every single MCP tool cleanly (92 tools total)", a
   const tools = (
     (await listed.json()) as { result: { tools: Array<{ name: string }> } }
   ).result.tools.map((t) => t.name);
-  expect(tools.length).toBe(92);
+  expect(tools.length).toBe(85);
   expect(tools.slice().sort()).toEqual(Object.keys(MCP_TOOL_PERMISSION_MAP).sort());
 });
 

@@ -10,11 +10,13 @@
 
 成功后发布 `gift.purchased`（订单号、项目清单、合计与发放内容，不含凭证图片），并记录 `gift.granted`。原兑换码兑换继续发布 `gift.redeemed`，同时记录发放事件。后台「记录 → 兑换与商品」可以查看这些记录；购买记录按订单号经 `GET /staff/gift-store/orders/:orderId/proofs` 读取并显示全部凭证。
 
-在 bot 播报组配置中，将「自助礼物待核账」事件发到店家私聊或店员群。消息包含玩家、项目、合计、订单号和全部凭证图片；请使用支持图片消息段的新版 Koishi 插件。事件通知是事后处理，发送失败不会阻止或撤销发放。店家应同时通过后台记录核账。
+提交被拒绝（凭证审核未通过、信息不完整、金额不符、同一笔付款重复使用、审核模型没有响应或未配置、项目当前不可买等）时发布 `gift.purchase.refused`：错误码 `code`、给店家看的具体原因 `message`（如「金额不符：识别到合计 ¥5.00，目标 ¥20.00」；玩家仍只看到原来的提示）、项目清单与合计，以及凭证的编号 `proofsId`。这次提交的凭证存进同一张凭证表，编号是服务端生成的 `refused:<uuid>`（不用玩家提交的请求编号）。后台记录显示为「自助购买被拒绝」，附原因和全部凭证，经上述凭证接口读取。被拒绝不产生订单，也不占用付款订单号。购物车为空、购物车或价格已变化（`GIFT_CART_CHANGED`）只是让玩家重看清单，不记；上一笔购买还在审核时的重复提交（`OPERATION_IN_PROGRESS`）、请求格式错误、超出限流和程序故障也不记。保存凭证或写记录失败只记日志，玩家收到的仍是原来的拒绝提示。被拒绝的凭证目前不会自动清理（删除店铺时一并删除，店铺数据导出也包含它们）。
+
+在 bot 播报组配置中，将「自助礼物待核账」事件发到店家私聊或店员群。消息包含玩家、项目、合计、订单号和全部凭证图片；请使用支持图片消息段的新版 Koishi 插件。要在购买被拒绝时收到通知，另开启「自助购买被拒绝」（`gift.purchase.refused`）：消息包含原因、玩家、项目、合计和这次提交的全部凭证。事件通知是事后处理，发送失败不会阻止或撤销发放。店家应同时通过后台记录核账。
 
 ## API 与部署
 
-- 店员 `GET /staff/gift-store` 读取商店；`POST /staff/gift-store` 的各部分分别可选、只替换给出的部分：`offers`（最多 100 项，字段为 `presentId, enabled, price, section, sortOrder`）、`paymentQrLinks`（最多 4 个）、`purchaseChannels`、`proofVerificationEnabled`。`GET /staff/gift-store/orders/:orderId/proofs` 返回订单的凭证 `{ proofs }`。
+- 店员 `GET /staff/gift-store` 读取商店；`POST /staff/gift-store` 的各部分分别可选、只替换给出的部分：`offers`（最多 100 项，字段为 `presentId, enabled, price, section, sortOrder`）、`paymentQrLinks`（最多 4 个）、`purchaseChannels`、`proofVerificationEnabled`。`GET /staff/gift-store/orders/:orderId/proofs` 返回订单的凭证 `{ proofs }`（`orderId` 也可以是被拒绝记录的 `proofsId`）。
 - 玩家端没有单独的读取接口：两个页签、各分区的项目和兑换码购买链接由 `GET /player/page?view=redeem` 一次下发；结算步骤是 `view=redeem&item=checkout&values=<JSON，qty:<礼物编号> → 数量>`。提交走 `POST /player/action` 的 `gift.purchase`（`payload`：`quote`、`qty:<礼物编号>` 数量、`proofs` 图片 data URL 数组），转给 `POST /player/self-service-gifts`（`operationId`、`quote`、`items: [{ presentId, quantity }]`、`proofs`，1–4 张）。
 - 部署前应用迁移到 `20261129225711_gift_cart_multi_proofs.sql`：它改为全店收款码、多项目订单与逐张凭证表，并清空旧订单表（此前没有已部署的店铺，不迁移旧数据）。`0069_self_service_gifts.sql`，新增独立商店上架表、订单表，并将旧 `redeem_records` 和礼物资产流水补入统一操作记录。历史回填只写记录，不发 bot 通知、不重复发放；迁移可重复执行。
 - 项目在玩家端的位置由分区与排序决定；未提供自由拖放坐标布局。

@@ -1,5 +1,4 @@
 import type { AssetDefinition, AssetHolding, AssetHoldingChanges, AssetLedgerEntry, AssetTransaction, PricingEffect } from "./assets";
-import type { BusinessItem, BusinessItemOrder } from "./business-items";
 import type {
   DeviceEvent,
   DeviceOperation,
@@ -365,16 +364,3 @@ export type PricingCapHistoryRepository = {
   appendEntries(entries: readonly PricingCapHistoryEntry[]): Promise<void>;
 };
 
-export type BusinessItemRepository = {
-  save(item: BusinessItem): Promise<void>;
-  findById(itemId: string): Promise<BusinessItem | null>;
-  listAll(): Promise<BusinessItem[]>;
-};
-
-export type BusinessItemOrderRepository = {
-  save(order: BusinessItemOrder): Promise<void>;
-  findById(orderId: string): Promise<BusinessItemOrder | null>;
-  listAll(): Promise<BusinessItemOrder[]>;
-  listByPlayerId(playerId: string): Promise<BusinessItemOrder[]>;
-  countOpenByItemId(itemId: string): Promise<number>;
-};

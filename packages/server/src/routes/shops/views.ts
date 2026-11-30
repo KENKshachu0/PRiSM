@@ -6,8 +6,6 @@ import type {
   MachineConnection,
   AssetDefinition,
   ApiToken,
-  BusinessItem,
-  BusinessItemOrder,
   GrantAssetsResult,
   Player,
   PlayerIdentity,
@@ -615,47 +613,6 @@ export function toPricingConfigManagementView(
       : {}),
     createdAt: config.createdAt.toISOString(),
     updatedAt: config.updatedAt.toISOString(),
-  };
-}
-
-export function toBusinessItemManagementView(
-  item: BusinessItem,
-): Record<string, unknown> {
-  return {
-    id: item.id,
-    kind: item.kind,
-    name: item.name,
-    status: item.status,
-    price: yuanOf(item.price),
-    assetType: item.assetType,
-    assetCode: item.assetCode,
-    activeAt: item.activeAt?.toISOString() ?? null,
-    expiresAt: item.expiresAt?.toISOString() ?? null,
-    metadata: item.metadata,
-    createdAt: item.createdAt.toISOString(),
-    updatedAt: item.updatedAt.toISOString(),
-  };
-}
-
-export function toBusinessItemOrderView(
-  order: BusinessItemOrder,
-): Record<string, unknown> {
-  return {
-    id: order.id,
-    businessItemId: order.businessItemId,
-    businessItemKind: order.businessItemKind,
-    businessItemName: order.businessItemName,
-    playerId: order.playerId,
-    sessionId: order.sessionId,
-    status: order.status,
-    price: yuanOf(order.price),
-    assetType: order.assetType,
-    assetCode: order.assetCode,
-    metadata: order.metadata,
-    createdAt: order.createdAt.toISOString(),
-    updatedAt: order.updatedAt.toISOString(),
-    fulfilledAt: order.fulfilledAt?.toISOString() ?? null,
-    cancelledAt: order.cancelledAt?.toISOString() ?? null,
   };
 }
 

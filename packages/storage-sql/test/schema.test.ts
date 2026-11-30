@@ -42,8 +42,6 @@ describe("sqliteSchema", () => {
       "asset_holdings",
       "asset_ledger_entries",
       "asset_transactions",
-      "business_item_orders",
-      "business_items",
       "cashier_payments",
       "cashier_profiles",
       "checkout_report_states",
@@ -137,10 +135,6 @@ describe("sqliteSchema", () => {
       "status",
       "config_json",
     ]);
-    expect(columns("business_items")).toContain("status");
-    expect(columns("business_items")).toContain("metadata_json");
-    expect(columns("business_item_orders")).toContain("business_item_id");
-    expect(columns("business_item_orders")).toContain("status");
     expect(columns("presents")).toContain("status");
     expect(columns("presents")).toContain("active_at");
     expect(columns("presents")).toContain("expires_at");
@@ -259,8 +253,6 @@ describe("sqliteSchema", () => {
     expect(columnType("settlement_charge_items", "amount")).toBe("INTEGER");
     expect(columnType("settlement_adjustments", "amount")).toBe("INTEGER");
     expect(columnType("pricing_history_entries", "amount")).toBe("INTEGER");
-    expect(columnType("business_items", "price")).toBe("INTEGER");
-    expect(columnType("business_item_orders", "price")).toBe("INTEGER");
   });
 
   it("persists sessions, asset holdings, ledger entries, redeem records, and device commands", () => {
@@ -368,43 +360,6 @@ describe("sqliteSchema", () => {
       ],
     );
     db.run(
-      "INSERT INTO business_items (id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        "business-item-1",
-        "event.entry",
-        "Weekend event",
-        "active",
-        1200,
-        "ticket",
-        "weekend",
-        "2026-06-08T01:00:00.000Z",
-        "2026-06-09T01:00:00.000Z",
-        JSON.stringify({ capacity: 24 }),
-        "2026-06-07T10:00:00.000Z",
-        "2026-06-07T10:00:00.000Z",
-      ],
-    );
-    db.run(
-      "INSERT INTO business_item_orders (id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status, price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        "business-order-1",
-        "business-item-1",
-        "event.entry",
-        "Weekend event",
-        "player-1",
-        "session-1",
-        "paid",
-        1200,
-        "ticket",
-        "weekend",
-        JSON.stringify({ note: "test" }),
-        "2026-06-07T10:09:00.000Z",
-        "2026-06-07T10:09:00.000Z",
-        null,
-        null,
-      ],
-    );
-    db.run(
       "INSERT INTO staff_users (id, username, display_name, password_hash, password_salt, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [
         "staff-1",
@@ -462,8 +417,6 @@ describe("sqliteSchema", () => {
     expect(db.query("SELECT COUNT(*) AS count FROM settlement_adjustments").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM pricing_history_entries").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM pricing_configs WHERE enabled = 1").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM business_items WHERE status = 'active'").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM business_item_orders WHERE status = 'paid'").get()).toEqual({ count: 1 });
   });
 });
 

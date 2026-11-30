@@ -46,13 +46,13 @@ export const SHOP_FACTS = [
   "entry.refused",
   "wallet.adjust.refused",
   "redeem.refused",
+  /** Its payload also says what was tried, and what its receipts are kept under (`proofsId`). */
+  "gift.purchase.refused",
   "wallet.adjusted",
   "assets.adjusted",
   "gift.redeemed",
   "gift.purchased",
   "gift.granted",
-  /** A player's order for something the shop sells was placed, fulfilled or cancelled. */
-  "order.changed",
   /** A player's standing at the shop changed: created, enabled or disabled, an identity bound or removed. */
   "player.changed",
   /**
@@ -283,24 +283,8 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     };
   };
   const { integrationCommands: integration, staffAssetCommands: assets, playerRedeemCommands: redeem, resourceBilling, staffOperations } = deps;
-  const { businessItemOrderCommands: orders, staffPlayerCommands: players } = deps;
+  const { staffPlayerCommands: players } = deps;
   const { staffAssetDefinitionCommands: definitions, staffPricingEffectCommands: effects, staffPricingCommands: pricing } = deps;
-  const ordered = (
-    order: { id: string; playerId: string; businessItemName?: string; status?: string },
-    /** What just happened to it; absent when nothing did. */
-    action?: "created" | "fulfilled" | "cancelled",
-  ): ShopFact[] => [
-    {
-      name: "order.changed",
-      playerId: order.playerId,
-      payload: {
-        orderId: order.id,
-        ...(action ? { action } : {}),
-        ...(order.businessItemName ? { itemName: order.businessItemName } : {}),
-        ...(order.status ? { status: order.status } : {}),
-      },
-    },
-  ];
   /** The shop's rules changed, as every page shows them and every running bill is priced by them. */
   const shopChanged = (what: string): ShopFact[] => [{ name: "shop.changed", payload: { what } }];
 
@@ -344,12 +328,6 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
         name: "gift.redeemed", playerId: input.playerId,
         payload: { granted: result.grantedAssets.map((asset) => ({ name: asset.assetName, quantity: asset.quantity })) },
       }]), (input) => input.playerId),
-    },
-    businessItemOrderCommands: {
-      ...orders,
-      purchaseBusinessItem: after(orders.purchaseBusinessItem.bind(orders), (result) => ordered(result.order, "created")),
-      fulfillBusinessItemOrder: after(orders.fulfillBusinessItemOrder.bind(orders), (order) => ordered(order, order.unchanged ? undefined : "fulfilled")),
-      cancelBusinessItemOrder: after(orders.cancelBusinessItemOrder.bind(orders), (order) => ordered(order, order.unchanged ? undefined : "cancelled")),
     },
     staffPlayerCommands: {
       ...players,

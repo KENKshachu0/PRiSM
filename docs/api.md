@@ -106,8 +106,6 @@ REST API 成功响应返回 JSON 格式的视图模型（View Model）。MCP 使
 | `POST` | `/api/v1/shops/:shopCode/player/checkout/preview` | 预览当前场次结账费用，不关单。 |
 | `POST` | `/api/v1/shops/:shopCode/player/checkout/confirm` | 确认当前场次结账，扣减余额并关单。 |
 | `POST` | `/api/v1/shops/:shopCode/player/redeem` | 输入 CDK 兑换码兑换礼物。 |
-| `POST` | `/api/v1/shops/:shopCode/player/business-items/:businessItemId/purchase` | 购买前台发布的非计时服务商品（如门票、预约费等），要求处于活跃会话内，并即时扣减余额。 |
-| `GET` | `/api/v1/shops/:shopCode/player/business-item-orders` | 列出该玩家本人的非计时服务购买履约订单。 |
 | `GET` | `/api/v1/shops/:shopCode/player/page` | 统一服务端驱动的店铺主页与玩家账号面板页（`?view=shop\|bill\|redeem\|history\|wallet\|bindings\|options[&item=][&cursor=]`），返回 `@prism/page-protocol` `Page`；实时账单通过 `billingInputs` 交由客户端算价；同时保留所有原有 `/api/v1/shops/:shopCode/player/*` 接口兼容已发布客户端。详见 [玩家扫码页](player-page.md)。 |
 | `POST` | `/api/v1/shops/:shopCode/player/action` | 执行店铺主页或账号面板动作（`checkout.confirm`、`redeem.submit`、`options.save`、`page.refresh`），携带 `operationId` 与可选 `view`/`payload`/`location`，返回最新 `Page` 及 `celebration`/`receipt`。 |
 
@@ -222,13 +220,6 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `POST` | `/api/v1/shops/:shopCode/staff/presents` | 创建一个礼物定义，可包含多项发放内容，每项内容可单独设置有效期和 `maxPerPlayer`（正整数，该内容每位玩家最多领取的次数，不填为不限）。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/presents/:presentId/archive` | 软归档礼物。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/presents/:presentId/restore` | 恢复已归档的礼物。 |
-| `GET` | `/api/v1/shops/:shopCode/staff/business-items` | 查看非计时商品定义列表。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/business-items` | 发布非计时商品项目（如门票、服务、预约）。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/business-items/:businessItemId/archive` | 软归档商品项目。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/business-items/:businessItemId/restore` | 恢复已归档商品项目。 |
-| `GET` | `/api/v1/shops/:shopCode/staff/business-item-orders` | 查看全场玩家的商品订单列表。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/business-item-orders/:orderId/fulfill` | 确认订单核销履行（Fulfill）。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/business-item-orders/:orderId/cancel` | 取消已支付商品订单，不执行物理删除，不包含自动退款。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/redeem-codes` | 获取 CDK 码清单，返回每个码绑定的礼物、使用上限、已使用次数，以及已使用码的兑换人和兑换时间。已使用次数由 `redeem_records` 聚合而来，因此迁移过来的已兑换记录会在 Staff Web 中显示为已用。支持可选分页与筛选查询参数（`limit` 默认 30、上限 100，`offset`、`presentId`、`usage`=`unused\|partial\|exhausted\|revoked`、`validity`=`valid\|pending\|expired`、`search`）：带任一查询参数时按最新创建倒序返回当前页的 `{ redeemCodes, page: { limit, offset, total, hasMore } }`，未传参数时仍返回全量 `{ redeemCodes }`。Staff Web「资产与兑换 → 兑换码」页仅在切换到该页签时才请求接口，并提供关键词、绑定礼物、使用状态、有效状态显示筛选与滚动懒加载（每次 30 条）；点击「导出兑换码」时才按需读取全量清单并在浏览器本地按筛选导出 CSV（带 UTF-8 BOM，礼物名防公式注入）或纯文本（每行一个码）。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/redeem-codes` | 创建单个自定义 CDK 兑换码（请求 `{ code, presentId, maxUseCount, activeAt, expiresAt }`）；`code` 去除首尾空白后须为 1–64 个非空字符且不能包含空格（`INVALID_REDEEM_CODE`），同店重复返回 `409 REDEEM_CODE_ALREADY_EXISTS`。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/redeem-codes/batch` | 批量随机生成 CDK 兑换码，接收 `{ prefix?, count, presentId, maxUseCount, activeAt, expiresAt }`；生成结果采用与内部主键解耦的大写去歧义分组编码（`XXXX-XXXX-XXXX`，不含 `0/O/1/I/L`），`prefix` 为可选项（留空时不带前导 `-`，末尾多余 `-` 自动清理，不能包含空格）。 |

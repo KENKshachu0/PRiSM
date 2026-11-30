@@ -740,46 +740,6 @@ export function registerShopWriteTools(
       path: `${base}/redeem/codes/${segment(codeId)}/revoke`,
     }),
   );
-  register(
-    "write:billing",
-    "create_business_item",
-    "Create a business item using the normal catalogue API. price is CNY yuan.",
-    {
-      kind: name,
-      name,
-      price: z.number().finite().nonnegative(),
-      assetType: id.nullable().optional(),
-      assetCode: id.nullable().optional(),
-      activeAt: date,
-      expiresAt: date,
-      metadata,
-    },
-    (body, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/business-items`,
-      body,
-    }),
-  );
-  register(
-    "write:billing",
-    "fulfill_business_order",
-    "Mark a business order fulfilled.",
-    { orderId: id },
-    ({ orderId }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/business-item-orders/${segment(orderId)}/fulfill`,
-    }),
-  );
-  register(
-    "write:billing",
-    "cancel_business_order",
-    "Cancel a business order using its normal refund rules.",
-    { orderId: id },
-    ({ orderId }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/business-item-orders/${segment(orderId)}/cancel`,
-    }),
-  );
   for (const action of ["archive", "restore"] as const) {
     register(
       "write:billing",
@@ -819,16 +779,6 @@ export function registerShopWriteTools(
       ({ presentId }, { base }) => ({
         method: "POST",
         path: `${base}/redeem/presents/${segment(presentId)}/${action}`,
-      }),
-    );
-    register(
-      "write:billing",
-      `${action}_business_item`,
-      `${action} a business item.`,
-      { businessItemId: id },
-      ({ businessItemId }, { base }) => ({
-        method: "POST",
-        path: `${base}/staff/business-items/${segment(businessItemId)}/${action}`,
       }),
     );
   }

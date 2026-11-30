@@ -170,14 +170,6 @@ const cabinetParams: Readonly<Record<string, AnnouncementParam>> = {
   credit: { label: "当前剩余币数", sample: "3", from: ({ payload }) => intStr(payload.credit) },
 };
 
-const orderParams: Readonly<Record<string, AnnouncementParam>> = {
-  item: {
-    label: "商品名称",
-    sample: "冰美式",
-    from: ({ payload }) => str(payload.itemName) || "商品",
-  },
-};
-
 type AttemptOutcomeSpec =
   | string
   | {
@@ -457,6 +449,18 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   ...attempt(["账单"], "redeem", "兑换", {
     refused: { text: refused("兑换"), reasonSample: "余额不足" },
   }),
+  ...attempt(["账单"], "gift.purchase", "自助购买", {
+    refused: {
+      text: "{bill}",
+      reasonSample: "金额不符：识别到合计 ¥5.00，目标 ¥50.00",
+      params: {
+        bill: {
+          label: "购买凭据",
+          sample: "⛔ 自助购买被拒绝（未发放）：金额不符：识别到合计 ¥5.00，目标 ¥50.00\n小明\n礼物：新手礼包\n金额：50 元\n（附转账凭证截图）",
+        },
+      },
+    },
+  }),
   fact(["账单"], "session.started", "入场", "🚪 {player} {where}入场"),
   fact(["账单"], "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
   fact(["账单"], "checkout.settled", "结账", "{bill}", {
@@ -492,18 +496,6 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   }),
   fact(["账单"], "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
   fact(["账单"], "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
-  fact(["账单"], "order.created", "商品下单", "🛒 {player} {where}购买了 {item}", {
-    params: orderParams,
-    match: (event) => event.type === "order.changed" && event.payload?.action === "created",
-  }),
-  fact(["账单"], "order.fulfilled", "订单交付", "✅ {player} 的订单「{item}」已交付", {
-    params: orderParams,
-    match: (event) => event.type === "order.changed" && event.payload?.action === "fulfilled",
-  }),
-  fact(["账单"], "order.cancelled", "订单取消", "❌ {player} 的订单「{item}」已取消", {
-    params: orderParams,
-    match: (event) => event.type === "order.changed" && event.payload?.action === "cancelled",
-  }),
 
   ...attempt(
     ["门禁与环境"],
@@ -942,7 +934,6 @@ const CUSTOM_MATCHED_PREFIXES = new Set([
   "power.changed",
   "climate.changed",
   "seat.changed",
-  "order.changed",
   "host.maintenance.changed",
   "game.restarted",
   "power.off.",

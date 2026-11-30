@@ -3,7 +3,7 @@ import { sqliteSchema, toPricingConfig, type PricingConfigRow } from "@prism/sto
 import { validatePricingConfig } from "@prism/core";
 
 export const configurationTables = [
-  "pricing_effects", "asset_definitions", "pricing_configs", "presents", "business_items",
+  "pricing_effects", "asset_definitions", "pricing_configs", "presents",
 ] as const;
 // Dependency order is also the insertion order. Credentials and live hardware state are excluded.
 export const businessTables = [
@@ -12,8 +12,10 @@ export const businessTables = [
   "asset_holdings", "asset_transactions", "asset_ledger_entries", "redeem_codes", "redeem_records",
   "player_checkouts", "checkout_timelines", "settlements", "settlement_charge_items",
   "settlement_adjustments", "pricing_history_entries", "pricing_cap_history_entries",
-  "business_item_orders", "cashier_payments",
+  "cashier_payments",
 ] as const;
+/** Tables the platform no longer has, which older files still carry: an import leaves them out. */
+export const retiredTables: readonly string[] = ["business_items", "business_item_orders"];
 export type TableName = typeof businessTables[number];
 export type DataRow = Record<string, string | number | null>;
 export const maxFileBytes = 10 * 1024 * 1024;
@@ -74,7 +76,7 @@ export function validateBackup(backup: ShopBackup): string[] {
   const errors: string[] = [];
   const tables = tablesFor(backup.scope);
   const expected = [...tables].sort().join(",");
-  if (Object.keys(backup.tables).sort().join(",") !== expected) return ["文件的数据表与所选备份范围不符"];
+  if (Object.keys(backup.tables).filter(table => !retiredTables.includes(table)).sort().join(",") !== expected) return ["文件的数据表与所选备份范围不符"];
   const add = (message: string) => { if (errors.length < 30) errors.push(message); };
   for (const table of tables) {
     const rows = backup.tables[table]!;

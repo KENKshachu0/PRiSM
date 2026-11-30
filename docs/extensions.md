@@ -159,14 +159,3 @@ export const monthlyPassDiscount: AssetEffectProvider = {
 4. 在 `createPricingProviderFromConfig()` 转换分支中，映射该配置到对应的计费逻辑实现类中。
 5. 编写 API 和持久化测试，确保后台服务能够正确读写并在结账解析中引用。
 6. 确认 API 和数据底座工作无误后，再行编写前台的 UI 表单。
-
----
-
-## 7. 非计时商品 (BusinessItem) 与履约订单 (Order) 扩展
-
-场馆除了按照游戏时间计费外，也需要支持销售赛事门票、饮品预约、包间预定或一次性清洁费等服务。
-
-1. **发布商品**：员工在中文后台创建 `BusinessItem`，可声明其价格、库存容量限制（`capacity`）和有效销售时段。
-2. **玩家购买**：玩家在活跃场次内，通过 `POST /api/v1/shops/:shopCode/player/business-items/:id/purchase` 发送购买指令。
-3. **安全处理**：应用服务拦截该请求，核对库存并直接通过同一本位币钱包扣减账户余额，写入 `asset_transactions` 追加记录，产生一条待履行的 `BusinessItemOrder`（状态为 `paid`）。
-4. **履约/退款**：商家在 Staff Web 页面核销履行（Fulfill）或进行取消。当前版本的取消操作会回滚库存和生命周期限制，如需实现订单自动退款，需要在应用服务中增加退款规则。

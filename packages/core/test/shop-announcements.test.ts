@@ -69,9 +69,6 @@ describe("shop announcement catalog", () => {
     expect(announcementKeyOf({type:"host.maintenance.changed",payload:{to:true}})).toBe("host.maintenance.entered");
     expect(announcementKeyOf({type:"host.maintenance.changed",payload:{to:false}})).toBe("host.maintenance.exited");
     expect(announcementKeyOf({type:"host.maintenance.changed",payload:{to:"true"}})).toBeNull();
-    expect(announcementKeyOf({ type: "order.changed", payload: { action: "created" } })).toBe("order.created");
-    expect(announcementKeyOf({ type: "order.changed", payload: { action: "fulfilled" } })).toBe("order.fulfilled");
-    expect(announcementKeyOf({ type: "order.changed", payload: { action: "cancelled" } })).toBe("order.cancelled");
     expect(announcementKeyOf({ type: "door.open.sent", via: "page" })).toBe("door.open.sent");
     expect(announcementKeyOf({ type: "door.unlock.sent", via: "merchant" })).toBe("door.unlock.sent");
     expect(announcementKeyOf({ type: "door.lock.sent", via: "merchant" })).toBe("door.lock.sent");

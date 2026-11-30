@@ -22,7 +22,6 @@ import { pricingChangesRouter } from "./pricing-changes.js";
 import { assetsRouter, staffAssetsCompatRouter } from "./assets.js";
 import { identityGroupsRouter } from "./identity-groups.js";
 import { cashierRouter } from "./cashier.js";
-import { staffBusinessRouter } from "./business.js";
 import { redeemRouter, staffRedeemCompatRouter } from "./redeem.js";
 import { billingRouter } from "./billing.js";
 import { identityConversionRouter } from "./identity-conversion.js";
@@ -106,7 +105,6 @@ shopRouter.onError((err, c) => errorResponse(c, err, "shopRouter"));
 // Mount modular sub-routers
 shopRouter.route("/player", playerRouter);
 shopRouter.route("/staff", staffRouter);
-shopRouter.route("/staff", staffBusinessRouter);
 shopRouter.route("/integration", integrationRouter);
 shopRouter.route("/cashier", cashierRouter);
 shopRouter.route("/pricing/changes", pricingChangesRouter);

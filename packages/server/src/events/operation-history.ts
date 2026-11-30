@@ -9,7 +9,7 @@ const CATEGORY_NAMES: Record<Exclude<OperationHistoryCategory, "all" | "device">
   checkout: ["checkout.settled", "checkout.refused"],
   session: ["session.started", "session.stopped", "entry.refused", "seat.changed", "occupancy.started"],
   wallet: ["wallet.adjusted", "wallet.adjust.refused", "assets.adjusted"],
-  redeem: ["gift.purchased", "gift.granted", "gift.redeemed", "redeem.refused", "order.changed"],
+  redeem: ["gift.purchased", "gift.granted", "gift.redeemed", "redeem.refused", "gift.purchase.refused"],
   shop: ["player.changed", "shop.changed", "idle.settings.changed"],
 };
 

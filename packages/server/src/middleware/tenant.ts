@@ -11,7 +11,6 @@ import {
   capProgressAt,
   createAssetDefinitionEffectProvider,
   createAvailableAssetReader,
-  createBusinessItemOrderService,
   createIntegrationService,
   createPlayerAuthService,
   createPlayerCommandService,
@@ -22,7 +21,6 @@ import {
   createStaffApiTokenService,
   createStaffAssetDefinitionService,
   createStaffAssetService,
-  createStaffBusinessItemService,
   createStaffPlayerService,
   createStaffPricingService,
   createStaffPricingEffectService,
@@ -503,23 +501,6 @@ export function createShopDependencies(input: {
     now,
   });
 
-  const staffBusinessItemCommands = createStaffBusinessItemService({
-    businessItems: repos.businessItems,
-    id,
-    now,
-  });
-
-  const businessItemOrderCommands = createBusinessItemOrderService({
-    businessItems: repos.businessItems,
-    businessItemOrders: repos.businessItemOrders,
-    sessions: repos.sessions,
-    assets: repos.assets,
-    availableAssets,
-    operationLocks: repos.operationLocks,
-    id,
-    now,
-  });
-
   const staffSettingsCommands = createSettingsService({
     system: repos.system,
   });
@@ -652,8 +633,6 @@ export function createShopDependencies(input: {
     staffRedeemCommands,
     staffRedeemQueries: queries.staffRedeemQueries,
     staffPricingCommands,
-    staffBusinessItemCommands,
-    businessItemOrderCommands,
     staffSettingsCommands,
     staffApiTokenCommands,
     staffUserCommands,

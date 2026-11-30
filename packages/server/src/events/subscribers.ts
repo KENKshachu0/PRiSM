@@ -155,12 +155,16 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
         operationId: event.operationId,
         via: event.via?.channel ?? null,
       });
-      if (key === "gift.purchased") values.bill = [
-        ...botMessage("自助购买（已发放，待店家核账）\n", ...(who ? [who] : []),
-          `\n礼物：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n订单：${payload.orderId}\n`),
-        // The event carries the order's number; its receipts are too big to be kept in it.
-        ...(await readGiftOrderProofs(context.db, context.shopId, String(payload.orderId))).map((image) => ({ image })),
-      ];
+      if (key === "gift.purchased" || key === "gift.purchase.refused") {
+        const bought = key === "gift.purchased";
+        const proofsId = bought ? payload.orderId : payload.proofsId;
+        values.bill = [
+          ...botMessage(bought ? "自助购买（已发放，待店家核账）\n" : `⛔ 自助购买被拒绝（未发放）：${values.reason ?? ""}\n`, ...(who ? [who] : []),
+            `\n礼物：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n${bought ? `订单：${payload.orderId}\n` : ""}`),
+          // The event names its receipts, which are too big to be kept in it.
+          ...(typeof proofsId === "string" ? await readGiftOrderProofs(context.db, context.shopId, proofsId) : []).map((image) => ({ image })),
+        ];
+      }
       // A checkout is told as its bill, worded as the bot words its own checkout's; a refused one
       // by the bill as it stands when the balance fell short of it, otherwise in a line.
       if (key === "checkout.settled" || key === "checkout.refused") {
@@ -297,7 +301,7 @@ export const billingSubscriber: AfterSubscriber<EventContext> = {
   when: "after",
   wants: [
     "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed", "gift.purchased",
-    "order.changed", "player.changed", "seat.changed", ...SENT,
+    "player.changed", "seat.changed", ...SENT,
   ],
   async run(context, heard) {
     const { env, shopId } = context;

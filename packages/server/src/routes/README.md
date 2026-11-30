@@ -59,8 +59,6 @@ routes/
 - `POST /checkout/confirm`: 确认结算，扣减钱包资产，完成出场结账。
 - `POST /redeem`: 兑换礼物兑换码。
 - `POST /device-commands`: 玩家发起关联设备控制指令（投币、刷卡等）。
-- `POST /business-items/:businessItemId/purchase`: 购买商户上架的业务增值服务。
-- `GET /business-item-orders`: 查询玩家业务商品购买订单列表。
 
 #### 1.2 店员管理路由 (`/staff`)
 - `GET /players`: 查询店铺内的注册玩家列表。

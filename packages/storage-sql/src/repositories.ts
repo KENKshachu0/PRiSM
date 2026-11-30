@@ -22,11 +22,7 @@ import type {
   AssetTransaction,
   AdminSession,
   ApiToken,
-  BusinessItem,
-  BusinessItemOrder,
-  BusinessItemOrderRepository,
   OperationLockRepository,
-  BusinessItemRepository,
   DeviceEventRepository,
   Player,
   PlayerCheckout,
@@ -93,8 +89,6 @@ export type SqlRepositories = {
   pricingConfigs: PricingConfigRepository;
   pricingHistory: PricingHistoryRepository;
   pricingCapHistory: PricingCapHistoryRepository;
-  businessItems: BusinessItemRepository;
-  businessItemOrders: BusinessItemOrderRepository;
 };
 
 export type CreateSqlRepositoriesInput = {
@@ -160,8 +154,6 @@ export function createSqlRepositories(
     pricingConfigs: createPricingConfigRepository(input.executor),
     pricingHistory: createPricingHistoryRepository(input.executor),
     pricingCapHistory: createPricingCapHistoryRepository(input.executor),
-    businessItems: createBusinessItemRepository(input.executor),
-    businessItemOrders: createBusinessItemOrderRepository(input.executor),
   };
 }
 
@@ -1458,153 +1450,6 @@ function createPricingCapHistoryRepository(
   };
 }
 
-function createBusinessItemRepository(
-  executor: SqlExecutor,
-): BusinessItemRepository {
-  return {
-    async save(item) {
-      await executor.run(
-        `INSERT INTO business_items (shop_id, id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           kind = excluded.kind,
-           name = excluded.name,
-           status = excluded.status,
-           price = excluded.price,
-           asset_type = excluded.asset_type,
-           asset_code = excluded.asset_code,
-           active_at = excluded.active_at,
-           expires_at = excluded.expires_at,
-           metadata_json = excluded.metadata_json,
-           updated_at = excluded.updated_at`,
-        [
-          item.id,
-          item.kind,
-          item.name,
-          item.status,
-          item.price,
-          item.assetType,
-          item.assetCode,
-          item.activeAt?.toISOString() ?? null,
-          item.expiresAt?.toISOString() ?? null,
-          item.metadata ? JSON.stringify(item.metadata) : null,
-          item.createdAt.toISOString(),
-          item.updatedAt.toISOString(),
-        ],
-      );
-    },
-
-    async findById(itemId) {
-      const row = await executor.first<BusinessItemRow>(
-        `SELECT id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at
-         FROM (SELECT * FROM business_items WHERE shop_id = ${sqlShop(executor)})
-         WHERE id = ?
-         LIMIT 1`,
-        [itemId],
-      );
-      return row ? toBusinessItem(row) : null;
-    },
-
-    async listAll() {
-      const rows = await executor.all<BusinessItemRow>(
-        `SELECT id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at
-         FROM (SELECT * FROM business_items WHERE shop_id = ${sqlShop(executor)})
-         ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, updated_at DESC, id`,
-      );
-      return rows.map(toBusinessItem);
-    },
-  };
-}
-
-function createBusinessItemOrderRepository(
-  executor: SqlExecutor,
-): BusinessItemOrderRepository {
-  return {
-    async save(order) {
-      await executor.run(
-        `INSERT INTO business_item_orders (shop_id,
-          id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-          price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-        )
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           business_item_id = excluded.business_item_id,
-           business_item_kind = excluded.business_item_kind,
-           business_item_name = excluded.business_item_name,
-           player_id = excluded.player_id,
-           session_id = excluded.session_id,
-           status = excluded.status,
-           price = excluded.price,
-           asset_type = excluded.asset_type,
-           asset_code = excluded.asset_code,
-           metadata_json = excluded.metadata_json,
-           updated_at = excluded.updated_at,
-           fulfilled_at = excluded.fulfilled_at,
-           cancelled_at = excluded.cancelled_at`,
-        [
-          order.id,
-          order.businessItemId,
-          order.businessItemKind,
-          order.businessItemName,
-          order.playerId,
-          order.sessionId,
-          order.status,
-          order.price,
-          order.assetType,
-          order.assetCode,
-          order.metadata ? JSON.stringify(order.metadata) : null,
-          order.createdAt.toISOString(),
-          order.updatedAt.toISOString(),
-          order.fulfilledAt?.toISOString() ?? null,
-          order.cancelledAt?.toISOString() ?? null,
-        ],
-      );
-    },
-
-    async findById(orderId) {
-      const row = await executor.first<BusinessItemOrderRow>(
-        `SELECT id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-                price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-         FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)})
-         WHERE id = ?
-         LIMIT 1`,
-        [orderId],
-      );
-      return row ? toBusinessItemOrder(row) : null;
-    },
-
-    async listAll() {
-      const rows = await executor.all<BusinessItemOrderRow>(
-        `SELECT id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-                price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-         FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)})
-         ORDER BY created_at DESC, id`,
-      );
-      return rows.map(toBusinessItemOrder);
-    },
-
-    async listByPlayerId(playerId) {
-      const rows = await executor.all<BusinessItemOrderRow>(
-        `SELECT id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-                price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-         FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)})
-         WHERE player_id = ?
-         ORDER BY created_at DESC, id`,
-        [playerId],
-      );
-      return rows.map(toBusinessItemOrder);
-    },
-
-    async countOpenByItemId(itemId) {
-      const row = await executor.first<{ count: number }>(
-        `SELECT COUNT(*) AS count FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)}) WHERE business_item_id = ? AND status != 'cancelled'`,
-        [itemId],
-      );
-      return row?.count ?? 0;
-    },
-  };
-}
-
 type SessionRow = {
   pricing_release_id?: string | null;
   id: string;
@@ -1776,39 +1621,6 @@ type PricingCapHistoryTotalRow = {
   cap_rule_id: string;
   cap_anchor_at: string;
   total: number;
-};
-
-type BusinessItemRow = {
-  id: string;
-  kind: string;
-  name: string;
-  status: BusinessItem["status"];
-  price: number;
-  asset_type: string | null;
-  asset_code: string | null;
-  active_at: string | null;
-  expires_at: string | null;
-  metadata_json: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-type BusinessItemOrderRow = {
-  id: string;
-  business_item_id: string;
-  business_item_kind: string;
-  business_item_name: string;
-  player_id: string;
-  session_id: string;
-  status: BusinessItemOrder["status"];
-  price: number;
-  asset_type: string | null;
-  asset_code: string | null;
-  metadata_json: string | null;
-  created_at: string;
-  updated_at: string;
-  fulfilled_at: string | null;
-  cancelled_at: string | null;
 };
 
 type StaffUserRow = {
@@ -2168,47 +1980,6 @@ export function toPricingConfig(row: PricingConfigRow): PricingConfig {
         >["provider"],
       };
   }
-}
-
-function toBusinessItem(row: BusinessItemRow): BusinessItem {
-  return {
-    id: row.id,
-    kind: row.kind,
-    name: row.name,
-    status: row.status,
-    price: centsOfInteger(row.price),
-    assetType: row.asset_type,
-    assetCode: row.asset_code,
-    activeAt: row.active_at ? new Date(row.active_at) : null,
-    expiresAt: row.expires_at ? new Date(row.expires_at) : null,
-    metadata: row.metadata_json
-      ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
-      : null,
-    createdAt: new Date(row.created_at),
-    updatedAt: new Date(row.updated_at),
-  };
-}
-
-function toBusinessItemOrder(row: BusinessItemOrderRow): BusinessItemOrder {
-  return {
-    id: row.id,
-    businessItemId: row.business_item_id,
-    businessItemKind: row.business_item_kind,
-    businessItemName: row.business_item_name,
-    playerId: row.player_id,
-    sessionId: row.session_id,
-    status: row.status,
-    price: centsOfInteger(row.price),
-    assetType: row.asset_type,
-    assetCode: row.asset_code,
-    metadata: row.metadata_json
-      ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
-      : null,
-    createdAt: new Date(row.created_at),
-    updatedAt: new Date(row.updated_at),
-    fulfilledAt: row.fulfilled_at ? new Date(row.fulfilled_at) : null,
-    cancelledAt: row.cancelled_at ? new Date(row.cancelled_at) : null,
-  };
 }
 
 function toStaffUser(row: StaffUserRow): StaffUser {

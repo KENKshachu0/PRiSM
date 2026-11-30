@@ -68,6 +68,7 @@ export const actionLabels: Record<string, string> = {
   entry: "入场",
   "wallet.adjust": "调整余额",
   redeem: "兑换",
+  "gift.purchase": "自助购买",
   "power.on": "开机",
   "power.off": "关机",
   "power.keep": "延迟关机",
@@ -143,7 +144,6 @@ export const actionLabels: Record<string, string> = {
   "gift.redeemed": "兑换礼物",
   "gift.purchased": "自助购买（已发放，待核账）",
   "gift.granted": "礼物发放",
-  "order.changed": "商品订单",
   "player.changed": "玩家档案",
   "shop.changed": "店铺配置",
   "idle.settings.changed": "闲置关机设置",
@@ -187,7 +187,7 @@ const playerStatusLabels: Record<string, string> = {
   banned: "已封禁",
 };
 
-/** A self-service order's transfer receipts, read when its record is on screen. */
+/** The transfer receipts of a self-service order or a refused purchase, read when its record is on screen. */
 function OrderProofs({ orderId }: { orderId: string }) {
   const proofs = useResource<{ proofs: string[] }>(`gift-store/orders/${encodeURIComponent(orderId)}/proofs`);
   return (
@@ -294,9 +294,6 @@ function OperationEventRow({
       detail.push(t("状态：{status}", { status: t(playerStatusLabels[e.payload.status] ?? e.payload.status) }));
     }
   }
-  if (e.name === "order.changed" && typeof e.payload.orderId === "string") {
-    detail.push(t("订单：{id}", { id: e.payload.orderId }));
-  }
   if (e.name === "shop.changed" && typeof e.payload.what === "string") {
     detail.push(t("变更：{what}", { what: t(shopChangeLabels[e.payload.what] ?? e.payload.what) }));
   }
@@ -385,8 +382,8 @@ function OperationEventRow({
     </span>
   );
 
-  const receipt = e.name === "gift.purchased" && typeof e.payload.orderId === "string"
-    ? <OrderProofs orderId={e.payload.orderId} /> : null;
+  const proofsId = e.name === "gift.purchased" ? e.payload.orderId : e.name === "gift.purchase.refused" ? e.payload.proofsId : undefined;
+  const receipt = typeof proofsId === "string" ? <OrderProofs orderId={proofsId} /> : null;
   if (timeZone !== undefined) {
     const statusBadgeTone = isBad
       ? "bg-coral/10 text-coral"

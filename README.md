@@ -12,7 +12,7 @@ The current implementation covers the planned replacement scope:
 - Asset catalog, holdings, transactions, immutable ledger entries, paid/free currency priority, active/expiry windows, grants, adjustments, revocation, hidden player assets, and archive semantics for referenced definitions.
 - CDK/present redemption with active/expiry windows, max use count, and once-per-player behavior.
 - Priority time pricing with weekdays, specific dates, absolute ranges, cross-day ranges matched by rule start day, rounding grace, caps, paid-history cap behavior, and a Staff Web visual day timeline plus rule-impact summary.
-- Persisted fixed-charge pricing and store-managed business items for non-time products such as entry tickets, event fees, reservations, room packages, and service charges, plus runtime plugin registration that can read active Staff Web business items for more complex pricing and asset-effect products.
+- Persisted fixed-charge pricing, plus runtime plugin registration for more complex pricing and asset-effect products.
 - Door, power, coin, and scan command authorization, coin cooldown, command queue, ACK/expiry, device state reporting, and audit views.
 - React admin and player UI in `packages/prism-web`, including store creation, devices, player-first live operations, front desk cashier, checkout, pricing, assets, permissions, settings and reports.
 - Shared RPC contract for Player, Staff, Integration, and Machine clients.
