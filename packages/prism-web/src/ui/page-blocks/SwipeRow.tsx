@@ -18,7 +18,7 @@ type Gesture = {
 
 /** A row with an action behind it, uncovered by dragging the row towards its start. */
 export function SwipeRow({ action, children }: { action: PageButton; children: ReactNode }) {
-  const { actions } = usePageContext();
+  const { actions, form } = usePageContext();
   const root = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const swallowClick = useRef(false);
@@ -33,6 +33,11 @@ export function SwipeRow({ action, children }: { action: PageButton; children: R
   async function run() {
     // Something else under way: leave the button showing, to be pressed again.
     if (!usable) return setTravel(SWIPE_OPEN);
+    // Setting a quantity is done here, at once.
+    if (action.set) {
+      form.setValue(action.set.field, action.set.value);
+      return setTravel(0);
+    }
     setRunning(true);
     await actions.run(action.id, action.action, action.payload, action.needsLocation);
     // The row is gone if the action took it away; otherwise it comes back.

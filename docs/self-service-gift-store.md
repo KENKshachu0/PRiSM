@@ -6,7 +6,7 @@
 
 一次购买是一个订单：`self_service_gift_orders` 保存各项目的名称、单价、数量与合计（`items_json`、`price`），凭证按上传顺序存在 `self_service_gift_order_proofs`，每张切成若干段、一段一行（D1 单行上限为 2 MB）。请求编号防止重复提交；资产锁与结账共用。订单、凭证、每一份的兑换记录、资产持有、资产流水和清空购物车以同一数据库 batch 提交，任一写入失败全部回滚。每一份按一次兑换计算，现有礼物有效期、归档、每人一次及单项限领规则继续生效。自助购买内部生成独立一次性兑换标识，不要求玩家输入兑换码。
 
-购物车按店铺和玩家保存在 `self_service_gift_cart_items`，单个项目最多 99 份；每人限领一次的礼物最多 1 份，已领取过的显示「已领取过」且不能加购。结算页的提交按钮带报价（项目、数量与单价的摘要）：提交时购物车、价格或在售状态有变化就拒绝（`GIFT_CART_CHANGED`），玩家看到更新后的清单与合计后重新提交，已选的凭证保留。已下架或暂不可买的项目不出现在购物车合计里，成功下单后购物车清空。
+购物车由客户端保存（`stepper`），服务端不存：加减数量、切换页签和分区都不发请求，合计在本地算出。单个项目最多 99 份；每人限领一次的礼物最多 1 份，已领取过的显示「已领取过」且不能加购。点「去结算」时数量随读取发给服务端（`item=checkout&values=…`），服务端按当前在售状态和限量生成清单、合计与报价。结算页的提交按钮带着清单里的数量和报价（项目、数量与单价的摘要）：提交时价格或在售状态有变化就拒绝（`GIFT_CART_CHANGED`），玩家看到更新后的清单与合计后重新提交，已选的凭证保留。已下架或暂不可买的项目不会出现在清单里。关闭充值面板或刷新网页后购物车清空。迁移 `20261130000746_drop_gift_cart.sql` 删除了曾用过的 `self_service_gift_cart_items` 表。
 
 成功后发布 `gift.purchased`（订单号、项目清单、合计与发放内容，不含凭证图片），并记录 `gift.granted`。原兑换码兑换继续发布 `gift.redeemed`，同时记录发放事件。后台「记录 → 兑换与商品」可以查看这些记录；购买记录按订单号经 `GET /staff/gift-store/orders/:orderId/proofs` 读取并显示全部凭证。
 
@@ -15,7 +15,7 @@
 ## API 与部署
 
 - 店员 `GET /staff/gift-store` 读取商店；`POST /staff/gift-store` 的各部分分别可选、只替换给出的部分：`offers`（最多 100 项，字段为 `presentId, enabled, price, section, sortOrder`）、`paymentQrLinks`（最多 4 个）、`purchaseChannels`、`proofVerificationEnabled`。`GET /staff/gift-store/orders/:orderId/proofs` 返回订单的凭证 `{ proofs }`。
-- 玩家端没有单独的读取接口：可选项目、购物车和兑换码购买链接由账号面板页 `GET /player/page?view=redeem` 下发。加减数量走 `POST /player/action` 的 `gift.cart.add` / `gift.cart.remove`（`payload`：`presentId`、所在页 `item`），平台转给 `POST /player/gift-cart`（`operationId`、`presentId`、`delta` 为 `1` 或 `-1`）。提交走 `gift.purchase`（`payload`：`quote`、`proofs` 图片 data URL 数组），转给 `POST /player/self-service-gifts`（`operationId`、`quote`、`proofs`，1–4 张）。
+- 玩家端没有单独的读取接口：两个页签、各分区的项目和兑换码购买链接由 `GET /player/page?view=redeem` 一次下发；结算步骤是 `view=redeem&item=checkout&values=<JSON，qty:<礼物编号> → 数量>`。提交走 `POST /player/action` 的 `gift.purchase`（`payload`：`quote`、`qty:<礼物编号>` 数量、`proofs` 图片 data URL 数组），转给 `POST /player/self-service-gifts`（`operationId`、`quote`、`items: [{ presentId, quantity }]`、`proofs`，1–4 张）。
 - 部署前应用迁移到 `20261129225711_gift_cart_multi_proofs.sql`：它改为全店收款码、多项目订单与逐张凭证表，并清空旧订单表（此前没有已部署的店铺，不迁移旧数据）。`0069_self_service_gifts.sql`，新增独立商店上架表、订单表，并将旧 `redeem_records` 和礼物资产流水补入统一操作记录。历史回填只写记录，不发 bot 通知、不重复发放；迁移可重复执行。
 - 项目在玩家端的位置由分区与排序决定；未提供自由拖放坐标布局。
 
@@ -25,12 +25,11 @@
 
 | `item` | 页面 | 组件 |
 | --- | --- | --- |
-| 无 | 「兑换码」页签（默认） | `segments`、`input`、`button`、`links`（兑换码购买链接） |
-| `store`、`store:<分区>` | 「自助购买」页签 | `segments`（页签与分区）、`row`（`layout: "grid"`）里的 `section`（`style: "tile"`）与加减按钮；查看全部分区时按分区分组；购物车非空时页脚是合计与「去结算」（`button` 带 `open`）；没有可选项目时是 `status` |
+| 无或 `store` | 「兑换码」与「自助购买」两个页签（`item=store` 时先选中后者） | `segments`（内容随页面下发）。兑换码页签：`input`、`button`、`links`（兑换码购买链接）。自助购买页签：分区也是 `segments`，`row`（`layout: "grid"`）里的 `section`（`style: "tile"`）与 `stepper`；页签的 `footer` 是合计（`tally`）与「去结算」（`button` 带 `open` 与 `collect`），有数量时才显示。店铺没有可选项目时只有兑换码内容，不出页签 |
 | `checkout` | 确认购买 | `kv`（清单与合计）、`qr`（收款码）、`upload`（凭证，最多 4 张），页脚 `button`（`gift.purchase`）；购物车为空时是 `status` |
 | 兑换或购买成功 | 同一张回执 | `status`、`section`「本次到账」（`kv`）、`kv`（项目；购买另有金额、订单号），页脚「完成」（`sheet.close`） |
 
-页签只在店铺有可选项目且配置了收款码时出现。被拒绝的购买停在同一个确认页，已选的凭证保留。自助购买需要支持 `tile`、`grid`、按钮 `open` 和多图 `upload` 的 App Clip 版本。
+页签只在店铺有可选项目且配置了收款码时出现。被拒绝的购买停在同一个确认页，已选的凭证保留。自助购买需要支持 `stepper`、`tally`、自带内容的 `segments` 和多图 `upload` 的 App Clip 版本。
 
 店家可在商店页的「兑换码购买链接」设置里添加最多 20 个链接（名称及 HTTP/HTTPS 地址），供在别处出售兑换码的店铺使用；单独保存，按添加顺序显示在玩家兑换码页的「购买兑换码」下，在浏览器中打开，未添加时玩家端不显示。链接保存在店铺 `app_settings` 的 `store.recharge_channels`。
 

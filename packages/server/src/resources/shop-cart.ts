@@ -1,8 +1,4 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { createD1Executor } from "@prism/adapter-d1";
-import { createSqlRepositories } from "@prism/storage-sql";
-import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "@prism/application";
-import { PrismDomainError } from "@prism/core";
 import { sha256 } from "../crypto.js";
 import type { ShopConfig } from "./capabilities/catalog.js";
 
@@ -11,6 +7,15 @@ export type ShopCartView = "catalog" | "cart" | "receipt";
 /** What one checkout redeemed, kept so the pickup instructions outlast the next read of the page. */
 export type ShopOrder = Array<{ product: ShopConfig["products"][number]; quantity: number }>;
 export type ShopScreen = { view: ShopCartView; order?: ShopOrder };
+/** The name a page sends a quantity under, before the product's id. */
+export const SHOP_QUANTITY_PREFIX = "qty:";
+/** What a page sends for its quantities, the ones holding none left out. */
+export function shopCartFrom(values: Record<string, unknown>): ShopCartItem[] {
+  return Object.entries(values).flatMap(([key, quantity]) =>
+    key.startsWith(SHOP_QUANTITY_PREFIX) && typeof quantity === "number" && Number.isInteger(quantity)
+      && quantity > 0 && quantity <= SHOP_CART_LIMIT
+      ? [{ productId: key.slice(SHOP_QUANTITY_PREFIX.length), quantity }] : []);
+}
 /** The most of one product a cart holds. */
 export const SHOP_CART_LIMIT = 99;
 /** A receipt left open goes away by itself, so an old one is not taken for a fresh purchase. */
@@ -40,22 +45,13 @@ export async function readShopCart(db: D1DatabaseLike, shopId: string, resourceI
     .bind(shopId, resourceId, userId).all<ShopCartItem>();
   return rows.results ?? [];
 }
-export async function shopCartQuote(config: ShopConfig, cart: ShopCartItem[]) {
-  return sha256(JSON.stringify(cart.map(item => ({ ...item, product: config.products.find(p => p.id === item.productId) ?? null }))));
-}
-export async function changeShopCart(db: D1DatabaseLike, shopId: string, resourceId: string, userId: string, playerId: string, productId: string, delta: number) {
-  const repos = createSqlRepositories({ executor: createD1Executor(db, shopId), id: () => crypto.randomUUID(), now: () => new Date() });
-  return withOperationLease({ repository: repos.operationLocks, scope: PLAYER_BILLING_LOCK_SCOPE, resourceId: playerId, now: () => new Date() }, async () => {
-    const cart = await readShopCart(db, shopId, resourceId, userId);
-    const quantity = (cart.find(i => i.productId === productId)?.quantity ?? 0) + delta;
-    if (quantity > SHOP_CART_LIMIT) throw new PrismDomainError(`单件商品最多添加 ${SHOP_CART_LIMIT} 件`, "INVALID_ASSET_QUANTITY");
-    const statement = quantity <= 0
-      ? db.prepare("DELETE FROM resource_shop_cart_items WHERE shop_id=? AND resource_id=? AND user_id=? AND product_id=?").bind(shopId, resourceId, userId, productId)
-      : db.prepare(`INSERT INTO resource_shop_cart_items(shop_id,resource_id,user_id,product_id,quantity) VALUES (?,?,?,?,?)
-          ON CONFLICT(shop_id,resource_id,user_id,product_id) DO UPDATE SET quantity=excluded.quantity`).bind(shopId, resourceId, userId, productId, quantity);
-    await statement.run();
-    // Picking something again, such as from another phone, is done with the last receipt.
-    if (delta > 0 && (await readShopScreen(db, shopId, resourceId, userId)).view === "receipt")
-      await setShopCartView(db, shopId, resourceId, userId, "catalog");
-  });
+/** Names the prices and deliveries the player was shown. Redeeming with another quote is refused. */
+export const shopCartQuote = (config: ShopConfig) => sha256(JSON.stringify(config.products));
+/** Keeps the cart a page sent, so a later read of the cart screen lists what is in it. */
+export async function saveShopCart(db: D1DatabaseLike, shopId: string, resourceId: string, userId: string, cart: ShopCartItem[]) {
+  await db.batch([
+    db.prepare("DELETE FROM resource_shop_cart_items WHERE shop_id=? AND resource_id=? AND user_id=?").bind(shopId, resourceId, userId),
+    ...cart.map((item) => db.prepare("INSERT INTO resource_shop_cart_items(shop_id,resource_id,user_id,product_id,quantity) VALUES (?,?,?,?,?)")
+      .bind(shopId, resourceId, userId, item.productId, item.quantity)),
+  ]);
 }

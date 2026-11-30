@@ -6,17 +6,17 @@ import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createD1Repositories } from "@prism/adapter-d1";
 import { createD1DatabaseFromSqlite, initializeLocalDatabase } from "../src/local-server.js";
 import {
-  changeGiftCart, readGiftOrderProofs, giftCartLines, giftCartQuote, listSelfServiceGiftOffers, purchaseGiftCart, readGiftCart,
+  giftCartFrom, readGiftOrderProofs, giftCartLines, giftCartQuote, listSelfServiceGiftOffers, purchaseGiftCart,
 } from "../src/resources/self-service-gifts.js";
 import { botMessage, botMessageText, maskBotMessagePlayers } from "@prism/core";
 
 const SHOP = { id: "shop", time_zone: "Asia/Tokyo" };
 
-/** Puts one `gift` in the cart of `player` and answers the purchase the checkout page would send. */
-async function order(db: ReturnType<typeof createD1DatabaseFromSqlite>, player: string, proofs = ["data:image/png;base64,YQ=="]) {
-  await db.prepare("INSERT OR IGNORE INTO self_service_gift_cart_items(shop_id,player_id,present_id,quantity) VALUES ('shop',?,'gift',1)").bind(player).run();
-  const quote = await giftCartQuote(giftCartLines(await listSelfServiceGiftOffers(db, "shop", player), await readGiftCart(db, "shop", player)));
-  return { operationId: crypto.randomUUID(), quote, proofs };
+/** The purchase a checkout page would send for these quantities: one `gift` unless said otherwise. */
+async function order(db: ReturnType<typeof createD1DatabaseFromSqlite>, player: string, proofs = ["data:image/png;base64,YQ=="],
+  items = [{ presentId: "gift", quantity: 1 }]) {
+  const quote = await giftCartQuote(giftCartLines(await listSelfServiceGiftOffers(db, "shop", player), items));
+  return { operationId: crypto.randomUUID(), quote, items, proofs };
 }
 
 function sell(sqlite: Database, price = 1000) {
@@ -46,16 +46,13 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
   await purchaseGiftCart(db, SHOP, "player", input);
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   expect(await readGiftOrderProofs(db, "shop", input.operationId)).toEqual(input.proofs);
-  expect(await readGiftCart(db, "shop", "player")).toEqual([]);
-  // Putting the same thing back and replaying the operation still grants nothing twice.
-  await order(db, "player");
+  // Replaying the operation grants nothing twice.
   await expect(purchaseGiftCart(db, SHOP, "player", input)).rejects.toThrow();
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   sqlite.run("CREATE TRIGGER fail_order BEFORE INSERT ON self_service_gift_orders BEGIN SELECT RAISE(ABORT, 'order failed'); END");
   await expect(purchaseGiftCart(db, SHOP, "player", await order(db, "player"))).rejects.toThrow("order failed");
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get()).toEqual({ n: 1 });
-  expect(await readGiftCart(db, "shop", "player")).toHaveLength(1);
   sqlite.run("DROP TRIGGER fail_order");
   const next = await order(db, "player");
   sqlite.run("UPDATE self_service_gift_offers SET enabled=0");
@@ -146,7 +143,7 @@ test("verified purchases read payment times in the shop's zone and reject duplic
   } finally { fetchMock.mockRestore(); sqlite.close(); }
 });
 
-test("the cart counts units, keeps once-only items to one and buys several items in one order", async () => {
+test("one order buys several items by the unit and holds once-only items to one", async () => {
   const { sqlite, db, repos } = fixture();
   await repos.assetDefinitions.save({ type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
   const grants = [{ assetType: "currency" as const, assetCode: "balance", amount: 10, mergeStrategy: "stack" as const, activeAt: null, expiresAt: null }];
@@ -154,20 +151,20 @@ test("the cart counts units, keeps once-only items to one and buys several items
   await repos.redeems.savePresent({ id: "once", name: "新手礼包", oncePerPlayer: true, status: "active", grants });
   sell(sqlite);
   sqlite.run("INSERT INTO self_service_gift_offers (shop_id,present_id,enabled,price,sort_order) VALUES ('shop','once',1,500,1)");
-  await changeGiftCart(db, "shop", "p1", "gift", 1);
-  await changeGiftCart(db, "shop", "p1", "gift", 1);
-  await changeGiftCart(db, "shop", "p1", "gift", 1);
-  await changeGiftCart(db, "shop", "p1", "gift", -1);
-  await changeGiftCart(db, "shop", "p1", "once", 1);
-  await expect(changeGiftCart(db, "shop", "p1", "once", 1)).rejects.toThrow("最多购买 1 份");
-  const bought = await purchaseGiftCart(db, SHOP, "p1", await order(db, "p1"));
+  // What a page sends for its quantities: the ones holding nothing, and anything else, are left out.
+  expect(giftCartFrom({ "qty:gift": 2, "qty:once": 1, "qty:none": 0, "qty:odd": 1.5, quote: "q" }))
+    .toEqual([{ presentId: "gift", quantity: 2 }, { presentId: "once", quantity: 1 }]);
+  // Two of a once-only item is not what any quote names: it is held to one.
+  const twice = await order(db, "p1", undefined, [{ presentId: "once", quantity: 2 }]);
+  expect(twice.quote).toBe((await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }])).quote);
+  const bought = await purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }, { presentId: "gift", quantity: 2 }]));
   expect(bought).toMatchObject({ price: 2500, presentName: "充值 ×2、新手礼包",
     items: [{ presentId: "gift", quantity: 2, price: 1000 }, { presentId: "once", quantity: 1, price: 500 }] });
   expect((await repos.assets.listAssetHoldings("p1")).reduce((sum, holding) => sum + holding.quantity, 0)).toBe(3000);
   expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get()).toEqual({ n: 3 });
   expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 1 });
   expect((await listSelfServiceGiftOffers(db, "shop", "p1")).map((offer) => offer.limit)).toEqual([99, 0]);
-  await expect(changeGiftCart(db, "shop", "p1", "once", 1)).rejects.toThrow("不可购买");
+  await expect(purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }]))).rejects.toThrow("购物车是空的");
   sqlite.close();
 });
 

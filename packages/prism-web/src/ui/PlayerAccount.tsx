@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, Loader2, X } from "lucide-react";
-import { allPageBlocks, walkPageBlocks, type Page, type PageCelebration, type PageTarget } from "@prism/page-protocol";
+import { allPageBlocks, walkPageBlocks, type Page, type PageCelebration, type PageFieldValue, type PageTarget } from "@prism/page-protocol";
 import { api, ApiError } from "../api";
 import { useI18n } from "../i18n";
 import { useAuth } from "./AuthContext";
@@ -76,6 +76,7 @@ function targetPath(shopCode: string, target: PageTarget): string {
   const params = new URLSearchParams({ view: target.view });
   if (target.item) params.set("item", target.item);
   if (target.cursor) params.set("cursor", target.cursor);
+  if (target.values) params.set("values", JSON.stringify(target.values));
   return `${shopApi(shopCode, "player/page")}?${params.toString()}`;
 }
 
@@ -100,11 +101,19 @@ export function AccountSheetPage({
 }) {
   const { t, errorText, locale } = useI18n();
   const { setBillingActive } = useAuth();
-  /** Each level keeps the page it showed, so going back shows it as it was left (loaded pages, scroll). */
-  const [stack, setStack] = useState<Array<{ target: PageTarget; kept?: { page: Page; scrollTop: number } }>>([
+  /**
+   * Each level keeps the page it showed, so going back shows it as it was left: the pages loaded,
+   * the scroll, and what the player had entered or put in a cart.
+   */
+  type Kept = { page: Page; scrollTop: number; values: Record<string, PageFieldValue> };
+  const [stack, setStack] = useState<Array<{ target: PageTarget; kept?: Kept }>>([
     { target: { view: initialView } },
   ]);
   const [page, setPage] = useState<Page | null>(null);
+  /** The level `page` belongs to: what was entered stays with it while it is read again, never across levels. */
+  const [pageLevel, setPageLevel] = useState(1);
+  const entered = useRef<Record<string, PageFieldValue>>({});
+  const keepEntered = useCallback((values: Record<string, PageFieldValue>) => { entered.current = values; }, []);
   const [busy, setBusy] = useState(true);
   const [actionBusy, setActionBusy] = useState(false);
   const [loadingMoreId, setLoadingMoreId] = useState<string | null>(null);
@@ -131,7 +140,9 @@ export function AccountSheetPage({
   useEffect(() => {
     if (level.kept && restored.current?.level !== level) {
       restored.current = { level, attempt };
-      const { page: kept, scrollTop } = level.kept;
+      const { page: kept, scrollTop, values } = level.kept;
+      entered.current = values;
+      setPageLevel(stack.length);
       setPage(kept);
       setBusy(false);
       if (kept.title) latestTitleChange.current?.(kept.title);
@@ -148,6 +159,7 @@ export function AccountSheetPage({
     api<Page>(targetPath(shopCode, current), { signal: controller.signal })
       .then((loaded) => {
         if (cancelled) return;
+        setPageLevel(stack.length);
         setPage(loaded);
         if (current.view === "bill") setBillingActive(shopCode, loaded.billingActive);
         if (loaded.title) latestTitleChange.current?.(loaded.title);
@@ -194,19 +206,14 @@ export function AccountSheetPage({
     const leaving = page;
     setError("");
     setLoadMoreError(null);
+    const values = entered.current;
+    entered.current = {};
     setPage(null);
     setStack((prev) => [
       ...prev.slice(0, -1),
-      { target: prev[prev.length - 1]!.target, ...(leaving ? { kept: { page: leaving, scrollTop } } : {}) },
+      { target: prev[prev.length - 1]!.target, ...(leaving ? { kept: { page: leaving, scrollTop, values } } : {}) },
       { target },
     ]);
-  };
-
-  /** The page on screen stays until the one picked arrives. */
-  const replaceTarget = (target: PageTarget) => {
-    setError("");
-    setLoadMoreError(null);
-    setStack((prev) => [...prev.slice(0, -1), { target }]);
   };
 
   const loadMore = async (blockId: string, target: PageTarget) => {
@@ -271,11 +278,13 @@ export function AccountSheetPage({
     <div ref={container} className={`account-content ${floatingFooter ? "account-bill" : ""}`}>
       {page ? (
         <PlayerPageBlocks
+          key={pageLevel}
+          initialValues={entered.current}
+          onValues={keepEntered}
           page={page}
           act={act}
           read={async () => setAttempt((v) => v + 1)}
           openTarget={openTarget}
-          replaceTarget={replaceTarget}
           closeSheet={onClose}
           loadMore={loadMore}
           loadingMoreId={loadingMoreId}

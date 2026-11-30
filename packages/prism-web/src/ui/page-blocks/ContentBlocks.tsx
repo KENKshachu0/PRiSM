@@ -1,10 +1,11 @@
 import { BadgeCheck, Coins, Gift, Sparkles, Tag, TicketPercent, Wallet } from "lucide-react";
 import {
-  resolvePageImageUrl, type PageBanner, type PageImage, type PageKeyValue, type PageKeyValueIcon, type PageRow,
+  isShown, resolvePageImageUrl, type PageBanner, type PageImage, type PageKeyValue, type PageKeyValueIcon, type PageRow,
   type PageSection, type PageTable, type PageText,
 } from "@prism/page-protocol";
 import { BlockList } from "./BlockView";
 import { NoticeIcon } from "./notices";
+import { usePageContext } from "./page-context";
 import { StatusView } from "./StatusView";
 import { SwipeRow } from "./SwipeRow";
 
@@ -37,6 +38,8 @@ export function TextBlock({ block }: { block: PageText }) {
 }
 
 export function SectionBlock({ block, depth }: { block: PageSection; depth: number }) {
+  const { form } = usePageContext();
+  if (!isShown(block.when, form.values)) return null;
   return (
     <section className={`page-section${block.style && block.style !== "plain" ? ` is-${block.style}` : ""}${block.titleSize === "large" ? " has-large-title" : ""}`}>
       {(block.title || block.subtitle) && (

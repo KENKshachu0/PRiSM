@@ -11,6 +11,7 @@ import { ListBlock } from "./ListBlock";
 import { CopyBlock, LinksBlock, SegmentsBlock } from "./NavigationBlocks";
 import { usePageContext } from "./page-context";
 import { QrBlock } from "./QrBlock";
+import { StepperBlock, TallyBlock } from "./QuantityBlocks";
 import { UploadBlock } from "./UploadBlock";
 
 export function BlockList({ blocks, depth }: { blocks: PageBlock[]; depth: number }) {
@@ -37,7 +38,9 @@ function BlockView({ block, depth }: { block: PageBlock; depth: number }) {
     case "upload": return <UploadBlock key={block.id} block={block} />;
     case "copy": return <CopyBlock block={block} />;
     case "links": return <LinksBlock block={block} />;
-    case "segments": return <SegmentsBlock block={block} />;
+    case "segments": return <SegmentsBlock block={block} depth={depth} />;
+    case "stepper": return <StepperBlock block={block} />;
+    case "tally": return <TallyBlock block={block} />;
     case "button": return <ButtonBlock block={block} />;
     case "signin": return <SessionSignIn methods={block.methods} />;
     case "binding": return <PlatformBinding code={page.shopCode} labels={block} />;

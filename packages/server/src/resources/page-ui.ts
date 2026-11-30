@@ -1,7 +1,7 @@
 import type {
   PageQr, PageBanner, PageBill, PageBlock, PageButton, PageConsent, PageCopy, PageDivider, PageImage, PageInputField, PageKeyValue,
   PageKeyValueItem, PageLinks, PageList, PageListItem, PageRow, PageSection, PageSegments, PageSelectField, PageSelectOption,
-  PageStatusIcon, PageText, PageToggleField, PageUploadField,
+  PageStatusIcon, PageStepper, PageTally, PageText, PageToggleField, PageUploadField,
 } from "@prism/page-protocol";
 
 /** Builds page blocks, leaving out what was not given. The platform's own pages are made with these too. */
@@ -103,6 +103,14 @@ export const pageUi = {
     opts: Omit<PageToggleField, "kind" | "id" | "label"> = {},
   ): PageToggleField {
     return compact({ kind: "toggle", id, label, ...opts });
+  },
+
+  stepper(id: string, opts: Omit<PageStepper, "kind" | "id">): PageStepper {
+    return compact({ kind: "stepper", id, ...opts });
+  },
+
+  tally(id: string, opts: Omit<PageTally, "kind" | "id">): PageTally {
+    return compact({ kind: "tally", id, ...opts });
   },
 
   upload(id: string, opts: Omit<PageUploadField, "kind" | "id">): PageUploadField {

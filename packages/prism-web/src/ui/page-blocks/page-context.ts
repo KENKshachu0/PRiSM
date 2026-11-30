@@ -25,8 +25,6 @@ export type PageContextValue = {
   soleBlockId: string | null;
   setSoleBlockId: (id: string | null) => void;
   openTarget?: (target: PageTarget) => void;
-  /** Shows `target` in place of the current level, for tabs. */
-  replaceTarget?: (target: PageTarget) => void;
   /** Closes the sheet the page is in. */
   closeSheet?: () => void;
   loadMore?: (blockId: string, target: PageTarget) => void;

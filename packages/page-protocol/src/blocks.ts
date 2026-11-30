@@ -82,6 +82,8 @@ export type PageButtonStyle = "primary" | "destructive" | "capsule";
 export type PageButtonConfirm = {
   title: string;
   body: string;
+  /** The id of a `tally` on the page: `{total}` in `body` is replaced by what it adds up to now. */
+  tally?: string;
   confirmLabel: string;
   cancelLabel: string;
   destructive?: boolean;
@@ -134,9 +136,14 @@ export type PageButton = {
   collect?: string[];
   /**
    * Pressing it opens this page one level down, with the way back the client draws, and sends nothing.
-   * `action` is then `page.open`.
+   * `action` is then `page.open`. What it `collect`s goes with the target as its `values`.
    */
   open?: PageTarget;
+  /**
+   * Pressing it sets a `stepper` on this page to `value` and sends nothing, such as taking a line out
+   * of a cart. `action` is then `page.set`.
+   */
+  set?: { field: string; value: number };
   /** Confirmation modal shown before dispatching the action. */
   confirm?: PageButtonConfirm;
   menu?: PageButtonMenu;
@@ -183,6 +190,8 @@ export type PageSection = {
   style?: "card" | "plain" | "item" | "tile";
   /** `large` makes `title` the heading of what is on screen, such as the cart's. */
   titleSize?: "large";
+  /** The client shows or hides the whole section as quantities change. */
+  when?: PageWhen;
   blocks: PageBlock[];
 };
 
@@ -344,13 +353,60 @@ export type PageLinks = {
   items: Array<{ id: string; label: string; url: string }>;
 };
 
-/** Tabs over what is shown: picking one reads `open` in place of the current view, without drilling into it. */
+/**
+ * Tabs over content the page already holds: picking one shows its `blocks` and asks the server for
+ * nothing. The client keeps the pick like a form value, starting on `selected`. The picked item's
+ * `footer` is drawn after the page's own.
+ */
 export type PageSegments = {
   kind: "segments";
   id: string;
   selected: string;
-  items: Array<{ id: string; label: string; open: PageTarget }>;
+  items: Array<{ id: string; label: string; blocks: PageBlock[]; footer?: PageBlock[] }>;
 };
+
+/**
+ * A quantity the client keeps: a round add button which grows into "− count +". Nothing is sent as it
+ * changes; a button that `collect`s it sends the number. Two with the same `id`, such as one product
+ * listed under two tabs, are one quantity.
+ */
+export type PageStepper = {
+  kind: "stepper";
+  id: string;
+  name?: string;
+  /** Where it starts; a client that already holds a number for this `id` keeps its own. */
+  value: number;
+  /** The most it goes to; the add button is disabled there. */
+  max: number;
+  /** Accessible names of the two buttons. */
+  addLabel: string;
+  removeLabel: string;
+  /** What one of it adds to a `tally`, in whole minor units of each unit. */
+  amounts?: Array<{ unit: string; value: number }>;
+};
+
+/**
+ * What the page's steppers add up to, worked out by the client as they change and drawn like an `item`
+ * section: the total as its title, `subtitle` under it. Each stepper counts once.
+ */
+export type PageTally = {
+  kind: "tally";
+  id: string;
+  /**
+   * In the order they are written. `{amount}` in `template` is the sum divided by `scale`, with
+   * exactly `decimals` places when given and no trailing zeros otherwise. A unit adding up to nothing
+   * is left out.
+   */
+  units: Array<{ id: string; template: string; scale: number; decimals?: number }>;
+  separator: string;
+  /** The title when nothing adds up to anything. */
+  emptyTitle: string;
+  /** `{count}` is how many things the steppers hold together. */
+  subtitle?: string;
+};
+
+/** Shown while any of these steppers holds something, or while none of them does. */
+export type PageWhen = { any: string[] } | { none: string[] };
 
 export type PageSignInMethod = {
   id: string;
@@ -528,6 +584,8 @@ export type PageTarget = {
   view: string;
   item?: string;
   cursor?: string;
+  /** What a button with `open` collected: sent with the read, so the page can be made from it. */
+  values?: Record<string, number>;
 };
 
 export type PageListItem = {
@@ -592,6 +650,8 @@ export type PageBlock =
   | PageCopy
   | PageLinks
   | PageSegments
+  | PageStepper
+  | PageTally
   | PageSignIn
   | PageBinding
   | PagePricing

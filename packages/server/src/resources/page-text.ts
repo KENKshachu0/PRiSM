@@ -3,6 +3,7 @@ import type { Locale } from "../notices.js";
 const EN: Record<string, string> = {
   "需含金额、完整订单号和支付时间；分几笔付款时每笔传一张": "Show the amount, full order number and payment time. Paid in parts? One picture per transfer.",
   "转账凭证": "Transfer receipts",
+  "将从背包扣除 {total}。": "{total} will be taken from your backpack.",
   "最多上传 {count} 张": "Up to {count} pictures",
   "已领取过": "Already claimed",
   "这里没有可操作的设备": "Nothing to operate here",
@@ -194,9 +195,6 @@ const EN: Record<string, string> = {
   "去结算": "Check out cart",
   "继续选购": "Keep shopping",
   "购物车还是空的": "Your cart is empty",
-  "已下架商品": "No longer on sale",
-  "移除后才能兑换": "Remove it to redeem",
-  "将从背包扣除 {assets}。": "{assets} will be taken from your inventory.",
   "确认兑换": "Redeem",
   "确认兑换这份订单？": "Redeem this order?",
   "再想想": "Not yet",

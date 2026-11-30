@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { allPageBlocks, type Page, type PageCelebration, type PageTarget } from "@prism/page-protocol";
+import { allPageBlocks, shownFooter, type Page, type PageCelebration, type PageFieldValue, type PageTarget } from "@prism/page-protocol";
 import { useNoticeTemplates } from "./NoticeProvider";
 import { StatusView } from "./page-blocks/StatusView";
 import { BlockList } from "./page-blocks/BlockView";
@@ -21,8 +21,9 @@ export function PlayerPageBlocks({
   cardAsks = 0,
   onExpired = () => {},
   openTarget,
-  replaceTarget,
   closeSheet,
+  initialValues,
+  onValues,
   loadMore,
   loadingMoreId,
   loadMoreError,
@@ -41,8 +42,10 @@ export function PlayerPageBlocks({
   cardAsks?: number;
   onExpired?: () => void;
   openTarget?: (target: PageTarget) => void;
-  replaceTarget?: (target: PageTarget) => void;
   closeSheet?: () => void;
+  /** What the player had entered when this page was last on screen, such as before drilling into another. */
+  initialValues?: Record<string, PageFieldValue>;
+  onValues?: (values: Record<string, PageFieldValue>) => void;
   loadMore?: (blockId: string, target: PageTarget) => void;
   loadingMoreId?: string | null;
   loadMoreError?: { blockId: string; message: string } | null;
@@ -60,7 +63,8 @@ export function PlayerPageBlocks({
   const [soleBlockId, setSoleBlockId] = useState<string | null>(null);
   const refresh = () => void read();
   const blocks = allPageBlocks(page);
-  const form = usePageForm(blocks);
+  const form = usePageForm(blocks, initialValues);
+  useEffect(() => { onValues?.(form.edits); }, [form.edits, onValues]);
   const actions = usePageActions({ blocks, act, onExpired, onRefresh: refresh, onCelebrate, cardsBusy, disabled });
 
   useEffect(() => {
@@ -82,12 +86,14 @@ export function PlayerPageBlocks({
   const contextValue = {
     page, ticket, form, actions, act, refresh, cardAsks, onExpired,
     setCardsBusy, addingCard, setAddingCard, soleBlockId, setSoleBlockId,
-    openTarget, replaceTarget, closeSheet, loadMore, loadingMoreId, loadMoreError,
+    openTarget, closeSheet, loadMore, loadingMoreId, loadMoreError,
   };
 
-  const footerBlocks = page.footer && page.footer.length > 0 && (
+  // The page's own footer and the picked tabs', without what a quantity hides.
+  const footer = shownFooter(page, form.values);
+  const footerBlocks = footer.length > 0 && (
     <PageContext.Provider value={{ ...contextValue, noticeAboveButton: true }}>
-      <BlockList blocks={page.footer} depth={0} />
+      <BlockList blocks={footer} depth={0} />
     </PageContext.Provider>
   );
 

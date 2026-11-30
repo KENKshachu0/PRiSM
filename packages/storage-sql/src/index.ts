@@ -164,7 +164,6 @@ export const sqliteSchema = [
 )`,
   `CREATE TABLE IF NOT EXISTS self_service_gift_orders (shop_id TEXT NOT NULL, id TEXT NOT NULL, player_id TEXT NOT NULL, items_json TEXT NOT NULL, price INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(shop_id,id))`,
   `CREATE TABLE IF NOT EXISTS self_service_gift_order_proofs (shop_id TEXT NOT NULL, order_id TEXT NOT NULL, position INTEGER NOT NULL, part INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(shop_id,order_id,position,part))`,
-  `CREATE TABLE IF NOT EXISTS self_service_gift_cart_items (shop_id TEXT NOT NULL, player_id TEXT NOT NULL, present_id TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99), PRIMARY KEY(shop_id,player_id,present_id))`,
   `CREATE TABLE IF NOT EXISTS identity_groups (shop_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, assets_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(shop_id,id), UNIQUE(shop_id,name))`,
   `CREATE TABLE IF NOT EXISTS asset_transactions (
     shop_id TEXT NOT NULL DEFAULT 'legacy',

@@ -1,3 +1,4 @@
+import { allPageBlocks, reconcileFieldValues, shownFooter, tallyOf } from "@prism/page-protocol";
 import { createD1Repositories } from "@prism/adapter-d1";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -726,7 +727,7 @@ describe("declarative SDUI primitives", () => {
   });
 });
 
-it("scanned shop changes quantities in place and pays for the whole cart once", async () => {
+it("scanned shop counts on the page and asks the server only to open the cart and pay", async () => {
   clearShopDependenciesCache();
   const { sqlite, page, act, env } = await fixture();
   sqlite.run("UPDATE resource_groups SET default_pricing_config_id=NULL");
@@ -737,55 +738,51 @@ it("scanned shop changes quantities in place and pays for the whole cart once", 
   await repos.assets.commitAssetTransaction({ transaction: { id: "seed-cart", playerId: "p1", kind: "test", refId: "seed", createdAt: new Date(), metadata: null }, holdingChanges: { upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, assetLedgerEntries: [] });
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
 
+  const text = (shown: any, id: string, values: Record<string, number>) => {
+    const whole = { blocks: shown.blocks, footer: shown.footer };
+    return tallyOf(find(shown, id), whole, reconcileFieldValues(allPageBlocks(whole), values));
+  };
+
   const first = (await page()).page;
-  expect(first.footer ?? []).toEqual([]);
-  expect(find(first, "remove-water")).toBeUndefined();
-  const id = op();
-  const added = await act("shop.cart.add", { productId: "water" }, id);
-  expect(added.status).toBe(200);
-  // The same operation sent again adds nothing.
-  await act("shop.cart.add", { productId: "water" }, id);
-  expect(find((await page()).page, "count-water").text).toBe("1");
-  expect(find(added.data.page, "shop-cart-total")).toMatchObject({ title: "2 猫粮", subtitle: "已选 1 件" });
+  expect(find(first, "qty:water")).toMatchObject({ kind: "stepper", value: 0, max: 99, amounts: [{ unit: JSON.stringify(["currency", "paid"]), value: 200 }] });
+  // The bar is there once something is held, which the page works out by itself.
+  expect(shownFooter(first, reconcileFieldValues(allPageBlocks(first), {}))).toEqual([]);
+  expect(shownFooter(first, reconcileFieldValues(allPageBlocks(first), { "qty:water": 3 })).map((b) => b.id)).toEqual(["shop-cart-bar"]);
+  expect(text(first, "shop-cart-total", { "qty:water": 3 })).toMatchObject({ title: "6 猫粮", subtitle: "已选 3 件" });
+  expect(find(first, "view-cart")).toMatchObject({ action: "shop.cart", collect: ["qty:water"] });
 
-  const cart = await act("shop.cart");
-  expect(find(cart.data.page, "view-cart")).toBeUndefined();
-  expect(find(cart.data.page, "cart-row-water").swipe).toMatchObject({ action: "shop.cart.remove", icon: "trash", style: "destructive", answerAsToast: true, payload: { productId: "water", all: true } });
-  await act("shop.cart.add", { productId: "water" });
-  await act("shop.cart.add", { productId: "water" });
-  await act("shop.cart.add", { productId: "water" });
-  const fewer = await act("shop.cart.remove", { productId: "water" });
-  // Changing a quantity stays on the cart, and so does the next read.
-  expect(find(fewer.data.page, "count-water")).toMatchObject({ text: "3", style: "count" });
-  // The look and where answers show are said by the page: no client works them out from size or place.
-  expect(find(fewer.data.page, "cart-summary-water").style).toBe("item");
-  expect(find(fewer.data.page, "shop-basket")).toMatchObject({ title: "购物车", titleSize: "large" });
-  // The way back comes before the cart, on its own at the start of its row.
-  expect(fewer.data.page.blocks.at(-1).blocks.map((b: any) => b.id)).toEqual(["shop-cart-nav", "shop-basket"]);
-  expect(find(fewer.data.page, "shop-cart-nav")).toMatchObject({ layout: "inline", blocks: [{ id: "shop-back", icon: "back", action: "shop.catalog" }] });
-  expect(walkPageBlocks(fewer.data.page.blocks).filter((b: any) => b.kind === "button" && b.size && !b.answerAsToast)).toEqual([]);
-  expect(find(fewer.data.page, "checkout-cart").answerAsToast).toBeUndefined();
-  const reread = (await page()).page;
-  expect(find(reread, "shop-checkout-bar")).toMatchObject({ title: "6 猫粮", subtitle: "合计 · 共 3 件" });
+  const cart = (await act("shop.cart", { "qty:water": 3 })).data.page;
+  expect(find(cart, "qty:water").value).toBe(3);
+  expect(find(cart, "cart-row-water").swipe).toMatchObject({ action: "page.set", set: { field: "qty:water", value: 0 }, icon: "trash", style: "destructive", answerAsToast: true });
+  expect(find(cart, "shop-basket")).toMatchObject({ title: "购物车", titleSize: "large" });
+  expect(find(cart, "cart-line-water").when).toEqual({ any: ["qty:water"] });
+  // Emptied on the phone, the cart shows what an empty one does, without a read.
+  expect(find(cart, "shop-cart-emptied").when).toEqual({ none: ["qty:water"] });
+  expect(shownFooter(cart, { "qty:water": 0 })).toEqual([]);
+  // The next read of the cart screen lists what was brought to it.
+  expect(find((await page()).page, "qty:water").value).toBe(3);
 
-  const checkout = find(reread, "checkout-cart");
-  expect(checkout.confirm.body).toContain("6 猫粮");
+  // Going back takes the quantities as they stand to the catalog.
+  expect(find((await act("shop.catalog", { "qty:water": 1 })).data.page, "qty:water").value).toBe(1);
+  const reopened = (await act("shop.cart", { "qty:water": 3 })).data.page;
+
+  const checkout = find(reopened, "checkout-cart");
+  expect(checkout).toMatchObject({ collect: ["qty:water"], confirm: { body: "将从背包扣除 {total}。", tally: "shop-checkout-total" } });
   const checkoutId = op();
-  const paid = await act("shop.checkout", checkout.payload, checkoutId);
+  const paid = await act("shop.checkout", { ...checkout.payload, "qty:water": 3 }, checkoutId);
   expect(paid.status).toBe(200);
   expect(find(paid.data.page, "shop-receipt")).toMatchObject({ style: "status", icon: "success", text: "兑换成功", detail: "已扣除 6 猫粮" });
   expect(find(paid.data.page, "shop-receipt-pickup").subtitle).toBe("请自取");
   expect(find(paid.data.page, "receipt-summary-pickup-water")).toMatchObject({ title: "水", subtitle: "冰箱自取" });
   expect(find(paid.data.page, "receipt-quantity-pickup-water").text).toBe("× 3");
   expect(find(paid.data.page, "shop-receipt-granted")).toBeUndefined();
-  expect((await act("shop.checkout", checkout.payload, checkoutId)).status).toBe(200);
+  expect((await act("shop.checkout", { ...checkout.payload, "qty:water": 3 }, checkoutId)).status).toBe(200);
   expect((await repos.assets.listAssetHoldings("p1"))[0]?.quantity).toBe(400);
   // The pickup instructions outlast the next read, until the player is done with them.
   expect(find((await page()).page, "receipt-summary-pickup-water")).toBeDefined();
   const after = (await act("shop.catalog")).data.page;
   expect(find((await page()).page, "shop-receipt")).toBeUndefined();
-  expect(after.footer ?? []).toEqual([]);
-  expect(find(after, "add-water")).toBeDefined();
+  expect(find(after, "qty:water").value).toBe(0);
   sqlite.close();
   clearShopDependenciesCache();
 });
@@ -809,9 +806,9 @@ it("scanned shop receipt lists in the shop's order, then goes away by itself", a
   const repos = createD1Repositories({ db: env.DB, shopId: "shop", id: () => crypto.randomUUID(), now: () => new Date() });
   await repos.assets.commitAssetTransaction({ transaction: { id: "seed-order", playerId: "p1", kind: "test", refId: "seed", createdAt: new Date(), metadata: null }, holdingChanges: { upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, assetLedgerEntries: [] });
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
-  for (const productId of ["single", "chips", "bundle", "water"]) await act("shop.cart.add", { productId });
-  const cart = (await act("shop.cart")).data.page;
-  const paid = (await act("shop.checkout", find(cart, "checkout-cart").payload)).data.page;
+  const all = Object.fromEntries(["single", "chips", "bundle", "water"].map((id) => [`qty:${id}`, 1]));
+  const cart = (await act("shop.cart", all)).data.page;
+  const paid = (await act("shop.checkout", { ...find(cart, "checkout-cart").payload, ...all })).data.page;
   const rows = walkPageBlocks(paid.blocks).filter((b) => b.kind === "row").map((b) => b.id);
   expect(rows).toEqual(["receipt-pickup-water", "receipt-pickup-chips", "receipt-granted-0"]);
   expect(paid.footer ?? []).toEqual([]);
@@ -820,34 +817,33 @@ it("scanned shop receipt lists in the shop's order, then goes away by itself", a
   expect(find(paid, "receipt-summary-pickup-water").subtitle).toBeUndefined();
   expect(find(paid, "receipt-summary-granted-0").title).toBe("优惠券");
   expect(find(paid, "receipt-quantity-granted-0").text).toBe("+2");
-  // Adding from a page read before paying is done with the receipt.
-  const added = (await act("shop.cart.add", { productId: "water" })).data.page;
-  expect(find(added, "shop-receipt")).toBeUndefined();
-  const again = (await act("shop.cart")).data.page;
-  await act("shop.checkout", find(again, "checkout-cart").payload);
+  const again = (await act("shop.cart", { "qty:water": 1 })).data.page;
+  expect(find(again, "shop-receipt")).toBeUndefined();
+  await act("shop.checkout", { ...find(again, "checkout-cart").payload, "qty:water": 1 });
   expect(find((await page()).page, "shop-receipt")).toBeDefined();
   sqlite.run("UPDATE resource_shop_cart_views SET receipt_expires_at='2000-01-01T00:00:00.000Z'");
   expect(find((await page()).page, "shop-receipt")).toBeUndefined();
-  expect(find((await page()).page, "add-water")).toBeDefined();
+  expect(find((await page()).page, "qty:water")).toBeDefined();
   sqlite.close();
   clearShopDependenciesCache();
 });
 
-it("scanned shop lets a product taken off sale be removed before paying", async () => {
+it("scanned shop redeems nothing at a price the player was not shown", async () => {
   clearShopDependenciesCache();
-  const { sqlite, act } = await fixture();
+  const { sqlite, page, act } = await fixture();
   sqlite.run("UPDATE resource_groups SET default_pricing_config_id=NULL");
   sqlite.run("DELETE FROM device_capabilities");
-  const product = (id: string) => ({ id, name: id, costs: [{ assetType: "currency", assetCode: "paid", quantity: 2 }], delivery: { kind: "physical", instructions: "" } });
+  const product = (id: string, quantity = 2) => ({ id, name: id, costs: [{ assetType: "currency", assetCode: "paid", quantity }], delivery: { kind: "physical", instructions: "" } });
   sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','cab','shop',?,'{}',?,?)", [JSON.stringify({ products: [product("water"), product("cola")] }), NOW, NOW]);
-  await act("shop.cart.add", { productId: "water" });
-  await act("shop.cart.add", { productId: "water" });
-  sqlite.run("UPDATE device_capabilities SET config_json=? WHERE capability='shop'", [JSON.stringify({ products: [product("cola")] })]);
-  const cart = (await act("shop.cart")).data.page;
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
-  expect(find(cart, "checkout-cart").enabled).toBe(false);
-  const dropped = await act(find(cart, "drop-water").action, find(cart, "drop-water").payload);
-  expect(find(dropped.data.page, "shop-cart-empty")).toBeDefined();
+  const cart = (await act("shop.cart", { "qty:water": 2 })).data.page;
+  const quote = find(cart, "checkout-cart").payload;
+  // The water is taken off sale while the cart is open.
+  sqlite.run("UPDATE device_capabilities SET config_json=? WHERE capability='shop'", [JSON.stringify({ products: [product("cola")] })]);
+  expect((await act("shop.checkout", { ...quote, "qty:water": 2 })).status).toBe(400);
+  const reread = (await page()).page;
+  expect(find(reread, "shop-cart-empty")).toBeDefined();
+  expect(find(reread, "qty:water")).toBeUndefined();
   sqlite.close();
   clearShopDependenciesCache();
 });

@@ -1,4 +1,4 @@
-import { readShopCart, changeShopCart, shopCartQuote } from "../src/resources/shop-cart.js";
+import { readShopCart, saveShopCart, shopCartFrom, shopCartQuote } from "../src/resources/shop-cart.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -48,22 +48,25 @@ test("cart checks out mixed goods atomically, keeps inventory and cart on failur
     { id: "water", name: "水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 2 }], delivery: { kind: "physical" as const, instructions: "冰箱" } },
     { id: "gift", name: "券", costs: [{ assetType: "item", assetCode: "ticket", quantity: 3 }], delivery: { kind: "virtual" as const, assets: [{ assetType: "item", assetCode: "gift", quantity: 1 }] } },
   ] };
-  await changeShopCart(db, "shop", "resource", "u", "p", "water", 2);
-  await changeShopCart(db, "shop", "resource", "u", "p", "gift", 1);
+  const sent = shopCartFrom({ "qty:water": 2, "qty:gift": 1, "qty:none": 0, "qty:many": 100, quote: "q" });
+  expect(sent).toEqual([{ productId: "water", quantity: 2 }, { productId: "gift", quantity: 1 }]);
+  await saveShopCart(db, "shop", "resource", "u", [{ productId: "stale", quantity: 5 }]);
+  await saveShopCart(db, "shop", "resource", "u", sent);
   const cart = await readShopCart(db, "shop", "resource", "u");
   expect(await readShopCart(db, "other", "resource", "u")).toEqual([]);
   expect(await readShopCart(db, "shop", "resource", "other")).toEqual([]);
-  const quote = await shopCartQuote(config, cart);
+  expect(cart).toEqual([{ productId: "gift", quantity: 1 }, { productId: "water", quantity: 2 }]);
+  const quote = await shopCartQuote(config);
   const changed = { products: config.products.map(p => ({ ...p, costs: [{ assetType: "item", assetCode: "ticket", quantity: 99 }] })) };
-  await expect(exchangeShopCart(db, "shop", "p", "stale", "resource", changed, "u", quote)).rejects.toThrow();
+  await expect(exchangeShopCart(db, "shop", "p", "stale", "resource", changed, "u", cart, quote)).rejects.toThrow();
   sqlite.run("CREATE TRIGGER reject_clear BEFORE DELETE ON resource_shop_cart_items BEGIN SELECT RAISE(ABORT, 'clear failed'); END");
-  await expect(exchangeShopCart(db, "shop", "p", "failed", "resource", config, "u", quote)).rejects.toThrow("clear failed");
+  await expect(exchangeShopCart(db, "shop", "p", "failed", "resource", config, "u", cart, quote)).rejects.toThrow("clear failed");
   expect((await repos.assets.listAssetHoldings("p"))[0]?.quantity).toBe(10);
   expect(await readShopCart(db, "shop", "resource", "u")).toEqual(cart);
   sqlite.run("DROP TRIGGER reject_clear");
-  await exchangeShopCart(db, "shop", "p", "done", "resource", config, "u", quote);
+  await exchangeShopCart(db, "shop", "p", "done", "resource", config, "u", cart, quote);
   expect(Object.fromEntries((await repos.assets.listAssetHoldings("p")).map(h => [h.assetCode,h.quantity]))).toEqual({ ticket: 3, gift: 1 });
   expect(await readShopCart(db, "shop", "resource", "u")).toEqual([]);
-  await expect(exchangeShopCart(db, "shop", "p", "done", "resource", config, "u", quote)).rejects.toThrow();
+  await expect(exchangeShopCart(db, "shop", "p", "done", "resource", config, "u", cart, quote)).rejects.toThrow();
   sqlite.close();
 });

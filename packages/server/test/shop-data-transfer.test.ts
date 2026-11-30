@@ -521,7 +521,6 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       player_sessions:"login sessions",
       resource_occupancies:"who is on a resource right now",
       resource_shop_cart_items:"players' unfinished kiosk carts",
-      self_service_gift_cart_items:"players' unfinished recharge carts",
       resource_shop_cart_views:"which kiosk screen a player is on, and a receipt kept for 10 minutes",
       shop_data_export_allowances:"the transfer's own records",
       shop_data_exports:"the transfer's own records",

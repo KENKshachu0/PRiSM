@@ -14,6 +14,13 @@ export function walkPageBlocks(blocks: readonly PageBlock[], maxDepth = MAX_PAGE
       if (item.kind === "section" || item.kind === "row") {
         visit(item.blocks, depth + 1);
       }
+      // Every tab's content is part of the page, picked or not.
+      if (item.kind === "segments") {
+        for (const tab of item.items) {
+          visit(tab.blocks, depth + 1);
+          visit(tab.footer ?? [], depth + 1);
+        }
+      }
     }
   };
   visit(blocks, 0);

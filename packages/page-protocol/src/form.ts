@@ -1,13 +1,17 @@
-import type { PageBlock, PageButton, PageConsent, PageInputField, PageSelectField, PageToggleField, PageUploadField } from "./blocks";
+import type {
+  PageBlock, PageButton, PageConsent, PageInputField, PageSegments, PageSelectField, PageStepper, PageToggleField, PageUploadField,
+} from "./blocks";
 import { walkPageBlocks } from "./tree";
 
-export type PageFieldValue = string | boolean | string[];
+export type PageFieldValue = string | boolean | number | string[];
 
-export type PageFieldBlock = PageInputField | PageSelectField | PageToggleField | PageUploadField | PageConsent;
+/** Everything the player changes on a page and the client keeps; the picked tab of `segments` is one of them. */
+export type PageFieldBlock =
+  | PageInputField | PageSelectField | PageToggleField | PageUploadField | PageConsent | PageStepper | PageSegments;
 
 export function isFieldBlock(block: PageBlock): block is PageFieldBlock {
   return block.kind === "input" || block.kind === "select" || block.kind === "toggle" || block.kind === "upload"
-    || block.kind === "consent";
+    || block.kind === "consent" || block.kind === "stepper" || block.kind === "segments";
 }
 
 function defaultFieldValue(field: PageFieldBlock): PageFieldValue {
@@ -21,6 +25,27 @@ function defaultFieldValue(field: PageFieldBlock): PageFieldValue {
       return typeof field.defaultValue === "boolean" ? field.defaultValue : false;
     case "consent":
       return false;
+    case "stepper":
+      return Math.max(0, Math.min(field.max, field.value));
+    case "segments":
+      return field.selected;
+  }
+}
+
+/** The value kept from before as this field takes it, or nothing when it no longer fits. */
+function keptValue(field: PageFieldBlock, value: PageFieldValue | undefined): PageFieldValue | undefined {
+  switch (field.kind) {
+    case "upload":
+      return Array.isArray(value) ? value : undefined;
+    case "toggle":
+    case "consent":
+      return typeof value === "boolean" ? value : undefined;
+    case "stepper":
+      return typeof value === "number" ? Math.max(0, Math.min(field.max, value)) : undefined;
+    case "segments":
+      return field.items.some((item) => item.id === value) ? value : undefined;
+    default:
+      return typeof value === "string" ? value : undefined;
   }
 }
 
@@ -32,11 +57,7 @@ export function reconcileFieldValues(
   const next: Record<string, PageFieldValue> = {};
   for (const block of walkPageBlocks(blocks)) {
     if (!isFieldBlock(block)) continue;
-    const existing = current[block.id];
-    const fits = block.kind === "upload"
-      ? Array.isArray(existing)
-      : typeof existing === (block.kind === "toggle" || block.kind === "consent" ? "boolean" : "string");
-    next[block.id] = fits ? existing! : defaultFieldValue(block);
+    next[block.id] = keptValue(block, current[block.id]) ?? defaultFieldValue(block);
   }
   return next;
 }
@@ -106,7 +127,7 @@ export function buildButtonPayload(
     for (const id of button.collect) {
       const field = byId.get(id);
       if (!field || !isFieldBlock(field)) continue;
-      const key = field.kind === "consent" ? field.id : (field.name || field.id);
+      const key = field.kind === "consent" || field.kind === "segments" ? field.id : (field.name || field.id);
       out[key] = values[field.id] ?? defaultFieldValue(field);
       hasAny = true;
     }

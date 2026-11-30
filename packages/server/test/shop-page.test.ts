@@ -1,4 +1,6 @@
-import { allPageBlocks, walkPageBlocks } from "@prism/page-protocol";
+import {
+  allPageBlocks, buildButtonPayload, reconcileFieldValues, shownFooter, tallyOf, walkPageBlocks, type PageFieldValue, type PageSegments,
+} from "@prism/page-protocol";
 import { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
@@ -784,32 +786,39 @@ describe("recharge sheet", () => {
     expect(kinds(sheet({ offers }))).toEqual(["input", "button"]);
     const page = sheet({ offers, paymentQrLinks, channels });
     expect(page.title).toBe("充值");
-    expect(kinds(page)).toEqual(["segments", "input", "button", "links"]);
-    expect(page.blocks[0]).toMatchObject({ selected: "code", items: [{ label: "兑换码" }, { label: "自助购买", open: { view: "redeem", item: "store" } }] });
-    expect(page.blocks[3]).toMatchObject({ title: "购买兑换码", items: [channels[0]] });
+    expect(page.blocks[0]).toMatchObject({ selected: "code", items: [{ label: "兑换码" }, { label: "自助购买" }] });
+    expect((page.blocks[0] as PageSegments).items[0]!.blocks[2]).toMatchObject({ title: "购买兑换码", items: [channels[0]] });
   });
 
-  it("lays items out two to a row, with the cart's total in a bar", () => {
-    const empty = sheet({ item: "store", offers, paymentQrLinks });
-    expect(kinds(empty)).toEqual(["segments", "segments", "section", "section"]);
-    expect(empty.footer).toBeUndefined();
-    expect(empty.blocks[2]).toMatchObject({ title: "余额", blocks: [{ kind: "row", layout: "grid", blocks: [
+  const find = (page: Page, id: string) => walkPageBlocks(allPageBlocks(page)).find((block) => block.id === id) as any;
+
+  it("sends both tabs and every section at once, and leaves counting to the page", () => {
+    const page = sheet({ offers, paymentQrLinks, channels });
+    expect(kinds(page)).toEqual(["segments"]);
+    expect(page.footer).toBeUndefined();
+    const [code, store] = (page.blocks[0] as PageSegments).items;
+    expect(code!.blocks.map((block) => block.kind)).toEqual(["input", "button", "links"]);
+    expect(store!.blocks).toMatchObject([{ kind: "segments", id: "store-sections", selected: "all" }]);
+    expect(find(page, "store-section:余额")).toMatchObject({ title: "余额", blocks: [{ kind: "row", layout: "grid", blocks: [
       { id: "offer:p50", style: "tile", title: "50 元余额", subtitle: "¥50.00" }, { id: "offer:p100" },
     ] }] });
-    const buttons = (page: Page) => walkPageBlocks(allPageBlocks(page)).flatMap((block) => block.kind === "button" ? [block] : []);
-    // Nothing in the cart offers only adding; what is already the player's cannot be added.
-    expect(buttons(empty).map((button) => [button.id, button.enabled]))
-      .toEqual([["add-p50", true], ["add-p100", true], ["add-pass", false]]);
-    const filled = sheet({ item: "store:余额", offers, paymentQrLinks, cart });
-    expect(filled.blocks[1]).toMatchObject({ selected: "section:余额" });
-    expect(kinds(filled)).toEqual(["segments", "segments", "row"]);
-    expect(buttons(filled).map((button) => [button.id, button.enabled])).toEqual([
-      ["remove-p50", true], ["add-p50", true], ["remove-p100", true], ["add-p100", false], ["gift-checkout", true],
-    ]);
-    expect(buttons(filled)[0]!.payload).toEqual({ presentId: "p50", item: "store:余额" });
-    expect(walkPageBlocks(filled.footer!).find((block) => block.id === "gift-cart-total")).toMatchObject({ title: "¥200.00", subtitle: "已选 3 件" });
-    expect(buttons(filled).at(-1)).toMatchObject({ action: "page.open", open: { view: "redeem", item: "checkout" } });
-    expect(sheet({ item: "store", offers: [], paymentQrLinks }).blocks[1]).toMatchObject({ style: "status", text: "暂无可选项目" });
+    // One quantity for an item, however many tabs list it; what is already the player's holds none.
+    expect(find(page, "qty:p50")).toMatchObject({ kind: "stepper", value: 0, max: 99, amounts: [{ unit: "cny", value: 5000 }] });
+    expect([find(page, "qty:p100").max, find(page, "qty:pass").max]).toEqual([1, 0]);
+    const values = (held: Record<string, PageFieldValue>) => reconcileFieldValues(allPageBlocks(page), held);
+    // The bar belongs to the store tab and is there once something is held.
+    expect(shownFooter(page, values({}))).toEqual([]);
+    expect(shownFooter(page, values({ "recharge-tabs": "store" }))).toEqual([]);
+    const held = values({ "recharge-tabs": "store", "qty:p50": 2, "qty:p100": 1 });
+    expect(shownFooter(page, held).map((block) => block.id)).toEqual(["gift-cart-bar"]);
+    expect(shownFooter(page, { ...held, "recharge-tabs": "code" })).toEqual([]);
+    expect(tallyOf(find(page, "gift-cart-total"), page, held)).toMatchObject({ title: "¥200.00", subtitle: "已选 3 件" });
+    expect(find(page, "gift-checkout")).toMatchObject({
+      action: "page.open", open: { view: "redeem", item: "checkout" }, collect: ["qty:p50", "qty:pass", "qty:p100"],
+    });
+    expect(buildButtonPayload(find(page, "gift-checkout"), allPageBlocks(page), held)).toEqual({ "qty:p50": 2, "qty:pass": 0, "qty:p100": 1 });
+    expect((sheet({ item: "store", offers, paymentQrLinks }).blocks[0] as PageSegments).selected).toBe("store");
+    expect(kinds(sheet({ item: "store", offers: [], paymentQrLinks }))).toEqual(["input", "button"]);
   });
 
   it("pays the whole cart on one step, with receipts required to submit", () => {
@@ -835,7 +844,9 @@ describe("recharge sheet", () => {
     // The app's brand colour rides along; a code that names no app has none.
     expect(codes(["wxp://f2f0example", "https://qr.alipay.com/example", "https://example.com/pay"]).map((item) => item.color))
       .toEqual(["#07c160", "#1677ff", undefined]);
-    expect(page.footer).toMatchObject([{ kind: "button", action: "gift.purchase", collect: ["proofs"], payload: { quote: "q" } }]);
+    // What is being paid for goes with the receipts.
+    expect(page.footer).toMatchObject([{ kind: "button", action: "gift.purchase", collect: ["proofs"],
+      payload: { quote: "q", "qty:p50": 2, "qty:p100": 1 } }]);
     expect(sheet({ item: "checkout", offers, paymentQrLinks }).blocks[0]).toMatchObject({ style: "status", text: "购物车还是空的" });
   });
 
@@ -891,24 +902,23 @@ describe("self-service purchase through the page action", () => {
         return ((await response.json()) as { data: { ok: boolean; page: Page; notices: Array<{ code: string }> } }).data;
       };
 
-      expect((await read("view=redeem&item=store")).blocks.map((block) => block.kind)).toEqual(["segments", "row"]);
-      const add = () => press({ presentId: "gift", item: "store" }, crypto.randomUUID(), "gift.cart.add");
-      await add();
-      const added = await add();
-      expect(added.ok).toBe(true);
-      expect(walkPageBlocks(added.page.footer!).find((block) => block.id === "gift-cart-total")).toMatchObject({ title: "¥100.00", subtitle: "已选 2 件" });
-      const checkout = await read("view=redeem&item=checkout");
+      const store = await read("view=redeem&item=store");
+      expect(store.blocks.map((block) => block.kind)).toEqual(["segments"]);
+      // The quantities come with the read of the checkout step: nothing was sent as they changed.
+      const query = `view=redeem&item=checkout&values=${encodeURIComponent(JSON.stringify({ "qty:gift": 2 }))}`;
+      const checkout = await read(query);
       expect(checkout.blocks.map((block) => block.kind)).toEqual(["kv", "qr", "upload"]);
-      const quoteOf = (page: Page) => (page.footer![0] as unknown as { payload: { quote: string } }).payload.quote;
+      expect((await read("view=redeem&item=checkout&values=nonsense")).blocks[0]).toMatchObject({ style: "status", text: "购物车还是空的" });
+      const payloadOf = (page: Page) => (page.footer![0] as unknown as { payload: Record<string, unknown> }).payload;
 
       const proofs = ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="];
       // A price changed under the player: nothing is bought at a sum they did not see.
       sqlite.run("UPDATE self_service_gift_offers SET price=6000");
-      const stale = await press({ quote: quoteOf(checkout), proofs });
+      const stale = await press({ ...payloadOf(checkout), proofs });
       expect(stale.notices.map((item) => item.code)).toEqual(["GIFT_CART_CHANGED"]);
       expect(stale.page.blocks[0]).toMatchObject({ items: [{ value: "¥120.00" }, { label: "合计", value: "¥120.00" }] });
 
-      const payload = { quote: quoteOf(stale.page), proofs };
+      const payload = { ...payloadOf(stale.page), proofs };
       const operationId = crypto.randomUUID();
       const granted = await press(payload, operationId);
       expect(granted.ok).toBe(true);
@@ -918,7 +928,6 @@ describe("self-service purchase through the page action", () => {
       // The same operation again answers the same receipt without granting twice.
       expect((await press(payload, operationId)).page.blocks).toEqual(granted.page.blocks);
       expect(sqlite.query("SELECT data FROM self_service_gift_order_proofs ORDER BY position").all()).toEqual(proofs.map((data) => ({ data })));
-      expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_cart_items").get()).toEqual({ n: 0 });
       // The record names the order; the pictures are read from it, not kept in the event.
       expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name LIKE 'gift.%' AND payload_json LIKE '%base64%'").get()).toEqual({ n: 0 });
       // A client that does not know `sheet.close` sends it: it gets the form back, not an error.
@@ -927,18 +936,15 @@ describe("self-service purchase through the page action", () => {
         body: JSON.stringify({ view: "redeem", operationId: crypto.randomUUID(), action: "sheet.close" }),
       }), env);
       expect(((await closed.json()) as { data: { ok: boolean; page: Page } }).data.page.blocks.map((block) => block.kind))
-        .toEqual(["segments", "input", "button"]);
+        .toEqual(["segments"]);
       expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 1 });
 
-      // A once-only item already claimed cannot go in the cart again.
+      // A once-only item already claimed is in no cart: its checkout is empty.
       sqlite.run("UPDATE presents SET once_per_player=1 WHERE id='gift'");
-      const refused = await add();
+      const refused = await press(payload);
       expect(refused.ok).toBe(false);
-      expect(refused.notices.map((item) => item.code)).toEqual(["PRESENT_NOT_AVAILABLE"]);
-      expect(refused.page.blocks.map((block) => block.kind)).toEqual(["segments", "row"]);
-      const emptied = await press(payload);
-      expect(emptied.notices.map((item) => item.code)).toEqual(["GIFT_CART_EMPTY"]);
-      expect(emptied.page.blocks[0]).toMatchObject({ style: "status", text: "购物车还是空的" });
+      expect(refused.notices.map((item) => item.code)).toEqual(["GIFT_CART_EMPTY"]);
+      expect(refused.page.blocks[0]).toMatchObject({ style: "status", text: "购物车还是空的" });
     } finally {
       sqlite.close();
     }

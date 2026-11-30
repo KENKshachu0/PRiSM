@@ -3,14 +3,18 @@ import {
   allPageBlocks,
   buildButtonPayload,
   canSubmitButton,
+  isShown,
   reconcileFieldValues,
   resolvePageImageUrl,
+  shownFooter,
+  tallyOf,
   walkPageBlocks,
   type Page,
   type PageBill,
   type PageBlock,
   type PageButton,
   type PageList,
+  type PageTally,
 } from "../src";
 
 describe("page protocol rules", () => {
@@ -198,5 +202,46 @@ describe("upload field", () => {
   test("does not carry pictures over to another field", () => {
     expect(reconcileFieldValues([{ ...upload, id: "other" } as PageBlock], { proofs: ["data:image/png;base64,YQ=="] }))
       .toEqual({ other: [] });
+  });
+});
+
+describe("quantities and held tabs", () => {
+  const stepper = (id: string, amounts: Array<{ unit: string; value: number }>, max = 5): PageBlock =>
+    ({ kind: "stepper", id, name: id, value: 0, max, addLabel: "+", removeLabel: "-", amounts });
+  const tally: PageTally = {
+    kind: "tally", id: "total", separator: " + ", emptyTitle: "购物车", subtitle: "{count} 件",
+    units: [{ id: "cny", template: "¥{amount}", scale: 100, decimals: 2 }, { id: "coin", template: "{amount} 币", scale: 100 }],
+  };
+  const a = stepper("a", [{ unit: "cny", value: 1050 }]);
+  const b = stepper("b", [{ unit: "coin", value: 250 }, { unit: "cny", value: 10 }]);
+  const page = {
+    blocks: [{
+      kind: "segments", id: "tabs", selected: "one",
+      items: [
+        { id: "one", label: "1", blocks: [a] },
+        // The same quantity under a second tab, which also has a bar of its own.
+        { id: "two", label: "2", blocks: [a, b], footer: [{ kind: "section", id: "bar", when: { any: ["a", "b"] }, blocks: [tally] }] },
+      ],
+    }] as PageBlock[],
+  };
+
+  test("the picked tab and the quantities are kept like form values, within their limits", () => {
+    expect(reconcileFieldValues(page.blocks, {})).toEqual({ tabs: "one", a: 0, b: 0 });
+    expect(reconcileFieldValues(page.blocks, { tabs: "two", a: 9, b: 2 })).toEqual({ tabs: "two", a: 5, b: 2 });
+    // A tab that has gone falls back to the page's.
+    expect(reconcileFieldValues(page.blocks, { tabs: "gone" }).tabs).toBe("one");
+  });
+
+  test("a tally counts each quantity once, in its units' order and writing", () => {
+    expect(tallyOf(tally, page, { a: 2, b: 1 })).toEqual({ title: "¥21.10 + 2.5 币", subtitle: "3 件", count: 3 });
+    expect(tallyOf(tally, page, { a: 0, b: 0 })).toEqual({ title: "购物车", subtitle: "0 件", count: 0 });
+  });
+
+  test("a footer is the picked tab's, without what the quantities hide", () => {
+    expect(shownFooter(page, { tabs: "two", a: 1 }).map((block) => block.id)).toEqual(["bar"]);
+    expect(shownFooter(page, { tabs: "two", a: 0, b: 0 })).toEqual([]);
+    expect(shownFooter(page, { tabs: "one", a: 1 })).toEqual([]);
+    expect(isShown({ none: ["a", "b"] }, { a: 0 })).toBe(true);
+    expect(isShown({ none: ["a", "b"] }, { b: 1 })).toBe(false);
   });
 });

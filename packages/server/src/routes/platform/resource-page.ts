@@ -1,4 +1,4 @@
-import { readShopCart, readShopScreen, setShopCartView, changeShopCart, shopCartQuote, SHOP_CART_LIMIT, type ShopScreen } from "../../resources/shop-cart.js";
+import { readShopCart, readShopScreen, saveShopCart, setShopCartView, shopCartFrom, shopCartQuote, SHOP_QUANTITY_PREFIX, type ShopScreen } from "../../resources/shop-cart.js";
 import { checkResourceLocation } from "../../middleware/geo.js";
 import { pageUi } from "../../resources/page-ui.js";
 import { exchangeShopProduct, exchangeShopCart } from "../../resources/shop-exchange.js";
@@ -112,7 +112,7 @@ export function readPage(c: C, machine: ScannedResource, shopView?: "catalog" | 
       capabilities,
       shop: shopConfig,
       shopCart: [...cart], shopView: shopView ?? screen.view, shopOrder: screen.order,
-      shopQuote: shopConfig ? await shopCartQuote(shopConfig, [...cart]) : undefined,
+      shopQuote: shopConfig ? await shopCartQuote(shopConfig) : undefined,
       shopAssetNames: Object.fromEntries((shopDefinitions?.results ?? []).map(a => [JSON.stringify([a.type, a.code]), a.name])),
       billed: !!machine.billed,
       cardCapture: capabilities.card && io?.transport === "embedded" && !!io.channel,
@@ -189,7 +189,7 @@ export function createResourcePageRouter(
   router.post("/session/action", async (c) => {
     const body = actionBody.parse(await c.req.json());
     const machine = await resolveResourceTicket(c, body.ticket);
-    if (["shop.catalog", "shop.cart", "shop.cart.add", "shop.cart.remove", "shop.checkout"].includes(body.action)) {
+    if (["shop.catalog", "shop.cart", "shop.checkout"].includes(body.action)) {
       const shop = await getShopForMachine(c, machine.shop_public_id);
       const player = await requireShopPlayer(c, shop);
       const user = optionalUser(c)!;
@@ -198,22 +198,19 @@ export function createResourcePageRouter(
       if (gate.gate !== "ready" || !device?.enabled) jsonError(403, "当前不可兑换", "FORBIDDEN");
       const config = device?.capabilities.get("shop")?.config as ShopConfig | undefined;
       if (!config) jsonError(404, "小卖铺不存在", "NOT_FOUND");
+      const sent = shopCartFrom(body.payload ?? {});
       if (body.action === "shop.cart" || body.action === "shop.catalog") {
+        // A screen that held quantities sends them all, zeros too; the receipt's button sends none.
+        if (Object.keys(body.payload ?? {}).some((key) => key.startsWith(SHOP_QUANTITY_PREFIX))) {
+          await saveShopCart(c.env.DB, shop.id, machine.id, user.id, sent.filter((item) => config.products.some((p) => p.id === item.productId)));
+        }
         const view = body.action === "shop.cart" ? "cart" : "catalog";
         await setShopCartView(c.env.DB, shop.id, machine.id, user.id, view);
         return c.json({ ok: true, page: await readPage(c, machine, view), notices: [] });
       }
       return runPlayerOperation(c, shop.id, body.action, body, async () => {
-        if (body.action === "shop.cart.add" || body.action === "shop.cart.remove") {
-          const { productId, all } = z.object({ productId: z.string(), all: z.boolean().optional() }).parse(body.payload ?? {});
-          const adding = body.action === "shop.cart.add";
-          // A product taken off sale can still be taken out of a cart.
-          if (adding && !config.products.some(p => p.id === productId)) jsonError(404, "商品不存在", "NOT_FOUND");
-          await changeShopCart(c.env.DB, shop.id, machine.id, user.id, player.id, productId, adding ? 1 : all ? -SHOP_CART_LIMIT : -1);
-          return c.json({ ok: true, page: await readPage(c, machine), notices: [] });
-        }
         await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
-        await exchangeShopCart(c.env.DB, shop.id, player.id, body.operationId, machine.id, config, user.id, z.string().parse(body.payload?.quote));
+        await exchangeShopCart(c.env.DB, shop.id, player.id, body.operationId, machine.id, config, user.id, sent, z.string().parse(body.payload?.quote));
         return c.json({ ok: true, page: await readPage(c, machine), notices: [] });
       });
     }

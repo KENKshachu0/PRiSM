@@ -1,4 +1,4 @@
-import { readShopCart, shopCartQuote, shopReceiptStatement } from "./shop-cart.js";
+import { shopCartQuote, shopReceiptStatement, type ShopCartItem } from "./shop-cart.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createSqlRepositories, type SqlStatement } from "@prism/storage-sql";
 import { createAvailableAssetReader, withOperationLease, PLAYER_BILLING_LOCK_SCOPE } from "@prism/application";
@@ -11,22 +11,22 @@ export function exchangeShopProduct(db: D1DatabaseLike, shopId: string, playerId
   return exchange(db, shopId, playerId, operationId, resourceId, { product });
 }
 export function exchangeShopCart(db: D1DatabaseLike, shopId: string, playerId: string,
-  operationId: string, resourceId: string, config: ShopConfig, userId: string, quote: string) {
-  return exchange(db, shopId, playerId, operationId, resourceId, { config, userId, quote });
+  operationId: string, resourceId: string, config: ShopConfig, userId: string, cart: ShopCartItem[], quote: string) {
+  return exchange(db, shopId, playerId, operationId, resourceId, { config, userId, cart, quote });
 }
 async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, operationId: string, resourceId: string,
-  input: { product: ShopConfig["products"][number] } | { config: ShopConfig; userId: string; quote: string }) {
+  input: { product: ShopConfig["products"][number] } | { config: ShopConfig; userId: string; cart: ShopCartItem[]; quote: string }) {
   const repos = createSqlRepositories({ executor: createD1Executor(db, shopId), id: () => crypto.randomUUID(), now: () => new Date() });
   return withOperationLease({ repository: repos.operationLocks, scope: PLAYER_BILLING_LOCK_SCOPE, resourceId: playerId,
     id: () => crypto.randomUUID(), now: () => new Date() }, async () => {
     const now = new Date();
-    const cart = "config" in input ? await readShopCart(db, shopId, resourceId, input.userId) : [{ productId: input.product.id, quantity: 1 }];
+    const cart = "config" in input ? input.cart : [{ productId: input.product.id, quantity: 1 }];
     if (!cart.length) throw new PrismDomainError("购物车为空", "INVALID_ASSET_QUANTITY");
-    if ("config" in input && await shopCartQuote(input.config, cart) !== input.quote)
-      throw new PrismDomainError("商品或购物车已变化，请重新确认", "OPERATION_CONFLICT");
+    if ("config" in input && await shopCartQuote(input.config) !== input.quote)
+      throw new PrismDomainError("商品或价格已变化，请重新确认", "OPERATION_CONFLICT");
     const products = cart.map(item => {
       const product = "config" in input ? input.config.products.find(p => p.id === item.productId) : input.product;
-      if (!product) throw new PrismDomainError("购物车中有已下架商品，请先移除", "NOT_FOUND");
+      if (!product) throw new PrismDomainError("购物车中有已下架商品", "NOT_FOUND");
       return { product, quantity: item.quantity };
     });
     const before = await repos.assets.listAssetHoldings(playerId);

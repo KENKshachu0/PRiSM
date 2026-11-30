@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ArrowRight, Check, ChevronLeft, ChevronsUpDown, Coins, DoorOpen, Gamepad2, Info, Loader2, Lock, Minus, Plus, Power, RefreshCw, Trash2, X } from "lucide-react";
-import { allPageBlocks, buildButtonPayload, canSubmitButton, type PageButton, type PageButtonConfirm, type PageButtonIcon } from "@prism/page-protocol";
+import { allPageBlocks, buildButtonPayload, canSubmitButton, tallyOf, walkPageBlocks, type PageButton, type PageButtonConfirm, type PageButtonIcon } from "@prism/page-protocol";
 import { billTime } from "../bill-time";
 import { PlayerDialog } from "../PlayerAccount";
 import { InlineNoticeLine, NoticeIcon } from "./notices";
@@ -56,8 +56,17 @@ export function ButtonBlock({ block }: { block: PageButton }) {
   const submit = (picked?: string) => {
     // The one action the client runs itself.
     if (block.action === "sheet.close") return closeSheet?.();
-    if (block.open) return openTarget?.(block.open);
+    if (block.set) return form.setValue(block.set.field, block.set.value);
+    if (block.open) {
+      const values = block.collect ? buildButtonPayload(block, blocks, form.values) as Record<string, number> : undefined;
+      return openTarget?.({ ...block.open, ...(values ? { values } : {}) });
+    }
     void actions.run(block.id, block.action, buildButtonPayload(block, blocks, form.values, picked), block.needsLocation, block.wait);
+  };
+  /** `{total}` is what the tally the question names adds up to as it stands. */
+  const confirmBody = (ask: PageButtonConfirm) => {
+    const tally = walkPageBlocks(blocks).find((one) => one.kind === "tally" && one.id === ask.tally);
+    return tally?.kind === "tally" ? ask.body.replace("{total}", tallyOf(tally, { blocks }, form.values).title) : ask.body;
   };
   const pick = (value: string, ask?: PageButtonConfirm) => {
     setChoosing(false);
@@ -127,7 +136,7 @@ export function ButtonBlock({ block }: { block: PageButton }) {
       {confirming && createPortal(
         <PlayerDialog title={confirming.ask.title} dismissDisabled={!!actions.busy} onClose={() => setConfirming(null)}>
           <div className="page-confirm">
-            <p>{confirming.ask.body}</p>
+            <p>{confirmBody(confirming.ask)}</p>
             <div className="page-confirm-actions">
               <button type="button" className="session-action" disabled={!!actions.busy} onClick={() => setConfirming(null)}>
                 {confirming.ask.cancelLabel}

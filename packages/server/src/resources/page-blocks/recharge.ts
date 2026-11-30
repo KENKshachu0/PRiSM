@@ -3,17 +3,18 @@
  * store with a transfer receipt. Both end on the same receipt. Composed from preset blocks only, so the web and the App Clip show
  * the same thing and a change here reaches both.
  *
- * `item` says where in the sheet the player is: nothing for the code tab, `store` or
- * `store:<section>` for the items and their quantities, `checkout` for paying what is in the cart.
+ * The tabs and the store's sections all come with one page, and the quantities are the client's: the
+ * server is asked again only for `checkout`, which pays what the page sends. `item` is that, or which
+ * tab to start on: `store`, or nothing for the code tab.
  */
 import type { PageBlock, PageSegments } from "@prism/page-protocol";
 import type { RechargeChannel } from "../recharge-channels.js";
 import type { RechargeReceipt } from "../recharge-receipt.js";
-import { giftCartTotal, PROOF_MAX_FILES, type GiftCartLine, type SelfServiceGiftOffer } from "../self-service-gifts.js";
+import { giftCartTotal, GIFT_CART_LIMIT, PROOF_MAX_FILES, QUANTITY_PREFIX, type GiftCartLine, type SelfServiceGiftOffer } from "../self-service-gifts.js";
 import type { Translate } from "../page-text.js";
 import { pageUi } from "../page-ui.js";
+import { cartBar, productGrid, productTile } from "./cart-store.js";
 import { walletAssetVisual } from "./wallet.js";
-import { quantityControl } from "./quantity-control.js";
 
 /** The largest receipt picture a purchase takes. */
 export const PROOF_MAX_BYTES = 2 * 1024 * 1024;
@@ -21,7 +22,7 @@ export const PROOF_MAX_BYTES = 2 * 1024 * 1024;
 export type RechargeInput = {
   item?: string;
   offers?: SelfServiceGiftOffer[];
-  /** The cart as it can be bought now, and the quote a purchase of it has to name. */
+  /** At checkout: what the page sent, as it can be bought now, and the quote a purchase of it has to name. */
   cart?: GiftCartLine[];
   quote?: string;
   /** The shop's receiving codes; without one nothing is sold. */
@@ -35,19 +36,12 @@ export type RechargeSheet = { title: string; backLabel?: string; hidesBack?: boo
 
 const price = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
 
-const tabs = (t: Translate, selected: "code" | "store"): PageSegments =>
-  pageUi.segments("recharge-tabs", selected, [
-    { id: "code", label: t("兑换码"), open: { view: "redeem" } },
-    { id: "store", label: t("自助购买"), open: { view: "redeem", item: "store" } },
-  ]);
-
 /** The store is there once there is something to sell and a code to be paid with. */
 const sellable = (input: RechargeInput) => (input.paymentQrLinks?.length ? input.offers ?? [] : []);
 
-function codeTab(t: Translate, input: RechargeInput): PageBlock[] {
+function codeBlocks(t: Translate, input: RechargeInput): PageBlock[] {
   const channels = input.channels ?? [];
   return [
-    ...(sellable(input).length ? [tabs(t, "code")] : []),
     pageUi.input("code", { name: "code", placeholder: t("兑换码"), required: true }),
     pageUi.button("redeem-submit", t("兑换"), "redeem.submit", { style: "primary", collect: ["code"] }),
     ...(channels.length
@@ -56,57 +50,56 @@ function codeTab(t: Translate, input: RechargeInput): PageBlock[] {
   ];
 }
 
-/** One item as a tile: what it is, its price, and how many of it are in the cart. */
-function tile(t: Translate, offer: SelfServiceGiftOffer, quantity: number, from: string): PageBlock {
-  return pageUi.section(`offer:${offer.id}`, [
-    quantityControl(t, {
-      id: offer.id, name: offer.name, quantity, limit: offer.limit,
-      actions: { add: "gift.cart.add", remove: "gift.cart.remove" },
-      // `item` keeps the player on the section they are adding from.
-      payload: { presentId: offer.id, item: from },
-    }),
-  ], { style: "tile", title: offer.name, subtitle: offer.limit ? price(offer.price) : `${price(offer.price)} · ${t("已领取过")}` });
+const quantityId = (offer: SelfServiceGiftOffer) => `${QUANTITY_PREFIX}${offer.id}`;
+
+function tile(t: Translate, offer: SelfServiceGiftOffer) {
+  const labelled = (template: string) => t(template).replace("{name}", offer.name);
+  return productTile(`offer:${offer.id}`, offer.name, offer.limit ? price(offer.price) : `${price(offer.price)} · ${t("已领取过")}`,
+    pageUi.stepper(quantityId(offer), {
+      name: quantityId(offer), value: 0, max: Math.min(offer.limit, GIFT_CART_LIMIT),
+      addLabel: labelled("添加 {name}"), removeLabel: labelled("减少 {name}"),
+      amounts: [{ unit: "cny", value: offer.price }],
+    }));
 }
 
-/** Two items to a row. */
-const grid = (t: Translate, offers: SelfServiceGiftOffer[], cart: GiftCartLine[], from: string): PageBlock[] =>
-  offers.flatMap((offer, index) => index % 2 ? [] : [pageUi.row(`store-row:${offer.id}`, offers.slice(index, index + 2).map((one) =>
-    tile(t, one, cart.find((line) => line.offer.id === one.id)?.quantity ?? 0, from)), "grid")]);
+const grid = (t: Translate, offers: SelfServiceGiftOffer[]) => productGrid(offers.map((offer) => tile(t, offer)));
 
-function storeScreen(t: Translate, input: RechargeInput, section: string | undefined): RechargeSheet {
-  const offers = sellable(input);
-  if (!offers.length) {
-    return { title: t("充值"), blocks: [tabs(t, "store"), pageUi.status("store-empty", "empty", t("暂无可选项目"), { level: "muted" })] };
-  }
+/** The store's items under their sections, and the cart's total in a bar once it holds something. */
+function storeTab(t: Translate, offers: SelfServiceGiftOffer[]): { blocks: PageBlock[]; footer: PageBlock[] } {
   // Sections in the order their first item appears; items keep their order within one.
   const sections = [...new Set(offers.map((offer) => offer.section.trim()))];
-  const current = section !== undefined && sections.includes(section) ? section : undefined;
-  const from = current === undefined ? "store" : `store:${current}`;
-  const cart = input.cart ?? [];
   const inSection = (name: string) => offers.filter((offer) => offer.section.trim() === name);
-  const products = current !== undefined ? grid(t, inSection(current), cart, from)
-    : sections.length === 1 ? grid(t, offers, cart, from)
-    : sections.map((name) => pageUi.section(`store-section:${name}`, grid(t, inSection(name), cart, from), { title: name || t("其他") }));
-  const count = cart.reduce((sum, line) => sum + line.quantity, 0);
+  const quantities = offers.map(quantityId);
+  const blocks = sections.length === 1 ? grid(t, offers) : [pageUi.segments("store-sections", "all", [
+    { id: "all", label: t("全部"), blocks: sections.map((name) =>
+      pageUi.section(`store-section:${name}`, grid(t, inSection(name)), { title: name || t("其他") })) },
+    ...sections.map((name) => ({ id: `section:${name}`, label: name || t("其他"), blocks: grid(t, inSection(name)) })),
+  ])];
+  return {
+    blocks,
+    // The cart counts every section's items, not only the ones on screen.
+    footer: [cartBar("gift-cart-bar",
+      pageUi.tally("gift-cart-total", {
+        units: [{ id: "cny", template: "¥{amount}", scale: 100, decimals: 2 }], separator: " + ",
+        emptyTitle: price(0), subtitle: t("已选 {count} 件"),
+      }),
+      pageUi.button("gift-checkout", t("去结算"), "page.open", {
+        style: "primary", size: "compact", collect: quantities, open: { view: "redeem", item: "checkout" },
+      }),
+      { any: quantities })],
+  };
+}
+
+/** The code tab, and beside it the store when the shop sells something. */
+function entryPage(t: Translate, input: RechargeInput): RechargeSheet {
+  const offers = sellable(input);
+  if (!offers.length) return { title: t("充值"), blocks: codeBlocks(t, input) };
   return {
     title: t("充值"),
-    blocks: [
-      tabs(t, "store"),
-      ...(sections.length > 1
-        ? [pageUi.segments("store-sections", current === undefined ? "all" : `section:${current}`, [
-            { id: "all", label: t("全部"), open: { view: "redeem", item: "store" } },
-            ...sections.map((name) => ({ id: `section:${name}`, label: name || t("其他"), open: { view: "redeem", item: `store:${name}` } })),
-          ])]
-        : []),
-      ...products,
-    ],
-    // The cart counts every section's items, not only the ones on screen.
-    ...(count ? { footer: [pageUi.section("gift-cart-bar", [
-      pageUi.row("gift-cart-bar-row", [
-        pageUi.section("gift-cart-total", [], { style: "item", title: price(giftCartTotal(cart)), subtitle: t("已选 {count} 件").replace("{count}", String(count)) }),
-        pageUi.button("gift-checkout", t("去结算"), "page.open", { style: "primary", size: "compact", open: { view: "redeem", item: "checkout" } }),
-      ], "trailing"),
-    ], { style: "card" })] } : {}),
+    blocks: [pageUi.segments("recharge-tabs", input.item?.startsWith("store") ? "store" : "code", [
+      { id: "code", label: t("兑换码"), blocks: codeBlocks(t, input) },
+      { id: "store", label: t("自助购买"), ...storeTab(t, offers) },
+    ])],
   };
 }
 
@@ -170,7 +163,9 @@ function checkoutStep(t: Translate, input: RechargeInput): RechargeSheet {
     ],
     footer: [
       pageUi.button("gift-purchase", t("提交凭证并领取"), "gift.purchase", {
-        style: "primary", collect: ["proofs"], payload: { quote: input.quote },
+        // What is being paid for goes with the receipts that pay for it.
+        style: "primary", collect: ["proofs"],
+        payload: { quote: input.quote, ...Object.fromEntries(cart.map(({ offer, quantity }) => [quantityId(offer), quantity])) },
       }),
     ],
   };
@@ -212,9 +207,5 @@ function receiptPage(t: Translate, done: RechargeReceipt): RechargeSheet {
 
 export function rechargeSheet(t: Translate, input: RechargeInput): RechargeSheet {
   if (input.receipt) return receiptPage(t, input.receipt);
-  const item = input.item ?? "";
-  if (item === "checkout") return checkoutStep(t, input);
-  if (item === "store") return storeScreen(t, input, undefined);
-  if (item.startsWith("store:")) return storeScreen(t, input, item.slice("store:".length));
-  return { title: t("充值"), blocks: codeTab(t, input) };
+  return input.item === "checkout" ? checkoutStep(t, input) : entryPage(t, input);
 }

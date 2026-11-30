@@ -9,7 +9,10 @@ import type { RechargeGrant } from "./recharge-receipt.js";
 
 /** `limit` is how many of it this player may put in the cart: none once a once-only present is theirs. */
 export type SelfServiceGiftOffer = { id: string; name: string; price: number; section: string; limit: number };
+export type GiftCartItem = { presentId: string; quantity: number };
 export type GiftCartLine = { offer: SelfServiceGiftOffer; quantity: number };
+/** The name a quantity is sent under, before the present's id. */
+export const QUANTITY_PREFIX = "qty:";
 export type SelfServiceGiftOrderItem = { presentId: string; presentName: string; price: number; quantity: number };
 /** `presentName` and `price` sum the order up: what was bought and what it cost, in cents. */
 export type SelfServiceGiftOrder = {
@@ -45,14 +48,15 @@ export async function listSelfServiceGiftOffers(db: D1DatabaseLike, shopId: stri
   return (rows.results ?? []).map(({ owned, once, ...offer }) => ({ ...offer, limit: owned ? 0 : once ? 1 : GIFT_CART_LIMIT }));
 }
 
-export async function readGiftCart(db: D1DatabaseLike, shopId: string, playerId: string) {
-  const rows = await db.prepare("SELECT present_id AS presentId,quantity FROM self_service_gift_cart_items WHERE shop_id=? AND player_id=?")
-    .bind(shopId, playerId).all<{ presentId: string; quantity: number }>();
-  return rows.results ?? [];
+/** What a page sends for its quantities: `qty:<presentId>` and how many, the ones holding none left out. */
+export function giftCartFrom(values: Record<string, unknown>): GiftCartItem[] {
+  return Object.entries(values).flatMap(([key, quantity]) =>
+    key.startsWith(QUANTITY_PREFIX) && typeof quantity === "number" && Number.isInteger(quantity) && quantity > 0
+      ? [{ presentId: key.slice(QUANTITY_PREFIX.length), quantity }] : []);
 }
 
 /** The cart as it can be bought now, in the shop's order: what is no longer on sale to this player is left out. */
-export function giftCartLines(offers: SelfServiceGiftOffer[], cart: Array<{ presentId: string; quantity: number }>): GiftCartLine[] {
+export function giftCartLines(offers: SelfServiceGiftOffer[], cart: GiftCartItem[]): GiftCartLine[] {
   return offers.flatMap((offer) => {
     const quantity = Math.min(offer.limit, cart.find((item) => item.presentId === offer.id)?.quantity ?? 0);
     return quantity > 0 ? [{ offer, quantity }] : [];
@@ -77,32 +81,13 @@ function playerAssetLock(db: D1DatabaseLike, shopId: string) {
   return { executor, repos, lock };
 }
 
-/** Adds one of an item to the cart, or takes one out. */
-export async function changeGiftCart(db: D1DatabaseLike, shopId: string, playerId: string, presentId: string, delta: 1 | -1) {
-  return playerAssetLock(db, shopId).lock(playerId, async () => {
-    const held = (await readGiftCart(db, shopId, playerId)).find((item) => item.presentId === presentId)?.quantity ?? 0;
-    const offer = (await listSelfServiceGiftOffers(db, shopId, playerId)).find((candidate) => candidate.id === presentId);
-    if (delta > 0) {
-      if (!offer || offer.limit === 0) throw notAvailable("项目当前不可购买");
-      if (held + delta > offer.limit) throw new PrismDomainError(`该项目最多购买 ${offer.limit} 份`, "GIFT_CART_LIMIT");
-    }
-    // Counted down from what the page shows: a cart kept from before a limit shrank holds no more than it.
-    const quantity = delta > 0 ? held + delta : Math.min(held, offer?.limit ?? 0) - 1;
-    const statement = quantity <= 0
-      ? db.prepare("DELETE FROM self_service_gift_cart_items WHERE shop_id=? AND player_id=? AND present_id=?").bind(shopId, playerId, presentId)
-      : db.prepare(`INSERT INTO self_service_gift_cart_items(shop_id,player_id,present_id,quantity) VALUES (?,?,?,?)
-          ON CONFLICT(shop_id,player_id,present_id) DO UPDATE SET quantity=excluded.quantity`).bind(shopId, playerId, presentId, quantity);
-    await statement.run();
-  });
-}
-
-/** The order, its receipts, every redemption, the asset ledger and the emptied cart commit in one database batch. */
+/** The order, its receipts, every redemption and the asset ledger commit in one database batch. */
 export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; time_zone: string }, playerId: string,
-  input: { operationId: string; quote: string; proofs: string[] }): Promise<SelfServiceGiftOrder> {
+  input: { operationId: string; quote: string; items: GiftCartItem[]; proofs: string[] }): Promise<SelfServiceGiftOrder> {
   const shopId = shop.id;
   const { executor, repos, lock } = playerAssetLock(db, shopId);
   return lock(playerId, async () => {
-    const lines = giftCartLines(await listSelfServiceGiftOffers(db, shopId, playerId), await readGiftCart(db, shopId, playerId));
+    const lines = giftCartLines(await listSelfServiceGiftOffers(db, shopId, playerId), input.items);
     if (!lines.length) throw new PrismDomainError("购物车是空的", "GIFT_CART_EMPTY");
     if (await giftCartQuote(lines) !== input.quote) throw new PrismDomainError("购物车或价格已变化", "GIFT_CART_CHANGED");
     if (!(await readStorePaymentQrLinks(db, shopId)).length) throw notAvailable("项目未开放自助购买");
@@ -168,7 +153,6 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
           params: [shopId, input.operationId, position, part, proof.slice(part * PROOF_PART_CHARS, (part + 1) * PROOF_PART_CHARS)] });
       }
     }
-    statements.push({ sql: "DELETE FROM self_service_gift_cart_items WHERE shop_id=? AND player_id=?", params: [shopId, playerId] });
     for (const receipt of review?.passed ? review.receipts : []) statements.unshift({ sql: `INSERT INTO verified_payment_receipts
       (shop_id,platform,order_number,purchase_id,amount_cents,payment_time,time_zone,created_at) VALUES (?,?,?,?,?,?,?,?)`,
       params: [shopId, receipt.platform, receipt.orderNumber, input.operationId, receipt.amountCents, receipt.paymentTime, shop.time_zone, now.toISOString()] });

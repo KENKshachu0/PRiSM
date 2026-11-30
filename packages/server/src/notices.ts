@@ -76,7 +76,6 @@ const CATALOG: Record<string, Entry> = {
   PAYMENT_PROOF_AMOUNT_MISMATCH: { display: "dialog", title: t("付款金额对不上", "Payment amounts don't add up"), body: t("各张凭证的金额相加需等于应付合计。分几笔付款时请上传每一笔的支付详情截图，同一笔付款只需上传一次；金额付错请联系店铺 staff", "The receipts must add up to the total. Upload one payment details screenshot for each transfer, each only once. If you paid the wrong amount, contact the shop staff."), level: "info" },
   GIFT_CART_CHANGED: { display: "dialog", body: t("购物车或价格已变化，请核对合计后重新提交", "Your cart or its prices changed. Check the total and submit again."), level: "info" },
   GIFT_CART_EMPTY: { display: "dialog", body: t("购物车是空的", "Your cart is empty."), level: "info" },
-  GIFT_CART_LIMIT: { display: "dialog", body: t("已达到可购买的数量上限", "You have reached the most you can buy."), level: "info" },
   INVALID_PAYMENT_PROOF: { display: "dialog", title: t("凭证审核未通过", "Receipt verification failed"), body: t("请联系店铺 staff", "Please contact the shop staff."), level: "error" },
   LOCATION_REQUIRED: { display: "dialog", action: "settings", title: t("需要定位", "Location needed"), body: t("此操作需要获取当前位置，请允许定位", "This needs your location. Please allow location access."), level: "error", retry: true },
 

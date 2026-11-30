@@ -79,7 +79,7 @@ const scenes: Record<string, Partial<PageInput>> = {
 const shopCart = [{ productId: "water", quantity: 2 }, { productId: "coupon", quantity: 1 }];
 scenes.shopPicked = { ...scenes.shop, shopCart };
 scenes.shopCart = { ...scenes.shop, shopView: "cart", shopCart, shopQuote: "fixture-quote" };
-scenes.shopCartGone = { ...scenes.shop, shopView: "cart", shopCart: [{ productId: "gone", quantity: 1 }] };
+scenes.shopCartEmpty = { ...scenes.shop, shopView: "cart", shopCart: [] };
 scenes.shopReceipt = { ...scenes.shop, shopView: "receipt", shopOrder: [
   { quantity: 2, product: { id: "water", name: "水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 2 }], delivery: { kind: "physical", instructions: "请从右侧冰箱自行取走" } } },
   { quantity: 1, product: { id: "coupon", name: "优惠券", costs: [{ assetType: "currency", assetCode: "paid", quantity: 10 }], delivery: { kind: "virtual", assets: [{ assetType: "item", assetCode: "coupon", quantity: 1 }] } } },
@@ -154,7 +154,6 @@ const shopPages = {
   redeemDone: rechargeSheet({ receipt: { source: "redeem", presentName: "50 元余额", items: rechargeItems } }),
   rechargeCode: rechargeSheet({ offers: rechargeOffers, paymentQrLinks, channels: [{ label: "店家商城", url: "https://example.com/store" }] }),
   rechargeStore: rechargeSheet({ item: "store", offers: rechargeOffers, paymentQrLinks }),
-  rechargePicked: rechargeSheet({ item: "store", offers: rechargeOffers, paymentQrLinks, cart: rechargeCart }),
   rechargeCheckout: rechargeSheet({ item: "checkout", offers: rechargeOffers, paymentQrLinks, cart: rechargeCart, quote: "fixture-quote" }),
   rechargeDone: rechargeSheet({ receipt: { source: "purchase", presentName: "50 元余额", price: 5000, orderId: "6f1c2e0a-0000-4000-8000-000000000001", items: rechargeItems } }),
   historyList: renderAccountSheetPage({

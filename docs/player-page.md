@@ -111,7 +111,7 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 
 - `bill`: `{ kind: "bill", id, mode: "live" | "settled", timeZone?, billingInputs?, preview?, settledAt?, balanceAfter?, labels }` — 账单展示块；实时计费默认下发 `billingInputs` 由浏览器 Web Worker / App Clip `PrismCheckoutEngine` 本地算价预览，服务端插件运行时不支持离线算价时退回下发 `preview`，已结账单直接带 `preview`、`settledAt` 与 `balanceAfter`。
 - `list`: `{ kind: "list", id, items, timeZone?, emptyText?, emptyIcon?, moreLabel?, moreTarget? }` — 列表块（如结账记录）；列表项支持 `group`（连续同组名合并为带标题的轻卡片分组）、`titleMeta`（标题右侧浅灰补充，如停留时长）、`trailingStrikethrough`（右侧金额下方删除线原价）、`titleTimestamp` / `subtitleTimestamp`、`subtitlePrefix`（副标题前缀，对普通副标题与时间戳副标题都生效）、下钻跳转 `open: { view, item? }` 以及分页加载 `moreTarget: { view, cursor? }`（网页端与 App Clip 均按 `MAX_PAGE_DEPTH` 递归合并 `section`/`row` 内的分页列表）。其中「记录」页按门店时区的结账日（`settledAt`）以轻卡片分组，并在副标题展示结算方式、多段项数与（跨分钟时）实际结账时刻。
-- `section`: `{ kind: "section", id, title?, subtitle?, style?: "card" | "plain" | "item" | "tile", blocks: PageBlock[] }` — 纵向容器；`style: "card"` 渲染圆角面板；`style: "item"` 是一个条目的文字（如商品名与价格），标题更小、各部分紧排；`style: "tile"` 是网格里的一张小卡片：上面是条目的文字（标题与副标题），子块（如数量控件）贴着卡片底部靠末端排列；`titleSize: "large"` 让 `title` 成为当前画面的大标题（如购物车）。`section` 没有子块时只画标题与副标题。页脚里的 `card` 分区浮在滚动内容上，App Clip 在卡片填充下垫一层系统材质（卡片填充本身是半透明的，否则下面的内容会透上来）。嵌套在 `card` 分区或 Sheet 弹窗内的输入框与内层卡片控件（含网页与 App Clip）会自动切换为浅层嵌入式填充色并保持分组标题左对齐，确保与外层卡片形成清晰边界。
+- `section`: `{ kind: "section", id, title?, subtitle?, style?: "card" | "plain" | "item" | "tile", blocks: PageBlock[] }` — 纵向容器；`style: "card"` 渲染圆角面板；`style: "item"` 是一个条目的文字（如商品名与价格），标题更小、各部分紧排；`style: "tile"` 是网格里的一张小卡片：上面是条目的文字（标题与副标题），子块（如数量控件）贴着卡片底部靠末端排列；直接放在页面上时用卡片底色，在 Sheet 或其他卡片里用浅层填充色；`titleSize: "large"` 让 `title` 成为当前画面的大标题（如购物车）。`section` 没有子块时只画标题与副标题。页脚里的 `card` 分区浮在滚动内容上，App Clip 用系统液态玻璃画它（下面的内容被模糊透出；iOS 26 以下用系统毛玻璃材质）。嵌套在 `card` 分区或 Sheet 弹窗内的输入框与内层卡片控件（含网页与 App Clip）会自动切换为浅层嵌入式填充色并保持分组标题左对齐，确保与外层卡片形成清晰边界。
 - `row`: `{ kind: "row", id, layout?, blocks: PageBlock[] }` — 横向排列容器。不带 `layout` 时子块等宽（窄屏 Web 自动换行，iOS 使用 `HStack`）。带 `layout` 时不换行、垂直居中：`trailing` 让最后一个子块只占自身宽度、其余子块分剩下的宽度（如「商品信息 + 数量控件」「合计 + 主按钮」）；`inline` 让每个子块都只占自身宽度并紧挨着（如两个按钮夹一个数字）；`grid` 是等宽等高的两列，窄屏也不换行，只有一个子块时仍只占一列（超过两个子块时服务端分成多行下发）。`layout` 只管摆放：子块长什么样由各自的 `style` 决定，客户端不按所在位置改样式。`row` 还可带 `swipe`（见下文「左滑动作」）。
 - `kv`: `{ kind: "kv", id, items: Array<{ id?, label, value, tone?: "default" | "muted" | "accent" | "success" | "warning" | "error" | "purple", icon?: "wallet" | "gift" | "coins" | "coupon" | "pass" | "ticket" | "asset", badge?: string, badgeTone?: PageTone }> }` — 键值对列表（身份、钱包资产、状态摘要）；携带 `icon` 或 `badge` 时渲染左图标与标签胶囊。
 - `banner`: `{ kind: "banner", id, title?, body, level?: "info" | "success" | "warning" | "error" }` — 带图标的提示横幅。
@@ -129,7 +129,20 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 
 ### 页签、复制与外链
 
-- `segments`: `{ kind: "segments", id, selected, items: Array<{ id, label, open: PageTarget }> }` — 页签。点未选中的项在**当前层级**读取 `open` 替换内容（不下钻、不出现返回按钮），新页到达前保留原页；重新读取也读选中的那一页。App Clip 点下即切换选中项，读取期间原页不变灰、但不响应操作，期间再点别的页签以最后一次为准；读取失败则选中项退回原来的页签。网页端目前仍在读取期间禁用整页，选中项随新页面一起更换。
+- `segments`: `{ kind: "segments", id, selected, items: Array<{ id, label, blocks: PageBlock[], footer?: PageBlock[] }> }` — 页签。**各页签的内容随页面一起下发**，点选只在客户端换内容，不请求服务器。控件下面画选中项的 `blocks`，选中项的 `footer` 接在页面自己的 `footer` 后面。选中项像表单值一样由客户端保存（重读、下钻返回都保留；选中的项消失时回到 `selected`）。
+### 在客户端计数：`stepper`、`tally` 与条件显示
+
+改数量、切页签都不需要服务器知道，客户端用这几个通用组件自己完成；只有进入需要服务器数据的下一步（结算、兑换）时才发请求。
+
+- `stepper`: `{ kind: "stepper", id, name?, value, max, addLabel, removeLabel, amounts?: Array<{ unit, value }> }` — 客户端保存的数量：圆形「＋」在非零时变成「− 数量 ＋」，到 `max` 时加号禁用。`value` 是初始值，客户端已经为这个 `id` 保存了数量时以自己的为准（超过 `max` 会压回去）。同一个 `id` 出现多次（如一个商品列在两个页签里）就是同一个数量。按钮的 `collect` 会把数量以 `name ?? id` 发出，零也照发。`amounts` 是每一件给某个单位加多少（整数最小单位）。
+- `tally`: `{ kind: "tally", id, units: Array<{ id, template, scale, decimals? }>, separator, emptyTitle, subtitle? }` — 页面上所有 `stepper` 的合计，画法同 `style: "item"` 的分区。标题按 `units` 顺序拼接：每个单位把各数量乘单价求和，除以 `scale` 填进 `template` 的 `{amount}`（给了 `decimals` 就固定小数位，否则去掉末尾的零），和为零的单位省略，全部为零时显示 `emptyTitle`。`subtitle` 里的 `{count}` 是总件数。每个 `id` 只算一次。
+- `section.when`: `{ any: string[] }` 或 `{ none: string[] }` — 列出的数量里有任一非零（或全部为零）时才显示整个分区。页脚里的分区全部被隐藏时视为没有页脚。
+- `button.set`: `{ field, value }` — 在本地把某个 `stepper` 设成 `value`，不发请求（如左滑删除一行），此时 `action` 固定为 `page.set`。
+- `button.confirm.tally`: 某个 `tally` 的 `id`；确认弹窗 `body` 里的 `{total}` 换成它当前的合计。
+- 带 `open` 的按钮同时带 `collect` 时，收集到的数量作为目标的 `values` 随读取发给服务端（`GET .../player/page?...&values=<JSON>`），服务端据此生成下一页。
+
+两端共用同一组规则：网页在 `page-protocol` 的 `quantities.ts`（`shownFooter`、`tallyOf`、`isShown`、`pickedTab`），App Clip 在 `PrismPageForm.swift`。数量只保存在客户端的页面状态里：账号面板内下钻、返回会保留，关掉面板或刷新网页后清空。
+
 - `copy`: `{ kind: "copy", id, title?, text, copyLabel, copiedLabel }` — 可复制的文本。
 - `links`: `{ kind: "links", id, title?, items: Array<{ id, label, url }> }` — 打开平台之外的网页；客户端只打开 `http(s)` 地址。
 - `list` 的 `layout: "grid"` 把列表项画成两列卡片（`trailing` 在标题下方），分组和下钻规则不变；不认识 `layout` 的旧客户端按行显示。
@@ -150,7 +163,7 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 
 ### `button` 扩展能力
 
-- `open?: PageTarget`: 按下后像点列表项一样下钻打开这一页（带返回），不向服务端发送动作；此时 `action` 固定为 `page.open`。只在账号面板里有效。
+- `open?: PageTarget`: 按下后像点列表项一样下钻打开这一页（带返回），不向服务端发送动作；此时 `action` 固定为 `page.open`。只在账号面板里有效。同时带 `collect` 时数量随目标发出（见下文「在客户端计数」）。
 - `size`: `compact` 是只占自身宽度的小胶囊按钮（如底部栏末端的操作）；`icon` 是 36pt 圆形、44pt 点按区域的图标按钮，只画 `icon`，`label` 作为无障碍名称（没有可识别的图标时按小胶囊画出文字）。小按钮只在 `enabled: false` 或表单条件不满足时变淡，其他操作进行中虽不可点但不变色。`size` 只决定外观，提示显示在哪里看 `answerAsToast`。
 - `answerAsToast?: boolean`: 这个按钮的回答（包括拦下它的错误）显示为 toast，不贴在按钮旁边，用于旁边放不下提示的按钮；`page`、`field` 提示仍在各自位置。客户端不按尺寸或位置推断，需要时由服务端写明。
 - `icon`: 支持语义图标 `coin` | `power` | `door` | `plus` | `refresh` | `game` | `check` | `lock` | `info` | `warning` | `close` | `arrow-right` | `minus` | `trash` | `back`（返回，按各平台的返回箭头画）。
@@ -181,6 +194,10 @@ const blocks = [
   ], { title: "预约", style: "card" }),
 ];
 ```
+
+## App Clip 的液态玻璃
+
+控件和浮层用系统液态玻璃，不手工画底色（`Page/ClipComponents.swift` 的 `clipGlass`，整宽按钮用 `clipActionStyle`）：页脚浮动卡片、`compact` 与 `icon` 小按钮、加减器、收款码切换胶囊、凭证的添加格与移除按钮、左滑露出的操作按钮。主要操作用着色玻璃。网格里的商品卡片等内容层不加玻璃。iOS 26 以下退回着色实底或毛玻璃材质。玻璃带阴影和高光，不要把控件放进会按矩形裁掉它的容器（左滑行只裁左右两侧；收款码胶囊放得下时不套滚动视图）。
 
 ## App Clip 的分段控件
 
@@ -266,7 +283,7 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | `card.swipe` | `POST /api/v1/machines/login` |
 | `checkout.confirm` | `POST /api/v1/shops/:code/player/checkout/confirm` |
 | `redeem.submit` | `POST /api/v1/shops/:code/player/redeem` |
-| `gift.cart.add` / `gift.cart.remove` | `POST /api/v1/shops/:code/player/gift-cart`（回答停在 `payload.item` 指的那一页） |
+| `shop.cart` / `shop.catalog` / `shop.checkout` | 小卖铺换屏与兑换，`payload` 带 `qty:<商品编号>` 数量（`/session/action`） |
 | `gift.purchase` | `POST /api/v1/shops/:code/player/self-service-gifts`（被拒绝时返回结算页） |
 | `sheet.close` | 认识它的客户端不发请求，自己关闭账号面板；旧客户端发来时平台回答重新读取的当前视图 |
 | `page.refresh` | 重新读取当前 `view` |
@@ -360,18 +377,18 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 资源配置的 `shop` 能力包含 `products`；每个商品有唯一 `id`、`name`、非空 `costs`（`assetType`、`assetCode`、`quantity`），以及 `delivery`：实体商品为 `{kind:"physical", instructions:"自取说明"}`，虚拟商品为 `{kind:"virtual", assets:[{assetType,assetCode,quantity}]}`。数量使用资产自然单位（余额以元表示）。商家可在资源编辑器的「添加能力」中启用「小卖铺」，并从侧栏进入商品配置，添加商品并编辑消耗与发放资产。也可通过商家资源创建/更新接口设置 `shop`，设为 `null` 移除能力。
 
-小卖铺有三屏：选购页、购物车页和兑换结果页。前两屏都用 `shop.cart.add` / `shop.cart.remove` 就地改数量（每次点按即保存，单商品最多 99 件），合计写在底部栏里。取货和到账的说明只在兑换结果页出现一次：选购页、购物车页和确认弹窗只讲商品和价格。
+小卖铺有三屏：选购页、购物车页和兑换结果页。数量用 `stepper` 在客户端保存和计算（单商品最多 99 件），合计用 `tally` 在本地算出；**只在换屏时请求服务器**：「去结算」（`shop.cart`）、「继续选购」与「完成」（`shop.catalog`）、「确认兑换」（`shop.checkout`）。前三屏之间的请求带上本屏全部数量（含零），服务端据此保存购物车、生成下一屏；兑换结果页的「完成」不带数量。取货和到账的说明只在兑换结果页出现一次：选购页、购物车页和确认弹窗只讲商品和价格。
 
-- **选购页**：每个商品一行，左侧名称和单价，右侧是圆形「＋」；加入后原地变成「− 数量 ＋」。购物车非空时底部栏显示按资产合并的合计、件数和「去结算」（`shop.cart`）；购物车为空时没有底部栏。
-- **购物车页**：卡片外左上方是带返回箭头的「继续选购」（`shop.catalog`），卡片以大标题「购物车」开头。按商品上架顺序列出已选商品（合计里的资产也按这个顺序）。每行可左滑删除（`row.swipe`，`shop.cart.remove` 带 `all: true`）；减到 0 也会移出。已下架的商品排在最后，另有整行「移除」按钮，移除前不能兑换。底部栏是合计和「确认兑换」（`shop.checkout`，经二次确认）。购物车为空时只有空状态和底部的「继续选购」。
-- **兑换结果页**：居中的成功状态写明已扣除的资产，下面按需分两张卡片：「请自取」逐个列出实体商品、取货说明和件数；「已放入背包」按资产合并列出到账数量。末尾的「完成」（`shop.catalog`）回到选购页；它排在内容里而不吸底，以免盖住取货清单。
+- **选购页**：和自助购买商店是同一套组件（`page-blocks/cart-store.ts`）：两列商品卡片（`row` 的 `grid` 里放 `style: "tile"` 分区），卡片里是名称、单价和 `stepper`。有商品时底部栏（`section.when`）显示按资产合并的合计、件数和「去结算」；购物车为空时没有底部栏。
+- **购物车页**：卡片外左上方是带返回箭头的「继续选购」，卡片以大标题「购物车」开头。按商品上架顺序列出带到这一屏的商品（合计里的资产也按这个顺序）。每行可左滑删除（`row.swipe` 带 `set`，本地把数量设为 0）；数量为 0 的行连同它上方的分隔线在本地隐藏。底部栏是合计和「确认兑换」（经二次确认，弹窗里的金额取当前合计）。删空后本地换成空状态和「继续选购」。
+- **兑换结果页**：居中的成功状态写明已扣除的资产，下面按需分两张卡片：「请自取」逐个列出实体商品、取货说明和件数；「已放入背包」按资产合并列出到账数量。末尾的「完成」回到选购页；它排在内容里而不吸底，以免盖住取货清单。
 
-兑换结果存在服务端：自动刷新、回到前台或重新扫码仍停在这一页，直到点「完成」、再次加购，或结算满 10 分钟后自动回到选购页（避免旧回执被当成刚买的凭据）。
+兑换结果存在服务端：自动刷新、回到前台或重新扫码仍停在这一页，直到点「完成」、再次进入购物车，或结算满 10 分钟后自动回到选购页（避免旧回执被当成刚买的凭据）。尚未发给服务器的数量只在当前页面里：页面自动重读时保留，刷新网页或重新扫码后回到服务器记着的那份。
 
 旧版 `shop.exchange` 单商品兑换接口保留兼容。
 
-购物车通过 `resource_shop_cart_items` 按店铺、资源和玩家账号隔离保存；`resource_shop_cart_views` 同步保存当前在哪一屏，兑换结果页还存本次订单（`receipt_json`）和过期时间（`receipt_expires_at`），自动刷新与回到前台时保留当前步骤。结算凭据绑定当前商品配置与购物车内容；价格、发放或购物车变化后，旧凭据拒绝结算。数量修改使用玩家资产锁。扣除全部商品资产、虚拟商品发放、清空购物车以及写入兑换结果放在同一数据库事务中；任何一项失败均保持背包和购物车原状。操作编号防止重试重复扣款或重复加购。上线须应用 `20261129200001_resource_shop_carts.sql`。
+换屏时购物车写入 `resource_shop_cart_items`（按店铺、资源和玩家账号隔离，整份替换），`resource_shop_cart_views` 保存当前在哪一屏，兑换结果页还存本次订单（`receipt_json`）和过期时间（`receipt_expires_at`）。结算以请求里的数量为准；结算凭据（`quote`）绑定当前全部商品的价格与发放配置，配置变化后旧凭据拒绝结算，请求里有已下架商品同样拒绝。扣除全部商品资产、虚拟商品发放、清空购物车以及写入兑换结果放在同一数据库事务中；任何一项失败均保持背包和购物车原状。操作编号防止重试重复扣款。上线须应用 `20261129200001_resource_shop_carts.sql`。
 
-界面完全由服务端（`page-blocks/shop.ts`）组合 section、row、divider、text、button、status 和 footer 原语生成，客户端不含小卖铺业务逻辑；为此给通用的 `row` 增加了 `layout` 和 `swipe`、给 `button` 增加了 `size` 和 `answerAsToast`、给 `section` 和 `text` 分别增加了 `item` 和 `count` 样式（见上文），这几项需要更新 App Clip 后原生端才按新样式显示（旧版 App Clip 没有左滑删除，仍可用「−」减到 0）。商家商品编辑器使用资产名称下拉选择，分为「玩家支付」和「玩家获得」。
+界面完全由服务端（`page-blocks/shop.ts`）组合 section、row、divider、text、button、status、stepper、tally 和 footer 原语生成，客户端不含小卖铺业务逻辑；为此给通用的 `row` 增加了 `layout` 和 `swipe`、给 `button` 增加了 `size` 和 `answerAsToast`、给 `section` 和 `text` 分别增加了 `item` 和 `count` 样式（见上文），这几项需要更新 App Clip 后原生端才按新样式显示（旧版 App Clip 没有左滑删除，仍可用「−」减到 0）。商家商品编辑器使用资产名称下拉选择，分为「玩家支付」和「玩家获得」。
 
 消费仅限当前有效背包资产，不接收法币或充值凭证；充值仍是法币换资产的独立流程。
