@@ -2,7 +2,7 @@ import { centsOf as moneyFixture, centsOfInteger as integerFixture, assetEffect 
 import { centsOf, yuanOf } from "@prism/core";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { createSqlRepositories, sqliteSchema, type SqlExecutor, type SqlValue } from "../src";
+import { createSqlReadModels, createSqlRepositories, sqliteSchema, type SqlExecutor, type SqlValue } from "../src";
 import { seedPricingHistory, seedSettlement } from "../src/testing";
 
 test("SQL repositories batch repeated reads and writes", async () => {
@@ -72,6 +72,52 @@ test("SQL repositories batch repeated reads and writes", async () => {
   expect(statements).toHaveLength(1);
   expect(settlement?.chargeItems).toHaveLength(2);
   expect(settlement?.adjustments).toHaveLength(1);
+});
+
+test("device_events queries use name and asset-effect partial indexes", async () => {
+  const db = new Database(":memory:");
+  for (const statement of sqliteSchema) db.run(statement);
+  const now = new Date("2026-11-30T07:00:00.000Z");
+  const executed: Array<{ sql: string; params: readonly SqlValue[] }> = [];
+  const base = sqliteExecutor(db);
+  const recording: SqlExecutor = {
+    async first(sql, params = []) { executed.push({ sql, params }); return base.first(sql, params); },
+    async all(sql, params = []) { executed.push({ sql, params }); return base.all(sql, params); },
+    async run(sql, params = []) { executed.push({ sql, params }); return base.run(sql, params); },
+    async batch(batch) { return base.batch(batch); },
+  };
+  const repositories = createSqlRepositories({ executor: recording, id: () => crypto.randomUUID(), now: () => now });
+  const readModels = createSqlReadModels({ executor: recording, now: () => now });
+
+  const explain = (entry: { sql: string; params: readonly SqlValue[] }) =>
+    db.query<{ detail: string }, SqlValue[]>(`EXPLAIN QUERY PLAN ${entry.sql}`).all(...entry.params).map((row) => row.detail).join("\n");
+
+  executed.length = 0;
+  await repositories.deviceEvents.listShopEvents!({
+    names: ["gift.purchased", "gift.redeemed", "kiosk.exchanged"],
+    limit: 50,
+  });
+  expect(explain(executed[0]!)).toContain("device_events_orders");
+  expect(explain(executed[0]!)).not.toContain("TEMP B-TREE");
+
+  executed.length = 0;
+  await repositories.deviceEvents.listShopEvents!({
+    names: ["gift.purchased"],
+    limit: 50,
+  });
+  expect(explain(executed[0]!)).toContain("device_events_shop_name");
+  expect(explain(executed[0]!)).not.toContain("TEMP B-TREE");
+
+  executed.length = 0;
+  await readModels.staffQueries.getPlayerAssets!("player-1");
+  expect(explain(executed[0]!)).toContain("device_events_player_asset_effects");
+
+  executed.length = 0;
+  await readModels.staffQueries.getReportsSummary!({
+    from: new Date("2026-11-01T00:00:00.000Z"),
+    to: new Date("2026-12-01T00:00:00.000Z"),
+  });
+  expect(explain(executed[0]!)).toContain("device_events_asset_effects");
 });
 
 function sqliteExecutor(db: Database): SqlExecutor {

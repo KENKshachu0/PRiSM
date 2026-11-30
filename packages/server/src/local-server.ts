@@ -375,6 +375,8 @@ export function initializeLocalDatabase(
   for (const statement of sqliteSchema) {
     db.run(statement);
   }
+  db.run("DROP INDEX IF EXISTS device_events_effects");
+  db.run("DROP INDEX IF EXISTS device_events_player_effects");
 
   const legacySeatTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mahjong_seats'").get();
   const tableSeatTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'table_seats'").get();

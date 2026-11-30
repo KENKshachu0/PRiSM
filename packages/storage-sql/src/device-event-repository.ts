@@ -8,6 +8,7 @@ import type {
   ListShopEventsInput,
 } from "@prism/core";
 import type { SqlExecutor, SqlStatement, SqlValue } from "./repositories";
+import { ORDER_EVENT_NAMES, ORDER_EVENTS_CONDITION } from "./device-event-schema";
 import { sqlShop } from "./shop-scope";
 
 type EventRow = {
@@ -325,8 +326,14 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
         params.push(...input.excludeNames);
       }
       if (input.names?.length) {
-        conditions.push(`name IN (${input.names.map(() => "?").join(", ")})`);
-        params.push(...input.names);
+        const isAllOrders = input.names.length === ORDER_EVENT_NAMES.length &&
+          ORDER_EVENT_NAMES.every((name) => input.names!.includes(name));
+        if (isAllOrders) {
+          conditions.push(ORDER_EVENTS_CONDITION);
+        } else {
+          conditions.push(`name IN (${input.names.map(() => "?").join(", ")})`);
+          params.push(...input.names);
+        }
       }
       if (input.playerId) {
         conditions.push("(player_id = ? OR json_extract(payload_json, '$.forPlayerId') = ?)");
