@@ -1,4 +1,4 @@
-import { announcementCatalog, announcementLabel, announcementParamsOf, type AnnouncementParam } from "./shop-announcements";
+import { announcementCatalog, announcementLabel, announcementParamsOf, type AnnouncementParam } from "./shop-events";
 import { botMessage, type BotMessage, type BotMessagePlayer } from "./bot-message";
 
 export type BotReplyTemplate = {

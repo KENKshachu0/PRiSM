@@ -1,18 +1,17 @@
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
-import { describeEventEffects, type DeviceEvent, type DeviceEventScope } from "@prism/core";
+import {
+  describeEventDisplay,
+  describeEventEffects,
+  eventLogCategoryNames,
+  type DeviceEvent,
+  type DeviceEventScope,
+  type EventLogCategory,
+} from "@prism/core";
 import { createDeviceEventRepository, RECORDED_HISTORY_EVENT } from "@prism/storage-sql";
 import { resolveEffectLabelContext } from "./effect-context.js";
 import { jsonError } from "../http.js";
 
-export type OperationHistoryCategory = "all" | "checkout" | "session" | "wallet" | "redeem" | "device" | "shop";
-
-const CATEGORY_NAMES: Record<Exclude<OperationHistoryCategory, "all" | "device">, readonly string[]> = {
-  checkout: ["checkout.settled", "checkout.refused", "checkout.archived", "checkout.restored"],
-  session: ["session.started", "session.stopped", "entry.refused", "seat.changed", "occupancy.started", "resource.visited"],
-  wallet: ["wallet.adjusted", "wallet.adjust.refused", "assets.adjusted", "signup.granted"],
-  redeem: ["gift.purchased", "gift.redeemed", "kiosk.exchanged", "redeem.refused", "gift.purchase.refused", "order.voided", "order.restored"],
-  shop: ["player.changed", "shop.changed", "idle.settings.changed", "card.bound"],
-};
+export type OperationHistoryCategory = "all" | EventLogCategory;
 
 const VALID_SCOPES = new Set<string>(["all", "non_resource", "resource"]);
 const VALID_CATEGORIES = new Set<string>(["all", "checkout", "session", "wallet", "redeem", "device", "shop"]);
@@ -71,7 +70,7 @@ export async function listShopOperationEvents(
     ...(category === "device"
       ? { excludeCapabilities: ["shop", "occupancy"] }
       : category !== "all"
-        ? { names: CATEGORY_NAMES[category] }
+        ? { names: eventLogCategoryNames[category] }
         : {}),
     limit: limit + 1,
     ...(before ? { before } : {}),
@@ -97,7 +96,7 @@ export async function presentOperationEvents(
     (event.effects ?? []).flatMap((effect) =>
       effect.kind === "seat"
         ? [effect.resourceId, effect.leftResourceId]
-        : effect.kind === "kiosk_cart"
+        : effect.kind === "kiosk_cart" || effect.kind === "occupancy"
           ? [effect.resourceId]
           : [],
     ),
@@ -174,6 +173,12 @@ export async function presentOperationEvents(
         parentOperationId: event.parentOperationId,
         at: event.occurredAt.toISOString(),
         payload: event.payload,
+        display: describeEventDisplay({
+          kind: event.kind,
+          name: event.name,
+          capability: event.capability,
+          payload: event.payload,
+        }),
         ...(event.effects?.length ? { effects: describeEventEffects(event.effects, effectContext) } : {}),
       };
     }),

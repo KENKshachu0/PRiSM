@@ -197,10 +197,11 @@ describe("a cabinet's card reports", () => {
     const logged = sqlite.query("SELECT player_id, payload_json FROM shop_events WHERE kind='signal' AND name='card.consumed'").all() as { player_id: string | null; payload_json: string }[];
     expect(logged.map((row) => row.player_id)).toEqual(["p1", null]);
     // The owner starting on the cabinet is kept as a fact of its own, pointing at the card it came of.
-    const started = sqlite.query("SELECT device_id, player_id, payload_json FROM shop_events WHERE name='occupancy.started'").all() as Array<Record<string, string>>;
+    const started = sqlite.query("SELECT device_id, player_id, payload_json, effects_json FROM shop_events WHERE name='occupancy.started'").all() as Array<Record<string, string>>;
     expect(started).toHaveLength(1);
     expect(started[0]).toMatchObject({ device_id: "cab", player_id: "p1" });
     expect(JSON.parse(started[0]!.payload_json!)).toMatchObject({ causeType: "card.consumed" });
+    expect(JSON.parse(started[0]!.effects_json!)).toEqual([{ kind: "occupancy", resourceId: "cab", action: "started" }]);
     expect(logged.map((row) => row.payload_json).join()).not.toContain(CARD_A);
     expect(logged.map((row) => row.payload_json).join()).not.toContain(CARD_C);
     expect(JSON.parse(logged[0]!.payload_json).card).toEqual({ source: "HINATA(1)", type: "aime" });

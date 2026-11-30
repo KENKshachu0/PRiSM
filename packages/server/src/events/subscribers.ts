@@ -14,7 +14,7 @@
  *   themselves (`routes/platform/table.ts`).
  */
 import { readGiftOrderProofs } from "../resources/self-service-gifts.js";
-import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
+import { createD1Executor, createD1Repositories, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createDeviceEventRepository } from "@prism/storage-sql";
 import type { Env } from "../bindings.js";
 import { refreshActivityBill } from "../durable-objects/live-activity-billing.js";
@@ -93,14 +93,28 @@ export const occupancySubscriber: InlineSubscriber<EventContext> = {
         : null;
     if (!observed) return;
     const result = await createOccupancy({ db: context.db, shopId: context.shopId, ...(context.now ? { now: context.now } : {}) })
-      .observe({ resourceId: event.deviceId, event: observed });
+      .observe({ resourceId: event.deviceId, event: observed, deferStartCommit: true });
     if (!result.counted) return;
     emit(cameOf(heard, { capability: "occupancy", name: "occupancy.seen", playerId: observed.playerId }));
-    if (!result.started) return;
-    // Someone starting on a resource is a fact of its own, kept in its history; being seen again is not.
+    if (!result.started || !result.effect) return;
+    // Commit `occupancy.started` atomically with `resource_occupancies` mutations via ShopEventStore.
     const started = cameOf(heard, { capability: "occupancy", name: "occupancy.started", playerId: result.started.playerId });
-    await createDeviceEventRepository(createD1Executor(context.db, context.shopId)).record({ events: [started] });
-    emit(started);
+    const nowFn = context.now ?? (() => new Date());
+    const repos = createD1Repositories({ db: context.db, shopId: context.shopId, now: nowFn, id: () => crypto.randomUUID() });
+    const committed = await repos.events.commit({
+      id: started.id,
+      name: started.name,
+      capability: started.capability,
+      origin: started.origin,
+      operationId: started.operationId,
+      parentOperationId: started.parentOperationId,
+      resourceId: started.deviceId,
+      playerId: result.started.playerId,
+      payload: started.payload,
+      occurredAt: started.occurredAt,
+      via: started.via,
+    }, [result.effect]);
+    emit(committed);
   },
 };
 

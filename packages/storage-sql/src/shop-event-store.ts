@@ -157,6 +157,42 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       ],
     };
   },
+  occupancy: ({ resourceId, source, at, close, refresh, start }, _event, input) => {
+    const shop = sqlShop(input.executor);
+    const atIso = at.toISOString();
+    const statements: SqlStatement[] = [
+      ...(close ?? []).map((item) => ({
+        sql: `UPDATE resource_occupancies SET ended_at = ?, end_reason = ? WHERE shop_id = ${shop} AND id = ? AND ended_at IS NULL`,
+        params: [atIso, item.reason, item.id],
+      })),
+      ...(refresh ?? []).map((item) => ({
+        sql: `UPDATE resource_occupancies SET last_seen_at = ?, expires_at = ? WHERE shop_id = ${shop} AND id = ? AND ended_at IS NULL`,
+        params: [atIso, item.expiresAt.toISOString(), item.id],
+      })),
+      ...(start ? [{
+        sql: `INSERT INTO resource_occupancies(shop_id, id, resource_id, player_id, source, started_at, last_seen_at, expires_at, session_ids_json)
+              VALUES (${shop}, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          start.id,
+          resourceId,
+          start.playerId,
+          source,
+          atIso,
+          atIso,
+          start.expiresAt ? start.expiresAt.toISOString() : null,
+          JSON.stringify(start.sessionIds ?? []),
+        ],
+      }] : []),
+    ];
+    const records: EventEffectRecord[] = start
+      ? [{ kind: "occupancy", resourceId, action: "started", ...(close?.length ? { replacedCount: close.length } : {}) }]
+      : close?.length
+        ? [{ kind: "occupancy", resourceId, action: "ended" }]
+        : refresh?.length
+          ? [{ kind: "occupancy", resourceId, action: "refreshed" }]
+          : [];
+    return { records, statements };
+  },
 };
 
 const write = (effect: EventEffect, event: ShopEvent, input: CreateSqlRepositoriesInput) =>
@@ -173,12 +209,12 @@ export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShop
       const row: DeviceEvent = {
         id: event.id,
         deviceId: event.resourceId ?? null,
-        capability: "shop",
+        capability: event.capability ?? "shop",
         kind: "signal",
         name: event.name,
-        operationId: null,
-        parentOperationId: null,
-        origin: "platform",
+        operationId: event.operationId ?? null,
+        parentOperationId: event.parentOperationId ?? null,
+        origin: event.origin ?? "platform",
         playerId: event.playerId,
         staffId: event.staffId ?? null,
         payload: event.payload,
