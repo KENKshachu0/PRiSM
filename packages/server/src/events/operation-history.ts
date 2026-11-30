@@ -1,16 +1,17 @@
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
-import type { DeviceEvent, DeviceEventScope } from "@prism/core";
+import { describeEventEffects, type DeviceEvent, type DeviceEventScope } from "@prism/core";
 import { createDeviceEventRepository, RECORDED_HISTORY_EVENT } from "@prism/storage-sql";
+import { resolveEffectLabelContext } from "./effect-context.js";
 import { jsonError } from "../http.js";
 
 export type OperationHistoryCategory = "all" | "checkout" | "session" | "wallet" | "redeem" | "device" | "shop";
 
 const CATEGORY_NAMES: Record<Exclude<OperationHistoryCategory, "all" | "device">, readonly string[]> = {
-  checkout: ["checkout.settled", "checkout.refused"],
-  session: ["session.started", "session.stopped", "entry.refused", "seat.changed", "occupancy.started"],
+  checkout: ["checkout.settled", "checkout.refused", "checkout.archived", "checkout.restored"],
+  session: ["session.started", "session.stopped", "entry.refused", "seat.changed", "occupancy.started", "resource.visited"],
   wallet: ["wallet.adjusted", "wallet.adjust.refused", "assets.adjusted", "signup.granted"],
   redeem: ["gift.purchased", "gift.redeemed", "kiosk.exchanged", "redeem.refused", "gift.purchase.refused", "order.voided", "order.restored"],
-  shop: ["player.changed", "shop.changed", "idle.settings.changed"],
+  shop: ["player.changed", "shop.changed", "idle.settings.changed", "card.bound"],
 };
 
 const VALID_SCOPES = new Set<string>(["all", "non_resource", "resource"]);
@@ -22,6 +23,7 @@ export type ShopOperationEventsQuery = {
   category?: string;
   capability?: string;
   playerId?: string;
+  onlyEffects?: string | boolean;
   limit?: string | number;
   before?: string;
 };
@@ -57,12 +59,14 @@ export async function listShopOperationEvents(
   const limit = clampEventLimit(query.limit);
   const capability = query.capability?.trim() || undefined;
   const playerId = query.playerId?.trim() || undefined;
+  const onlyEffects = query.onlyEffects === true || query.onlyEffects === "1" || query.onlyEffects === "true";
 
   const events = await createDeviceEventRepository(createD1Executor(db, shopId)).listShopEvents!({
     scope,
     ...(resourceId ? { deviceId: resourceId } : {}),
     ...(capability ? { capability } : {}),
     ...(playerId ? { playerId } : {}),
+    ...(onlyEffects ? { onlyEffects: true } : {}),
     excludeNames: [RECORDED_HISTORY_EVENT],
     ...(category === "device"
       ? { excludeCapabilities: ["shop", "occupancy"] }
@@ -77,9 +81,9 @@ export async function listShopOperationEvents(
 }
 
 /**
- * Format events for merchant UI/API: resolve resource, player, and staff names
- * in batch. When `currentDeviceId` is provided (per-resource history), events
- * targeting that resource omit `device` to keep the historical contract.
+ * Format events for merchant UI/API: resolve resource, player, staff, and effect
+ * entity names in batch. When `currentDeviceId` is provided (per-resource history),
+ * events targeting that resource omit `device` to keep the historical contract.
  */
 export async function presentOperationEvents(
   db: D1DatabaseLike,
@@ -89,10 +93,20 @@ export async function presentOperationEvents(
   currentDeviceId?: string,
 ) {
   const page = events.slice(0, limit);
+  const effectResourceIds = page.flatMap((event) =>
+    (event.effects ?? []).flatMap((effect) =>
+      effect.kind === "seat"
+        ? [effect.resourceId, effect.leftResourceId]
+        : effect.kind === "kiosk_cart"
+          ? [effect.resourceId]
+          : [],
+    ),
+  );
   const resourceIds = [...new Set(
-    page
-      .flatMap((event) => [event.deviceId, event.via?.resourceId ?? null])
-      .filter((id): id is string => !!id && id !== currentDeviceId),
+    [
+      ...page.flatMap((event) => [event.deviceId, event.via?.resourceId ?? null]),
+      ...effectResourceIds,
+    ].filter((id): id is string => !!id),
   )];
   const names = new Map(
     resourceIds.length
@@ -105,6 +119,7 @@ export async function presentOperationEvents(
   );
   const named = (id: string | null | undefined) =>
     id && id !== currentDeviceId ? { id, name: names.get(id) ?? null } : null;
+  const effectContext = await resolveEffectLabelContext(db, shopId, page, names);
 
   const playerOf = (event: DeviceEvent) =>
     event.playerId ?? (typeof event.payload.forPlayerId === "string" ? event.payload.forPlayerId : null);
@@ -159,6 +174,7 @@ export async function presentOperationEvents(
         parentOperationId: event.parentOperationId,
         at: event.occurredAt.toISOString(),
         payload: event.payload,
+        ...(event.effects?.length ? { effects: describeEventEffects(event.effects, effectContext) } : {}),
       };
     }),
   };

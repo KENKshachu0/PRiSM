@@ -25,9 +25,11 @@ import { createOccupancy } from "../resources/occupancy/service.js";
 import {
   announcementKeyOf,
   botMessage,
+  describeEventEffects,
   extractAnnouncementValues,
   type BotMessage,
 } from "@prism/core";
+import { resolveEffectLabelContext } from "./effect-context.js";
 import { announce, eventPlayer } from "../resources/shop-events.js";
 import { receiptMessage } from "../resources/bot-replies.js";
 import { shopCurrencyName } from "../resources/bot.js";
@@ -152,6 +154,12 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
     const devices = [...new Set(keyed.map(({ one }) => one.event.deviceId).filter((id): id is string => !!id))];
     const names = new Map((await context.db.prepare("SELECT id, name FROM machines WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))")
       .bind(context.shopId, JSON.stringify(devices)).all<{ id: string; name: string }>()).results.map((row) => [row.id, row.name]));
+    const effectContext = await resolveEffectLabelContext(
+      context.db,
+      context.shopId,
+      told.map(({ one }) => one.event),
+      names,
+    );
     let shop: Promise<{ currency: string; timeZone: string }> | undefined;
 
     for (const { one, key } of told) {
@@ -160,10 +168,12 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
       const who = await eventPlayer(context.db, context.shopId, forPlayer(one));
       // Somebody starting on a resource is news only when the shop knows who.
       if (key === "occupancy.started" && !who) continue;
+      const describedEffects = describeEventEffects(event.effects, effectContext);
       const values: Record<string, string | BotMessage> = extractAnnouncementValues(key, {
         payload,
         operationId: event.operationId,
         via: event.via?.channel ?? null,
+        effects: describedEffects,
       });
       if (key === "gift.purchased" || key === "gift.purchase.refused") {
         const bought = key === "gift.purchased";

@@ -453,12 +453,17 @@ export function ResourcesPage() {
           close={() => setHistory(null)}
           xl
         >
-          <ResourceRecords device={history} playerHref={(playerId) => `/merchant/${segment(shopCode)}/dashboard?player=${segment(playerId)}`} />
+          <ResourceRecords
+            device={history}
+            shopId={shopId}
+            shopCode={shopCode}
+            playerHref={(playerId) => `/merchant/${segment(shopCode)}/dashboard?player=${segment(playerId)}`}
+          />
         </Modal>
       )}
       {globalHistory && (
         <Modal
-          title="操作记录"
+          title="事件日志"
           close={() => setGlobalHistory(false)}
           wide
         >
@@ -883,7 +888,17 @@ const END_REASONS: Record<NonNullable<OccupancyHistoryEntry["endReason"]>, strin
 };
 
 /** Who was on the resource, then what the platform asked of it and what it reported. */
-function ResourceRecords({ device, playerHref }: { device: Resource; playerHref: (playerId: string) => string }) {
+function ResourceRecords({
+  device,
+  shopId,
+  shopCode,
+  playerHref,
+}: {
+  device: Resource;
+  shopId: string;
+  shopCode: string;
+  playerHref: (playerId: string) => string;
+}) {
   const [hideOccupancy, setHideOccupancy] = useState(false);
   useEffect(() => {
     setHideOccupancy(false);
@@ -905,7 +920,7 @@ function ResourceRecords({ device, playerHref }: { device: Resource; playerHref:
           }}
         />
       )}
-      <ResourceHistory device={device} />
+      <ResourceHistory device={device} shopId={shopId} shopCode={shopCode} />
     </div>
   );
 }
@@ -1150,94 +1165,34 @@ function OccupancyHistory({
   );
 }
 
-/** Read-only history: what the platform asked for and what the device reported. */
-function ResourceHistory({ device }: { device: Resource }) {
+/** Read-only event log filtered to a single resource, reusing ShopOperationHistory. */
+function ResourceHistory({
+  device,
+  shopId,
+  shopCode,
+}: {
+  device: Resource;
+  shopId: string;
+  shopCode: string;
+}) {
   const { t } = useI18n();
   const { timeZone } = useMerchant();
-  const [events, setEvents] = useState<DeviceEvent[] | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const deviceRef = useRef(device.id);
-  const inFlightRef = useRef(false);
-  deviceRef.current = device.id;
-
-  const load = useCallback(
-    async (before?: string) => {
-      if (inFlightRef.current) return;
-      const targetDeviceId = device.id;
-      inFlightRef.current = true;
-      setBusy(true);
-      setError("");
-      try {
-        const r = await api<{ events: DeviceEvent[]; nextCursor: string | null }>(
-          `/api/v1/merchant/machines/${targetDeviceId}/events${before ? `?before=${encodeURIComponent(before)}` : ""}`,
-        );
-        if (deviceRef.current !== targetDeviceId) return;
-        if (!before) {
-          setEvents(r.events);
-          setNextCursor(r.nextCursor);
-        } else {
-          let addedCount = 0;
-          setEvents((previous) => {
-            const existing = previous ?? [];
-            const seen = new Set(existing.map((item) => item.id));
-            const added = r.events.filter((item) => !seen.has(item.id));
-            addedCount = added.length;
-            return added.length ? [...existing, ...added] : existing;
-          });
-          setNextCursor(addedCount > 0 || r.events.length > 0 ? r.nextCursor : null);
-        }
-      } catch (e) {
-        if (deviceRef.current === targetDeviceId) {
-          setError(e instanceof Error ? e.message : t("读取失败"));
-        }
-      } finally {
-        inFlightRef.current = false;
-        if (deviceRef.current === targetDeviceId) {
-          setBusy(false);
-        }
-      }
-    },
-    [device.id, t],
-  );
-  useEffect(() => {
-    inFlightRef.current = false;
-    setEvents(null);
-    setNextCursor(null);
-    void load();
-  }, [load]);
-
   return (
-    <HistoryColumn
-      title="操作记录"
-      action={
-        <button
-          type="button"
-          className={`${button} !min-h-8 !rounded-lg !px-3 !py-1 !text-xs`}
-          disabled={busy}
-          onClick={() => {
-            inFlightRef.current = false;
-            void load();
-          }}
-        >
-          {t("刷新记录")}
-        </button>
-      }
-      canLoadMore={Boolean(nextCursor) && !busy && !error && Boolean(events?.length)}
-      onLoadMore={() => {
-        if (nextCursor) void load(nextCursor);
-      }}
-      loadingMore={Boolean(events && busy)}
-      error={events ? error : ""}
-    >
-      {!events ? (
-        <State error={error} />
-      ) : !events.length ? (
-        <State empty />
-      ) : (
-        <OperationEventList events={events} grouped timeZone={timeZone || undefined} />
-      )}
-    </HistoryColumn>
+    <section className="flex min-h-0 flex-col">
+      <div className="flex items-center justify-between gap-2 border-b border-ink/10 px-5 py-3.5">
+        <h3 className="text-sm font-medium text-ink">{t("事件日志")}</h3>
+      </div>
+      <div className="max-h-[65vh] min-h-[16rem] overflow-y-auto px-5 py-4">
+        <ShopOperationHistory
+          shopId={shopId}
+          shopCode={shopCode}
+          devices={[]}
+          fixedResourceId={device.id}
+          grouped
+          timeZone={timeZone || undefined}
+          compact
+        />
+      </div>
+    </section>
   );
 }

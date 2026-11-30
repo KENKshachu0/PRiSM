@@ -136,6 +136,9 @@ export const actionLabels: Record<string, string> = {
   "session.stopped": "停止计费",
   "checkout.settled": "结账",
   "checkout.refused": "结账失败",
+  "checkout.archived": "归档账单",
+  "checkout.restored": "恢复账单",
+  "machine.login": "机台刷卡登录",
   "entry.refused": "入场被拒绝",
   "wallet.adjust.refused": "调整余额被拒绝",
   "redeem.refused": "兑换码兑换被拒绝",
@@ -218,6 +221,7 @@ function OperationEventRow({
   timeZone?: string;
 }) {
   const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
   const inbound = e.kind === "signal";
   const outcome = result ? String(result.payload.outcome) : null;
   const detail: string[] = [];
@@ -269,6 +273,14 @@ function OperationEventRow({
 
   if (e.name === "checkout.settled" && typeof e.payload.total === "number") {
     detail.push(t("实付 ¥{amount}", { amount: money(e.payload.total / 100) }));
+  }
+  if ((e.name === "checkout.archived" || e.name === "checkout.restored") && typeof e.payload.checkoutId === "string") {
+    detail.push(t("账单：{id}", { id: e.payload.checkoutId }));
+  }
+  if (e.name === "machine.login") {
+    if (typeof e.payload.result === "string") detail.push(t("结果：{result}", { result: e.payload.result }));
+    if (typeof e.payload.responseCode === "number") detail.push(`HTTP ${e.payload.responseCode}`);
+    if (typeof e.payload.errorMessage === "string" && e.payload.errorMessage) detail.push(e.payload.errorMessage);
   }
   if (e.name === "wallet.adjusted") {
     if (typeof e.payload.amount === "number") {
@@ -394,6 +406,38 @@ function OperationEventRow({
     </span>
   );
 
+  const effectTags = e.effects && e.effects.length > 0 ? (
+    <div className="mt-1.5 flex flex-wrap gap-1.5">
+      {e.effects.map((effect, idx) => (
+        <span
+          key={`${effect.kind}-${idx}`}
+          className="inline-flex items-center gap-1 rounded-md bg-ink/[0.045] px-2 py-0.5 text-[11px] text-ink/75"
+        >
+          <span className="font-medium text-ink/55">{effect.label}</span>
+          <span>{effect.text}</span>
+        </span>
+      ))}
+    </div>
+  ) : null;
+
+  const rawDetails = expanded ? (
+    <div className="mt-2 rounded-lg border border-ink/10 bg-ink/[0.025] p-2.5 text-[11px] text-ink/70">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-ink/55">
+        <span>event={e.name}</span>
+        <span>cap={e.capability}</span>
+        <span>kind={e.kind}</span>
+        <span>origin={e.origin}</span>
+        <span>id={e.id}</span>
+        {e.operationId && <span>op={e.operationId}</span>}
+      </div>
+      {Object.keys(e.payload).length > 0 && (
+        <pre className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink/80">
+          {JSON.stringify(e.payload, null, 2)}
+        </pre>
+      )}
+    </div>
+  ) : null;
+
   const proofsId = e.name === "gift.purchased" ? e.payload.orderId : e.name === "gift.purchase.refused" ? e.payload.proofsId : undefined;
   const receipt = typeof proofsId === "string" ? <OrderProofs orderId={proofsId} /> : null;
   if (timeZone !== undefined) {
@@ -409,7 +453,18 @@ function OperationEventRow({
           {detail.length > 0 && (
             <p className="mt-0.5 break-words text-xs text-ink/65">{detail.join(" · ")}</p>
           )}
+          {effectTags}
           {receipt}
+          {rawDetails}
+          <div className="mt-1">
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => !prev)}
+              className="text-[11px] text-ink/50 underline-offset-2 hover:text-ink hover:underline"
+            >
+              {t(expanded ? "收起详情" : "查看详情")}
+            </button>
+          </div>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
           <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadgeTone}`}>
@@ -426,11 +481,22 @@ function OperationEventRow({
   const statusTone = isBad ? "text-coral" : isOk ? "text-mint" : "text-ink/55";
   return (
     <div className="flex items-start justify-between gap-3 py-3 text-sm">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         {titleNode}
         {detail.length > 0 && <p className="mt-1 break-words text-xs text-ink/70">{detail.join(" · ")}</p>}
+        {effectTags}
         {receipt}
-        <p className="mt-1 text-xs text-ink/50 tabular-nums">{date(e.at)}</p>
+        {rawDetails}
+        <div className="mt-1 flex items-center gap-3 text-xs text-ink/50 tabular-nums">
+          <span>{date(e.at)}</span>
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="text-ink/55 underline-offset-2 hover:text-ink hover:underline"
+          >
+            {t(expanded ? "收起详情" : "查看详情")}
+          </button>
+        </div>
       </div>
       <span className={`shrink-0 text-xs font-medium ${statusTone}`}>
         {statusText}
@@ -504,34 +570,70 @@ export function OperationEventList({
   );
 }
 
-/** Shop-wide operation history covering both resource operations and non-resource shop operations. */
+/** Unified event log covering both shop-wide events and single-resource filtered views. */
 export function ShopOperationHistory({
   shopId,
   shopCode,
   devices,
+  fixedResourceId,
+  grouped = false,
+  timeZone,
+  compact = false,
   refreshSignal = 0,
 }: {
   shopId: string;
   shopCode: string;
   devices: readonly Resource[];
+  fixedResourceId?: string;
+  grouped?: boolean;
+  timeZone?: string;
+  compact?: boolean;
   refreshSignal?: number;
 }) {
   const { t } = useI18n();
-  const [scope, setScope] = useState<OperationScopeFilter>("all");
   const [category, setCategory] = useState<OperationCategoryFilter>("all");
-  const [resourceId, setResourceId] = useState("");
+  const [resourceId, setResourceId] = useState(fixedResourceId ?? "");
+  const [playerId, setPlayerId] = useState("");
+  const [onlyEffects, setOnlyEffects] = useState(false);
+  const [players, setPlayers] = useState<Array<{ id: string; displayName: string }>>([]);
   const [events, setEvents] = useState<DeviceEvent[] | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const effectiveResourceId = fixedResourceId ?? resourceId;
+
+  useEffect(() => {
+    let active = true;
+    api<{ players: Array<{ id: string; displayName?: string | null }> }>(
+      `/api/v1/shops/${segment(shopCode)}/staff/players`,
+    )
+      .then((res) => {
+        if (!active) return;
+        setPlayers(
+          (res.players ?? []).map((p) => ({
+            id: p.id,
+            displayName: p.displayName?.trim() || p.id,
+          })),
+        );
+      })
+      .catch(() => {
+        // Player list is optional for filtering; ignore if unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, [shopCode]);
 
   const load = useCallback(
     async (before?: string) => {
       setBusy(true);
       setError("");
       try {
-        const params = new URLSearchParams({ shopId, scope, category });
-        if (scope !== "non_resource" && resourceId) params.set("resourceId", resourceId);
+        const params = new URLSearchParams({ shopId, category });
+        if (effectiveResourceId) params.set("resourceId", effectiveResourceId);
+        if (playerId) params.set("playerId", playerId);
+        if (onlyEffects) params.set("onlyEffects", "1");
         if (before) params.set("before", before);
         const r = await api<{ events: DeviceEvent[]; nextCursor: string | null }>(
           `/api/v1/merchant/events?${params.toString()}`,
@@ -544,7 +646,7 @@ export function ShopOperationHistory({
         setBusy(false);
       }
     },
-    [shopId, scope, category, resourceId, t],
+    [shopId, category, effectiveResourceId, playerId, onlyEffects, t],
   );
 
   useEffect(() => {
@@ -561,72 +663,69 @@ export function ShopOperationHistory({
   }, [refreshSignal, load]);
 
   return (
-    <div className="grid gap-4">
-      <p className="text-xs leading-relaxed text-ink/60">
-        {t("包含设备动作与不绑定单个资源的全局操作（如结账尝试、结账失败、余额调整、兑换与店铺变更）。")}
-      </p>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="group"
-          aria-label={t("操作范围")}
-          className="inline-flex flex-wrap rounded-xl bg-ink/[0.045] p-0.5 text-xs"
+    <div className={compact ? "grid gap-3" : "grid gap-4"}>
+      {!fixedResourceId && (
+        <p className="text-xs leading-relaxed text-ink/60">
+          {t("全店事件流：包含设备动作、刷卡登录、入场结账、资产与余额变动、兑换以及玩家与店铺配置变更；每条事件可展开查看完整元数据与原始载荷。")}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label={t("操作分类")}
+          className={`${input} min-h-9 w-auto py-1`}
+          value={category}
+          onChange={(e) => setCategory(e.target.value as OperationCategoryFilter)}
         >
-          {(
-            [
-              ["all", "全部操作"],
-              ["non_resource", "非资源操作"],
-              ["resource", "资源操作"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={scope === value}
-              onClick={() => {
-                setScope(value);
-                if (value === "non_resource") setResourceId("");
-              }}
-              className={`focus-ring rounded-[10px] px-3 py-1.5 font-medium transition-colors ${
-                scope === value
-                  ? "bg-primary text-primary-foreground"
-                  : "text-ink/65 hover:text-ink"
-              }`}
-            >
-              {t(label)}
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+          <option value="all">{t("全部类型")}</option>
+          <option value="checkout">{t("结账")}</option>
+          <option value="session">{t("入场与计时")}</option>
+          <option value="wallet">{t("余额与资产")}</option>
+          <option value="redeem">{t("充值与兑换")}</option>
+          <option value="device">{t("设备操作")}</option>
+          <option value="shop">{t("玩家与店铺")}</option>
+        </select>
+        {!fixedResourceId && devices.length > 0 && (
           <select
-            aria-label={t("操作分类")}
-            className={`${input} min-h-9 w-auto py-1`}
-            value={category}
-            onChange={(e) => setCategory(e.target.value as OperationCategoryFilter)}
+            aria-label={t("按资源筛选")}
+            className={`${input} min-h-9 w-auto max-w-48 py-1`}
+            value={resourceId}
+            onChange={(e) => setResourceId(e.target.value)}
           >
-            <option value="all">{t("全部类型")}</option>
-            <option value="checkout">{t("结账")}</option>
-            <option value="session">{t("入场与计时")}</option>
-            <option value="wallet">{t("余额与资产")}</option>
-            <option value="redeem">{t("充值与兑换")}</option>
-            <option value="device">{t("设备操作")}</option>
-            <option value="shop">{t("玩家与店铺")}</option>
+            <option value="">{t("所有资源")}</option>
+            {devices.map((device) => (
+              <option key={device.id} value={device.id}>
+                {device.name}
+              </option>
+            ))}
           </select>
-          {scope !== "non_resource" && devices.length > 0 && (
-            <select
-              aria-label={t("按资源筛选")}
-              className={`${input} min-h-9 w-auto max-w-48 py-1`}
-              value={resourceId}
-              onChange={(e) => setResourceId(e.target.value)}
-            >
-              <option value="">{t("所有资源")}</option>
-              {devices.map((device) => (
-                <option key={device.id} value={device.id}>
-                  {device.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+        )}
+        {players.length > 0 && (
+          <select
+            aria-label={t("按玩家筛选")}
+            className={`${input} min-h-9 w-auto max-w-48 py-1`}
+            value={playerId}
+            onChange={(e) => setPlayerId(e.target.value)}
+          >
+            <option value="">{t("所有玩家")}</option>
+            {players.map((player) => (
+              <option key={player.id} value={player.id}>
+                {player.displayName}
+              </option>
+            ))}
+          </select>
+        )}
+        <button
+          type="button"
+          aria-pressed={onlyEffects}
+          onClick={() => setOnlyEffects((prev) => !prev)}
+          className={`focus-ring min-h-9 rounded-xl border px-3 py-1 text-xs font-medium transition-colors ${
+            onlyEffects
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-ink/15 bg-transparent text-ink/70 hover:text-ink"
+          }`}
+        >
+          {t("只看数据变更")}
+        </button>
       </div>
 
       {!events ? (
@@ -636,8 +735,10 @@ export function ShopOperationHistory({
       ) : (
         <OperationEventList
           events={events}
-          showGlobalTags
-          playerHref={(playerId) => `/merchant/${segment(shopCode)}/players?player=${segment(playerId)}`}
+          showGlobalTags={!fixedResourceId}
+          grouped={grouped}
+          timeZone={timeZone}
+          playerHref={(pid) => `/merchant/${segment(shopCode)}/players?player=${segment(pid)}`}
         />
       )}
       {events && error && <p role="alert" className="text-sm text-coral">{error}</p>}

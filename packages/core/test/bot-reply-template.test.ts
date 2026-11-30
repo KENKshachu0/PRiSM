@@ -32,7 +32,8 @@ it("covers every announcement in the catalog, including both idle reminder reaso
   expect(botReplyTemplateError("announce.card.consumed.message", "{device}：{player}")).toBeNull();
   // Any of an announcement's variables may be left out, and only its own may be used.
   expect(botReplyTemplateError("announce.coin.sent.message", "有人投币了")).toBeNull();
-  expect(botReplyTemplateError("announce.coin.sent.message", "{coins}")).toContain("未知变量");
+  expect(botReplyTemplateError("announce.coin.sent.message", "{player} 投了 {coins} 枚币")).toBeNull();
+  expect(botReplyTemplateError("announce.coin.sent.message", "{bill}")).toContain("未知变量");
   expect(botReplyTemplateError("announce.idle.reminder.shop_empty", "快关机了")).toContain("{minutes}");
 });
 
