@@ -696,12 +696,12 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       return out;
     },
   }),
-  fact(["账单"], "gift.purchased", "充值购买（待核账）", "{bill}", {
+  fact(["账单"], "gift.purchased", "充值购买", "{bill}", {
     logCategory: "redeem",
     params: {
       bill: {
         label: "购买凭据",
-        sample: "充值购买（已发放，待店家核账）\n小明\n项目：50 元余额\n金额：50 元\n订单：A1B2C3\n付款：微信 · 订单号 4200001234567890 · 2026-11-29 14:30:00 · 50 元\n（附转账凭证截图）",
+        sample: "充值购买（已发放）\n小明\n项目：50 元余额\n金额：50 元\n订单：A1B2C3\n付款：微信 · 订单号 4200001234567890 · 2026-11-29 14:30:00 · 50 元\n（附转账凭证截图）",
       },
       effects: {
         label: "变更明细",

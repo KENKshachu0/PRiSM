@@ -193,7 +193,7 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
         const bought = key === "gift.purchased";
         const proofsId = bought ? payload.orderId : payload.proofsId;
         values.bill = [
-          ...botMessage(bought ? "充值购买（已发放，待店家核账）\n" : `⛔ 充值购买被拒绝（未发放）：${values.reason ?? ""}\n`, ...(who ? [who] : []),
+          ...botMessage(bought ? "充值购买（已发放）\n" : `⛔ 充值购买被拒绝（未发放）：${values.reason ?? ""}\n`, ...(who ? [who] : []),
             `\n项目：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n${bought ? `订单：${payload.orderId}\n` : ""}${paymentLines(payload.payments)}`),
           // The event names its receipts, which are too big to be kept in it.
           ...(typeof proofsId === "string" ? await readGiftOrderProofs(context.db, context.shopId, proofsId) : []).map((image) => ({ image })),

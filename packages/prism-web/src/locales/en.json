@@ -4111,7 +4111,6 @@
   "支付时间 {time}": "Paid at {time}",
   "支付时间未识别": "Payment time not read",
   "充值购买": "Store purchase",
-  "充值购买（待核账）": "Store purchase (to verify)",
   "充值购买被拒绝": "Store purchase refused",
   "兑换码兑换被拒绝": "Code redemption refused",
   "订单被否决": "Order voided",
