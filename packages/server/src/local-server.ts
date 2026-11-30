@@ -366,11 +366,36 @@ export function initializeLocalDatabase(
 ): void {
   db.run("PRAGMA foreign_keys = OFF;");
 
-  // Events say what they changed (migration 20261130041402). A local database from before
-  // needs the column before the schema indexes it, and keeps old asset tables nothing reads.
-  const eventColumns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('device_events')").all();
+  // Events moved to `shop_events` (migration 20261130075500) and say what they changed (20261130041402).
+  const legacyEventTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'device_events'").get();
+  const shopEventTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'shop_events'").get();
+  if (legacyEventTable && !shopEventTable) {
+    for (const trigger of [
+      "shop_export_device_events_insert",
+      "shop_export_device_events_update",
+      "shop_export_device_events_delete",
+      "shop_import_target_device_events_insert",
+      "shop_import_target_device_events_update",
+      "shop_import_target_device_events_delete",
+    ]) db.run(`DROP TRIGGER IF EXISTS ${trigger}`);
+    db.run("ALTER TABLE device_events RENAME TO shop_events");
+    for (const index of [
+      "device_events_device",
+      "device_events_shop_occurred",
+      "device_events_shop_name",
+      "device_events_orders",
+      "device_events_operation",
+      "device_events_order_marks",
+      "device_events_effects",
+      "device_events_player_effects",
+      "device_events_asset_effects",
+      "device_events_player_asset_effects",
+      "device_events_via",
+    ]) db.run(`DROP INDEX IF EXISTS ${index}`);
+  }
+  const eventColumns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('shop_events')").all();
   if (eventColumns.length && !eventColumns.some((column) => column.name === "effects_json"))
-    db.run("ALTER TABLE device_events ADD COLUMN effects_json TEXT");
+    db.run("ALTER TABLE shop_events ADD COLUMN effects_json TEXT");
 
   for (const statement of sqliteSchema) {
     db.run(statement);
@@ -476,8 +501,8 @@ export function initializeLocalDatabase(
   db.run("UPDATE resource_occupancies SET source = 'table' WHERE source = 'mahjong'");
   db.run("UPDATE device_operations SET capability = 'table' WHERE capability = 'mahjong'");
   db.run("UPDATE device_operations SET action = 'table.' || substr(action, 9) WHERE action LIKE 'mahjong.%'");
-  db.run("UPDATE device_events SET capability = 'table' WHERE capability = 'mahjong'");
-  db.run("UPDATE device_events SET name = 'table.' || substr(name, 9) WHERE name LIKE 'mahjong.%'");
+  db.run("UPDATE shop_events SET capability = 'table' WHERE capability = 'mahjong'");
+  db.run("UPDATE shop_events SET name = 'table.' || substr(name, 9) WHERE name LIKE 'mahjong.%'");
   db.run("UPDATE device_state SET capability = 'table' WHERE capability = 'mahjong'");
   db.run(`UPDATE sessions
     SET metadata_json = json_remove(

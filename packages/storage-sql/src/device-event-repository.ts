@@ -153,12 +153,12 @@ function toState(row: StateRow): DeviceStateValue {
 
 /** What staff say of an order afterwards, naming it in `payload.orderEventId`. */
 export const ORDER_MARK_EVENTS = { voided: "order.voided", restored: "order.restored" } as const;
-/** Written as the partial index `device_events_order_marks` has it, so that the index serves it. */
+/** Written as the partial index `shop_events_order_marks` has it, so that the index serves it. */
 const ORDER_MARKS_CONDITION = "name IN ('order.voided', 'order.restored')";
 
 export function insertEvent(shop: string, event: DeviceEvent): SqlStatement {
   return {
-    sql: `INSERT INTO device_events (shop_id, ${eventColumns})
+    sql: `INSERT INTO shop_events (shop_id, ${eventColumns})
           VALUES (${shop}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     params: eventParams(event),
   };
@@ -176,7 +176,7 @@ function insertChangeIfDifferent(
   write: { deviceId: string; capability: string; key: string; value: string },
 ): SqlStatement {
   return {
-    sql: `INSERT INTO device_events (shop_id, ${eventColumns})
+    sql: `INSERT INTO shop_events (shop_id, ${eventColumns})
           SELECT ${shop}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (SELECT 1 FROM device_state WHERE shop_id = ${shop}
             AND device_id = ? AND capability = ? AND key = ? AND value_json = ?)`,
@@ -263,7 +263,7 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
       if (statements.length) await executor.batch(statements);
       if (!guarded.length) return [...input.events];
       const written = new Set((await executor.all<{ id: string }>(
-        `SELECT id FROM device_events WHERE shop_id = ${shop} AND id IN (SELECT value FROM json_each(?))`,
+        `SELECT id FROM shop_events WHERE shop_id = ${shop} AND id IN (SELECT value FROM json_each(?))`,
         [JSON.stringify(guarded.map((event) => event.id))],
       )).map((row) => row.id));
       return [...input.events, ...guarded.filter((event) => written.has(event.id))];
@@ -275,11 +275,11 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
       // is both (a command said to a bot) is listed once.
       // The cursor must be an event of this same history; any other lists nothing.
       const older = before
-        ? `AND (occurred_at, id) < (SELECT occurred_at, id FROM device_events
+        ? `AND (occurred_at, id) < (SELECT occurred_at, id FROM shop_events
              WHERE shop_id = ${shop} AND id = ? AND (device_id = ? OR via_resource_id = ?))`
         : "";
       const half = (column: string) =>
-        `SELECT * FROM (SELECT ${eventColumns} FROM device_events
+        `SELECT * FROM (SELECT ${eventColumns} FROM shop_events
            WHERE shop_id = ${shop} AND ${column} = ? ${older}
            ORDER BY occurred_at DESC, id DESC LIMIT ?)`;
       const params = [deviceId, ...(before ? [before, deviceId, deviceId] : []), limit];
@@ -317,8 +317,8 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
       }
       if (input.orderStatus) {
         // How an order stands is what the latest mark on it says; one never marked is valid.
-        conditions.push(`COALESCE((SELECT mark.name FROM device_events mark WHERE mark.shop_id = device_events.shop_id
-          AND ${ORDER_MARKS_CONDITION.replaceAll("name", "mark.name")} AND json_extract(mark.payload_json, '$.orderEventId') = device_events.id
+        conditions.push(`COALESCE((SELECT mark.name FROM shop_events mark WHERE mark.shop_id = shop_events.shop_id
+          AND ${ORDER_MARKS_CONDITION.replaceAll("name", "mark.name")} AND json_extract(mark.payload_json, '$.orderEventId') = shop_events.id
           ORDER BY mark.occurred_at DESC, mark.rowid DESC LIMIT 1), '') ${input.orderStatus === "voided" ? "=" : "!="} '${ORDER_MARK_EVENTS.voided}'`);
       }
       if (input.excludeNames?.length) {
@@ -341,10 +341,10 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
       }
       const baseWhere = conditions.join(" AND ");
       const cursorClause = input.before
-        ? `AND (occurred_at, id) < (SELECT occurred_at, id FROM device_events WHERE ${baseWhere} AND id = ?)`
+        ? `AND (occurred_at, id) < (SELECT occurred_at, id FROM shop_events WHERE ${baseWhere} AND id = ?)`
         : "";
       const rows = await executor.all<EventRow>(
-        `SELECT ${eventColumns} FROM device_events
+        `SELECT ${eventColumns} FROM shop_events
          WHERE ${baseWhere} ${cursorClause}
          ORDER BY occurred_at DESC, id DESC LIMIT ?`,
         [...params, ...(input.before ? [...params, input.before] : []), input.limit],

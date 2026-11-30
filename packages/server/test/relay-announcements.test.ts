@@ -104,7 +104,7 @@ describe("what a cabinet's books tell the platform", () => {
       { key: "cabinet.consumed", values: { coins: "0", credits: "1", credit: "4" } },
     ]);
     expect(told.every((event) => event.at && event.player === null)).toBe(true);
-    const logged = sqlite.query<{ name: string }, []>("SELECT name FROM device_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY rowid").all();
+    const logged = sqlite.query<{ name: string }, []>("SELECT name FROM shop_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY rowid").all();
     expect(logged.map((row) => row.name)).toEqual(["cabinet.coin", "cabinet.coin", "cabinet.consumed"]);
     const state = sqlite.query<{ value_json: string }, []>(
       "SELECT value_json FROM device_state WHERE capability='hinata_io' AND key='cabinet'",
@@ -136,7 +136,7 @@ describe("what a cabinet's books tell the platform", () => {
     await report("event.cabinetSnapshot", decreased);
     await report("event.cabinetSnapshot", read(5, 0, 0, 0));
     const logged = sqlite.query<{ name: string; payload_json: string }, []>(
-      "SELECT name,payload_json FROM device_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY rowid",
+      "SELECT name,payload_json FROM shop_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY rowid",
     ).all().map((row) => ({ name: row.name, payload: JSON.parse(row.payload_json) }));
     expect(logged).toEqual([
       { name: "cabinet.credit", payload: { credits: 2, credit: 6, previousCredit: 4, previousTotalCoin: 218, totalCoin: 218 } },
@@ -196,7 +196,7 @@ describe("what a cabinet's card reports tell the shop's bots", () => {
 describe("what an IO says of its readers", () => {
   const reader = (chip_id: string) =>
     ({ chip_id, name: "HINATA", firmware_timestamp: 20261001, commit_hash: "abcd1234" });
-  const signals = (sqlite: Database) => (sqlite.query("SELECT name, payload_json FROM device_events WHERE kind='signal' AND name LIKE 'reader.%' ORDER BY rowid").all() as Array<{ name: string; payload_json: string }>)
+  const signals = (sqlite: Database) => (sqlite.query("SELECT name, payload_json FROM shop_events WHERE kind='signal' AND name LIKE 'reader.%' ORDER BY rowid").all() as Array<{ name: string; payload_json: string }>)
     .map((row) => [row.name, JSON.parse(row.payload_json).chipId]);
   const stored = (sqlite: Database, key: string) => {
     const row = sqlite.query("SELECT value_json FROM device_state WHERE device_id='machine-1' AND capability='hinata_io' AND key=?").get(key) as { value_json: string } | null;
@@ -313,7 +313,7 @@ describe("what a launcher says of its game", () => {
     state.set("last-game-restart", { program: "chunithm", at: Date.now() - 11 * 60_000 });
     await restarted("chunithm");
     expect(told).toHaveLength(3);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='game.restarted'").get()).toEqual({ n: 5 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='game.restarted'").get()).toEqual({ n: 5 });
     sqlite.close();
   });
 });
@@ -336,7 +336,7 @@ describe("Launcher maintenance facts", () => {
     await report("node.heartbeat", { maintenance: false });
     expect(told.map(event => event.key)).toEqual(["host.maintenance.entered", "host.maintenance.exited"]);
     expect(told.every(event => event.resourceName === "舞萌左机" && event.via === "relay")).toBe(true);
-    const events = sqlite.query<{payload_json:string},[]>("SELECT payload_json FROM device_events WHERE capability='host' AND name='maintenance' AND kind='change' ORDER BY rowid").all();
+    const events = sqlite.query<{payload_json:string},[]>("SELECT payload_json FROM shop_events WHERE capability='host' AND name='maintenance' AND kind='change' ORDER BY rowid").all();
     expect(events.map(event => JSON.parse(event.payload_json).to)).toEqual([true,false]);
   });
   it("records restored maintenance on first contact but accepts no maintenance state from an IO", async () => {

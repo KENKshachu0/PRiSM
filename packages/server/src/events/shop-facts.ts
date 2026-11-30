@@ -2,7 +2,7 @@
  * What happens at a shop that is not a device doing something: a player
  * entering, a bill settled, a balance changed, a gift redeemed.
  *
- * These are events like a device's (`device_events`, capability `shop`), heard
+ * These are events like a device's (`shop_events`, capability `shop`), heard
  * by the same subscribers (`subscribers.ts`). What changes a visit, a seat, a
  * bill or a balance is committed by the service that does it, as an event with
  * its effects; the rest (refusals, a player's standing, the shop's rules) is a

@@ -101,7 +101,7 @@ describe("device action service", () => {
     const coin = { actor: { type: "player" as const, playerId: "p1" }, type: "coin" as const, via: { channel: "bot" as const, resourceId: "bot-1" } };
     await expect(service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "舞萌" } })).rejects.toThrow();
     await expect(service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "没有这台" } })).rejects.toThrow();
-    expect(sqlite.query("SELECT device_id, capability, kind, name, origin, player_id, via, via_resource_id, payload_json FROM device_events ORDER BY rowid").all()).toEqual([
+    expect(sqlite.query("SELECT device_id, capability, kind, name, origin, player_id, via, via_resource_id, payload_json FROM shop_events ORDER BY rowid").all()).toEqual([
       { device_id: "m1", capability: "coin", kind: "signal", name: "coin.refused", origin: "platform", player_id: "p1", via: "bot", via_resource_id: "bot-1",
         payload_json: JSON.stringify({ code: "DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION" }) },
       { device_id: null, capability: "coin", kind: "signal", name: "coin.refused", origin: "platform", player_id: "p1", via: "bot", via_resource_id: "bot-1",
@@ -119,7 +119,7 @@ describe("device action service", () => {
     await service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "舞萌" }, via: { channel: "bot", resourceId: "bot-1" } });
     // A caller that does not say came through the API.
     await service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "中二" } });
-    expect(sqlite.query("SELECT device_id, kind, via, via_resource_id, payload_json FROM device_events ORDER BY device_id, occurred_at, kind").all()).toEqual([
+    expect(sqlite.query("SELECT device_id, kind, via, via_resource_id, payload_json FROM shop_events ORDER BY device_id, occurred_at, kind").all()).toEqual([
       { device_id: "m1", kind: "request", via: "bot", via_resource_id: "bot-1", payload_json: JSON.stringify({ deviceLabel: "舞萌" }) },
       { device_id: "m1", kind: "result", via: "bot", via_resource_id: "bot-1", payload_json: JSON.stringify({ outcome: "ok" }) },
       { device_id: "m2", kind: "request", via: "api", via_resource_id: null, payload_json: JSON.stringify({ deviceLabel: "中二" }) },
@@ -147,7 +147,7 @@ describe("device action service", () => {
       .rejects.toMatchObject({ code: "SCAN_IDENTITY_NOT_BOUND_TO_PLAYER" });
     await service.requestDeviceAction(scan);
     expect(operations().map((operation) => operation.action)).toEqual(["aime.scan"]);
-    const stored = JSON.stringify(sqlite.query("SELECT * FROM device_events").all()) + JSON.stringify(operations());
+    const stored = JSON.stringify(sqlite.query("SELECT * FROM shop_events").all()) + JSON.stringify(operations());
     expect(stored).not.toContain("12345678901234567890");
   });
 

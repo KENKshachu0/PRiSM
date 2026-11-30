@@ -682,7 +682,7 @@ ttlockWebhookRouter.post("/callback/:shopPublicId", async (c) => {
       const existingIds = new Set(
         (
           await c.env.DB.prepare(
-            "SELECT id FROM device_events WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))",
+            "SELECT id FROM shop_events WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))",
           )
             .bind(shop.id, JSON.stringify([...unique.keys()]))
             .all<{ id: string }>()

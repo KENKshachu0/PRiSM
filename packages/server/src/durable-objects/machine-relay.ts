@@ -1193,7 +1193,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
   /** The player a platform operation was requested by or for. */
   private async operationPlayer(shopId: string, operationId: string): Promise<string | null> {
     const row = await this.env.DB.prepare(
-      `SELECT COALESCE(player_id, json_extract(payload_json, '$.forPlayerId')) AS player_id FROM device_events
+      `SELECT COALESCE(player_id, json_extract(payload_json, '$.forPlayerId')) AS player_id FROM shop_events
        WHERE shop_id = ? AND operation_id = ? AND kind = 'request' LIMIT 1`,
     ).bind(shopId, operationId).first<{ player_id: string | null }>();
     return row?.player_id ?? null;

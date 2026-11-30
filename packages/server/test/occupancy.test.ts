@@ -194,10 +194,10 @@ describe("a cabinet's card reports", () => {
     // A card nobody bound here tells nothing.
     await report("event.cardConsumed", CARD_C);
 
-    const logged = sqlite.query("SELECT player_id, payload_json FROM device_events WHERE kind='signal' AND name='card.consumed'").all() as { player_id: string | null; payload_json: string }[];
+    const logged = sqlite.query("SELECT player_id, payload_json FROM shop_events WHERE kind='signal' AND name='card.consumed'").all() as { player_id: string | null; payload_json: string }[];
     expect(logged.map((row) => row.player_id)).toEqual(["p1", null]);
     // The owner starting on the cabinet is kept as a fact of its own, pointing at the card it came of.
-    const started = sqlite.query("SELECT device_id, player_id, payload_json FROM device_events WHERE name='occupancy.started'").all() as Array<Record<string, string>>;
+    const started = sqlite.query("SELECT device_id, player_id, payload_json FROM shop_events WHERE name='occupancy.started'").all() as Array<Record<string, string>>;
     expect(started).toHaveLength(1);
     expect(started[0]).toMatchObject({ device_id: "cab", player_id: "p1" });
     expect(JSON.parse(started[0]!.payload_json!)).toMatchObject({ causeType: "card.consumed" });
@@ -256,7 +256,7 @@ describe("a cabinet's card reports", () => {
       await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "aime.scan", playerId: "p1" } });
       expect((await occupancy.current())[0]!.occupants.map((o) => o.playerId)).toEqual(allowed ? ["p1"] : []);
       // Identity remains in the event log even when billing does not permit a stay.
-      expect(sqlite.query("SELECT player_id FROM device_events WHERE name='card.consumed'").get()).toEqual({ player_id: "p1" });
+      expect(sqlite.query("SELECT player_id FROM shop_events WHERE name='card.consumed'").get()).toEqual({ player_id: "p1" });
       if (allowed) {
         const before = sqlite.query("SELECT expires_at FROM resource_occupancies").get() as { expires_at: string };
         sqlite.run("UPDATE sessions SET status='closed' WHERE id='billing'");
@@ -329,8 +329,8 @@ describe("a cabinet's card reports", () => {
       .toEqual([{ user_id: "user-2", card_type: "aime", access_code: CARD_B }]);
     expect(sqlite.query("SELECT player_id, source FROM player_cards").all()).toEqual([{ player_id: "p2", source: "reader" }]);
     // Bound once, on the player's page, at this cabinet, and the record never holds the number.
-    const bound = sqlite.query("SELECT device_id, capability, player_id, via, payload_json FROM device_events WHERE name = 'card.bound'").all() as Array<Record<string, string>>;
+    const bound = sqlite.query("SELECT device_id, capability, player_id, via, payload_json FROM shop_events WHERE name = 'card.bound'").all() as Array<Record<string, string>>;
     expect(bound).toEqual([{ device_id: "cab", capability: "shop", player_id: "p2", via: "page", payload_json: JSON.stringify({ type: "aime" }) }]);
-    expect(JSON.stringify(sqlite.query("SELECT payload_json FROM device_events").all())).not.toContain(CARD_B);
+    expect(JSON.stringify(sqlite.query("SELECT payload_json FROM shop_events").all())).not.toContain(CARD_B);
   });
 });

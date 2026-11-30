@@ -34,7 +34,7 @@ export async function recordResourceVisit(
     try {
       const occurredAt = new Date().toISOString();
       await db.prepare(
-        `INSERT OR IGNORE INTO device_events (
+        `INSERT OR IGNORE INTO shop_events (
            shop_id, id, device_id, capability, kind, name, operation_id, parent_operation_id,
            origin, player_id, staff_id, payload_json, occurred_at, via, via_resource_id
          )

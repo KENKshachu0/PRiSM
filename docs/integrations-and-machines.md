@@ -304,7 +304,7 @@ Home Assistant 的地址和令牌是**店铺级**的：一个 Home Assistant 一
 
 - **动作**是平台向设备提出的请求（意图）。每次动作记为一条 `device_operations`，同时写入一条 `request` 事件；执行后写 `result` 事件并结算为 `succeeded`/`failed`。网络超时等**无法确定结果**的情况保持 `pending`：设备可能已经动作了，计费一直把未结算的请求算作使用。
 - **副作用**是现实中发生的事（机器开了、卡进了游戏），平台不能直接观察。
-- **事件**是平台记录下来的事实（`device_events`，只增不改）：`request`/`result`（平台发起）、`signal`（设备回报，如 `card.consumed`）、`change`（状态变化，如电源从开到关、机台上线/掉线）。
+- **事件**是平台记录下来的事实（`shop_events`，只增不改）：`request`/`result`（平台发起）、`signal`（设备回报，如 `card.consumed`）、`change`（状态变化，如电源从开到关、机台上线/掉线）。
 - **请求和事件互不关联**：回报里带的 `operationId`（如卡的 `source`）只说明它回应的是哪个请求，不改变那个请求，也没有「已确认」这种状态（`device_operations.confirmed_at` 已由迁移 `0047` 删除）。占用、播报都只看事件；只有投币，因为机台账本说不出是谁投的，仍按「谁通过平台投币」判断占用。
 - **等待回报**：调用方需要即时结果时，`perform({ wait: true })` 等待动作在能力目录里声明的 `awaits: { signal, timeoutMs }`——第一条点名这次操作的该名回报，或超时返回 `null`。只存在于收回报的那个对象（`MachineRelay`）的内存里，不写库，回报照样是普通事件。目前只有 `aime.scan` 声明了 `card.consumed`／4500 ms。
 - 状态（`device_state`）只在值变化时写一条 `change` 事件。电源和空调是**外部权威**：真相在 Home Assistant。一个连接被监听者订阅时（事件驱动），每个事件写入 `device_state`，存储的值就是事实，读者只读存储；没有人监听时（无状态）设备没有已知状态，读者现查 HA 且不记录，存储里残留的旧值被忽略（见「店铺 Hub」）。直连链路 `link` 是**平台权威**，由中继在连接/断开时写入。
@@ -313,7 +313,7 @@ Home Assistant 的地址和令牌是**店铺级**的：一个 Home Assistant 一
 - **来源**：每条事件记下它是从哪里进入平台的（`via`）：`page`（扫码页）、`merchant`（商户后台）、`bot`、`api`（带 Token 的 HTTP 接口）、`relay`（HINATA IO 自己的通道）、`ha`（Home Assistant 监听者）、`system`（平台自己的规则，如闲置关机、刷卡后投币）。来源是店铺自己的某个资源时再记下它的编号（`via_resource_id`），目前只有 Bot：经 Bot 发起的请求及其结果都带着那个 Bot 的资源编号，不再往 payload 里塞 `viaBot`。迁移 `0050` 加这两列，并把旧数据里带 `viaBot` 的请求及其结果补上；其余历史事件保持空值，不去猜。
 - **事件名**：监听者只认一个名字（`@prism/core` 的 `deviceEventType`）。请求是 `<动作>.requested`；结果是 `<动作>.sent`（硬件收下了）、`<动作>.failed`（硬件拒绝）、`<动作>.unanswered`（无法确定）；回报就是它自己的名字（`card.consumed`）；状态变化是 `<能力>.<键>.changed`，能力只有一个同名状态时简写（`power.changed`、`climate.changed`、`hinata_io.link.changed`）。叫 `sent` 而不叫成功：结果只说明硬件收下了调用，设备之后真的做了什么是另一条事件。
 - **分发**：事件写入后由总线交给分发器（`packages/server/src/events/dispatcher.ts`），按事件名交给订阅者。订阅者是写在代码里的一张表（`events/subscribers.ts`），没有运行时注册：Worker 只活一次请求，分发就是写入之后的一次函数调用。订阅者只对已经发生的事做出反应，不决定它是否发生，所以某个订阅者出错只记日志（`event_subscriber_failed`），不影响其他订阅者，也不撤销已写入的事件。状态没变的 `change` 没有写入，也就不会分发。订阅者分两档：
-  - `inline`：逐条听，在回答调用方之前跑完，只给回答或计费依赖的东西用。它得出的结论本身也是一件发生了的事，用 `emit` 说出来；这条**派生事件**紧接着被所有订阅者听到，排在原本还在等的事件之前。派生事件不写入 `device_events`，由得出结论的模块自己留记录（占用是 `resource_occupancies` 的一行）；它带着起因事件的编号和事件名（`payload.cause`、`payload.causeType`）。一次分发里派生事件超过 32 条视为自己喂自己，停止并记日志。
+  - `inline`：逐条听，在回答调用方之前跑完，只给回答或计费依赖的东西用。它得出的结论本身也是一件发生了的事，用 `emit` 说出来；这条**派生事件**紧接着被所有订阅者听到，排在原本还在等的事件之前。派生事件不写入 `shop_events`，由得出结论的模块自己留记录（占用是 `resource_occupancies` 的一行）；它带着起因事件的编号和事件名（`payload.cause`、`payload.causeType`）。一次分发里派生事件超过 32 条视为自己喂自己，停止并记日志。
   - `after`：`inline` 全部跑完后，把这一次分发里它要的事件按发生顺序**一起**听到；有 `waitUntil` 时交给它，不拖慢回答。
 - **现有订阅者**（按表里的顺序）：
   - `occupancy`（`inline`，全部事件）：硬件收下的动作（`<动作>.sent`）和设备回报交给占用判定，含义仍由各能力自己决定（见 [卡片、占用与查人](occupancy.md)）。资源对其计费的玩家被看到时发出 `occupancy.seen`，此前不在这个资源上则再发出 `occupancy.started`。员工替玩家操作时，结果事件的 payload 也带 `forPlayerId`，订阅者不用回头查请求。 `occupancy.started` 同时写进事件记录，是这个资源操作记录里的一条「上机」；`occupancy.seen` 只用于分发，不落库。

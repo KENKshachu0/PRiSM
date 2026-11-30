@@ -46,7 +46,6 @@ describe("sqliteSchema", () => {
       "checkout_timelines",
       "device_capabilities",
       "device_commands",
-      "device_events",
       "device_operations",
       "device_state",
       "device_states",
@@ -81,6 +80,7 @@ describe("sqliteSchema", () => {
       "settlement_adjustments",
       "settlement_charge_items",
       "settlements",
+      "shop_events",
       "shop_nodes",
       "staff_users",
       "verified_payment_receipts",
@@ -187,7 +187,7 @@ describe("sqliteSchema", () => {
     const runtimeColumns = (table: string) =>
       runtime.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?) ORDER BY cid")
         .all(table).map((row) => row.name);
-    for (const table of ["device_capabilities", "device_events", "device_operations", "device_state", "ha_event_connections"]) {
+    for (const table of ["device_capabilities", "shop_events", "device_operations", "device_state", "ha_event_connections"]) {
       expect(runtimeColumns(table)).toEqual(columns(table));
     }
     runtime.close();

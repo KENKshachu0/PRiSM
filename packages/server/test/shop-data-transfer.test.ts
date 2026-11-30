@@ -14,17 +14,22 @@ const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
 const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_order_proofs","pricing_changes"];
+/** The tables of a v10 export of the same shop: events under their older table name. */
+function v10Tables(current:Tables):Tables{
+  return Object.fromEntries(Object.entries(current).map(([table,rows])=>table==="shop_events"?["device_events",rows]:[table,rows]));
+}
 /** The tables of a v9 export of the same shop: claims of presents under their older name. */
 function v9Tables(current:Tables):Tables{
-  return Object.fromEntries(Object.entries(current).map(([table,rows])=>table==="present_claims"
+  return Object.fromEntries(Object.entries(v10Tables(current)).map(([table,rows])=>table==="present_claims"
     ?["redeem_records",rows.map(({claimed_at,...row})=>({...row,redeemed_at:claimed_at!}))]
     :[table,rows]));
 }
 /** The tables of a v8 export of the same shop: the asset history in two tables of its own, and events that did not say what changed. */
 function v8Tables(current:Tables):Tables{
-  return {...v9Tables(current),
+  const tables=v9Tables(current);
+  return {...tables,
     ...(current.players?{asset_transactions:[],asset_ledger_entries:[]}:{}),
-    ...(current.device_events?{device_events:current.device_events.map(({effects_json:_effects,...row})=>row)}:{})};
+    ...(tables.device_events?{device_events:tables.device_events.map(({effects_json:_effects,...row})=>row)}:{})};
 }
 /** The tables of a v7 export of the same shop: v8 added some, and one column to seats. */
 function v7Tables(current:Tables):Tables{
@@ -99,7 +104,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       [now,now],
     );
     sqlite.run(
-      "INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at,via,via_resource_id) VALUES ('source','ev1','m1','table','change','table.seat','op1',NULL,'player','p1',NULL,'{}',?,'page','m1')",
+      "INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at,via,via_resource_id) VALUES ('source','ev1','m1','table','change','table.seat','op1',NULL,'player','p1',NULL,'{}',?,'page','m1')",
       [now],
     );
     sqlite.run(
@@ -111,7 +116,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(10);
+    expect(current.version).toBe(11);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -154,7 +159,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     expect(cap?.capability).toBe("table");
     const op=sqlite.query("SELECT capability, action FROM device_operations WHERE shop_id='destination' AND id='op1'").get() as {capability:string;action:string}|null;
     expect(op).toEqual({capability:"table",action:"table.seat"});
-    const ev=sqlite.query("SELECT capability, name FROM device_events WHERE shop_id='destination' AND id='ev1'").get() as {capability:string;name:string}|null;
+    const ev=sqlite.query("SELECT capability, name FROM shop_events WHERE shop_id='destination' AND id='ev1'").get() as {capability:string;name:string}|null;
     expect(ev).toEqual({capability:"table",name:"table.seat"});
     const st=sqlite.query("SELECT capability FROM device_state WHERE shop_id='destination' AND key='seats'").get() as {capability:string}|null;
     expect(st?.capability).toBe("table");
@@ -179,7 +184,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(10);
+    expect(backup.version).toBe(11);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -216,7 +221,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(10);
+    expect(backup.version).toBe(11);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -327,16 +332,16 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const restore=async(asV5:boolean)=>{
       const {sqlite,env,app,headers}=await transferFixture();
       sqlite.run(
-        `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at,via,via_resource_id)
+        `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at,via,via_resource_id)
          VALUES ('source','bot-asked',NULL,'power','request','power.on','op-1','platform','{}','2026-01-01T00:00:00.000Z','bot','bot-1')`,
       );
       const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
       const backup=await exported.json() as {version:number;tables:Record<string,Array<Record<string,string|number|null>>>;[key:string]:unknown};
-      expect(backup.tables.device_events).toEqual([expect.objectContaining({id:"bot-asked",via:"bot",via_resource_id:"bot-1"})]);
+      expect(backup.tables.shop_events).toEqual([expect.objectContaining({id:"bot-asked",via:"bot",via_resource_id:"bot-1"})]);
       if(asV5){
         // What a v5 export of the same shop looked like: events without the two columns and `mahjong_seats`.
         backup.version=5;
-        backup.tables.device_events=backup.tables.device_events!.map(({via:_via,via_resource_id:_resource,...row})=>row);
+        backup.tables.shop_events=backup.tables.shop_events!.map(({via:_via,via_resource_id:_resource,...row})=>row);
         const {table_seats:v5Seats,...v5Tables}=v7Tables(backup.tables);
         backup.tables={...v5Tables,mahjong_seats:v5Seats??[]};
       }
@@ -359,7 +364,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       expect(preview.errors).toEqual([]);
       const applied=await post(`${destination}/imports/${jobId}/apply`,{fingerprint:preview.fingerprint,operationId:crypto.randomUUID()});
       expect(applied.status).toBe(200);
-      const row=sqlite.query("SELECT via,via_resource_id FROM device_events WHERE shop_id='destination' AND id='bot-asked'").get();
+      const row=sqlite.query("SELECT via,via_resource_id FROM shop_events WHERE shop_id='destination' AND id='bot-asked'").get();
       sqlite.close();
       return row;
     };
@@ -382,7 +387,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(10);
+    expect(backup.version).toBe(11);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -557,7 +562,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(10);
+    expect(backup.version).toBe(11);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -735,7 +740,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
        VALUES ('source','op1','m1','hinata_io','coin','p1','pending',1,'{}',?)`,[now],
     );
     sqlite.run(
-      `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at)
+      `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at)
        VALUES ('source','op1.request','m1','hinata_io','request','coin','op1','platform','{}',?)`,[now],
     );
     sqlite.run(
@@ -761,7 +766,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const power=sqlite.query("SELECT secret_json FROM device_capabilities WHERE shop_id='destination' AND capability='power'").get() as {secret_json:string};
     expect(JSON.parse(await decryptSecret(JSON.parse(power.secret_json).binding,KEY))).toEqual({url:"https://ha",token:"t",entityId:"switch.x"});
     expect(sqlite.query("SELECT device_id,status FROM device_operations WHERE shop_id='destination'").all()).toEqual([{device_id:copy,status:"pending"}]);
-    expect(sqlite.query("SELECT device_id FROM device_events WHERE shop_id='destination'").all()).toEqual([{device_id:copy}]);
+    expect(sqlite.query("SELECT device_id FROM shop_events WHERE shop_id='destination'").all()).toEqual([{device_id:copy}]);
     expect(sqlite.query("SELECT value_json FROM device_state WHERE shop_id='destination'").all()).toEqual([{value_json:'"offline"'}]);
     sqlite.close();
   });
@@ -830,7 +835,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
 
     await restore(app,env,headers,"destination",v8);
 
-    expect((sqlite.query("SELECT id,name,player_id,payload_json,effects_json FROM device_events WHERE shop_id='destination' ORDER BY id").all() as Array<Record<string,string>>)
+    expect((sqlite.query("SELECT id,name,player_id,payload_json,effects_json FROM shop_events WHERE shop_id='destination' ORDER BY id").all() as Array<Record<string,string>>)
       .map(({payload_json,effects_json,...row})=>({...row,payload:JSON.parse(payload_json!),effects:JSON.parse(effects_json!)}) as Record<string,unknown>)).toEqual([
       {id:"asset-tx:session.settlement:s1",name:"assets.recorded",player_id:"p1",payload:{walletBalanceAfter:500,kind:"session.settlement",refId:"s1"},
         effects:[{kind:"asset",assetType:"currency",assetCode:"paid",delta:-1500,reason:"session.settlement"}]},
@@ -902,7 +907,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       {id:"c1",action:"coin",status:"succeeded",counts_as_play:1},
       {id:"c2",action:"aime.scan",status:"pending",counts_as_play:1},
     ]);
-    expect((sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE shop_id='destination'").get() as {n:number}).n).toBe(3);
+    expect((sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id='destination'").get() as {n:number}).n).toBe(3);
     expect(sqlite.query("SELECT value_json,authority FROM device_state WHERE shop_id='destination'").all()).toEqual([{value_json:'"on"',authority:"observed"}]);
     sqlite.close();
   });

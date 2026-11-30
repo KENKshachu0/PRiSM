@@ -75,7 +75,7 @@ async function getPlayerCheckout(input: CreateSqlReadModelsInput, playerId: stri
      LEFT JOIN cashier_payments payment ON payment.shop_id=c.shop_id AND payment.checkout_id=c.id
      LEFT JOIN checkout_timelines t ON t.shop_id = c.shop_id AND t.checkout_id = c.id
      LEFT JOIN app_settings profile ON profile.shop_id = c.shop_id AND profile.key = 'store.profile'
-     LEFT JOIN device_events settled ON settled.shop_id = c.shop_id AND settled.player_id = c.player_id
+     LEFT JOIN shop_events settled ON settled.shop_id = c.shop_id AND settled.player_id = c.player_id
        AND settled.id = 'asset-tx:session.settlement:' || substr(c.id, length('player-checkout:') + 1)
      WHERE c.shop_id = ${sqlShop(input.executor)} AND c.player_id = ? ${checkoutId === undefined ? "" : "AND c.id = ?"}
      ORDER BY c.settled_at DESC, c.id DESC LIMIT 1`, checkoutId === undefined ? [playerId] : [playerId, checkoutId]);
@@ -620,7 +620,7 @@ async function getReportsSummary(
          AND NOT EXISTS(SELECT 1 FROM checkout_report_states a WHERE a.shop_id=pc.shop_id AND a.checkout_id=pc.id AND a.archived=1)
      ), asset_summary AS (
        SELECT COUNT(*) AS asset_grant_total
-       FROM (SELECT * FROM device_events WHERE shop_id = ${sqlShop(input.executor)} AND ${ASSET_EFFECTS_CONDITION}) e,
+       FROM (SELECT * FROM shop_events WHERE shop_id = ${sqlShop(input.executor)} AND ${ASSET_EFFECTS_CONDITION}) e,
          json_each(e.effects_json) effect, bounds
        WHERE json_extract(effect.value, '$.kind') = 'asset' AND json_extract(effect.value, '$.delta') > 0
          AND e.occurred_at >= bounds.from_at AND e.occurred_at < bounds.to_at
@@ -792,7 +792,7 @@ async function getReportsAnalyticsSource(
          'succeeded' AS status,
          CASE WHEN name = 'resource.visited' THEN 0 ELSE 1 END AS counts_as_play,
          occurred_at AS requested_at
-       FROM (SELECT * FROM device_events WHERE shop_id = ${shop})
+       FROM (SELECT * FROM shop_events WHERE shop_id = ${shop})
        WHERE device_id IS NOT NULL
          AND kind = 'signal'
          AND (
@@ -805,7 +805,7 @@ async function getReportsAnalyticsSource(
     ),
     input.executor.first<{ asset_grant_count: number }>(
       `SELECT COUNT(*) AS asset_grant_count
-       FROM (SELECT * FROM device_events WHERE shop_id = ${shop} AND ${ASSET_EFFECTS_CONDITION}) e, json_each(e.effects_json) effect
+       FROM (SELECT * FROM shop_events WHERE shop_id = ${shop} AND ${ASSET_EFFECTS_CONDITION}) e, json_each(e.effects_json) effect
        WHERE json_extract(effect.value, '$.kind') = 'asset' AND json_extract(effect.value, '$.delta') > 0
          AND e.occurred_at >= ? AND e.occurred_at < ? AND e.player_id NOT IN (SELECT value FROM json_each(?))`,
       [periodFromIso, endExclusiveIso, excluded],
@@ -1323,7 +1323,7 @@ async function listPlayerAssets(
          COALESCE(json_extract(e.payload_json, '$.summary'), json_extract(e.payload_json, '$.presentName')) AS event_summary,
          json_extract(e.payload_json, '$.reason') AS event_note,
          e.occurred_at AS created_at
-       FROM (SELECT * FROM device_events WHERE shop_id = ${sqlShop(input.executor)} AND ${ASSET_EFFECTS_CONDITION}) e,
+       FROM (SELECT * FROM shop_events WHERE shop_id = ${sqlShop(input.executor)} AND ${ASSET_EFFECTS_CONDITION}) e,
          json_each(e.effects_json) effect
        INNER JOIN (SELECT * FROM asset_definitions WHERE shop_id = ${sqlShop(input.executor)}) d
          ON d.type = json_extract(effect.value, '$.assetType') AND d.code = json_extract(effect.value, '$.assetCode')

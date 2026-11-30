@@ -527,7 +527,7 @@ describe("merchant TTLock routes and webhook", () => {
 
     const eventRows = sqlite
       .query<{ name: string; payload_json: string }, []>(
-        "SELECT name, payload_json FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.record'",
+        "SELECT name, payload_json FROM shop_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.record'",
       )
       .all();
     expect(eventRows).toHaveLength(1);
@@ -549,7 +549,7 @@ describe("merchant TTLock routes and webhook", () => {
     // Low battery signal fires once upon crossing <= 20%
     const lowRows1 = sqlite
       .query<{ payload_json: string }, []>(
-        "SELECT payload_json FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'",
+        "SELECT payload_json FROM shop_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'",
       )
       .all();
     expect(lowRows1).toHaveLength(1);
@@ -582,12 +582,12 @@ describe("merchant TTLock routes and webhook", () => {
     expect(await alertOnlyInRecords.text()).toBe("success");
     expect(
       sqlite
-        .query("SELECT id FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.record'")
+        .query("SELECT id FROM shop_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.record'")
         .all(),
     ).toHaveLength(2);
     expect(
       sqlite
-        .query("SELECT id FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'")
+        .query("SELECT id FROM shop_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'")
         .all(),
     ).toHaveLength(1);
 
@@ -616,7 +616,7 @@ describe("merchant TTLock routes and webhook", () => {
     );
     expect(
       sqlite
-        .query("SELECT id FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'")
+        .query("SELECT id FROM shop_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'")
         .all(),
     ).toHaveLength(2);
   });
@@ -658,7 +658,7 @@ describe("TTLock remote management", () => {
     const different = await callJson(app, env, "POST", path, ownerToken, { ...body, parameters: { ...body.parameters, keyboardPwd: "006789" } });
     expect(different.status).toBe(409);
     expect(sent).toBe(1);
-    const stored = JSON.stringify(sqlite.query("SELECT payload_json FROM device_events WHERE device_id='door-1'").all()) + JSON.stringify(sqlite.query("SELECT payload_json FROM device_operations WHERE device_id='door-1'").all());
+    const stored = JSON.stringify(sqlite.query("SELECT payload_json FROM shop_events WHERE device_id='door-1'").all()) + JSON.stringify(sqlite.query("SELECT payload_json FROM device_operations WHERE device_id='door-1'").all());
     expect(stored).not.toContain("001234");
     expect(stored).not.toContain("keyboardPwd");
     expect(stored).not.toContain("SECRET");
@@ -709,7 +709,7 @@ describe("TTLock remote management", () => {
     expect(JSON.parse(calls[0]!.params.get("cyclicConfig")!)).toEqual([{ isAllDay: 2, startTime: 480, endTime: 1080, weekDays: [1, 2] }]);
     expect((await callJson(app, env, "POST", path, ownerToken, body)).status).toBe(409);
     expect(calls.length).toBe(1);
-    expect(JSON.stringify(sqlite.query("SELECT payload_json FROM device_events WHERE device_id='door-1'").all())).not.toContain("001234");
+    expect(JSON.stringify(sqlite.query("SELECT payload_json FROM shop_events WHERE device_id='door-1'").all())).not.toContain("001234");
     sqlite.close();
   });
 });

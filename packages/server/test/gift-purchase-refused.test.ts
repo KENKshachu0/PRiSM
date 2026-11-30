@@ -52,7 +52,7 @@ async function fixture() {
         quote: quote ?? await giftCartQuote(giftCartLines(await listSelfServiceGiftOffers(db, "shop", "p1"), items)) }),
     }), env);
   };
-  const events = () => (sqlite.query("SELECT name, player_id, payload_json FROM device_events WHERE capability='shop' ORDER BY rowid").all() as
+  const events = () => (sqlite.query("SELECT name, player_id, payload_json FROM shop_events WHERE capability='shop' ORDER BY rowid").all() as
     Array<{ name: string; player_id: string; payload_json: string }>)
     .map((row) => ({ name: row.name, playerId: row.player_id, payload: JSON.parse(row.payload_json) }));
   return { sqlite, db, buy, events, announced };
@@ -92,7 +92,7 @@ test("a refused receipt leaves a record with why and the picture, and tells the 
     expect(announced[0]!.values.bill.at(-1)).toEqual({ image: PROOF });
 
     // Nothing was sold, and the transfer can still pay for something.
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
     expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 0 });
 
     // The model not answering is a refusal the shop has to hear of too.

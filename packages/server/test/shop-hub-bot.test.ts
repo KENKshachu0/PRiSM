@@ -135,7 +135,7 @@ describe("bot connection", () => {
       const repeat = JSON.parse(ws.sent.at(-1)!);
       expect(repeat.body.error.code).toBe(limit === 5 ? "REDEEM_CODE_MAX_USE_REACHED" : "PRESENT_ONCE_PER_PLAYER_REDEEMED");
       expect((sqlite.query("SELECT COUNT(*) AS n FROM present_claims").get() as { n: number }).n).toBe(Math.min(limit, 20));
-      expect((sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE effects_json IS NOT NULL").get() as { n: number }).n).toBe(Math.min(limit, 20));
+      expect((sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE effects_json IS NOT NULL").get() as { n: number }).n).toBe(Math.min(limit, 20));
       expect((sqlite.query("SELECT COUNT(*) AS n FROM operation_locks").get() as { n: number }).n).toBe(0);
     } finally { sqlite.close(); }
   });
@@ -473,7 +473,7 @@ describe("a bot's commands", () => {
     await hub.webSocketMessage(ws as any, JSON.stringify(command("c4", "redeem", ["GIFT-1234"])));
     await hub.webSocketMessage(ws as any, JSON.stringify(command("c5", "wallet", [], { target: { provider: "onebot", subject: "10002" } })));
     const rows = sqlite.query(
-      "SELECT device_id, capability, kind, name, via, via_resource_id, payload_json FROM device_events WHERE name='bot.command' ORDER BY rowid",
+      "SELECT device_id, capability, kind, name, via, via_resource_id, payload_json FROM shop_events WHERE name='bot.command' ORDER BY rowid",
     ).all() as Array<Record<string, string>>;
     expect(rows.map(({ payload_json: _payload, ...row }) => row)).toEqual(Array(5).fill(
       { device_id: "bot-res", capability: "bot", kind: "signal", name: "bot.command", via: "bot", via_resource_id: "bot-res" },

@@ -70,7 +70,7 @@ describe("pre-fork authenticated Aime machine login",()=>{
       ).get(reply.data.operationId) as {action:string;status:string}|null;
       expect(command).toEqual({action:"aime.scan",status:"succeeded"});
       // The card number reaches the machine but is never written down.
-      expect(JSON.stringify(sqlite.query("SELECT * FROM device_events").all())).not.toContain("01234567890123456789");
+      expect(JSON.stringify(sqlite.query("SELECT * FROM shop_events").all())).not.toContain("01234567890123456789");
       const op=sqlite.query(
         "SELECT status FROM player_operations WHERE id=?",
       ).get(reply.data.operationId) as {status:string}|null;
@@ -149,8 +149,8 @@ describe("direct-connect card login result",()=>{
       body:JSON.stringify({ticket:ctx.ticket,cardId:"card-one"}),
     }),ctx.env);
     const reply=(await res.json()) as {data:{card:string;coin?:{status:string;reason?:string}}};
-    const bound=ctx.sqlite.query("SELECT device_id,player_id,via,payload_json FROM device_events WHERE name='card.bound'").all();
-    const logged=JSON.stringify(ctx.sqlite.query("SELECT payload_json FROM device_events").all());
+    const bound=ctx.sqlite.query("SELECT device_id,player_id,via,payload_json FROM shop_events WHERE name='card.bound'").all();
+    const logged=JSON.stringify(ctx.sqlite.query("SELECT payload_json FROM shop_events").all());
     ctx.sqlite.close();
     return {res,reply:reply.data,cards,presses,bound,logged};
   }

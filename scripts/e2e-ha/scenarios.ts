@@ -132,7 +132,7 @@ function d1(): Database {
 const liveConnections = () =>
   (d1().query("SELECT connection_id FROM ha_event_connections WHERE shop_id=?").all(shop.id) as { connection_id: string }[]).map((row) => row.connection_id);
 const eventCount = (deviceId: string, capability: string) =>
-  (d1().query("SELECT count(*) AS n FROM device_events WHERE device_id=? AND capability=?").get(deviceId, capability) as { n: number }).n;
+  (d1().query("SELECT count(*) AS n FROM shop_events WHERE device_id=? AND capability=?").get(deviceId, capability) as { n: number }).n;
 async function until<T>(what: string, produce: () => T | Promise<T>, ms = 15_000): Promise<T | null> {
   const end = Date.now() + ms;
   while (Date.now() < end) {

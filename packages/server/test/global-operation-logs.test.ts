@@ -97,7 +97,7 @@ async function seedShop(sqlite: Database) {
   );
   // Seed one device event tied to res-1
   sqlite.run(
-    "INSERT INTO device_events(shop_id, id, device_id, capability, kind, name, origin, player_id, payload_json, occurred_at) VALUES ('shop-1','ev-res-1','res-1','coin','signal','coin','platform','player-1','{}',?)",
+    "INSERT INTO shop_events(shop_id, id, device_id, capability, kind, name, origin, player_id, payload_json, occurred_at) VALUES ('shop-1','ev-res-1','res-1','coin','signal','coin','platform','player-1','{}',?)",
     [new Date("2026-11-20T05:00:00.000Z").toISOString()],
   );
   // Seed a legacy staff token for /staff/events check

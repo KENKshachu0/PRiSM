@@ -191,7 +191,7 @@ describe("merchant host file management & PowerShell routes", () => {
     expect(await mgrRes.json()).toMatchObject({ ok: true, result: { stdout: "ok\n", exitCode: 0, timedOut: false } });
   });
 
-  it("scales DO timeout dynamically for PowerShell and keeps transient script/content out of device_events", async () => {
+  it("scales DO timeout dynamically for PowerShell and keeps transient script/content out of shop_events", async () => {
     const { app, env, sqlite, callLogs, setReply } = fixture();
 
     setReply({ ok: true, result: { stdout: "done", stderr: "", exitCode: 0, timedOut: false, durationMs: 120 } });
@@ -219,7 +219,7 @@ describe("merchant host file management & PowerShell routes", () => {
     );
     expect(bigRes.status).toBe(422);
 
-    // Valid fs.write sends content via transient without persisting content in device_events.
+    // Valid fs.write sends content via transient without persisting content in shop_events.
     setReply({ ok: true, result: { path: "D:\\Games\\note.txt", bytesWritten: 12 } });
     const writeRes = await app.fetch(
       new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
@@ -230,7 +230,7 @@ describe("merchant host file management & PowerShell routes", () => {
       env,
     );
     expect(writeRes.status).toBe(200);
-    const storedEvents = sqlite.query<{ payload_json: string }, []>("SELECT payload_json FROM device_events").all();
+    const storedEvents = sqlite.query<{ payload_json: string }, []>("SELECT payload_json FROM shop_events").all();
     const joined = storedEvents.map((e) => e.payload_json).join("\n");
     expect(joined).not.toContain("secret-body!");
     expect(joined).not.toContain("\"stdout\":\"done\"");
@@ -451,7 +451,7 @@ describe("Launcher remote downloads", () => {
 });
 
 describe("Launcher archive extraction", () => {
-  it("relays extract, silent status polling, cancel, and keeps password out of device_events", async () => {
+  it("relays extract, silent status polling, cancel, and keeps password out of shop_events", async () => {
     const { app, env, sqlite, callLogs, setReply } = fixture();
     setReply({
       ok: true,
@@ -491,7 +491,7 @@ describe("Launcher archive extraction", () => {
       password: "super-secret-archive-pw",
     });
 
-    const storedEvents = sqlite.query<{ payload_json: string }, []>("SELECT payload_json FROM device_events").all();
+    const storedEvents = sqlite.query<{ payload_json: string }, []>("SELECT payload_json FROM shop_events").all();
     expect(storedEvents.map((e) => e.payload_json).join("\n")).not.toContain("super-secret-archive-pw");
 
     const pollRes = await app.fetch(
@@ -543,12 +543,12 @@ describe("Launcher task center and maintenance", () => {
   it("reads tasks without adding audit noise and relays maintenance/retries", async () => {
     const { app, env, sqlite, callLogs, setReply } = fixture();
     setReply({ ok: true, result: { maintenance: true, tasks: [{ kind: "download", task: { taskId: "dl_1", status: "failed" } }] } });
-    const before = (sqlite.query("SELECT count(*) AS n FROM device_events").get() as { n: number }).n;
+    const before = (sqlite.query("SELECT count(*) AS n FROM shop_events").get() as { n: number }).n;
     const response = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/tasks"), env);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ ok: true, maintenance: true, tasks: [{ kind: "download" }] });
     expect(callLogs[0]?.method).toBe("host.tasks.list");
-    expect((sqlite.query("SELECT count(*) AS n FROM device_events").get() as { n: number }).n).toBe(before);
+    expect((sqlite.query("SELECT count(*) AS n FROM shop_events").get() as { n: number }).n).toBe(before);
     for (const input of [{ action: "maintenance.set", enabled: true }, { action: "tasks.retry", taskId: "dl_1" }, { action: "tasks.remove", taskId: "dl_1" }, { action: "stop" }]) {
       const result = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),

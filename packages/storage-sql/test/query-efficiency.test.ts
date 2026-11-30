@@ -74,7 +74,7 @@ test("SQL repositories batch repeated reads and writes", async () => {
   expect(settlement?.adjustments).toHaveLength(1);
 });
 
-test("device_events queries use name and asset-effect partial indexes", async () => {
+test("shop_events queries use name and asset-effect partial indexes", async () => {
   const db = new Database(":memory:");
   for (const statement of sqliteSchema) db.run(statement);
   const now = new Date("2026-11-30T07:00:00.000Z");
@@ -97,7 +97,7 @@ test("device_events queries use name and asset-effect partial indexes", async ()
     names: ["gift.purchased", "gift.redeemed", "kiosk.exchanged"],
     limit: 50,
   });
-  expect(explain(executed[0]!)).toContain("device_events_orders");
+  expect(explain(executed[0]!)).toContain("shop_events_orders");
   expect(explain(executed[0]!)).not.toContain("TEMP B-TREE");
 
   executed.length = 0;
@@ -105,19 +105,19 @@ test("device_events queries use name and asset-effect partial indexes", async ()
     names: ["gift.purchased"],
     limit: 50,
   });
-  expect(explain(executed[0]!)).toContain("device_events_shop_name");
+  expect(explain(executed[0]!)).toContain("shop_events_shop_name");
   expect(explain(executed[0]!)).not.toContain("TEMP B-TREE");
 
   executed.length = 0;
   await readModels.staffQueries.getPlayerAssets!("player-1");
-  expect(explain(executed[0]!)).toContain("device_events_player_asset_effects");
+  expect(explain(executed[0]!)).toContain("shop_events_player_asset_effects");
 
   executed.length = 0;
   await readModels.staffQueries.getReportsSummary!({
     from: new Date("2026-11-01T00:00:00.000Z"),
     to: new Date("2026-12-01T00:00:00.000Z"),
   });
-  expect(explain(executed[0]!)).toContain("device_events_asset_effects");
+  expect(explain(executed[0]!)).toContain("shop_events_asset_effects");
 });
 
 function sqliteExecutor(db: Database): SqlExecutor {

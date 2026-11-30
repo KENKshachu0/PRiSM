@@ -1787,9 +1787,9 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
     c.env.DB.prepare("DELETE FROM machine_tickets WHERE machine_id=?").bind(id),
     c.env.DB.prepare("DELETE FROM device_capabilities WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     // An event that changed something stays, and keeps saying where it happened.
-    c.env.DB.prepare(`UPDATE device_events SET device_id=NULL, payload_json=json_insert(payload_json, '$.resourceName',
+    c.env.DB.prepare(`UPDATE shop_events SET device_id=NULL, payload_json=json_insert(payload_json, '$.resourceName',
       (SELECT name FROM machines WHERE shop_id=?1 AND id=?2)) WHERE shop_id=?1 AND device_id=?2 AND effects_json IS NOT NULL`).bind(machine.shop_id, id),
-    c.env.DB.prepare("DELETE FROM device_events WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
+    c.env.DB.prepare("DELETE FROM shop_events WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM device_state WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM machines WHERE id=? AND shop_id=?").bind(id, machine.shop_id),
     // Remove auto-owned 1:1 edge nodes belonging to this resource.
