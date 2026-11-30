@@ -30,7 +30,7 @@
 
 否决和撤销否决各是一个新事件（`order.voided`、`order.restored`），`payload.orderEventId` 指向订单事件，`staff_id` 是操作人，`payload.reason` 是填写的原因。订单事件本身不修改。订单当前状态取最后一个标记，没有标记过的订单有效。这两种事件出现在操作记录的「充值与兑换」分类里。
 
-统计有效订单时，从上表三种事件里排除最后一个标记为 `order.voided` 的订单；查询条件已由 `listShopEvents` 的 `orderStatus` 提供，部分索引 `device_events_order_marks` 支撑。
+统计有效订单时，从上表三种事件里排除最后一个标记为 `order.voided` 的订单；查询条件已由 `listShopEvents` 的 `orderStatus` 提供，部分索引 `shop_events_order_marks` 支撑。
 
 ## 接口与后台
 

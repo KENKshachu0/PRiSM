@@ -929,7 +929,7 @@ describe("self-service purchase through the page action", () => {
       expect((await press(payload, operationId)).page.blocks).toEqual(granted.page.blocks);
       expect(sqlite.query("SELECT data FROM self_service_gift_order_proofs ORDER BY position").all()).toEqual(proofs.map((data) => ({ data })));
       // The record names the order; the pictures are read from it, not kept in the event.
-      expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name LIKE 'gift.%' AND payload_json LIKE '%base64%'").get()).toEqual({ n: 0 });
+      expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name LIKE 'gift.%' AND payload_json LIKE '%base64%'").get()).toEqual({ n: 0 });
       // A client that does not know `sheet.close` sends it: it gets the form back, not an error.
       const closed = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/player/action", {
         method: "POST", headers,
@@ -937,7 +937,7 @@ describe("self-service purchase through the page action", () => {
       }), env);
       expect(((await closed.json()) as { data: { ok: boolean; page: Page } }).data.page.blocks.map((block) => block.kind))
         .toEqual(["segments"]);
-      expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
+      expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
 
       // A once-only item already claimed is in no cart: its checkout is empty.
       sqlite.run("UPDATE presents SET once_per_player=1 WHERE id='gift'");
@@ -1063,7 +1063,7 @@ it("tests receipt recognition using saved recipient rules without granting or re
     expect(passed).toMatchObject({ passed: true, timeZone: "Asia/Shanghai" });
     expect(passed.extracted.recipient).toBe("月见游戏室");
     expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 0 });
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
     recipient = "其他收款方";
     expect((await test()).reasons[0]).toContain("关键词不匹配");
     recipient = "月见游戏室";

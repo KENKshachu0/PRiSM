@@ -93,7 +93,7 @@ async function fixture(options: { climate?: boolean; legacy?: boolean } = {}) {
     "SELECT device_id, value_json, changed_at FROM device_state WHERE key='power' ORDER BY device_id",
   );
   const changes = (capability: string) => rows<{ name: string; payload_json: string }>(
-    `SELECT name, payload_json FROM device_events WHERE kind='change' AND capability='${capability}' ORDER BY occurred_at, id`,
+    `SELECT name, payload_json FROM shop_events WHERE kind='change' AND capability='${capability}' ORDER BY occurred_at, id`,
   );
   const watched = () => rows<{ connection_id: string }>("SELECT connection_id FROM ha_event_connections").map((row) => row.connection_id);
   const facts = async (deviceId: string) => readLiveState(db, SHOP, (await loadResource(db, SHOP, deviceId))!);

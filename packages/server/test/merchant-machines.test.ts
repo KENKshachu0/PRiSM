@@ -81,7 +81,7 @@ describe("pre-fork merchant machine lifecycle",()=>{
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name) VALUES ('shop-1','cab','cab','Cabinet')");
     const payload = { coins: 2, previousCredit: 4, credit: 6 };
     for (const id of ["a", "b", "c"]) {
-      sqlite.run(`INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at)
+      sqlite.run(`INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at)
         VALUES ('shop-1',?,'cab','hinata_io','signal','cabinet.coin','device',?,'2026-10-29T16:08:00.000Z')`, [id, JSON.stringify(payload)]);
     }
     const get = async (query: string) => (await (await app.fetch(new Request(
@@ -102,7 +102,7 @@ describe("pre-fork merchant machine lifecycle",()=>{
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name) VALUES ('shop-1','cab','cab','Cabinet'),('shop-1','bot','bot','前台 Bot')");
     const insert = (id: string, device: string, kind: string, name: string, via: string | null, viaResource: string | null, at: string) =>
       sqlite.run(
-        `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at,via,via_resource_id)
+        `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at,via,via_resource_id)
          VALUES ('shop-1',?,?,'hinata_io',?,?,?,'platform','{}',?,?,?)`,
         [id, device, kind, name, kind === "signal" ? null : "op-1", at, via, viaResource],
       );
@@ -149,13 +149,13 @@ describe("pre-fork merchant machine lifecycle",()=>{
       ["UTC", "2026-10-29T16:08:00.000Z", "2026-10-29T16:08:00.000Z"],
     ] as const) {
       sqlite.run("INSERT OR REPLACE INTO app_settings(shop_id,key,value_json) VALUES ('shop-1','store.profile',?)", [JSON.stringify({ timeZone: zone })]);
-      sqlite.run(`INSERT OR REPLACE INTO device_events(shop_id,id,device_id,capability,kind,name,origin,occurred_at)
+      sqlite.run(`INSERT OR REPLACE INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,occurred_at)
         VALUES ('shop-1','event','cab','power','request','power.off','platform',?)`, [at]);
       const response = await api.fetch(new Request("https://prism.test/api/v1/merchant/machines/cab/events"), env);
       expect(response.status).toBe(200);
       const body = await response.json() as { data: { events: { at: string }[] } };
       expect(body.data.events[0]!.at).toBe(expected);
-      expect(sqlite.query("SELECT occurred_at FROM device_events WHERE id='event'").get()).toEqual({ occurred_at: at });
+      expect(sqlite.query("SELECT occurred_at FROM shop_events WHERE id='event'").get()).toEqual({ occurred_at: at });
     }
     sqlite.close();
   });
@@ -181,13 +181,13 @@ describe("pre-fork merchant machine lifecycle",()=>{
     expect(updated.machine.name).toBe("Renamed Cabinet");
     expect(updated.machine.aliases).toEqual(["arcade","cabinet"]);
     // A visit started there changed something and outlives it; a report of the device does not.
-    sqlite.run(`INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at,effects_json)
+    sqlite.run(`INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at,effects_json)
       VALUES ('shop-1','visit',?,'shop','signal','session.started','platform','{"sessionId":"s1"}','2026-01-01','[{"kind":"visit"}]'),
              ('shop-1','report',?,'power','signal','power.report','device','{}','2026-01-01',NULL)`,[first.machine.id,first.machine.id]);
     const removed=await app.fetch(new Request(`https://prism.test/api/v1/merchant/machines/${first.machine.id}`,{method:"DELETE"}),env);
     expect(removed.status).toBe(200);
     expect(sqlite.query("SELECT id FROM machines WHERE id=?").get(first.machine.id)).toBeNull();
-    expect(sqlite.query("SELECT id,device_id,json_extract(payload_json,'$.resourceName') AS name FROM device_events WHERE id IN ('visit','report')").all())
+    expect(sqlite.query("SELECT id,device_id,json_extract(payload_json,'$.resourceName') AS name FROM shop_events WHERE id IN ('visit','report')").all())
       .toEqual([{id:"visit",device_id:null,name:"Renamed Cabinet"}]);
   });
   it("binds capabilities and keeps them through an edit that does not mention them",async()=>{

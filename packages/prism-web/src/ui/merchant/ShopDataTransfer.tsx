@@ -60,6 +60,8 @@ const labels: Record<string, string> = {
   table_seats: "桌游座位",
   mahjong_seats: "桌游座位",
   device_operations: "设备操作记录",
+  shop_events: "店铺事件",
+  // Backups up to v10.
   device_events: "设备事件",
   device_state: "设备状态",
   // Tables of v2 backups, converted on import.

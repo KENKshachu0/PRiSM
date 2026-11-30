@@ -53,7 +53,7 @@ test("the asset tables become events that say what changed, and the copies of pu
 
 test("the migration and a backup import convert history with the same statements", () => {
   const migration = splitD1MigrationStatements(read(MIGRATION)).map(oneLine);
-  for (const statement of assetHistoryEventStatements("asset_transactions", "asset_ledger_entries")) {
+  for (const statement of assetHistoryEventStatements("asset_transactions", "asset_ledger_entries", "device_events")) {
     expect(migration.some((applied) => applied.endsWith(oneLine(statement)))).toBe(true);
   }
 });

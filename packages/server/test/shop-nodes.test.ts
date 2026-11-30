@@ -295,7 +295,7 @@ describe("IoT & Launcher server-driven node architecture", () => {
     // Hardware node reports a coin feedback pulse on GPIO 13 -> recorded as standard `cabinet.coin` signal.
     await relay.webSocketMessage(ws as any, JSON.stringify({ jsonrpc: "2.0", method: "event.gpio", params: { pin: 13, edge: "falling", count: 1 } }));
     const signals = sqlite.query<{ device_id: string; capability: string; name: string }, []>(
-      "SELECT device_id, capability, name FROM device_events WHERE kind = 'signal'",
+      "SELECT device_id, capability, name FROM shop_events WHERE kind = 'signal'",
     ).all();
     expect(signals).toContainEqual({ device_id: "arc-1", capability: "occupancy", name: "occupancy.started" });
     expect(signals).toContainEqual({ device_id: "arc-1", capability: "coin", name: "cabinet.coin" });
@@ -427,7 +427,7 @@ describe("IoT & Launcher server-driven node architecture", () => {
     expect(psOutcome.operation.status).toBe("succeeded");
     expect(psOutcome.result).toMatchObject({ stdout: "proc\n", exitCode: 0, timedOut: false });
 
-    // Launcher proactive terminal download & game auto-restart events -> persisted in device_events.
+    // Launcher proactive terminal download & game auto-restart events -> persisted in shop_events.
     await lnRelay.relay.webSocketMessage(
       lnWs as any,
       JSON.stringify({
@@ -510,7 +510,7 @@ describe("IoT & Launcher server-driven node architecture", () => {
     );
     const hostEvents = (
       await db
-        .prepare("SELECT name, payload_json FROM device_events WHERE shop_id = 'shop-1' AND device_id = 'pc-1' AND capability = 'host' AND kind = 'signal' ORDER BY rowid")
+        .prepare("SELECT name, payload_json FROM shop_events WHERE shop_id = 'shop-1' AND device_id = 'pc-1' AND capability = 'host' AND kind = 'signal' ORDER BY rowid")
         .bind()
         .all<{ name: string; payload_json: string }>()
     ).results;

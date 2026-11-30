@@ -104,7 +104,7 @@ async function fixture() {
     state("cab", "power", "power", "off");
     state("cab", "climate", "view", view);
   };
-  const recorded = () => (sqlite.query("SELECT (SELECT COUNT(*) FROM device_events WHERE kind='change') + (SELECT COUNT(*) FROM device_state) AS n").get() as { n: number }).n;
+  const recorded = () => (sqlite.query("SELECT (SELECT COUNT(*) FROM shop_events WHERE kind='change') + (SELECT COUNT(*) FROM device_state) AS n").get() as { n: number }).n;
   return { sqlite, db, env, call, json, jsonAs, ticket, watch, recorded, hub, connection };
 }
 
@@ -243,7 +243,7 @@ describe("device page state", () => {
       expect(ha.calls.slice(1).map((entry) => entry.path).sort()).toEqual(["/api/states/climate.room", "/api/states/switch.cab"]);
       expect(hub.reads).toEqual([["shop-id", "cab", { power: "on", climate: view }]]);
       // Only the request and its result are logged; a read is not recorded as a state change.
-      expect((sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE kind='change'").get() as { n: number }).n).toBe(0);
+      expect((sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE kind='change'").get() as { n: number }).n).toBe(0);
       expect(recorded()).toBe(0);
     } finally { ha.spy.mockRestore(); sqlite.close(); }
   });

@@ -1882,7 +1882,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       [shopId, yesterdayAfternoonUtc],
     );
     sqlite.run(
-      `INSERT INTO device_events(shop_id,id,capability,kind,name,origin,player_id,payload_json,occurred_at,effects_json) VALUES (?,'ale_1','shop','signal','wallet.adjusted','platform','p_a','{}',?,'[{"kind":"asset","assetType":"currency","assetCode":"paid","delta":5000,"reason":"topup"}]')`,
+      `INSERT INTO shop_events(shop_id,id,capability,kind,name,origin,player_id,payload_json,occurred_at,effects_json) VALUES (?,'ale_1','shop','signal','wallet.adjusted','platform','p_a','{}',?,'[{"kind":"asset","assetType":"currency","assetCode":"paid","delta":5000,"reason":"topup"}]')`,
       [shopId, todayEarlyUtc],
     );
 
@@ -2059,7 +2059,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     // 1) Normal 90m session with a coin at +40m and a valid resource.visited at +45m -> 90m effective, 0 inactive
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,ended_at,status,payment_status) VALUES (?,?,?,?,?,'closed','paid')", [shopId, "s_norm", "p_norm", isoAt(todayStartMs), isoAt(todayStartMs + 90 * 60_000)]);
     sqlite.run("INSERT INTO device_operations(shop_id,id,device_id,capability,action,player_id,status,counts_as_play,requested_at) VALUES (?,'op_norm','cab_high','coin','coin','p_norm','succeeded',1,?)", [shopId, isoAt(todayStartMs + 40 * 60_000)]);
-    sqlite.run("INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,via) VALUES (?,'ev_visit','cab_high','shop','signal','resource.visited','platform','p_norm','{}',?,'page')", [shopId, isoAt(todayStartMs + 45 * 60_000)]);
+    sqlite.run("INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,via) VALUES (?,'ev_visit','cab_high','shop','signal','resource.visited','platform','p_norm','{}',?,'page')", [shopId, isoAt(todayStartMs + 45 * 60_000)]);
     sqlite.run("INSERT INTO player_checkouts(shop_id,id,player_id,subtotal,total,status,settled_at) VALUES (?,?,?,?,?,'settled',?)", [shopId, "co_norm", "p_norm", 3000, 3000, isoAt(todayStartMs + 90 * 60_000)]);
     sqlite.run("INSERT INTO settlements(shop_id,id,session_id,checkout_id,subtotal,total,status,settled_at) VALUES (?,?,?,?,?,?,'settled',?)", [shopId, "st_norm", "s_norm", "co_norm", 3000, 3000, isoAt(todayStartMs + 90 * 60_000)]);
 
@@ -2068,15 +2068,15 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const zombStartMs = zombEndMs - 50 * 60 * 60_000;
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,ended_at,status,payment_status) VALUES (?,?,?,?,?,'closed','paid')", [shopId, "s_zomb", "p_zomb", isoAt(zombStartMs), isoAt(zombEndMs)]);
     sqlite.run(
-      "INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at) VALUES (?,'ev_card','cab_low','hinata_io','signal','card.consumed','device','p_zomb','{}',?)",
+      "INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at) VALUES (?,'ev_card','cab_low','hinata_io','signal','card.consumed','device','p_zomb','{}',?)",
       [shopId, isoAt(zombStartMs + 30 * 60_000)],
     );
     sqlite.run(
-      "INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,player_id,staff_id,payload_json,occurred_at) VALUES (?,'ev_settle',NULL,'shop','signal','checkout.settled','platform','p_zomb',NULL,'{}',?)",
+      "INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,staff_id,payload_json,occurred_at) VALUES (?,'ev_settle',NULL,'shop','signal','checkout.settled','platform','p_zomb',NULL,'{}',?)",
       [shopId, isoAt(zombEndMs - 5 * 60_000)],
     );
     sqlite.run(
-      "INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,player_id,staff_id,payload_json,occurred_at) VALUES (?,'ev_staff',NULL,'shop','signal','wallet.adjusted','platform','p_zomb','staff_1','{}',?)",
+      "INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,staff_id,payload_json,occurred_at) VALUES (?,'ev_staff',NULL,'shop','signal','wallet.adjusted','platform','p_zomb','staff_1','{}',?)",
       [shopId, isoAt(zombEndMs - 2 * 60_000)],
     );
     sqlite.run("INSERT INTO player_checkouts(shop_id,id,player_id,subtotal,total,status,settled_at) VALUES (?,?,?,?,?,'settled',?)", [shopId, "co_zomb", "p_zomb", 12000, 12000, isoAt(zombEndMs)]);
@@ -2100,12 +2100,12 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     }
     // Physical reader card.consumed (operation_id IS NULL) counts in swipes, while virtual op-linked card.consumed does not double-count
     for (let i = 0; i < 3; i += 1) {
-      sqlite.run("INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,player_id,payload_json,occurred_at) VALUES (?,?,'cab_zero','hinata_io','signal','card.consumed',NULL,'device','p_norm','{}',?)", [shopId, `ev_zr_phy_${i}`, isoAt(todayStartMs + (15 + i) * 60_000)]);
+      sqlite.run("INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,player_id,payload_json,occurred_at) VALUES (?,?,'cab_zero','hinata_io','signal','card.consumed',NULL,'device','p_norm','{}',?)", [shopId, `ev_zr_phy_${i}`, isoAt(todayStartMs + (15 + i) * 60_000)]);
     }
-    sqlite.run("INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,player_id,payload_json,occurred_at) VALUES (?,'ev_zr_virt','cab_zero','hinata_io','signal','card.consumed','op_zr_s_0','device','p_norm','{}',?)", [shopId, isoAt(todayStartMs + 10 * 60_000)]);
+    sqlite.run("INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,player_id,payload_json,occurred_at) VALUES (?,'ev_zr_virt','cab_zero','hinata_io','signal','card.consumed','op_zr_s_0','device','p_norm','{}',?)", [shopId, isoAt(todayStartMs + 10 * 60_000)]);
     // Valid resource link visits (both linked and unlinked) feed the heat ranking without inflating hardware operations
-    sqlite.run("INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,via) VALUES (?,'ev_qr_1','qr_entry','shop','signal','resource.visited','platform','p_short','{}',?,'page')", [shopId, isoAt(todayStartMs + 50 * 60_000)]);
-    sqlite.run("INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,via) VALUES (?,'ev_qr_2','qr_entry','shop','signal','resource.visited','platform',NULL,'{\"userId\":\"u_unlinked\"}',?,'page')", [shopId, isoAt(todayStartMs + 51 * 60_000)]);
+    sqlite.run("INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,via) VALUES (?,'ev_qr_1','qr_entry','shop','signal','resource.visited','platform','p_short','{}',?,'page')", [shopId, isoAt(todayStartMs + 50 * 60_000)]);
+    sqlite.run("INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,via) VALUES (?,'ev_qr_2','qr_entry','shop','signal','resource.visited','platform',NULL,'{\"userId\":\"u_unlinked\"}',?,'page')", [shopId, isoAt(todayStartMs + 51 * 60_000)]);
 
     const [analyticsRes, sourceRes] = await Promise.all([
       app.fetch(

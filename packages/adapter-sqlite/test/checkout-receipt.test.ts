@@ -46,7 +46,7 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   expect(await queries("other").getLatestPlayerCheckout!("player")).toBeNull();
   expect(await queries("shop").getLatestPlayerCheckout!("other")).toBeNull();
   db.run("DELETE FROM checkout_timelines");
-  db.run("DELETE FROM device_events");
+  db.run("DELETE FROM shop_events");
   for (const [shop, name] of [["shop", "入场方案"], ["other", "其他店方案"]]) {
     db.run("INSERT INTO pricing_configs (shop_id, id, kind, name, enabled, status, provider_json, created_at, updated_at) VALUES (?, 'plan-entry', 'time.priority', ?, 0, 'archived', '{}', ?, ?)", [shop!, name!, now().toISOString(), now().toISOString()]);
   }

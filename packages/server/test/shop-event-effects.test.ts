@@ -98,7 +98,7 @@ test("a player's asset history reads why off the events, which outlive the resou
   expect(await history()).toHaveLength(3);
 
   // History carried over from the old tables explains holdings, and is left out of the operation records.
-  sqlite.run("INSERT INTO device_events(shop_id,id,capability,kind,name,origin,player_id,payload_json,occurred_at) VALUES ('shop','old','shop','signal','assets.recorded','platform','p1','{}',?)", [NOW]);
+  sqlite.run("INSERT INTO shop_events(shop_id,id,capability,kind,name,origin,player_id,payload_json,occurred_at) VALUES ('shop','old','shop','signal','assets.recorded','platform','p1','{}',?)", [NOW]);
   expect((await listShopOperationEvents(db, "shop", {})).events.map((event) => event.name)).not.toContain("assets.recorded");
 });
 

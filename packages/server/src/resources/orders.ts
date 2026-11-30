@@ -63,7 +63,7 @@ export async function listShopOrders(db: D1DatabaseLike, shopId: string, query: 
 /** Voids an order, or takes the voiding back. What the player got stays theirs either way. */
 export async function markShopOrder(db: D1DatabaseLike, shopId: string, store: ShopEventStore,
   input: { orderId: string; voided: boolean; staffId: string; reason?: string }) {
-  const order = await db.prepare(`SELECT player_id FROM device_events WHERE shop_id=? AND id=? AND capability='shop'
+  const order = await db.prepare(`SELECT player_id FROM shop_events WHERE shop_id=? AND id=? AND capability='shop'
     AND name IN (SELECT value FROM json_each(?))`).bind(shopId, input.orderId, JSON.stringify(Object.values(ORDER_EVENTS)))
     .first<{ player_id: string }>();
   if (!order) jsonError(404, "没有找到这个订单", "ORDER_NOT_FOUND");

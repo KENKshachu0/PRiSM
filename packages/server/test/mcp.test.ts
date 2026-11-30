@@ -388,7 +388,7 @@ test("MCP writers reuse normal APIs with idempotent player, wallet, asset and ch
   expect((await callTool(tokens.access_token, "checkout_player", checkout)).isError).not.toBe(true);
   expect((await callTool(tokens.access_token, "checkout_player", checkout)).structuredContent.replayed).toBe(true);
   expect(db.query("SELECT count(*) AS count FROM player_checkouts WHERE player_id=?").get(playerId)).toEqual({ count: 1 });
-  expect(db.query("SELECT count(*) AS count FROM device_events WHERE shop_id='a' AND name='checkout.settled'").get()).toEqual({ count: 1 });
+  expect(db.query("SELECT count(*) AS count FROM shop_events WHERE shop_id='a' AND name='checkout.settled'").get()).toEqual({ count: 1 });
 });
 
 test("read-only scope and current staff permissions cannot be bypassed by write tools or refresh", async () => {

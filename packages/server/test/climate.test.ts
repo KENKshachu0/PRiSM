@@ -175,7 +175,7 @@ describe("climate capability", () => {
       fanMode: "auto", fanModes: ["auto", "low", "medium", "high"],
     });
     const count = (table: string) => (sqlite.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
-    expect(count("device_events")).toBe(0);
+    expect(count("shop_events")).toBe(0);
     expect(count("device_state")).toBe(0);
   });
 

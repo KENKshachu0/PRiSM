@@ -33,7 +33,7 @@ export function replaceBusinessStatements(
     "table_seats",
     "player_cards",
     "resource_occupancies",
-    "device_events",
+    "shop_events",
     "device_operations",
     "device_state",
     "checkout_report_states",

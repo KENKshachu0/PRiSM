@@ -12,7 +12,7 @@ describe("migration 0061: rename mahjong capability and mahjong_seats to table/t
     const sqlite = new Database(":memory:");
     sqlite.run("PRAGMA foreign_keys=OFF");
     for (const filename of readdirSync(migrationDir)
-      .filter((name) => name.endsWith(".sql") && !name.startsWith("0061_"))
+      .filter((name) => name.endsWith(".sql") && name < "0061_table_capability.sql")
       .sort()) {
       for (const statement of splitD1MigrationStatements(readFileSync(resolve(migrationDir, filename), "utf8"))) {
         sqlite.run(statement);

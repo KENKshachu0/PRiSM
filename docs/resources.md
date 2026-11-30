@@ -55,7 +55,7 @@
 
 设置了方案的资源，其方案必须在玩家这里处于计费中，才能使用该资源，无论有没有硬件；免费资源直接可用（门锁、麻将桌仍要求是本店玩家）。设备动作的同一校验是 `resourceBilling.admits`：免费，或方案正在计费。
 
-1. 玩家扫码后，经 `/t/:shopCode/:publicId`（无登录态、不写库）拿到导航 ticket 后访问 `/api/v1/devices/session/bootstrap`、`/session/page`、`/session/state` 或 `/machines/session*`；只要是**已登录账号**对**有效可用资源**（未停用、非 Bot、ticket 有效）的访问，会在 `device_events` 中写入一条 `resource.visited`（`capability = 'shop'`、`kind = 'signal'`、`via = 'page'`），并按同一 `(shop, resource, user, ticket)` 去重（页面轮询与重刷同票据不重复写入；尚未在本店建立玩家档案时 `player_id` 为空并在 `payload.userId` 留存用户 ID）。该事件可在资源「操作记录」中查看，并计入经营统计热门资源的综合热度。
+1. 玩家扫码后，经 `/t/:shopCode/:publicId`（无登录态、不写库）拿到导航 ticket 后访问 `/api/v1/devices/session/bootstrap`、`/session/page`、`/session/state` 或 `/machines/session*`；只要是**已登录账号**对**有效可用资源**（未停用、非 Bot、ticket 有效）的访问，会在 `shop_events` 中写入一条 `resource.visited`（`capability = 'shop'`、`kind = 'signal'`、`via = 'page'`），并按同一 `(shop, resource, user, ticket)` 去重（页面轮询与重刷同票据不重复写入；尚未在本店建立玩家档案时 `player_id` 为空并在 `payload.userId` 留存用户 ID）。该事件可在资源「操作记录」中查看，并计入经营统计热门资源的综合热度。
 2. 玩家扫码，页面读取 `GET /api/v1/devices/session/bootstrap`。只读，不会开始任何计费。
 2. 方案未在计费时，`state.gate` 为 `entry`，`state.billing.preview` 给出确认后会开始、结束和继续的方案，以及 `revision`。资源无法计费时，`state.billing.error` 给出原因，页面不提供确认。页面标题为「计费规则」，下面是一张卡片，内容见下文「扫码页的计费规则」。没有 `rules` 时（旧接口）按「新增方案」「结束方案」「保留方案」三行显示。无法计费时标题为「暂时无法使用」。确认按钮统一为「确认」。计费已开始后的操作页面不再显示计费规则。
 3. 玩家确认，调用 `POST /api/v1/shops/:shopCode/player/session/start`，带上 `expectedRevision`。服务端重新计算；状态已变化时返回 `PRICING_STATE_REVISION_MISMATCH`，不按过期的预览执行。

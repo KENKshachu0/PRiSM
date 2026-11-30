@@ -360,7 +360,7 @@ describe("reading and acting on the page", () => {
     expect(coinOf(refused.data.page).enabled).toBe(false);
     // That someone tried is an event of the resource: who, from where, and why not.
     const tried = sqlite.query(
-      "SELECT kind, capability, origin, via, player_id IS NOT NULL AS by_player, json_extract(payload_json,'$.code') AS code FROM device_events WHERE name='coin.refused'",
+      "SELECT kind, capability, origin, via, player_id IS NOT NULL AS by_player, json_extract(payload_json,'$.code') AS code FROM shop_events WHERE name='coin.refused'",
     ).all();
     expect(tried).toEqual([{ kind: "signal", capability: "coin", origin: "platform", via: "page", by_player: 1, code: "COIN_CABINET_FULL" }]);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM device_operations WHERE action='coin'").get()).toEqual({ n: 0 });
@@ -472,12 +472,12 @@ describe("reading and acting on the page", () => {
     await page(false);
     const invalid = await app.fetch(new Request("https://prism.test/api/v1/devices/session/page?ticket=bad-ticket", { headers: headers() }), env);
     expect(invalid.status).toBe(410);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='resource.visited'").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='resource.visited'").get()).toEqual({ n: 0 });
 
     // 2. Signed-in valid visit via /session/page records one event with player_id
     const first = await page(true);
     expect(first.status).toBe(200);
-    const visits1 = sqlite.query("SELECT id, device_id, capability, kind, name, origin, player_id, via, payload_json FROM device_events WHERE name='resource.visited'").all() as any[];
+    const visits1 = sqlite.query("SELECT id, device_id, capability, kind, name, origin, player_id, via, payload_json FROM shop_events WHERE name='resource.visited'").all() as any[];
     expect(visits1).toHaveLength(1);
     expect(visits1[0]).toMatchObject({
       device_id: "cab",
@@ -494,27 +494,27 @@ describe("reading and acting on the page", () => {
     await page(true);
     const boot = await app.fetch(new Request(`https://prism.test/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(ticket)}`, { headers: headers() }), env);
     expect(boot.status).toBe(200);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='resource.visited'").get()).toEqual({ n: 1 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='resource.visited'").get()).toEqual({ n: 1 });
 
     // 4. Disabled resource records nothing on a fresh ticket
     const { ticket: freshTicket } = await mintResourceTicket(SECRET, "shop-code", "cab-pub");
     sqlite.run("UPDATE machines SET enabled=0 WHERE id='cab'");
     const disabledRes = await app.fetch(new Request(`https://prism.test/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(freshTicket)}`, { headers: headers() }), env);
     expect(disabledRes.status).toBe(404);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='resource.visited'").get()).toEqual({ n: 1 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='resource.visited'").get()).toEqual({ n: 1 });
     sqlite.run("UPDATE machines SET enabled=1 WHERE id='cab'");
 
     // 5. Fresh valid ticket records a second visit; unlinked user records userId in payload
     const validRes = await app.fetch(new Request(`https://prism.test/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(freshTicket)}`, { headers: headers() }), env);
     expect(validRes.status).toBe(200);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='resource.visited'").get()).toEqual({ n: 2 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='resource.visited'").get()).toEqual({ n: 2 });
 
     sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('u_new','user',?,?)", [NOW, NOW]);
     sqlite.run("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES ('auth_new','u_new',?,?)", [await sha256("new-token"), new Date(Date.now() + 86_400_000).toISOString()]);
     const { ticket: newUserTicket } = await mintResourceTicket(SECRET, "shop-code", "cab-pub");
     const unlinkedRes = await app.fetch(new Request(`https://prism.test/api/v1/devices/session/page?ticket=${encodeURIComponent(newUserTicket)}`, { headers: { authorization: "Bearer new-token" } }), env);
     expect(unlinkedRes.status).toBe(200);
-    const unlinkedVisit = sqlite.query("SELECT player_id, payload_json FROM device_events WHERE name='resource.visited' AND player_id IS NULL").get() as any;
+    const unlinkedVisit = sqlite.query("SELECT player_id, payload_json FROM shop_events WHERE name='resource.visited' AND player_id IS NULL").get() as any;
     expect(unlinkedVisit).toEqual({ player_id: null, payload_json: JSON.stringify({ userId: "u_new" }) });
     sqlite.close();
   });

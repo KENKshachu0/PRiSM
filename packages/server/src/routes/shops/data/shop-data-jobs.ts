@@ -552,13 +552,13 @@ function v2DeviceStatements(db: D1Database, shopId: string, jobId: string, merge
        FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='device_commands'`,
     ).bind(shopId, jobId),
     db.prepare(
-      `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
+      `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
        SELECT o.shop_id,o.id||'.request',o.device_id,o.capability,'request',o.action,o.id,o.parent_id,'platform',o.player_id,o.staff_id,o.payload_json,o.requested_at
        FROM device_operations o JOIN shop_data_rows r ON r.job_id=? AND r.table_name='device_commands' AND ${command("id")}=o.id
        WHERE o.shop_id=?`,
     ).bind(jobId, shopId),
     db.prepare(
-      `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
+      `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
        SELECT o.shop_id,o.id||'.result',o.device_id,o.capability,'result',o.action,o.id,o.parent_id,'platform',o.player_id,o.staff_id,
          json_object('outcome',CASE WHEN o.status='succeeded' THEN 'ok' ELSE 'failed' END,'message',o.failure),COALESCE(o.settled_at,o.requested_at)
        FROM device_operations o JOIN shop_data_rows r ON r.job_id=? AND r.table_name='device_commands' AND ${command("id")}=o.id
@@ -705,11 +705,11 @@ async function applyJob(
     const deviceCol =
       targetTable === "table_seats"
         ? "machine_id"
-        : table === "device_capabilities" || table === "device_operations" || table === "device_events" || table === "device_state"
+        : table === "device_capabilities" || table === "device_operations" || targetTable === "shop_events" || table === "device_state"
           ? "device_id"
           : null;
     // The resource an event came through (a bot) is renumbered like the device it happened on.
-    for (const col of [deviceCol, ...(table === "device_events" ? ["via_resource_id"] : [])])
+    for (const col of [deviceCol, ...(targetTable === "shop_events" ? ["via_resource_id"] : [])])
       if (col && cols.includes(col))
         expressions[cols.indexOf(col)] =
           `COALESCE((SELECT id FROM shop_data_device_ids d WHERE d.job_id=shop_data_rows.job_id
@@ -729,7 +729,7 @@ async function applyJob(
           ELSE json_extract(payload_json,'$.metadata_json')
         END`;
     if (
-      (table === "device_capabilities" || table === "device_operations" || table === "device_events" || table === "device_state") &&
+      (table === "device_capabilities" || table === "device_operations" || targetTable === "shop_events" || table === "device_state") &&
       cols.includes("capability")
     )
       expressions[cols.indexOf("capability")] =
@@ -737,7 +737,7 @@ async function applyJob(
     if (table === "device_operations" && cols.includes("action"))
       expressions[cols.indexOf("action")] =
         `CASE WHEN json_extract(payload_json,'$.action') LIKE 'mahjong.%' THEN 'table.'||substr(json_extract(payload_json,'$.action'),9) ELSE json_extract(payload_json,'$.action') END`;
-    if (table === "device_events" && cols.includes("name"))
+    if (targetTable === "shop_events" && cols.includes("name"))
       expressions[cols.indexOf("name")] =
         `CASE WHEN json_extract(payload_json,'$.name') LIKE 'mahjong.%' THEN 'table.'||substr(json_extract(payload_json,'$.name'),9) ELSE json_extract(payload_json,'$.name') END`;
     if (table === "device_capabilities") {

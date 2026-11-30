@@ -167,7 +167,7 @@ describe("games on the scanned page", () => {
     expect((await act("game.key", { gameKey: "enter", program: "secret" })).ok).toBe(true);
     expect(launcher.calls.map(([method, params]) => [method, params.text ?? params.key])).toEqual([["host.text", "玩家一号"], ["key.press", 13]]);
     // What was typed reached the machine and was not kept.
-    const kept = JSON.stringify([sqlite.query("SELECT payload_json FROM device_events").all(), sqlite.query("SELECT * FROM device_operations").all(),
+    const kept = JSON.stringify([sqlite.query("SELECT payload_json FROM shop_events").all(), sqlite.query("SELECT * FROM device_operations").all(),
       sqlite.query("SELECT * FROM player_operations").all()]);
     expect(kept).not.toContain("玩家一号");
 
@@ -175,7 +175,7 @@ describe("games on the scanned page", () => {
     expect(left.ok).toBe(true);
     expect(left.notices[0]).toMatchObject({ code: "GAME_SWITCHING" });
     // What staff and the shop's bot are told is the game's name, not the identifier the launcher goes by.
-    expect(sqlite.query("SELECT json_extract(payload_json,'$.program') AS program FROM device_events WHERE kind='result' AND name='host.switch'").get())
+    expect(sqlite.query("SELECT json_extract(payload_json,'$.program') AS program FROM shop_events WHERE kind='result' AND name='host.switch'").get())
       .toEqual({ program: "舞萌 DX" });
     expect(ids(left.page)).toEqual(["cards", "coin"]);
     expect(choices(left.page)).toEqual(["maimai", "chat"]);

@@ -68,15 +68,15 @@ function fixture() {
   const events = () =>
     sqlite.query<{ name: string; operation_id: string | null; sequence: number | null }, []>(
       `SELECT name, operation_id, json_extract(payload_json,'$.sequence') AS sequence
-       FROM device_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY occurred_at, rowid`,
+       FROM shop_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY occurred_at, rowid`,
     ).all();
   const nodeSignals = () =>
     sqlite.query<{ name: string }, []>(
-      "SELECT name FROM device_events WHERE kind='signal' AND name LIKE 'node.%' ORDER BY occurred_at, rowid",
+      "SELECT name FROM shop_events WHERE kind='signal' AND name LIKE 'node.%' ORDER BY occurred_at, rowid",
     ).all().map((row) => row.name);
   const link = () =>
     sqlite.query<{ to: string }, []>(
-      `SELECT json_extract(payload_json,'$.to') AS "to" FROM device_events
+      `SELECT json_extract(payload_json,'$.to') AS "to" FROM shop_events
        WHERE kind='change' AND name='link' ORDER BY occurred_at, rowid`,
     ).all().map((row) => row.to);
   return { relay, ctx, sockets, sqlite, state, events, nodeSignals, link, env, alarm: () => alarm, clearAlarm: () => { alarm = null; } };
@@ -117,7 +117,7 @@ describe("MachineRelay card login", () => {
     // A later reader colour is not recorded as a verdict.
     await relay.webSocketMessage(ws as any, led(1, 0, 0, 255));
     await Bun.sleep(5);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='card.login'").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='card.login'").get()).toEqual({ n: 0 });
   });
 
   it("ignores reader colours while the game has not taken the card", async () => {

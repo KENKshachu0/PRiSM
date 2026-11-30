@@ -32,7 +32,7 @@ function fixture() {
     return { via, deferred, defer: (work) => { deferred.push(work); } };
   };
   const facts = () => sqlite.query(
-    "SELECT device_id, capability, kind, name, origin, player_id, staff_id, via, via_resource_id, payload_json FROM device_events ORDER BY rowid",
+    "SELECT device_id, capability, kind, name, origin, player_id, staff_id, via, via_resource_id, payload_json FROM shop_events ORDER BY rowid",
   ).all() as Array<Record<string, string | null>>;
   const store = journaled(createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() }).events);
   /** Commits as the real services do, for the stubs that stand in for them. */
@@ -196,7 +196,7 @@ describe("shop facts", () => {
 
   it("never fails what was done when a fact cannot be written, and does nothing whose own event cannot be", async () => {
     const { sqlite, runtime, origin, commit } = fixture();
-    sqlite.run("DROP TABLE device_events");
+    sqlite.run("DROP TABLE shop_events");
     const merchant = origin({ channel: "merchant", resourceId: null });
     const errors: unknown[] = [];
     const original = console.error;

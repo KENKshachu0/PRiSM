@@ -153,7 +153,7 @@ describe("table seating through the pricing session orchestrator", () => {
     await act("table.join", 2);
     await act("table.leave", 1);
 
-    const heard = (sqlite.query("SELECT player_id, payload_json FROM device_events WHERE name='seat.changed' ORDER BY rowid").all() as Array<{ player_id: string; payload_json: string }>)
+    const heard = (sqlite.query("SELECT player_id, payload_json FROM shop_events WHERE name='seat.changed' ORDER BY rowid").all() as Array<{ player_id: string; payload_json: string }>)
       .flatMap((row) => {
         const key = announcementKeyOf({ type: "seat.changed", payload: JSON.parse(row.payload_json) });
         return key ? [[key, row.player_id]] : [];
@@ -218,7 +218,7 @@ describe("table seating through the pricing session orchestrator", () => {
 
   /** What each event says it changed: `[name, player, effect records]`, with sessions named by their plan. */
   const recorded = (sqlite: Database) => (sqlite.query(
-    "SELECT name, player_id AS player, effects_json AS effects FROM device_events WHERE capability='shop' ORDER BY rowid",
+    "SELECT name, player_id AS player, effects_json AS effects FROM shop_events WHERE capability='shop' ORDER BY rowid",
   ).all() as { name: string; player: string; effects: string | null }[]).map((row) => [row.name, row.player,
     (JSON.parse(row.effects ?? "[]") as Array<Record<string, string | null>>).map((effect) => effect.kind === "visit" ? `${effect.change} ${effect.planId}`
       : effect.kind === "seat" ? `seat ${effect.resourceId ?? "-"}${effect.leftResourceId ? ` from ${effect.leftResourceId}` : ""}` : effect.kind)]);

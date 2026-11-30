@@ -49,7 +49,7 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
   // Replaying the operation grants nothing twice.
   await expect(purchaseGiftCart(db, SHOP, "player", input)).rejects.toThrow();
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
-  sqlite.run("CREATE TRIGGER fail_order BEFORE INSERT ON device_events WHEN NEW.name='gift.purchased' BEGIN SELECT RAISE(ABORT, 'order failed'); END");
+  sqlite.run("CREATE TRIGGER fail_order BEFORE INSERT ON shop_events WHEN NEW.name='gift.purchased' BEGIN SELECT RAISE(ABORT, 'order failed'); END");
   await expect(purchaseGiftCart(db, SHOP, "player", await order(db, "player"))).rejects.toThrow("order failed");
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   // Buying is claiming a present: no code is made up for it.
@@ -129,7 +129,7 @@ test("verified purchases read payment times in the shop's zone and reject duplic
     await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
     expect(await repos.assets.listAssetHoldings("p2")).toEqual([]);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 1 });
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
     sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','store.proof_verification','true',?)", [new Date().toISOString()]);
     sqlite.run("DELETE FROM app_settings WHERE key='ai.model'");
     await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
@@ -158,7 +158,7 @@ test("one order buys several items by the unit and holds once-only items to one"
   // Buying is claiming a present: no code is made up for it.
   expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(code_id) AS coded FROM present_claims").get()).toEqual({ n: 3, coded: 0 });
   expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_codes").get()).toEqual({ n: 0 });
-  expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
   expect((await listSelfServiceGiftOffers(db, "shop", "p1")).map((offer) => offer.limit)).toEqual([99, 0]);
   await expect(purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }]))).rejects.toThrow("购物车是空的");
   sqlite.close();
