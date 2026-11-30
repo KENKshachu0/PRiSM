@@ -14,7 +14,7 @@ import {
   isShopAnnouncementSource,
   shopAnnouncementSources,
   type AnnouncementGroup,
-} from "../src/shop-announcements";
+} from "../src/index";
 
 describe("shop announcement catalog", () => {
   it("derives preview samples only from each event's declared parameters", () => {

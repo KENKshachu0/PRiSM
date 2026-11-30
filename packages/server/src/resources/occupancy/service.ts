@@ -10,6 +10,7 @@
  * `expires_at` has passed ended then, by timeout, and is closed lazily.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import type { EventEffect } from "@prism/core";
 import type { CapabilityId } from "../capabilities/catalog.js";
 import { heldProviders, occupancyProviderFor, type HeldOccupant } from "./providers.js";
 import { planObservation, type OpenOccupancy } from "./rules.js";
@@ -148,8 +149,17 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
   return {
     /** What an action or a device signal says about who is on a resource. */
     /** Record what an action or signal says about who is on a resource; `started` is whoever it put on newly. */
-    async observe(input: { resourceId: string; event: OccupancyEvent; at?: Date }): Promise<{ started: { playerId: string } | null; counted: boolean }> {
-      const none = { started: null, counted: false };
+    async observe(input: {
+      resourceId: string;
+      event: OccupancyEvent;
+      at?: Date;
+      deferStartCommit?: boolean;
+    }): Promise<{
+      started: { playerId: string } | null;
+      counted: boolean;
+      effect: Extract<EventEffect, { kind: "occupancy" }> | null;
+    }> {
+      const none = { started: null, counted: false, effect: null };
       const at = input.at ?? now();
       const [resource] = await settings(input.resourceId);
       if (!resource || resource.provider.held) return none;
@@ -179,24 +189,39 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
         "SELECT * FROM resource_occupancies WHERE shop_id = ? AND resource_id = ? AND source = ? AND ended_at IS NULL",
       ).bind(shopId, resource.id, provider.capability).all<Row>()).results.map(toOpen);
       const plan = planObservation({ open, capacity: resource.capacity, observation });
-      const expires = new Date(at.getTime() + resource.minutes * 60_000).toISOString();
+      const expires = new Date(at.getTime() + resource.minutes * 60_000);
+      const expiresIso = expires.toISOString();
+      const effect: Extract<EventEffect, { kind: "occupancy" }> | null = plan.start
+        ? {
+            kind: "occupancy",
+            resourceId: resource.id,
+            source: provider.capability,
+            at,
+            ...(plan.end.length ? { close: plan.end } : {}),
+            ...(plan.refresh.length ? { refresh: plan.refresh.map((id) => ({ id, expiresAt: expires })) } : {}),
+            start: { id: crypto.randomUUID(), playerId: plan.start.playerId, expiresAt: expires },
+          }
+        : null;
+      if (input.deferStartCommit && effect) {
+        return { started: { playerId: plan.start!.playerId }, counted: true, effect };
+      }
       const statements = [
         ...plan.end.map((end) =>
           db.prepare("UPDATE resource_occupancies SET ended_at = ?, end_reason = ? WHERE shop_id = ? AND id = ? AND ended_at IS NULL")
             .bind(at.toISOString(), end.reason, shopId, end.id)),
         ...plan.refresh.map((id) =>
           db.prepare("UPDATE resource_occupancies SET last_seen_at = ?, expires_at = ? WHERE shop_id = ? AND id = ? AND ended_at IS NULL")
-            .bind(at.toISOString(), expires, shopId, id)),
-        ...(plan.start
+            .bind(at.toISOString(), expiresIso, shopId, id)),
+        ...(effect?.start
           ? [db.prepare(
               `INSERT INTO resource_occupancies(shop_id, id, resource_id, player_id, source, started_at, last_seen_at, expires_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            ).bind(shopId, crypto.randomUUID(), resource.id, plan.start.playerId, provider.capability,
-              at.toISOString(), at.toISOString(), expires)]
+            ).bind(shopId, effect.start.id, resource.id, effect.start.playerId, provider.capability,
+              at.toISOString(), at.toISOString(), expiresIso)]
           : []),
       ];
       if (statements.length) await db.batch(statements);
-      return { started: plan.start ? { playerId: plan.start.playerId } : null, counted: true };
+      return { started: plan.start ? { playerId: plan.start.playerId } : null, counted: true, effect };
     },
 
     /** A held occupant left on their own (got up from a seat). */

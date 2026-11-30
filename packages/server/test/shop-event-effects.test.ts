@@ -225,6 +225,10 @@ test("listShopOperationEvents returns self-declared effect descriptions with res
   expect(all.events.map((e) => e.name)).toContain("gift.redeemed");
 
   const redeemEvent = all.events.find((e) => e.name === "gift.redeemed")!;
+  expect(redeemEvent.display).toEqual({
+    title: "兑换码兑换",
+    details: ["发放：兑换券 ×3", "开业礼包"],
+  });
   expect(redeemEvent.effects).toEqual([
     {
       kind: "asset",

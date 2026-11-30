@@ -29,7 +29,7 @@ export async function resolveEffectLabelContext(
         if (effect.kind === "seat") {
           return [effect.resourceId, effect.leftResourceId].filter((id): id is string => Boolean(id));
         }
-        if (effect.kind === "kiosk_cart") return [effect.resourceId];
+        if (effect.kind === "kiosk_cart" || effect.kind === "occupancy") return [effect.resourceId];
         return [];
       }),
     ),

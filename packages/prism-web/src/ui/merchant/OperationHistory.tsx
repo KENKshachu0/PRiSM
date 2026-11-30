@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { announcementEventLabels } from "@prism/core";
+import { describeEventDisplay, eventDisplayLabels } from "@prism/core";
 import { api, type DeviceEvent, type Resource } from "../../api";
 import { useI18n } from "../../i18n";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
 import { paymentLines } from "./payment-lines";
-import { climateModeName } from "../ClimateControls";
-import { State, button, buttonQuiet, date, input, money, segment, useResource } from "./shared";
+import { State, button, buttonQuiet, date, input, segment, useResource } from "./shared";
 
 export type OperationScopeFilter = "all" | "non_resource" | "resource";
 export type OperationCategoryFilter = "all" | "checkout" | "session" | "wallet" | "redeem" | "device" | "shop";
+
+/** Re-exported from `@prism/core` self-declared event registry for panel action labels. */
+export const actionLabels: Readonly<Record<string, string>> = eventDisplayLabels;
 
 /**
  * Pair each request with its result so an action is one line. A result whose
@@ -28,26 +30,6 @@ export function timeline(events: DeviceEvent[]) {
     }));
 }
 
-function changeLabel(event: DeviceEvent, t: (message: string, values?: Record<string, string | number>) => string): string {
-  const to = event.payload.to;
-  if (event.capability === "host" && event.name === "maintenance") return t(to === true ? "机台进入维护" : "机台结束维护");
-  if (event.name === "power") return t(to === "on" ? "电源已开启" : "电源已关闭");
-  if (event.name === "link") return t(to === "online" ? "机台已连接" : "机台已断开");
-  if (event.name === "idle") return t(to === true ? "已闲置" : "恢复使用");
-  if (event.name === "climate" && to && typeof to === "object") {
-    const setting = to as { mode?: string; temperature?: number | null };
-    const mode = t(climateModeName(String(setting.mode ?? "")));
-    return setting.mode !== "off" && typeof setting.temperature === "number"
-      ? t("空调：{mode} {value}°", { mode, value: setting.temperature })
-      : t("空调：{mode}", { mode });
-  }
-  return event.name;
-}
-
-/**
- * Where a request came from, for the channels a person or a rule stands behind.
- * A machine's own reports (`relay`, `ha`) already say so by their direction.
- */
 const viaLabels: Partial<Record<NonNullable<DeviceEvent["via"]>["channel"], string>> = {
   page: "扫码页",
   merchant: "商户后台",
@@ -63,136 +45,6 @@ function chatName(value: unknown): string {
   const who = (value ?? {}) as { name?: unknown; subject?: unknown };
   return typeof who.name === "string" && who.name ? who.name : typeof who.subject === "string" ? who.subject : "";
 }
-
-export const actionLabels: Record<string, string> = {
-  checkout: "结账",
-  entry: "入场",
-  "wallet.adjust": "调整余额",
-  redeem: "兑换码兑换",
-  "gift.purchase": "充值购买",
-  "power.on": "开机",
-  "power.off": "关机",
-  "power.keep": "延迟关机",
-  "climate.on": "开空调",
-  "climate.off": "关空调",
-  "climate.set_mode": "切换空调模式",
-  "climate.set_temperature": "设定温度",
-  "climate.set_fan_mode": "调整风速",
-  coin: "投币",
-  "key.press": "按键",
-  "door.open": "获取开门密码",
-  "door.unlock": "远程开锁",
-  "door.lock": "远程闭锁",
-  "door.passage_mode": "配置常开模式",
-  "door.record": "门锁开锁记录",
-  "aime.scan": "刷卡",
-  "card.state": "读卡状态变化",
-  "card.consumed": "卡片已送入游戏",
-  "led.set": "灯光",
-  "cabinet.coin": "机台投币",
-  "cabinet.credit": "机内加币",
-  "cabinet.consumed": "机内扣币",
-  "cabinet.activity": "机台活动",
-  "cabinet.reset": "投币计数清零",
-  "host.stop": "停止当前游戏",
-  "host.switch": "切换游戏",
-  "host.key": "远程按键",
-  "host.text": "文字输入",
-  "host.tasks.list": "任务中心",
-  "host.tasks.remove": "删除任务记录",
-  "host.tasks.retry": "重试任务",
-  "host.maintenance.set": "维护模式",
-  "host.update.check": "检查更新",
-  "host.screenshot": "截取画面",
-  "host.reboot": "软重启",
-  "host.shutdown": "软关机",
-  "host.fs.list": "列出目录",
-  "host.fs.read": "读取文件",
-  "host.fs.write": "写入文件",
-  "host.fs.mkdir": "创建目录",
-  "host.fs.rename": "重命名路径",
-  "host.fs.delete": "删除路径",
-  "host.powershell": "执行 PowerShell",
-  "host.download.inspect": "解析远程下载",
-  "host.download.start": "开始远程下载",
-  "host.download.status": "查询下载状态",
-  "host.download.captcha": "提交下载滑块验证",
-  "host.download.cancel": "取消远程下载",
-  "host.archive.extract": "解包压缩文件",
-  "host.archive.status": "查询解包状态",
-  "host.archive.cancel": "取消解包",
-  "download.completed": "远程下载完成",
-  "download.failed": "远程下载失败",
-  "download.captcha_required": "下载需要滑块验证",
-  "archive.completed": "文件解包完成",
-  "archive.failed": "文件解包失败",
-  "game.restarted": "游戏自动重启",
-  "node.online": "硬件节点上线",
-  "node.offline": "硬件节点离线",
-  "reader.connected": "读卡器插入",
-  "reader.disconnected": "读卡器拔出",
-  // What happened at the shop without a device doing anything (capability `shop`).
-  "session.started": "入场",
-  "session.stopped": "停止计费",
-  "checkout.settled": "结账",
-  "checkout.refused": "结账失败",
-  "checkout.archived": "归档账单",
-  "checkout.restored": "恢复账单",
-  "machine.login": "机台刷卡登录",
-  "entry.refused": "入场被拒绝",
-  "wallet.adjust.refused": "调整余额被拒绝",
-  "redeem.refused": "兑换码兑换被拒绝",
-  "order.voided": "订单被否决",
-  "order.restored": "撤销订单否决",
-  "resource.visited": "访问资源链接",
-  "wallet.adjusted": "调整余额",
-  "assets.adjusted": "调整资产",
-  "gift.redeemed": "兑换码兑换",
-  "gift.purchased": "充值购买（待核账）",
-  "kiosk.exchanged": "小卖铺兑换",
-  "signup.granted": "新玩家赠礼",
-  "player.changed": "玩家档案",
-  "shop.changed": "店铺配置",
-  "idle.settings.changed": "闲置关机设置",
-  "card.bound": "添加卡片",
-  "occupancy.started": "上机",
-  "seat.changed": "上下桌",
-};
-
-/** Why a request was turned away, for the reasons a shop meets most; otherwise the platform's own words or code. */
-const refusalReasons: Record<string, string> = {
-  DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION: "玩家未入场",
-  COIN_COMMAND_COOLDOWN_ACTIVE: "投币冷却中",
-  COIN_COOLDOWN: "投币冷却中",
-  COIN_CABINET_FULL: "达到机台投币上限",
-  COIN_VIA_SWIPE: "请通过刷卡投币",
-  DEVICE_POWER_OFF: "设备未开机",
-  DEVICE_NOT_FOUND: "没有这个设备",
-  DEVICE_DISABLED: "资源已停用",
-  DEVICE_ACTION_UNSUPPORTED: "这里不支持此操作",
-  SCAN_IDENTITY_NOT_BOUND_TO_PLAYER: "玩家没有绑定的卡片",
-  INSUFFICIENT_BALANCE: "余额不足",
-  INSUFFICIENT_RECHARGE_BALANCE: "余额不足以覆盖充值后账单",
-  CASHIER_PAYMENT_REQUIRED: "请在前台确认现场收款",
-  CASHIER_PROFILE_REQUIRED: "前台卡片档案不能余额结账",
-  LOCATION_REQUIRED: "定位被拒：需要定位",
-  LOCATION_LOW_ACCURACY: "定位精度不足",
-  LOCATION_STILL_INSIDE: "仍在店内范围，不能自助结账",
-  LOCATION_OUT_OF_RANGE: "不在店内范围",
-};
-
-const shopChangeLabels: Record<string, string> = {
-  pricing: "计费规则",
-  assets: "资产定义",
-  effects: "计费效果",
-  settings: "店铺设置",
-};
-
-const playerStatusLabels: Record<string, string> = {
-  active: "已启用",
-  disabled: "已停用",
-  banned: "已封禁",
-};
 
 /** The transfer receipts of a self-service order or a refused purchase, read when it is on screen. */
 export function OrderProofs({ orderId }: { orderId: string }) {
@@ -224,103 +76,15 @@ function OperationEventRow({
   const [expanded, setExpanded] = useState(false);
   const inbound = e.kind === "signal";
   const outcome = result ? String(result.payload.outcome) : null;
-  const detail: string[] = [];
-
-  if (e.kind === "signal" && e.name.startsWith("cabinet.")) {
-    const { coins, credits, credit, previousCredit, previousTotalCoin, totalCoin } = e.payload;
-    if (e.name === "cabinet.coin" && typeof coins === "number") detail.push(t("投入 {coins} 枚", { coins }));
-    if (e.name === "cabinet.credit" && typeof credits === "number") detail.push(t("增加 {credits} 币", { credits }));
-    if (e.name === "cabinet.consumed" && typeof credits === "number") detail.push(t("消耗 {credits} 币", { credits }));
-    if (typeof credit === "number") detail.push(typeof previousCredit === "number"
-      ? t("本次读数：{before} → {after} 币", { before: previousCredit, after: credit })
-      : t("机内剩余 {credit} 币", { credit }));
-    if (e.name === "cabinet.reset" && typeof previousTotalCoin === "number" && typeof totalCoin === "number") {
-      detail.push(t("累计投币：{before} → {after} 枚", { before: previousTotalCoin, after: totalCoin }));
-    }
-  }
+  const display = e.display ?? describeEventDisplay({
+    kind: e.kind,
+    name: e.name,
+    capability: e.capability,
+    payload: e.payload,
+  });
+  const detail: string[] = [...display.details];
   if (result && typeof result.payload.message === "string") detail.push(result.payload.message);
-  if (e.name === "door.record") {
-    if (typeof e.payload.recordTypeLabel === "string") detail.push(e.payload.recordTypeLabel);
-    if (typeof e.payload.username === "string" && e.payload.username) detail.push(e.payload.username);
-    if (typeof e.payload.success === "boolean") detail.push(t(e.payload.success ? "成功" : "失败"));
-    if (typeof e.payload.electricQuantity === "number") {
-      detail.push(t("电量 {pct}%", { pct: e.payload.electricQuantity }));
-    }
-  }
-  if (e.name === "door.battery.low" && typeof e.payload.electricQuantity === "number") {
-    detail.push(t("电量 {pct}%", { pct: e.payload.electricQuantity }));
-  }
-  if (e.name === "door.passage_mode" && typeof e.payload.enabled === "boolean") {
-    if (!e.payload.enabled) {
-      detail.push(t("关闭常开"));
-    } else if (e.payload.isAllDay !== false) {
-      detail.push(t("全天常开"));
-    } else if (
-      typeof e.payload.startMinutes === "number" &&
-      typeof e.payload.endMinutes === "number"
-    ) {
-      const fmt = (m: number) =>
-        `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-      detail.push(t("常开 {start}–{end}", { start: fmt(e.payload.startMinutes), end: fmt(e.payload.endMinutes) }));
-    } else {
-      detail.push(t("开启常开"));
-    }
-  }
-  // A card sent from a page or a bot, and a coin the cabinet's rule added: the rest are the usual kind.
-  if (e.kind === "signal" && e.payload.card && e.payload.cardFrom === "platform") detail.push(t("虚拟刷卡"));
-  if (e.kind === "request" && e.name === "coin" && e.payload.cause === "card") detail.push(t("自动投币"));
-  if (e.name === "card.bound" && typeof e.payload.type === "string") detail.push(e.payload.type);
-
-  if (e.name === "checkout.settled" && typeof e.payload.total === "number") {
-    detail.push(t("实付 ¥{amount}", { amount: money(e.payload.total / 100) }));
-  }
-  if ((e.name === "checkout.archived" || e.name === "checkout.restored") && typeof e.payload.checkoutId === "string") {
-    detail.push(t("账单：{id}", { id: e.payload.checkoutId }));
-  }
-  if (e.name === "machine.login") {
-    if (typeof e.payload.result === "string") detail.push(t("结果：{result}", { result: e.payload.result }));
-    if (typeof e.payload.responseCode === "number") detail.push(`HTTP ${e.payload.responseCode}`);
-    if (typeof e.payload.errorMessage === "string" && e.payload.errorMessage) detail.push(e.payload.errorMessage);
-  }
-  if (e.name === "wallet.adjusted") {
-    if (typeof e.payload.amount === "number") {
-      const signed = `${e.payload.amount > 0 ? "+" : ""}${e.payload.amount}`;
-      detail.push(t("金额 {amount}", { amount: signed }));
-    }
-    if (typeof e.payload.reason === "string" && e.payload.reason) {
-      detail.push(t("原因：{reason}", { reason: e.payload.reason }));
-    }
-    if (typeof e.payload.balanceBefore === "number" && typeof e.payload.balanceAfter === "number") {
-      detail.push(t("余额：{before} → {after}", { before: e.payload.balanceBefore, after: e.payload.balanceAfter }));
-    }
-  }
-  if (e.name === "assets.adjusted" && typeof e.payload.reason === "string" && e.payload.reason) {
-    detail.push(t("原因：{reason}", { reason: e.payload.reason }));
-  }
-  if (typeof e.payload.presentName === "string") detail.push(e.payload.presentName);
-  if (typeof e.payload.summary === "string") detail.push(e.payload.summary);
   detail.push(...paymentLines(e.payload.payments, t));
-  if ((e.name === "order.voided" || e.name === "order.restored") && typeof e.payload.reason === "string") {
-    detail.push(t("原因：{reason}", { reason: e.payload.reason }));
-  }
-  if (typeof e.payload.price === "number") detail.push(`¥${(e.payload.price / 100).toFixed(2)}`);
-  if (typeof e.payload.orderId === "string") detail.push(`订单：${e.payload.orderId}`);
-  if (e.name === "gift.redeemed" && Array.isArray(e.payload.granted)) {
-    const items = (e.payload.granted as Array<{ name?: unknown; quantity?: unknown }>)
-      .filter((item) => typeof item.name === "string")
-      .map((item) => `${String(item.name)} × ${String(item.quantity ?? 1)}`)
-      .join("、");
-    if (items) detail.push(t("发放：{items}", { items }));
-  }
-  if (e.name === "player.changed") {
-    if (e.payload.action === "cashier.register") detail.push(t("前台建档"));
-    else if (typeof e.payload.status === "string") {
-      detail.push(t("状态：{status}", { status: t(playerStatusLabels[e.payload.status] ?? e.payload.status) }));
-    }
-  }
-  if (e.name === "shop.changed" && typeof e.payload.what === "string") {
-    detail.push(t("变更：{what}", { what: t(shopChangeLabels[e.payload.what] ?? e.payload.what) }));
-  }
 
   const command = e.name === "bot.command" ? e.payload : null;
   // A request turned away before it reached the device, and what happened at the shop itself.
@@ -332,15 +96,6 @@ function OperationEventRow({
   }
   if (e.player && !command) {
     detail.unshift(t("玩家：{name}", { name: e.player.name ?? e.player.id }));
-  }
-  if (refusedAction) {
-    const code = String(e.payload.code ?? "");
-    const message = typeof e.payload.message === "string" ? e.payload.message : "";
-    detail.push(refusalReasons[code] ? t(refusalReasons[code]) : message || code);
-    const bill = e.payload.bill as { settlementPreview?: { total?: unknown } } | undefined;
-    if (typeof bill?.settlementPreview?.total === "number") {
-      detail.push(t("应付 ¥{amount}", { amount: money(bill.settlementPreview.total) }));
-    }
   }
   if (command) {
     const from = chatName(command.from);
@@ -384,17 +139,7 @@ function OperationEventRow({
           {inbound ? "←" : "→"}
         </span>
       )}
-      <span className="font-medium text-ink">
-        {command
-          ? `/${[String(command.command ?? ""), ...(Array.isArray(command.args) ? command.args.map(String) : [])].join(" ")}`
-          : refusedAction
-            ? t("{action}被拒绝", { action: t(actionLabels[refusedAction] ?? announcementEventLabels[refusedAction] ?? refusedAction) })
-            : e.kind === "change"
-              ? changeLabel(e, t)
-              : e.name === "card.login"
-                ? t(e.payload.result === "ok" ? "游戏登录成功" : "游戏拒绝了卡片")
-                : t(actionLabels[e.name] ?? announcementEventLabels[e.name] ?? e.name)}
-      </span>
+      <span className="font-medium text-ink">{display.title}</span>
       {playerHref && e.player && !command && (
         <Link
           to={playerHref(e.player.id)}

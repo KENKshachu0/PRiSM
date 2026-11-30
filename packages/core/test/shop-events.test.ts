@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  describeEventDisplay,
   describeEventEffect,
   describeEventEffects,
   effectDescriptors,
   type EffectLabelContext,
   type EventEffectRecord,
-} from "../src/shop-events.js";
+} from "../src/index.js";
 
 describe("self-declared event effect descriptors", () => {
   const ctx: EffectLabelContext = {
@@ -29,6 +30,7 @@ describe("self-declared event effect descriptors", () => {
       { kind: "bill", checkoutId: "chk-1" },
       { kind: "proofs", orderId: "ord-1", count: 2 },
       { kind: "kiosk_cart", resourceId: "k1" },
+      { kind: "occupancy", resourceId: "m1", action: "started" },
     ];
 
     // Verify exhaustive coverage of all descriptor keys
@@ -49,6 +51,7 @@ describe("self-declared event effect descriptors", () => {
       ["bill", "生成账单", "账单 chk-1"],
       ["proofs", "转账凭证", "保存 2 张凭证"],
       ["kiosk_cart", "小卖铺结算", "清空 前台小卖铺 购物车"],
+      ["occupancy", "上机占座", "在 m1 上机"],
     ]);
 
     expect(described[0]!.template).toBe("{asset} {delta}");
@@ -68,5 +71,47 @@ describe("self-declared event effect descriptors", () => {
       text: "清除座位",
     });
     expect(describeEventEffects(undefined)).toEqual([]);
+  });
+
+  test("self-declared event display descriptions cover device, shop, change, and refused events", () => {
+    expect(describeEventDisplay({
+      kind: "signal",
+      name: "cabinet.coin",
+      capability: "hinata_io",
+      payload: { coins: 2, previousCredit: 1, credit: 3 },
+    })).toEqual({
+      title: "机台投币",
+      details: ["投入 2 枚", "本次读数：1 → 3 币"],
+    });
+
+    expect(describeEventDisplay({
+      kind: "signal",
+      name: "machine.login",
+      capability: "aime",
+      payload: { result: "ok", responseCode: 200 },
+    })).toEqual({
+      title: "机台刷卡登录",
+      details: ["结果：ok", "HTTP 200"],
+    });
+
+    expect(describeEventDisplay({
+      kind: "signal",
+      name: "checkout.refused",
+      capability: "shop",
+      payload: { code: "INSUFFICIENT_BALANCE", bill: { settlementPreview: { total: 25.5 } } },
+    })).toEqual({
+      title: "结账被拒绝",
+      details: ["余额不足", "应付 ¥25.50"],
+    });
+
+    expect(describeEventDisplay({
+      kind: "change",
+      name: "power",
+      capability: "power",
+      payload: { to: "on" },
+    })).toEqual({
+      title: "电源已开启",
+      details: [],
+    });
   });
 });

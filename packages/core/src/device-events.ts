@@ -14,7 +14,7 @@
  * by SQL CHECK constraints, so adding a capability never rebuilds a table.
  */
 import { PrismDomainError } from "./errors";
-import type { EventEffectRecord } from "./shop-events";
+import type { EventEffectRecord } from "./shop-event-effects";
 
 export type DeviceEventKind = "request" | "result" | "signal" | "change";
 export type DeviceEventOrigin = "platform" | "device" | "observer";
