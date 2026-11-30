@@ -33,13 +33,8 @@ export async function setShopCartView(db: D1DatabaseLike, shopId: string, resour
     .bind(shopId, resourceId, userId, view).run();
 }
 /** Runs in the same batch as the debit, so a paid order always has its receipt. */
-export function shopReceiptStatement(shopId: string, resourceId: string, userId: string, order: ShopOrder, now: Date) {
-  return {
-    sql: `INSERT INTO resource_shop_cart_views(shop_id,resource_id,user_id,view,receipt_json,receipt_expires_at) VALUES (?,?,?,'receipt',?,?)
-      ON CONFLICT(shop_id,resource_id,user_id) DO UPDATE SET view='receipt',receipt_json=excluded.receipt_json,receipt_expires_at=excluded.receipt_expires_at`,
-    params: [shopId, resourceId, userId, JSON.stringify(order), new Date(now.getTime() + SHOP_RECEIPT_MINUTES * 60_000).toISOString()],
-  };
-}
+/** Until when a kiosk's screen shows the receipt of what was just exchanged there. */
+export const shopReceiptExpiry = (now: Date) => new Date(now.getTime() + SHOP_RECEIPT_MINUTES * 60_000);
 export async function readShopCart(db: D1DatabaseLike, shopId: string, resourceId: string, userId: string): Promise<ShopCartItem[]> {
   const rows = await db.prepare("SELECT product_id AS productId,quantity FROM resource_shop_cart_items WHERE shop_id=? AND resource_id=? AND user_id=? ORDER BY product_id")
     .bind(shopId, resourceId, userId).all<ShopCartItem>();

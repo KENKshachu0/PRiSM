@@ -10,6 +10,7 @@ import { resourceSessionRouter, merchantResourceActionRouter } from "../src/rout
 import { clearShopDependenciesCache, getOrCreateShopDependencies } from "../src/middleware/tenant.js";
 import { findShopByCode } from "../src/resources/shop-lookup.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
+import { liveSeatsSql } from "../src/resources/capabilities/table-occupancy.js";
 import { mintResourceTicket } from "../src/routes/platform/resource-ticket.js";
 import { attachUser } from "../src/middleware/auth.js";
 import { sha256 } from "../src/crypto.js";
@@ -117,7 +118,8 @@ async function fixture(tablePlan = "table-eight", waitingPlan?: string, startWhe
   const active = (playerId: string) => (sqlite.query(
     "SELECT json_extract(pricing_config_ids_json,'$[0]') AS plan, started_at AS startedAt FROM sessions WHERE player_id=? AND status='active' ORDER BY plan",
   ).all(playerId) as { plan: string; startedAt: string }[]);
-  const seats = () => (sqlite.query("SELECT player_id AS player FROM table_seats ORDER BY player_id").all() as { player: string }[]).map((row) => row.player);
+  // Who is seated, as every reader takes it: a seat lasts as long as the session it is on.
+  const seats = () => (sqlite.query(`SELECT ts.player_id AS player FROM (${liveSeatsSql}) ts ORDER BY ts.player_id`).all() as { player: string }[]).map((row) => row.player);
   const preview = (playerId: string) => deps().playerCheckoutCommands.previewCheckout({ playerId });
   return { sqlite, env, shop, deps, ticket, state, addTable, staff, enter, confirmTable, gate, act, active, seats, preview };
 }
@@ -212,6 +214,89 @@ describe("table seating through the pricing session orchestrator", () => {
 
     expect(active("p1").map((s) => s.plan)).toEqual(["normal-play", "table-four"]);
     expect(seats()).toEqual(["p2"]);
+  });
+
+  /** What each event says it changed: `[name, player, effect records]`, with sessions named by their plan. */
+  const recorded = (sqlite: Database) => (sqlite.query(
+    "SELECT name, player_id AS player, effects_json AS effects FROM device_events WHERE capability='shop' ORDER BY rowid",
+  ).all() as { name: string; player: string; effects: string | null }[]).map((row) => [row.name, row.player,
+    (JSON.parse(row.effects ?? "[]") as Array<Record<string, string | null>>).map((effect) => effect.kind === "visit" ? `${effect.change} ${effect.planId}`
+      : effect.kind === "seat" ? `seat ${effect.resourceId ?? "-"}${effect.leftResourceId ? ` from ${effect.leftResourceId}` : ""}` : effect.kind)]);
+
+  it("records on a table move's events every session and seat it changes, for each player", async () => {
+    const { sqlite, enter, act } = await fixture("table-play", "table-wait");
+    await enter("p1");
+    await enter("p2");
+    await act("table.join", 1, undefined, { consent: true });
+    await act("table.join", 2, undefined, { consent: true });
+    await act("table.leave", 1);
+
+    expect(recorded(sqlite)).toEqual([
+      ["session.started", "p1", ["opened normal-play"]],
+      ["session.started", "p2", ["opened normal-play"]],
+      ["seat.changed", "p1", ["opened table-wait", "seat table-1"]],
+      // The table fills: whoever waited starts playing on the same move that seats the newcomer.
+      ["seat.changed", "p1", ["closed table-wait", "opened table-play", "seat table-1"]],
+      ["seat.changed", "p2", ["opened table-play", "seat table-1"]],
+      // The other player is told to look again, and nothing of theirs changed.
+      ["seat.changed", "p1", ["closed table-play", "seat - from table-1"]],
+      ["seat.changed", "p2", []],
+    ]);
+  });
+
+  it("commits none of a table move when any part of it cannot be written", async () => {
+    const { sqlite, enter, act, active, seats } = await fixture();
+    await enter("p1");
+    await enter("p2");
+    await act("table.join", 1);
+    const before = recorded(sqlite);
+    // The second seat of the move is refused by the database, after the billing of both is written.
+    sqlite.run("CREATE TRIGGER refuse_seat BEFORE INSERT ON table_seats WHEN NEW.player_id='p2' BEGIN SELECT RAISE(ABORT, 'seat refused'); END");
+
+    expect((await act("table.join", 2)).status).toBeGreaterThanOrEqual(400);
+    expect(recorded(sqlite)).toEqual(before);
+    expect(active("p1").map((s) => s.plan)).toEqual(["normal-play"]);
+    expect(active("p2").map((s) => s.plan)).toEqual(["normal-play"]);
+    expect(seats()).toEqual(["p1"]);
+  });
+
+  it("records the sessions a switch or a stop ends, not only the one asked for", async () => {
+    const { sqlite, deps, enter, active } = await fixture();
+    await enter("p1");
+    await deps().resourceBilling.activate({ playerId: "p1", pricingConfigId: "table-four" });
+    await deps().resourceBilling.activate({ playerId: "p1", pricingConfigId: "table-eight" });
+    // Stopping base play stops what requires it.
+    const base = sqlite.query("SELECT id FROM sessions WHERE player_id='p1' AND status='active' AND json_extract(pricing_config_ids_json,'$[0]')='normal-play'").get() as { id: string };
+    await deps().playerCheckoutCommands.stopSession({ playerId: "p1", sessionId: base.id });
+
+    expect(active("p1")).toEqual([]);
+    expect(recorded(sqlite)).toEqual([
+      ["session.started", "p1", ["opened normal-play"]],
+      ["session.started", "p1", ["opened table-four"]],
+      ["session.started", "p1", ["closed table-four", "opened table-eight"]],
+      ["session.stopped", "p1", ["closed table-eight", "closed normal-play"]],
+    ]);
+  });
+
+  it("settles a checkout as one event, or changes nothing when the bill cannot be written", async () => {
+    const { sqlite, deps, enter, active } = await fixture();
+    await enter("p1");
+    sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop-1','currency','paid','余额',1,'active')");
+    sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop-1','h1','p1','currency','paid',100000)");
+    const rows = (table: string) => (sqlite.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+    const wallet = () => (sqlite.query("SELECT quantity FROM asset_holdings WHERE player_id='p1'").get() as { quantity: number }).quantity;
+    sqlite.run("CREATE TRIGGER refuse_bill BEFORE INSERT ON settlements BEGIN SELECT RAISE(ABORT, 'bill refused'); END");
+
+    await expect(deps().playerCheckoutCommands.checkout({ playerId: "p1" })).rejects.toThrow("bill refused");
+    expect(active("p1").map((s) => s.plan)).toEqual(["normal-play"]);
+    expect([rows("player_checkouts"), rows("settlements"), wallet()]).toEqual([0, 0, 100000]);
+    expect(recorded(sqlite).map(([name]) => name)).toEqual(["session.started"]);
+
+    sqlite.run("DROP TRIGGER refuse_bill");
+    await deps().playerCheckoutCommands.checkout({ playerId: "p1" });
+    expect([rows("player_checkouts"), rows("settlements")]).toEqual([1, 1]);
+    expect(recorded(sqlite).at(-1)).toEqual(["checkout.settled", "p1", ["closed normal-play", "paid normal-play", "bill"]]);
+    expect(sqlite.query("SELECT status, payment_status AS paid FROM sessions WHERE player_id='p1'").all()).toEqual([{ status: "closed", paid: "paid" }]);
   });
 
   it("still requires an entry before seating", async () => {

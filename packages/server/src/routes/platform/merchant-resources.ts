@@ -1759,7 +1759,7 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
      UNION ALL SELECT 1 FROM player_operations WHERE device_id=?
      UNION ALL SELECT 1 FROM device_operations WHERE shop_id=? AND device_id=?
      UNION ALL SELECT 1 FROM resource_occupancies WHERE shop_id=? AND resource_id=?
-     UNION ALL SELECT 1 FROM table_seats WHERE shop_id=? AND machine_id=? LIMIT 1`,
+     UNION ALL SELECT 1 FROM (${liveSeatsSql}) ts WHERE ts.shop_id=? AND ts.machine_id=? LIMIT 1`,
   ).bind(id, id, machine.shop_id, id, machine.shop_id, id, machine.shop_id, id).first();
   if (used) jsonError(409, "资源已有使用记录，请改为停用", "MACHINE_HAS_HISTORY");
   const priorCaps = await storedCapabilities(c.env.DB, machine.shop_id, id);
@@ -1786,7 +1786,9 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
     ...(botToken?.tokenId ? [releaseBotTokenStatement(c.env.DB, machine.shop_id, botToken.tokenId, id, new Date().toISOString())] : []),
     c.env.DB.prepare("DELETE FROM machine_tickets WHERE machine_id=?").bind(id),
     c.env.DB.prepare("DELETE FROM device_capabilities WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
-    c.env.DB.prepare("UPDATE device_events SET device_id=NULL WHERE shop_id=? AND device_id=? AND effects_json IS NOT NULL").bind(machine.shop_id, id),
+    // An event that changed something stays, and keeps saying where it happened.
+    c.env.DB.prepare(`UPDATE device_events SET device_id=NULL, payload_json=json_insert(payload_json, '$.resourceName',
+      (SELECT name FROM machines WHERE shop_id=?1 AND id=?2)) WHERE shop_id=?1 AND device_id=?2 AND effects_json IS NOT NULL`).bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM device_events WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM device_state WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM machines WHERE id=? AND shop_id=?").bind(id, machine.shop_id),

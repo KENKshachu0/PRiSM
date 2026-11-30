@@ -95,7 +95,7 @@ export function createResourceBilling(dependencies: {
    * A shop that bills but has no time plan yet keeps one unpriced placeholder
    * session per visit, as it always has; this starts or reuses it.
    */
-  startPlaceholder(input: { playerId: string; label?: string; metadata?: Record<string, unknown> }): Promise<Session & { status: "active" }>;
+  startPlaceholder(input: { playerId: string; label?: string; metadata?: Record<string, unknown>; resourceId?: string }): Promise<Session & { status: "active" }>;
   /** Runs under the player's billing lock, so the target is resolved against the state it changes. */
   withPlayerLock<T>(playerId: string, action: () => Promise<T>): Promise<T>;
   /** The caps over some plans of the player's release, counting what was charged in their windows so far. */
@@ -198,6 +198,7 @@ export function createResourceBilling(dependencies: {
                 playerId: input.playerId,
                 ...(input.label ? { label: input.label } : {}),
                 ...(input.metadata ? { metadata: input.metadata } : {}),
+                ...(input.resourceId ? { resourceId: input.resourceId } : {}),
               });
           return { ...unpricedTransition(!running), session, created: !running };
         }
@@ -211,6 +212,7 @@ export function createResourceBilling(dependencies: {
           ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
           ...(input.label ? { label: input.label } : {}),
           ...(metadata ? { metadata } : {}),
+          ...(input.resourceId ? { resourceId: input.resourceId } : {}),
         });
         return { ...result, created: result.started.some((item) => item.planId === pricingConfigId) };
       });

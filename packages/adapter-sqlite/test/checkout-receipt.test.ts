@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { centsOf, assetEffect } from "@prism/core";
 import { createSqlReadModels, sqliteSchema } from "@prism/storage-sql";
 import { createBunSqliteExecutor, createSqliteRepositories } from "../src";
+import { seedCheckout, seedSession } from "@prism/storage-sql/testing";
 
 test("latest receipt persists a complete checkout, isolates players and shops, and supports pre-snapshot bills", async () => {
   const db = new Database(":memory:");
@@ -17,13 +18,13 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   const sessions = [];
   for (const id of ["entry", "table"]) {
     const session = { id, playerId: "player", startedAt: new Date("2026-09-20T09:00:00Z"), endedAt: now(), status: "closed" as const, paymentStatus: "paid" as const, label: id };
-    await repo.sessions.save(session);
+    await seedSession(repo, session);
     const chargeItems = [{ id: `charge-${id}`, source: `plan-${id}`, label: "日间", amount: centsOf(12) }];
     sessions.push({ sessionId: id, ...session, chargeItems });
     records.push({ settlement: { sessionId: id, subtotal: centsOf(12), total: centsOf(12), status: "settled" as const, settledAt: now() }, chargeItems, adjustments: [] });
   }
   const timeline = { tracks: sessions.map((session, lane) => ({ id: session.id, name: `Plan ${lane}`, lane, color: lane, startedAt: session.startedAt.toISOString(), endedAt: session.endedAt.toISOString() })), events: [], totals: [{ name: "Plan 0", amount: 12 }, { name: "Plan 1", amount: 12 }] };
-  await repo.settlements.saveCheckout!({ id: "player-checkout:entry", playerId: "player", subtotal: centsOf(24), total: centsOf(24), status: "settled", settledAt: now(), timeline }, records);
+  await seedCheckout(repo, { id: "player-checkout:entry", playerId: "player", subtotal: centsOf(24), total: centsOf(24), status: "settled", settledAt: now(), timeline }, records);
   await repo.events.commit({ id: "asset-tx:session.settlement:entry", name: "checkout.settled", playerId: "player", occurredAt: now(), payload: { walletBalanceAfter: centsOf(76) } },
       [assetEffect({ upserts: [], deleteIds: [] }, [])]);
   const latest = await queries("shop").getLatestPlayerCheckout!("player");
@@ -82,9 +83,9 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   expect((await queries("shop").getLatestPlayerCheckout!("player"))?.timeline.totals).toContainEqual({ name: "全天优惠（日间）", amount: -3 });
   db.run("DELETE FROM checkout_timelines WHERE shop_id = 'shop'");
   expect((await queries("shop").getLatestPlayerCheckout!("player"))?.timeline.totals).toContainEqual({ name: "全天优惠（日间）", amount: -3 });
-  await repo.settlements.saveCheckout!({ id: "new-checkout", playerId: "player", subtotal: centsOf(0), total: centsOf(0), status: "settled", settledAt: new Date("2026-09-21T10:00:00Z"), timeline: { tracks: [], events: [], totals: [] } }, []);
+  await seedCheckout(repo, { id: "new-checkout", playerId: "player", subtotal: centsOf(0), total: centsOf(0), status: "settled", settledAt: new Date("2026-09-21T10:00:00Z"), timeline: { tracks: [], events: [], totals: [] } }, []);
   expect((await queries("shop").getLatestPlayerCheckout!("player"))?.playerSettlement.total).toBe(0);
-  await repo.settlements.saveCheckout!(
+  await seedCheckout(repo,
     {
       id: "discounted-cashier",
       playerId: "player",
@@ -98,7 +99,7 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   );
   const latestWithDiscount = (await queries("shop").listPlayerCheckouts!("player", 0)).records[0];
   expect(latestWithDiscount).toMatchObject({ id: "discounted-cashier", subtotal: 30, total: 24, paymentMethod: "wechat" });
-  for (let index = 0; index < 30; index++) await repo.settlements.saveCheckout!({ id: `page-${index}`, playerId: "player", subtotal: centsOf(0), total: centsOf(0), status: "settled", settledAt: new Date("2026-09-22T10:00:00Z") }, []);
+  for (let index = 0; index < 30; index++) await seedCheckout(repo, { id: `page-${index}`, playerId: "player", subtotal: centsOf(0), total: centsOf(0), status: "settled", settledAt: new Date("2026-09-22T10:00:00Z") }, []);
   const first = await queries("shop").listPlayerCheckouts!("player", 0);
   const second = await queries("shop").listPlayerCheckouts!("player", first.nextOffset!);
   expect(first.records).toHaveLength(30);

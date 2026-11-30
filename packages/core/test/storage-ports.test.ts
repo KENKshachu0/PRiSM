@@ -142,13 +142,6 @@ class InMemorySettlementRepository implements SettlementRepository {
     this.settlements.set(record.settlement.sessionId, record);
   }
 
-  async saveCheckout(
-    _checkout: Parameters<SettlementRepository["saveCheckout"]>[0],
-    records: readonly SettlementRecord[],
-  ): Promise<void> {
-    for (const record of records) await this.saveSettlement(record);
-  }
-
   async findSettlementBySessionId(sessionId: string): Promise<SettlementRecord | null> {
     return this.settlements.get(sessionId) ?? null;
   }
@@ -160,10 +153,10 @@ class InMemorySettlementRepository implements SettlementRepository {
 
 describe("storage ports", () => {
   it("keeps persistence as explicit repository contracts outside domain behavior", async () => {
-    const sessions: SessionRepository = new InMemorySessionRepository();
+    const sessions = new InMemorySessionRepository();
     const redeems = new InMemoryRedeemRepository();
     const assets = new InMemoryAssetRepository(redeems);
-    const settlements: SettlementRepository = new InMemorySettlementRepository();
+    const settlements = new InMemorySettlementRepository();
 
     await sessions.save({
       id: "session-1",

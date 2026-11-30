@@ -3,18 +3,19 @@
  * entering, a bill settled, a balance changed, a gift redeemed.
  *
  * These are events like a device's (`device_events`, capability `shop`), heard
- * by the same subscribers (`subscribers.ts`). They are published where the
- * shop's services are handed out (`withOrigin`), from what a service answered,
- * so every caller is covered and nobody reads them back out of a URL: the
- * scanned page, the merchant board, the cashier, the HTTP API and a bot's
- * commands all reach the services through here. Nothing else tells a player's
- * pages or phone that their bill moved: a service that changes one says so
- * here, or it goes untold. Each caller says where it is
- * (`FactOrigin.via`), which is how a bot's history shows an entry made through
- * it and how the shop can be told what was done on a scanned page.
+ * by the same subscribers (`subscribers.ts`). What changes a visit, a seat, a
+ * bill or a balance is committed by the service that does it, as an event with
+ * its effects; the rest (refusals, a player's standing, the shop's rules) is a
+ * fact published here once the service has answered. Either way it happens
+ * where the shop's services are handed out (`withOrigin`), so every caller is
+ * covered and nobody reads events back out of a URL: the scanned page, the
+ * merchant board, the cashier, the HTTP API and a bot's commands all reach the
+ * services through here. Each caller says where it is (`FactOrigin.via`), which
+ * is how a bot's history shows an entry made through it and how the shop can be
+ * told what was done on a scanned page.
  *
- * A fact is written after the service has committed, and losing it never
- * undoes or fails what was done.
+ * Losing a published fact never undoes or fails what was done. A committed
+ * event cannot be lost: without it nothing was changed.
  */
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import type { SettlePlayerCheckoutResult } from "@prism/application";
@@ -301,14 +302,6 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     checkoutExternal: checkingOut(service.checkoutExternal.bind(service), whose, preview),
     checkoutWithOverride: checkingOut(service.checkoutWithOverride.bind(service), whose, preview),
     checkoutWithRecharge: checkingOut(service.checkoutWithRecharge.bind(service), whose, preview),
-    stopSession: after(service.stopSession.bind(service), (session, input) => [
-      {
-        name: "session.stopped",
-        playerId: session.playerId,
-        ...(staffOf(input) ? { staffId: staffOf(input) } : {}),
-        payload: { sessionId: session.id },
-      },
-    ]),
     };
   };
   const { integrationCommands: integration, staffAssetCommands: assets, playerRedeemCommands: redeem, resourceBilling } = deps;
@@ -321,15 +314,7 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     ...deps,
     resourceBilling: {
       ...resourceBilling,
-      activate: attempting("entry", after(resourceBilling.activate.bind(resourceBilling), (result, input) =>
-        // A plan that was already running started nothing.
-        result.created === false ? [] : [{
-          name: "session.started",
-          resourceId: input.resourceId ?? null,
-          playerId: input.playerId,
-          ...(staffOf(input) ? { staffId: staffOf(input) } : {}),
-          payload: { sessionId: result.session.id, pricingConfigId: result.session.pricingConfigId ?? null },
-        }]), (input) => input.playerId),
+      activate: attempting("entry", resourceBilling.activate.bind(resourceBilling), (input) => input.playerId),
     },
     playerCheckoutCommands: checkouts(deps.playerCheckoutCommands),
     staffCheckoutCommands: checkouts(deps.staffCheckoutCommands),
@@ -382,9 +367,6 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
         async (input) => (await integration.resolvePlayerByIdentity(input)).id,
         (playerId) => deps.playerCheckoutCommands.previewCheckout({ playerId }),
       ),
-      stopSessionByIdentity: after(integration.stopSessionByIdentity.bind(integration), (session) => [
-        { name: "session.stopped", playerId: session.playerId, payload: { sessionId: session.id } },
-      ]),
       adjustWalletByIdentity: attempting("wallet.adjust", integration.adjustWalletByIdentity.bind(integration),
         async (input) => (await integration.resolvePlayerByIdentity(input)).id),
       redeemByIdentity: attempting("redeem", integration.redeemByIdentity.bind(integration),
@@ -399,6 +381,8 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
   ) as Service;
   return {
     ...wrapped,
+    resourceBilling: hearing(wrapped.resourceBilling),
+    playerCommands: hearing(wrapped.playerCommands),
     playerCheckoutCommands: hearing(wrapped.playerCheckoutCommands),
     staffCheckoutCommands: hearing(wrapped.staffCheckoutCommands),
     staffOperations: hearing(wrapped.staffOperations),

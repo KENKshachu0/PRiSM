@@ -393,6 +393,7 @@ export * from "./read-models";
 
 export * from "./shop-scope";
 export * from "./shop-event-store";
+export { proofStatements } from "./proof-writes";
 export { ORDER_MARK_EVENTS } from "./device-event-repository";
 export * from "./asset-history-events";
 

@@ -2,13 +2,13 @@ import type { Context } from "hono";
 import { applyDuePricingChanges } from "../../pricing-changes.js";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease, type PricingSessionChange, type PricingSessionOrchestrator } from "@prism/application";
 import { assertNotBanned, getShopForMachine as getBillingShop, requireShopPlayer } from "./machine-login.js";
-import { createD1Executor, createD1Repositories } from "@prism/adapter-d1";
-import { PrismDomainError, type SessionTransitionWrite } from "@prism/core";
-import { createSqlRepositories, type SqlStatement } from "@prism/storage-sql";
+import { createD1Repositories } from "@prism/adapter-d1";
+import { PrismDomainError, type EventEffect, type TableSeat } from "@prism/core";
 import { requireUser } from "../../middleware/auth.js";
 import { getOrCreateShopDependencies } from "../../middleware/tenant.js";
 import { checkResourceLocation } from "../../middleware/geo.js";
-import { publishShopFacts, type FactOrigin } from "../../events/shop-facts.js";
+import { withEventsHeard, type FactOrigin } from "../../events/shop-facts.js";
+import { journaled } from "../../events/event-scope.js";
 import { requestOrigin } from "../../middleware/tenant.js";
 import { jsonError } from "../../http.js";
 import { runPlayerOperation } from "../shops/player-operation.js";
@@ -68,6 +68,11 @@ type Seat = {
   playerId: string; machineId: string; sessionId: string; entrySessionId: string | null;
   entryOwned: number; joinedAt: string; playing: number; planId: string | null; entryPlanId: string | null;
 };
+
+const tableSeat = (seat: Seat): TableSeat => ({
+  resourceId: seat.machineId, sessionId: seat.sessionId, entrySessionId: seat.entrySessionId,
+  entryOwned: !!seat.entryOwned, joinedAt: seat.joinedAt,
+});
 
 async function seatsInShop(c: Pick<C, "env">, shopId: string) {
   return (await c.env.DB.prepare(`SELECT ts.player_id AS playerId, ts.machine_id AS machineId,
@@ -167,36 +172,6 @@ export async function previewTable(c: C, machine: ScannedResource, playerId: str
   };
 }
 
-/** Seat moves and every affected player's billing are committed in one D1 transaction. */
-async function commitSeats(c: Pick<C, "env">, shopId: string, billing: SessionTransitionWrite, seats: readonly Seat[], playerId: string) {
-  const statements: SqlStatement[] = [];
-  // Reuse the session repository's writer, as checkout does, without committing early.
-  const writer = createSqlRepositories({
-    executor: {
-      shopId,
-      async first() { throw new Error("Seat commit must not read"); },
-      async all() { throw new Error("Seat commit must not read"); },
-      async run(sql, params) { statements.push({ sql, params }); },
-      async batch(batch) { statements.push(...batch); },
-    },
-    id: crypto.randomUUID, now: () => new Date(),
-  });
-  await writer.sessions.applyTransition!(billing);
-  statements.push(
-    { sql: `DELETE FROM table_seats WHERE shop_id=? AND (shop_id,player_id) NOT IN (SELECT shop_id,player_id FROM (${liveSeats}))`, params: [shopId] },
-    { sql: "DELETE FROM table_seats WHERE shop_id=? AND session_id IN (SELECT value FROM json_each(?))", params: [shopId, JSON.stringify(billing.close.map(s => s.id))] },
-    { sql: "DELETE FROM table_seats WHERE shop_id=? AND player_id=?", params: [shopId, playerId] },
-    ...seats.map(seat => ({
-      sql: `INSERT INTO table_seats(shop_id,player_id,machine_id,session_id,entry_session_id,entry_owned,joined_at)
-        VALUES (?,?,?,?,?,?,?) ON CONFLICT(shop_id,player_id) DO UPDATE SET
-        machine_id=excluded.machine_id,session_id=excluded.session_id,entry_session_id=excluded.entry_session_id,
-        entry_owned=excluded.entry_owned,joined_at=excluded.joined_at`,
-      params: [shopId, seat.playerId, seat.machineId, seat.sessionId, seat.entrySessionId, seat.entryOwned, seat.joinedAt],
-    })),
-  );
-  await createD1Executor(c.env.DB, shopId).batch(statements);
-}
-
 /** A table after a move, and for someone getting up what still bills. */
 export type TableMove = {
   table: NonNullable<Awaited<ReturnType<typeof tableState>>> | null;
@@ -280,7 +255,7 @@ export async function moveTable(
       if (joining && waitingPlan && !confirmed && !running) jsonError(403, "请先确认开始计费", "CHECKIN_REQUIRED");
 
       const changedSeats: Seat[] = [];
-      const prepared: Awaited<ReturnType<typeof deps.pricingSessions.prepare>>[] = [];
+      const prepared = new Map<string, Awaited<ReturnType<typeof deps.pricingSessions.prepare>>>();
       const newcomers = joining ? (playing ? [...here.filter(s => !s.playing), null] : [null]) : [null];
       for (const seat of newcomers) {
         const playerId = seat?.playerId ?? player.id;
@@ -290,7 +265,7 @@ export async function moveTable(
           ...(playerId === player.id ? { expectedRevision } : {}),
           metadata: playing ? { tableDeviceId: machine.id } : { resourceId: machine.id },
         });
-        prepared.push(result);
+        prepared.set(playerId, result);
         if (joining) {
           const session = desired ? result.active.find(s => s.pricingConfigId === desired)! : null;
           if (seat) changedSeats.push({ ...seat, sessionId: session!.id, playing: 1 });
@@ -305,25 +280,41 @@ export async function moveTable(
           }
         }
       }
-      await commitSeats(c, shop.id, {
-        close: prepared.flatMap(p => [...p.close]), create: prepared.flatMap(p => [...p.create]),
-      }, changedSeats, player.id);
-      const occupancy = createOccupancy({ db: c.env.DB, shopId: shop.id });
-      if (old && (!joining || old.machineId !== machine.id))
-        await occupancy.left({ resourceId: old.machineId, playerId: player.id, at }).catch(error => log.error("occupancy release failed", { error }));
-      await occupancy.syncHeld(at).catch(error => log.error("occupancy sync failed", { error }));
-      // What happened at the table; the listeners move the players' pages and bills and the table's idle timer.
-      await publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, input.origin, ids.map((id) => ({
-        name: "seat.changed" as const, resourceId: machine.id, playerId: id,
-        // Everyone there is told, to refresh their pages; `moved` marks whose news it is.
-        payload: { joined: joining, moved: id === player.id, ...(old && old.machineId !== machine.id ? { left: old.machineId } : {}) },
-      })));
+      // One event for everyone there, to refresh their pages (`moved` marks whose
+      // news it is), each carrying what the move changes of that player's: all
+      // of them commit, or none.
+      const runtime = { db: c.env.DB, env: c.env, shopId: shop.id };
+      await withEventsHeard(runtime, input.origin, async () => {
+        await journaled(repos.events).commitAll([...new Set([...ids, ...prepared.keys()])].map((id) => {
+          const billing = prepared.get(id);
+          const moved = id === player.id;
+          const seat = changedSeats.find(s => s.playerId === id);
+          const left = moved && old && (!joining || old.machineId !== machine.id) ? old.machineId : null;
+          const effects: EventEffect[] = [
+            ...(billing && (billing.close.length || billing.create.length)
+              ? [{ kind: "visit" as const, close: billing.close, open: billing.create }] : []),
+            // Whoever moved gets a new place or none; others change only when their game starts.
+            ...(moved || seat ? [{ kind: "seat" as const, seat: seat ? tableSeat(seat) : null, leftResourceId: left }] : []),
+          ];
+          return {
+            event: {
+              id: crypto.randomUUID(), name: "seat.changed", playerId: id, resourceId: machine.id, occurredAt: at,
+              payload: { joined: joining, moved, ...(old && old.machineId !== machine.id ? { left: old.machineId } : {}) },
+            },
+            effects,
+          };
+        }));
+        const occupancy = createOccupancy({ db: c.env.DB, shopId: shop.id });
+        if (old && (!joining || old.machineId !== machine.id))
+          await occupancy.left({ resourceId: old.machineId, playerId: player.id, at }).catch(error => log.error("occupancy release failed", { error }));
+        await occupancy.syncHeld(at).catch(error => log.error("occupancy sync failed", { error }));
+      });
       const remaining = (await deps.pricingSessions.getActive(player.id)).active.map(plan => plan.planName);
       return { table: await tableState(c, machine, viewer), billing: { remaining },
         ...(joining && old ? { movedFrom: { id: old.machineId } } : {}) };
     });
   }).catch(error => {
-    if (String(error).includes("PRICING_CONFIG_NOT_IN_RELEASE"))
+    if (String(error).includes("PRICING_CONFIG_NOT_IN_RELEASE") || (error as { code?: unknown } | null)?.code === "PRICING_CONFIG_NOT_IN_RELEASE")
       jsonError(409, "当前入场版本不包含此计费方案，请先结账后重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
     if (error && typeof error === "object" && "code" in error && error.code === "OPERATION_IN_PROGRESS")
       jsonError(409, "其他操作正在进行，请重试", "OPERATION_IN_PROGRESS");

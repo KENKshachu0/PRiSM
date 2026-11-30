@@ -294,7 +294,7 @@ export const botCommands: Record<string, BotCommand> = {
     effect: true,
     target: "optional",
     async run(ctx) {
-      const result = await ctx.deps.integrationCommands.confirmCheckoutByIdentity({ ...identityInput(ctx), closeSessionsBeforeBalanceCheck: false });
+      const result = await ctx.deps.integrationCommands.confirmCheckoutByIdentity(identityInput(ctx));
       return settled(ctx, result, "✅ 退场成功 · 结算账单");
     },
   },

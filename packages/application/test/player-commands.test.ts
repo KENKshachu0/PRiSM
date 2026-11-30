@@ -4,6 +4,8 @@ import type {
   SessionRepository,
 } from "@prism/core";
 import { createPlayerCommandService } from "../src/index";
+import { MemoryAssetRepository } from "./memory-assets";
+import { recording } from "./memory-billing";
 
 class MemorySessionRepository implements SessionRepository {
   saved: Session[] = [];
@@ -34,6 +36,7 @@ describe("createPlayerCommandService", () => {
     const sessions = new MemorySessionRepository();
     const service = createPlayerCommandService({
       sessions,
+      events: recording(new MemoryAssetRepository(), { sessions }),
       now: () => new Date("2026-06-07T10:00:00.000Z"),
       id: () => "session-1",
     });
@@ -59,6 +62,7 @@ describe("createPlayerCommandService", () => {
     const sessions = new MemorySessionRepository();
     const service = createPlayerCommandService({
       sessions,
+      events: recording(new MemoryAssetRepository(), { sessions }),
       now: () => new Date("2026-06-07T09:00:00.000Z"),
       id: () => "session-closed",
       canStartSessionAt: async () => false,
@@ -72,6 +76,7 @@ describe("createPlayerCommandService", () => {
     const sessions = new MemorySessionRepository();
     const service = createPlayerCommandService({
       sessions,
+      events: recording(new MemoryAssetRepository(), { sessions }),
       now: () => new Date("2026-06-07T10:00:00.000Z"),
       id: () => "session-open",
       canStartSessionAt: async () => true,
@@ -95,6 +100,7 @@ describe("createPlayerCommandService", () => {
     };
     const service = createPlayerCommandService({
       sessions: new MemorySessionRepository(activeSession),
+      events: new MemoryAssetRepository(),
       now: () => new Date("2026-06-07T10:05:00.000Z"),
       id: () => "session-2",
     });

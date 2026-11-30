@@ -14,7 +14,6 @@ import { sqlShop, shopValues } from "./shop-scope";
 import { createDeviceEventRepository } from "./device-event-repository";
 import { createShopEventStore, type SqlShopEventStore } from "./shop-event-store";
 import type {
-  CheckoutCommit,
   AssetHolding,
   AssetDefinition,
   AssetDefinitionRepository,
@@ -24,7 +23,6 @@ import type {
   OperationLockRepository,
   DeviceEventRepository,
   Player,
-  PlayerCheckout,
   PlayerIdentity,
   PlayerIdentityRepository,
   PlayerRepository,
@@ -32,13 +30,11 @@ import type {
   PlayerSessionRepository,
   PlayerStatus,
   PricingConfig,
-  PricingCapHistoryEntry,
   PricingCapHistoryLookupKey,
   PricingCapHistoryRepository,
   PricingConfigRepository,
   PricingEffect,
   PricingEffectRepository,
-  PricingHistoryEntry,
   PricingHistoryLookupKey,
   PricingHistoryRepository,
   Present,
@@ -72,7 +68,6 @@ export type SqlExecutor = {
 export type SqlRepositories = {
   reportArchives?: import("@prism/core").ReportArchiveRepository;
   readLiveBillingSnapshot?(playerIds: readonly string[], at: Date): Promise<LiveBillingSnapshot>;
-  commitCheckout(input: CheckoutCommit): Promise<DeviceEvent>;
   events: SqlShopEventStore;
   system: SystemRepository;
   players: PlayerRepository;
@@ -122,22 +117,6 @@ export function createSqlRepositories(
       },
     },
     readLiveBillingSnapshot: (playerIds, at) => readLiveBillingSnapshot(input, playerIds, at),
-    async commitCheckout(checkout) {
-      const statements: SqlStatement[] = [];
-      const writer: SqlExecutor = {
-        shopId: input.executor.shopId,
-        async first() { throw new Error("Checkout commit must not perform reads"); },
-        async all() { throw new Error("Checkout commit must not perform reads"); },
-        async run(sql, params) { statements.push({ sql, params }); },
-        async batch(batch) { statements.push(...batch); },
-      };
-      const repositories = createSqlRepositories({ ...input, executor: writer });
-      await repositories.settlements.saveCheckout!(checkout.checkout, checkout.settlements);
-      await repositories.sessions.saveMany!(checkout.sessions);
-      await repositories.pricingHistory.appendEntries(checkout.pricingHistory);
-      await repositories.pricingCapHistory.appendEntries(checkout.pricingCapHistory);
-      return createShopEventStore(input).commit(checkout.event, checkout.effects, statements);
-    },
     system: createSystemRepository(input),
     players: createPlayerRepository(input.executor),
     playerIdentities: createPlayerIdentityRepository(input.executor),
@@ -166,22 +145,6 @@ export async function runSqlValuesInBatches(
 ): Promise<void> {
   for (const statement of insertStatements(rows, createSql)) {
     await executor.run(statement.sql, statement.params);
-  }
-}
-
-async function runDeleteByValues(
-  executor: SqlExecutor,
-  table: string,
-  column: string,
-  values: readonly string[],
-): Promise<void> {
-  const uniqueValues = [...new Set(values)];
-  for (let offset = 0; offset < uniqueValues.length; offset += maxSqlParametersPerStatement) {
-    const chunk = uniqueValues.slice(offset, offset + maxSqlParametersPerStatement);
-    await executor.run(
-      `DELETE FROM ${table} WHERE shop_id = ${sqlShop(executor)} AND ${column} IN (${chunk.map(() => "?").join(", ")})`,
-      chunk,
-    );
   }
 }
 
@@ -686,34 +649,6 @@ function createPlayerSessionRepository(
 }
 
 function createSessionRepository(executor: SqlExecutor): SessionRepository {
-  const saveMany = async (sessions: readonly Session[]) => {
-    await runSqlValuesInBatches(
-      executor,
-      sessions.map((session) => [
-        session.id,
-        session.playerId,
-        session.startedAt.toISOString(),
-        session.endedAt?.toISOString() ?? null,
-        session.status ?? "active",
-        JSON.stringify(session.pricingConfigIds ?? []),
-        session.paymentStatus ?? "unpaid",
-        session.label ?? null,
-        session.metadata ? JSON.stringify(session.metadata) : null,
-      ]),
-      (values) => `INSERT INTO sessions (shop_id, id, player_id, started_at, ended_at, status, pricing_config_ids_json, payment_status, label, metadata_json)
-                   VALUES ${shopValues(executor, values)}
-                   ON CONFLICT(shop_id, id) DO UPDATE SET
-                     player_id = excluded.player_id,
-                     started_at = excluded.started_at,
-                     ended_at = excluded.ended_at,
-                     status = excluded.status,
-                     pricing_config_ids_json = excluded.pricing_config_ids_json,
-                     payment_status = excluded.payment_status,
-                     label = excluded.label,
-                     metadata_json = excluded.metadata_json`,
-    );
-  };
-
   return {
     async findActiveByPlayerId(playerId) {
       const rows = await executor.all<SessionRow>(
@@ -738,53 +673,7 @@ function createSessionRepository(executor: SqlExecutor): SessionRepository {
       );
       return rows.map(toSession);
     },
-
-    async save(session) {
-      try { await saveMany([session]); }
-      catch (error) { throw sessionWriteError(error); }
-    },
-
-    async saveMany(sessions) {
-      await saveMany(sessions);
-    },
-
-    async applyTransition(transition) {
-      const shop = sqlShop(executor);
-      const statements: SqlStatement[] = transition.close.map((session) => ({
-        sql: `UPDATE sessions SET status = 'closed', ended_at = ?
-              WHERE shop_id = ${shop} AND id = ? AND status = 'active'`,
-        params: [session.endedAt!.toISOString(), session.id],
-      }));
-      for (const session of transition.create) {
-        statements.push({
-          sql: `INSERT INTO sessions (shop_id, id, player_id, started_at, ended_at, status, pricing_config_ids_json, payment_status, label, metadata_json)
-                VALUES (${shop}, ?, ?, ?, NULL, 'active', ?, 'unpaid', ?, ?)`,
-          params: [
-            session.id,
-            session.playerId,
-            session.startedAt.toISOString(),
-            JSON.stringify(session.pricingConfigIds ?? []),
-            session.label ?? null,
-            session.metadata ? JSON.stringify(session.metadata) : null,
-          ],
-        });
-      }
-      try { await executor.batch(statements); }
-      catch (error) { throw sessionWriteError(error); }
-    },
   };
-}
-
-/** Turns the database's session guards into the domain errors callers handle. */
-function sessionWriteError(error: unknown): unknown {
-  const message = String(error);
-  if (message.includes("PRICING_CONFIG_NOT_IN_RELEASE")) {
-    return new PrismDomainError("当前入场版本不包含此计费方案，请先结账后重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
-  }
-  if (message.includes("idx_sessions_active_plan")) {
-    return new PrismDomainError("该计费方案已在计费中", "PRICING_PLAN_ALREADY_ACTIVE");
-  }
-  return error;
 }
 
 function createAssetRepository(
@@ -968,76 +857,7 @@ function createRedeemRepository(
 function createSettlementRepository(
   input: CreateSqlRepositoriesInput,
 ): SettlementRepository {
-  const saveSettlements = async (
-    records: readonly SettlementRecord[],
-    checkoutId: string | null = null,
-  ) => {
-    if (records.length === 0) return;
-    await runSqlValuesInBatches(
-      input.executor,
-      records.map(({ settlement }) => [
-        input.id(),
-        settlement.sessionId,
-        checkoutId,
-        settlement.subtotal,
-        settlement.total,
-        settlement.status,
-        settlement.settledAt.toISOString(),
-      ]),
-      (values) => `INSERT INTO settlements (shop_id, id, session_id, checkout_id, subtotal, total, status, settled_at)
-                   VALUES ${shopValues(input.executor, values)}
-                   ON CONFLICT(shop_id, session_id) DO UPDATE SET
-                     checkout_id = excluded.checkout_id,
-                     subtotal = excluded.subtotal,
-                     total = excluded.total,
-                     status = excluded.status,
-                     settled_at = excluded.settled_at`,
-    );
-    const sessionIds = records.map(({ settlement }) => settlement.sessionId);
-    await runDeleteByValues(input.executor, "settlement_charge_items", "session_id", sessionIds);
-    await runDeleteByValues(input.executor, "settlement_adjustments", "session_id", sessionIds);
-    await runSqlValuesInBatches(
-      input.executor,
-      records.flatMap((record) => record.chargeItems.map((item, index) => [
-        item.id,
-        record.settlement.sessionId,
-        index,
-        item.source,
-        item.label,
-        item.amount,
-      ])),
-      (values) => `INSERT INTO settlement_charge_items (shop_id, id, session_id, item_order, source, label, amount)
-                   VALUES ${shopValues(input.executor, values)}`,
-    );
-    await runSqlValuesInBatches(
-      input.executor,
-      records.flatMap((record) => record.adjustments.map((adjustment, index) => [
-        adjustment.id,
-        record.settlement.sessionId,
-        index,
-        adjustment.source,
-        adjustment.label,
-        adjustment.amount,
-      ])),
-      (values) => `INSERT INTO settlement_adjustments (shop_id, id, session_id, adjustment_order, source, label, amount)
-                   VALUES ${shopValues(input.executor, values)}`,
-    );
-  };
-
   return {
-    async saveSettlement(record) {
-      await saveSettlements([record]);
-    },
-
-    async saveSettlements(records) {
-      await saveSettlements(records);
-    },
-
-    async saveCheckout(checkout, records) {
-      await savePlayerCheckout(input.executor, checkout);
-      await saveSettlements(records, checkout.id);
-    },
-
     async findSettlementBySessionId(sessionId) {
       const rows = await input.executor.all<SettlementDetailRow>(
         `WITH settlement_row AS (
@@ -1217,35 +1037,6 @@ function createPricingHistoryRepository(
       return totals;
     },
 
-    async appendEntries(entries) {
-      await runSqlValuesInBatches(
-        executor,
-        entries.map((entry) => [
-            entry.id,
-            entry.playerId,
-            entry.pricingConfigId,
-            entry.providerId,
-            entry.ruleId,
-            entry.ruleAnchorAt.toISOString(),
-            entry.sessionId,
-            entry.amount,
-            entry.createdAt.toISOString(),
-            entry.metadata ? JSON.stringify(entry.metadata) : null,
-        ]),
-        (values) => `INSERT INTO pricing_history_entries (shop_id, id, player_id, pricing_config_id, provider_id, rule_id, rule_anchor_at, session_id, amount, created_at, metadata_json)
-                     VALUES ${shopValues(executor, values)}
-                     ON CONFLICT(shop_id, id) DO UPDATE SET
-                       player_id = excluded.player_id,
-                       pricing_config_id = excluded.pricing_config_id,
-                       provider_id = excluded.provider_id,
-                       rule_id = excluded.rule_id,
-                       rule_anchor_at = excluded.rule_anchor_at,
-                       session_id = excluded.session_id,
-                       amount = excluded.amount,
-                       created_at = excluded.created_at,
-                       metadata_json = excluded.metadata_json`,
-      );
-    },
   };
 }
 
@@ -1299,35 +1090,6 @@ function createPricingCapHistoryRepository(
       return totals;
     },
 
-    async appendEntries(entries) {
-      await runSqlValuesInBatches(
-        executor,
-        entries.map((entry) => [
-            entry.id,
-            entry.playerId,
-            entry.capConfigId,
-            entry.capRuleId,
-            entry.capAnchorAt.toISOString(),
-            JSON.stringify(entry.includedPricingConfigIds),
-            JSON.stringify(entry.sessionIds),
-            entry.amount,
-            entry.createdAt.toISOString(),
-            entry.metadata ? JSON.stringify(entry.metadata) : null,
-        ]),
-        (values) => `INSERT INTO pricing_cap_history_entries (shop_id, id, player_id, cap_config_id, cap_rule_id, cap_anchor_at, included_pricing_config_ids_json, session_ids_json, amount, created_at, metadata_json)
-                     VALUES ${shopValues(executor, values)}
-                     ON CONFLICT(shop_id, id) DO UPDATE SET
-                       player_id = excluded.player_id,
-                       cap_config_id = excluded.cap_config_id,
-                       cap_rule_id = excluded.cap_rule_id,
-                       cap_anchor_at = excluded.cap_anchor_at,
-                       included_pricing_config_ids_json = excluded.included_pricing_config_ids_json,
-                       session_ids_json = excluded.session_ids_json,
-                       amount = excluded.amount,
-                       created_at = excluded.created_at,
-                       metadata_json = excluded.metadata_json`,
-      );
-    },
   };
 }
 
@@ -1732,43 +1494,6 @@ function toSettlement(row: SettlementRow): SettlementRecord["settlement"] {
     status: row.status,
     settledAt: new Date(row.settled_at),
   };
-}
-
-async function savePlayerCheckout(
-  executor: SqlExecutor,
-  checkout: PlayerCheckout,
-): Promise<void> {
-  await executor.run(
-    `INSERT INTO player_checkouts (shop_id, id, player_id, subtotal, total, status, settled_at)
-     VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(shop_id, id) DO UPDATE SET
-       player_id = excluded.player_id,
-       subtotal = excluded.subtotal,
-       total = excluded.total,
-       status = excluded.status,
-       settled_at = excluded.settled_at`,
-    [
-      checkout.id,
-      checkout.playerId,
-      checkout.subtotal,
-      checkout.total,
-      checkout.status,
-      checkout.settledAt.toISOString(),
-    ],
-  );
-  if (checkout.externalPayment) {
-    await executor.run(
-      `INSERT INTO cashier_payments (shop_id, checkout_id, staff_id, method, collected_at) VALUES (${sqlShop(executor)}, ?, ?, ?, ?)`,
-      [checkout.id, checkout.externalPayment.staffId, checkout.externalPayment.method, checkout.externalPayment.collectedAt.toISOString()],
-    );
-  }
-  if (checkout.timeline) {
-    await executor.run(
-      `INSERT INTO checkout_timelines (shop_id, checkout_id, timeline_json) VALUES (${sqlShop(executor)}, ?, ?)
-       ON CONFLICT(shop_id, checkout_id) DO UPDATE SET timeline_json = excluded.timeline_json`,
-      [checkout.id, JSON.stringify(checkout.timeline)],
-    );
-  }
 }
 
 export function toPricingConfig(row: PricingConfigRow): PricingConfig {

@@ -180,9 +180,15 @@ describe("pre-fork merchant machine lifecycle",()=>{
     const updated=await patched.json() as {machine:{name:string;aliases:string[]}};
     expect(updated.machine.name).toBe("Renamed Cabinet");
     expect(updated.machine.aliases).toEqual(["arcade","cabinet"]);
+    // A visit started there changed something and outlives it; a report of the device does not.
+    sqlite.run(`INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at,effects_json)
+      VALUES ('shop-1','visit',?,'shop','signal','session.started','platform','{"sessionId":"s1"}','2026-01-01','[{"kind":"visit"}]'),
+             ('shop-1','report',?,'power','signal','power.report','device','{}','2026-01-01',NULL)`,[first.machine.id,first.machine.id]);
     const removed=await app.fetch(new Request(`https://prism.test/api/v1/merchant/machines/${first.machine.id}`,{method:"DELETE"}),env);
     expect(removed.status).toBe(200);
     expect(sqlite.query("SELECT id FROM machines WHERE id=?").get(first.machine.id)).toBeNull();
+    expect(sqlite.query("SELECT id,device_id,json_extract(payload_json,'$.resourceName') AS name FROM device_events WHERE id IN ('visit','report')").all())
+      .toEqual([{id:"visit",device_id:null,name:"Renamed Cabinet"}]);
   });
   it("binds capabilities and keeps them through an edit that does not mention them",async()=>{
     const {app,env,sqlite}=fixture();

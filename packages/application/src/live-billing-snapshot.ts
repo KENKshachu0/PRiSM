@@ -90,17 +90,13 @@ export function createLiveBillingCalculator(
       snapshot.players
         .flatMap((player) => player.sessions)
         .find((session) => session.id === id) ?? null,
-    save: readOnly,
   };
   const settlements: SettlementRepository = {
-    saveSettlement: readOnly,
-    saveCheckout: readOnly,
     findSettlementBySessionId: readOnly,
     listPastAppliedAdjustmentsByPlayerId: async (id) =>
       state(id).pastAppliedAdjustments,
   };
   const history: PricingHistoryRepository = {
-    appendEntries: readOnly,
     sumByPlayerAndKeys: async (id, keys) =>
       Object.fromEntries(
         keys.map((key) => {
@@ -110,7 +106,6 @@ export function createLiveBillingCalculator(
       ),
   };
   const capHistory: PricingCapHistoryRepository = {
-    appendEntries: readOnly,
     sumByPlayerAndKeys: async (id, keys) =>
       Object.fromEntries(
         keys.map((key) => {

@@ -1,7 +1,9 @@
 import type { AssetHoldingChanges, AssetLedgerEntry } from "./assets";
 import type { DeviceEvent, DeviceEventVia } from "./device-events";
-import type { RedeemRecord } from "./redeem";
-import type { Player } from "./storage-ports";
+import type { RedeemCode, RedeemRecord } from "./redeem";
+import type { Session } from "./session";
+import type { PlayerCheckout, SettlementRecord } from "./settlement";
+import type { Player, PricingCapHistoryEntry, PricingHistoryEntry } from "./storage-ports";
 
 /**
  * Something that happened at a shop and changes what it keeps. The event is the
@@ -30,12 +32,45 @@ export type ShopEvent = {
 export type EventEffect =
   /** The player's holdings move. `changes` is what moved, `holdings` how the stored rows end up. */
   | { kind: "asset"; holdings: AssetHoldingChanges; changes: readonly AssetLedgerEntry[] }
-  /** A gift was taken: what use limits of codes and once-per-player gifts count. */
-  | { kind: "redemption"; record: RedeemRecord }
+  /**
+   * A gift was taken: what use limits of codes and once-per-player gifts count.
+   * `mint` is a code made for this redemption alone, as each unit of a purchase has.
+   */
+  | { kind: "redemption"; record: RedeemRecord; mint?: RedeemCode }
   /** The player the event is about was created. */
   | { kind: "player"; player: Player }
   /** A transfer paid for this and can pay for nothing else. */
-  | { kind: "payment"; receipt: PaymentReceipt };
+  | { kind: "payment"; receipt: PaymentReceipt }
+  /**
+   * The player's visits change. `close` stops what is still running and ends the
+   * table seat on it, `open` starts new ones, `pay` marks what a bill settled.
+   * One switch is one effect with both a close and an open.
+   */
+  | { kind: "visit"; close?: readonly Session[]; open?: readonly Session[]; pay?: readonly Session[] }
+  /** Where the player sits now: `null` for no longer seated. `leftResourceId` is the table they got up from. */
+  | { kind: "seat"; seat: TableSeat | null; leftResourceId?: string | null }
+  /** A bill is written, with what it counts towards caps and once-per-period rules. */
+  | {
+    kind: "bill";
+    checkout: PlayerCheckout;
+    settlements: readonly SettlementRecord[];
+    pricingHistory: readonly PricingHistoryEntry[];
+    pricingCapHistory: readonly PricingCapHistoryEntry[];
+  }
+  /** A purchase's transfer screenshots are kept under `orderId`, outside the event: they are too big for it. */
+  | { kind: "proofs"; orderId: string; proofs: readonly string[] }
+  /** A kiosk exchange empties the account's cart there and leaves the receipt its screen shows. */
+  | { kind: "kiosk_cart"; resourceId: string; userId: string; receipt: unknown; receiptExpiresAt: Date };
+
+/** A player's place at a table. `sessionId` is the game's visit, or a placeholder while waiting. */
+export type TableSeat = {
+  resourceId: string;
+  sessionId: string;
+  entrySessionId: string | null;
+  /** Whether sitting down started the waiting visit, so getting up may stop it. */
+  entryOwned: boolean;
+  joinedAt: string;
+};
 
 /** A transfer as read off its screenshot. `paymentTime` is the local time it shows, in `timeZone`. */
 export type PaymentReceipt = {
@@ -52,7 +87,13 @@ export type EventEffectRecord =
   | { kind: "asset"; assetType: string; assetCode: string; delta: number; reason: string }
   | { kind: "redemption"; codeId: string; presentId: string }
   | { kind: "player" }
-  | { kind: "payment"; platform: PaymentReceipt["platform"]; orderNumber: string };
+  | { kind: "payment"; platform: PaymentReceipt["platform"]; orderNumber: string }
+  /** One visit effect leaves a record per change. */
+  | { kind: "visit"; change: "closed" | "opened" | "paid"; sessionId: string; planId: string | null }
+  | { kind: "seat"; resourceId: string | null; leftResourceId: string | null }
+  | { kind: "bill"; checkoutId: string }
+  | { kind: "proofs"; orderId: string; count: number }
+  | { kind: "kiosk_cart"; resourceId: string };
 
 export type ShopEventStore = {
   /** Writes the event and applies its effects, all or none. Answers the event as it was written. */

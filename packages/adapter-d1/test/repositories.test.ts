@@ -9,6 +9,7 @@ import {
   type D1DatabaseLike,
   type SqlValue,
 } from "../src/index";
+import { commitTransition, seedCapHistory, seedPricingHistory, seedSession, seedSettlement } from "@prism/storage-sql/testing";
 
 class InMemoryD1Database implements D1DatabaseLike {
   constructor(private readonly db: Database) {}
@@ -267,7 +268,7 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingHistory.appendEntries([
+    await seedPricingHistory(repositories, [
       {
         id: "history-1",
         playerId: "player-1",
@@ -315,7 +316,7 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingCapHistory.appendEntries([
+    await seedCapHistory(repositories, [
       {
         id: "cap-history-1",
         playerId: "player-1",
@@ -421,7 +422,7 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.sessions.save({
+    await seedSession(repositories, {
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
@@ -461,14 +462,14 @@ describe("createD1Repositories", () => {
       },
     ]);
 
-    await repositories.sessions.save({
+    await commitTransition(repositories, { create: [], close: [{
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
       endedAt: new Date("2026-06-07T11:00:00.000Z"),
       status: "closed",
-    });
-    await repositories.settlements.saveSettlement({
+    }] });
+    await seedSettlement(repositories, {
       settlement: {
         sessionId: "session-1",
         subtotal: centsOf(20),

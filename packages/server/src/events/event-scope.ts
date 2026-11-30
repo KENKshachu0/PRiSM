@@ -29,12 +29,13 @@ function collect(event: DeviceEvent): DeviceEvent {
 }
 
 export const journaled = (store: SqlShopEventStore): SqlShopEventStore => ({
-  commit: async (event, effects, alongside) => collect(await store.commit(stamped(event), effects, alongside)),
+  commit: async (event, effects) => collect(await store.commit(stamped(event), effects)),
+  commitAll: async (commits) =>
+    (await store.commitAll(commits.map(({ event, effects }) => ({ event: stamped(event), effects })))).map(collect),
 });
 
 /** A shop's repositories with every way of committing an event going through the scope. */
 export const journaledRepositories = <Repositories extends SqlRepositories>(repositories: Repositories): Repositories => ({
   ...repositories,
   events: journaled(repositories.events),
-  commitCheckout: async (checkout) => collect(await repositories.commitCheckout({ ...checkout, event: stamped(checkout.event) })),
 });

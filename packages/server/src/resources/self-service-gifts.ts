@@ -1,7 +1,7 @@
 import { readShopModel } from "./shop-model.js";
 import { proofVerificationEnabled, reviewPaymentProofs, invalidProof, incompleteProof, mismatchedProofs, recognizedPayments, PROOF_MODEL_TIMEOUT_MS, type RecognizedPayment } from "./proof-verification.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
-import { createSqlRepositories, type SqlStatement } from "@prism/storage-sql";
+import { createSqlRepositories, proofStatements, sqlShop } from "@prism/storage-sql";
 import { assetEffect, assetQuantityToNatural, diffAssetHoldings, redeemGift, PrismDomainError, type AssetHolding, type AssetLedgerEntry, type EventEffect } from "@prism/core";
 import { assertPresentGrantAssetDefinitionsActive, withOperationLease } from "@prism/application";
 import { sha256 } from "../crypto.js";
@@ -29,7 +29,6 @@ export const GIFT_CART_LIMIT = 99;
 /** The most transfer receipts one order takes. */
 export const PROOF_MAX_FILES = 4;
 /** A receipt's data URL is stored in parts this long: whole, it can outgrow a D1 row. */
-const PROOF_PART_CHARS = 900_000;
 /** The shop's receiving codes. A cart is paid in one sum, so they belong to the shop, not to an item. */
 export const STORE_PAYMENT_QR_KEY = "store.payment_qr_links";
 
@@ -93,12 +92,6 @@ function orderSummary(lines: GiftCartLine[]) {
   return { items, presentName };
 }
 
-const proofStatements = (shopId: string, orderId: string, proofs: string[]): SqlStatement[] => proofs.flatMap((proof, position) =>
-  Array.from({ length: Math.ceil(proof.length / PROOF_PART_CHARS) }, (_, part) => ({
-    sql: "INSERT INTO self_service_gift_order_proofs(shop_id,order_id,position,part,data) VALUES (?,?,?,?,?)",
-    params: [shopId, orderId, position, part, proof.slice(part * PROOF_PART_CHARS, (part + 1) * PROOF_PART_CHARS)],
-  })));
-
 /** Not news: the cart on screen went stale and is shown again, or the player's last purchase is still being reviewed. */
 const NOT_REFUSALS = new Set(["GIFT_CART_EMPTY", "GIFT_CART_CHANGED", "OPERATION_IN_PROGRESS"]);
 
@@ -141,7 +134,8 @@ export async function keepRefusedGiftPurchase(db: D1DatabaseLike, shopId: string
   // Never the operation's id, which the player names: no refusal may take the place of an order's receipts.
   const proofsId = `${REFUSED_PROOFS}${new Date().toISOString().slice(0, 10)}:${crypto.randomUUID()}`;
   try {
-    await createD1Executor(db, shopId).batch(proofStatements(shopId, proofsId, input.proofs));
+    const executor = createD1Executor(db, shopId);
+    await executor.batch(proofStatements(sqlShop(executor), proofsId, input.proofs));
   } catch (failure) {
     log.error("keeping the receipts of a refused purchase failed", { event: "refused_proofs_unkept", shopId, playerId, error: failure });
     return refusal;
@@ -184,10 +178,6 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
     let holdings: AssetHolding[] = [...existingHoldings];
     const ledger: AssetLedgerEntry[] = [];
     const redemptions: EventEffect[] = [];
-    const statements: SqlStatement[] = [];
-    const staged = createSqlRepositories({ executor: { ...executor,
-      run: async (sql, params) => { statements.push({ sql, params }); },
-      batch: async (batch) => { statements.push(...batch); } }, id: () => crypto.randomUUID(), now: () => now });
     for (const [index, { offer, quantity }] of lines.entries()) {
       const present = presents[index]!;
       await assertPresentGrantAssetDefinitionsActive({ assetDefinitions: repos.assetDefinitions }, present.grants, now);
@@ -210,12 +200,10 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
         if (!result.assetLedgerEntries.length) throw notAvailable("项目当前没有可发放内容");
         holdings = [...result.holdings];
         ledger.push(...result.assetLedgerEntries);
-        await staged.redeems.saveRedeemCode(code);
-        redemptions.push({ kind: "redemption", record: result.redeemRecord });
+        redemptions.push({ kind: "redemption", record: result.redeemRecord, mint: code });
       }
     }
     const { items, presentName } = orderSummary(lines);
-    statements.push(...proofStatements(shopId, input.operationId, input.proofs));
     const order: SelfServiceGiftOrder = {
       orderId: input.operationId, presentName, price: total, items, status: "granted",
       grants: ledger.filter((entry) => entry.delta > 0).map(({ assetType, assetCode, delta }) =>
@@ -224,7 +212,8 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
     try {
       await journaled(repos.events).commit({ id: `self:${input.operationId}`, name: "gift.purchased", playerId, occurredAt: now,
         payload: { ...order, ...(payments.length ? { payments, timeZone: shop.time_zone } : {}) } },
-        [...receipts, assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...redemptions], statements);
+        [...receipts, assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...redemptions,
+          { kind: "proofs", orderId: input.operationId, proofs: input.proofs }]);
     } catch (error) {
       if (review && String(error).includes("verified_payment_receipts")) throw Object.assign(invalidProof("该平台订单号已用于领取商品"), { payments });
       throw error;

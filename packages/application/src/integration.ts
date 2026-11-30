@@ -76,12 +76,6 @@ export type IntegrationWalletAdjustmentInput = IntegrationIdentityInput & {
 export type IntegrationCheckoutOverrideInput = IntegrationIdentityInput & {
   total: number;
   reason: string;
-  /**
-   * Same meaning as on `checkout`: when explicitly `false`, the balance is
-   * verified before any session is written, so a failed override leaves the
-   * session running instead of closing it as unpaid.
-   */
-  closeSessionsBeforeBalanceCheck?: boolean;
 };
 
 export type IntegrationPlayerSummary = {
@@ -216,7 +210,6 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
       const player = await resolveOrRegister(input);
       return dependencies.playerCheckoutCommands.checkout({
         playerId: player.id,
-        closeSessionsBeforeBalanceCheck: input.closeSessionsBeforeBalanceCheck,
       });
     },
 
@@ -348,7 +341,6 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
         playerId: player.id,
         total: input.total,
         reason: input.reason,
-        closeSessionsBeforeBalanceCheck: input.closeSessionsBeforeBalanceCheck,
       });
     },
   };

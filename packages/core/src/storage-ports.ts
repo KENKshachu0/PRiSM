@@ -9,20 +9,8 @@ import type {
 import type { PricingConfig } from "./pricing-config";
 import type { Present, RedeemCode, RedeemRecord } from "./redeem";
 import type { Session } from "./session";
-import type { PastAppliedAdjustment, PlayerCheckout, SettlementRecord } from "./settlement";
+import type { PastAppliedAdjustment, SettlementRecord } from "./settlement";
 import type { Cents } from "./money";
-import type { EventEffect, ShopEvent } from "./shop-events";
-
-export type CheckoutCommit = {
-  /** The checkout as it happened; what it takes from the player is among its effects. */
-  event: ShopEvent;
-  effects: readonly EventEffect[];
-  checkout: PlayerCheckout;
-  settlements: readonly SettlementRecord[];
-  sessions: readonly Session[];
-  pricingHistory: readonly PricingHistoryEntry[];
-  pricingCapHistory: readonly PricingCapHistoryEntry[];
-};
 
 export type PricingHistoryLookupKey = {
   pricingConfigId: string;
@@ -179,27 +167,20 @@ export type PlayerSessionRepository = {
 };
 
 /**
- * One lifecycle transition: the sessions it closes and opens, written in a
- * single batch so neither half of a plan switch is committed alone. Sessions
- * closed and opened at the same instant are the record of a switch.
+ * One lifecycle transition: the sessions it closes and opens, committed as one
+ * effect so neither half of a plan switch happens alone. Sessions closed and
+ * opened at the same instant are the record of a switch.
  */
 export type SessionTransitionWrite = {
   close: readonly Session[];
   create: readonly Session[];
 };
 
+/** The visits of a shop's players. They change only as the effect of an event (`ShopEventStore`). */
 export type SessionRepository = {
   findActiveByPlayerId(playerId: string): Promise<Session[]>;
   findById(sessionId: string): Promise<Session | null>;
   findUnpaidClosedByPlayerId(playerId: string): Promise<Session[]>;
-  save(session: Session): Promise<void>;
-  saveMany?(sessions: readonly Session[]): Promise<void>;
-  /**
-   * Closes and creates sessions atomically. A close only applies to a session
-   * that is still active, and the unique active-plan index refuses a second
-   * session for one plan, so a transition planned from stale state fails whole.
-   */
-  applyTransition?(input: SessionTransitionWrite): Promise<void>;
 };
 
 export type OperationLockRepository = {
@@ -324,10 +305,8 @@ export type MachineConnection = {
   disconnectedAt?: Date;
 };
 
+/** The bills of a shop. They are written only as the effect of an event (`ShopEventStore`). */
 export type SettlementRepository = {
-  saveSettlement(record: SettlementRecord): Promise<void>;
-  saveSettlements?(records: readonly SettlementRecord[]): Promise<void>;
-  saveCheckout(checkout: PlayerCheckout, records: readonly SettlementRecord[]): Promise<void>;
   findSettlementBySessionId(sessionId: string): Promise<SettlementRecord | null>;
   listPastAppliedAdjustmentsByPlayerId(playerId: string): Promise<PastAppliedAdjustment[]>;
 };
@@ -354,7 +333,6 @@ export type PricingHistoryRepository = {
     playerId: string,
     keys: readonly PricingHistoryLookupKey[],
   ): Promise<Record<string, Cents>>;
-  appendEntries(entries: readonly PricingHistoryEntry[]): Promise<void>;
 };
 
 export type PricingCapHistoryRepository = {
@@ -362,6 +340,5 @@ export type PricingCapHistoryRepository = {
     playerId: string,
     keys: readonly PricingCapHistoryLookupKey[],
   ): Promise<Record<string, Cents>>;
-  appendEntries(entries: readonly PricingCapHistoryEntry[]): Promise<void>;
 };
 

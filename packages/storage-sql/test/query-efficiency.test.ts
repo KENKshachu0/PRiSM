@@ -3,6 +3,7 @@ import { centsOf, yuanOf } from "@prism/core";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createSqlRepositories, sqliteSchema, type SqlExecutor, type SqlValue } from "../src";
+import { seedPricingHistory, seedSettlement } from "../src/testing";
 
 test("SQL repositories batch repeated reads and writes", async () => {
   const db = new Database(":memory:");
@@ -40,11 +41,12 @@ test("SQL repositories batch repeated reads and writes", async () => {
   expect(statements.some((statement) => statement.includes("DELETE FROM asset_holdings WHERE player_id"))).toBe(false);
 
   statements.length = 0;
-  await repositories.pricingHistory.appendEntries([
+  await seedPricingHistory(repositories, [
     pricingHistoryEntry("history-1", "rule-1", now),
     pricingHistoryEntry("history-2", "rule-2", now),
   ]);
-  expect(statements).toHaveLength(1);
+  // The event, its checkout, and both entries in one statement.
+  expect(statements).toHaveLength(3);
 
   statements.length = 0;
   await repositories.pricingHistory.sumByPlayerAndKeys("player-1", [
@@ -54,7 +56,7 @@ test("SQL repositories batch repeated reads and writes", async () => {
   expect(statements).toHaveLength(1);
 
   statements.length = 0;
-  await repositories.settlements.saveSettlement({
+  await seedSettlement(repositories, {
     settlement: { sessionId: "session-1", subtotal: centsOf(10), total: centsOf(8), status: "settled", settledAt: now },
     chargeItems: [
       { id: "charge-1", source: "pricing", label: "Usage", amount: moneyFixture(10) },
@@ -62,7 +64,8 @@ test("SQL repositories batch repeated reads and writes", async () => {
     ],
     adjustments: [{ id: "adjustment-1", source: "coupon", label: "Coupon", amount: moneyFixture(-4) }],
   });
-  expect(statements).toHaveLength(5);
+  // The event and its checkout, then the settlement's rows batched by table.
+  expect(statements).toHaveLength(7);
 
   statements.length = 0;
   const settlement = await repositories.settlements.findSettlementBySessionId("session-1");

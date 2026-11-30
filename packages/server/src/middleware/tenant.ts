@@ -241,9 +241,8 @@ export function createShopDependencies(input: {
   };
 
   const pricingSessions = createPricingSessionOrchestrator({
-    sessions: repos.sessions as typeof repos.sessions & {
-      applyTransition: NonNullable<typeof repos.sessions.applyTransition>;
-    },
+    sessions: repos.sessions,
+    events: repos.events,
     operationLocks: repos.operationLocks,
     pricingCatalog,
     canStartPlanAt: ({ config, at }) =>
@@ -251,14 +250,6 @@ export function createShopDependencies(input: {
         config: { ...config.provider, timeZone: config.provider.timeZone ?? (input.shop.time_zone || "UTC") },
         at,
       }),
-    // A seat belongs to its table session: when a switch or a stop ends that
-    // session, the player is no longer seated.
-    afterClose: async (closed) => {
-      await input.db
-        .prepare("DELETE FROM table_seats WHERE shop_id = ? AND session_id IN (SELECT value FROM json_each(?))")
-        .bind(shopId, JSON.stringify(closed.map((session) => session.id)))
-        .run();
-    },
     // Display only: a session is labelled by its plan.
     labelOf: (planId, catalog) => catalog.find((config) => config.id === planId)?.name,
     now,
@@ -362,6 +353,7 @@ export function createShopDependencies(input: {
 
   let playerCommands = createPlayerCommandService({
     sessions: repos.sessions,
+    events: repos.events,
     pricingConfigs: repos.pricingConfigs,
     resolvePricingConfigs: async (playerId) =>
       (await playerPricing(playerId)).configs,
@@ -407,7 +399,7 @@ export function createShopDependencies(input: {
   playerCommands = { ...playerCommands, startSession: startPlanSession };
 
   // A shop billing without any time plan keeps one placeholder session a visit.
-  function startPlaceholder(command: Pick<StartPlayerSessionCommand, "playerId" | "label" | "metadata">) {
+  function startPlaceholder(command: Pick<StartPlayerSessionCommand, "playerId" | "label" | "metadata" | "resourceId">) {
     return withOperationLease(
       { repository: repos.operationLocks, scope: PLAYER_BILLING_LOCK_SCOPE, resourceId: command.playerId, id, now },
       async () => {
@@ -421,7 +413,7 @@ export function createShopDependencies(input: {
 
   let playerCheckoutCommands = createSettlementService({
     players: repos.players,
-    commitCheckout: repos.commitCheckout,
+    events: repos.events,
     describeCheckout: settledBill,
     sessions: repos.sessions,
     operationLocks: repos.operationLocks,
@@ -571,17 +563,6 @@ export function createShopDependencies(input: {
         ...(admission ? { label: undefined } : {}),
       });
     },
-  };
-
-  // Wrap playerCheckoutCommands.checkout
-  const origCheckout = playerCheckoutCommands.checkout;
-  playerCheckoutCommands = {
-    ...playerCheckoutCommands,
-    checkout: (checkoutInput) =>
-      origCheckout({
-        ...checkoutInput,
-        closeSessionsBeforeBalanceCheck: false,
-      }),
   };
 
   const staffOperations = createStaffOperationsService({

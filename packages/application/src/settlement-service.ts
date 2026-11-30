@@ -2,7 +2,6 @@ import { buildBillTimeline } from "./bill-timeline";
 import { settleSessionsWithCaps } from "./session-billing";
 import type {
   BillTimeline,
-  CheckoutCommit,
   ShopEventStore,
   ShopEvent,
   EventEffect,
@@ -74,8 +73,7 @@ import {
 
 export type SettlementServiceDependencies = {
   players?: PlayerRepository;
-  commitCheckout?: (input: CheckoutCommit) => Promise<unknown>;
-  /** Writes the checkout where no `commitCheckout` is wired, as in quoting and tests. */
+  /** Where a stop or a checkout is committed; quoting needs none. */
   events?: ShopEventStore;
   /** What the platform adds to a checkout's event, such as the bill as a receipt words it. */
   describeCheckout?: (result: SettlePlayerCheckoutResult) => Record<string, unknown>;
@@ -115,7 +113,6 @@ export type GlobalCapResolverContext = {
 export type PlayerCheckoutInput = {
   playerId: string;
   staffId?: string;
-  closeSessionsBeforeBalanceCheck?: boolean;
 };
 
 export type StaffCheckoutOverrideInput = {
@@ -123,7 +120,6 @@ export type StaffCheckoutOverrideInput = {
   staffId: string;
   total: number;
   reason: string;
-  closeSessionsBeforeBalanceCheck?: boolean;
 };
 
 export type StaffRechargeCheckoutInput = {
@@ -265,10 +261,7 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
           ...closedActiveSessions,
         ]);
         const details = await calculateUnifiedCheckoutDetails(dependencies, input.playerId, closedSessions, assetHoldings, now);
-        if (input.closeSessionsBeforeBalanceCheck === false) assertCheckoutBalance(details.availableHoldings, details.total, now);
-        for (const session of closedActiveSessions) session.paymentStatus = "unpaid";
-        if (input.closeSessionsBeforeBalanceCheck !== false) await saveSessions(dependencies.sessions, closedActiveSessions);
-        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, now);
+        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, closedActiveSessions, now);
       });
     },
 
@@ -287,7 +280,8 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
           dependencies.assets.listAssetHoldings(input.playerId),
         ]);
         if (holdings.length) throw new PrismDomainError("前台卡片档案不能保存资产", "CASHIER_PROFILE_RESTRICTED");
-        const sessions = uniqueSessionsById([...unpaid, ...active.map(session => closeSession({ session, now: at }))]);
+        const running = active.map(session => closeSession({ session, now: at }));
+        const sessions = uniqueSessionsById([...unpaid, ...running]);
         const ids = sessions.map(session => session.id).sort();
         if (sessions.some(session => session.startedAt > at || (session.endedAt && session.endedAt > at)) ||
             JSON.stringify(ids) !== JSON.stringify([...input.sessionIds].sort()))
@@ -295,7 +289,7 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
         const details = await calculateUnifiedCheckoutDetails(dependencies, input.playerId, sessions, [], at);
         if (details.total !== centsOf(input.expectedTotal))
           throw new PrismDomainError("金额已变化，请重新预览账单", "CASHIER_PREVIEW_CHANGED");
-        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, now, undefined,
+        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, running, now, undefined,
           { staffId: input.staffId, method: input.method, collectedAt: now });
       });
     },
@@ -306,7 +300,14 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
         const session = await findSessionOrThrow(dependencies.sessions, input.playerId, input.sessionId);
         const closedSession = closeSession({ session, now });
         closedSession.paymentStatus = "unpaid";
-        await dependencies.sessions.save(closedSession);
+        await eventsOf(dependencies).commit({
+          id: crypto.randomUUID(),
+          name: "session.stopped",
+          playerId: input.playerId,
+          ...(input.staffId ? { staffId: input.staffId } : {}),
+          occurredAt: now,
+          payload: { sessionId: session.id, pricingConfigId: session.pricingConfigId ?? null },
+        }, [{ kind: "visit", close: [closedSession] }]);
         return closedSession;
       });
     },
@@ -322,8 +323,8 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
       return acquireCheckoutLock(dependencies, input.playerId, async () => {
         await assertWalletPlayer(dependencies, input.playerId);
         // A two-operation top-up followed by checkout can leave money behind if
-        // checkout fails. Require the atomic checkout writer for this flow.
-        if (!dependencies.commitCheckout || !dependencies.assetDefinitions) {
+        // checkout fails: the grant is part of the checkout's one commit.
+        if (!dependencies.events || !dependencies.assetDefinitions) {
           throw new PrismDomainError("Atomic recharge checkout is not configured.", "RECHARGE_CHECKOUT_NOT_CONFIGURED");
         }
         const now = dependencies.now();
@@ -336,15 +337,16 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
           dependencies.sessions.findUnpaidClosedByPlayerId(input.playerId),
           dependencies.assets.listAssetHoldings(input.playerId),
         ]);
+        const running = active.map(session => ({ ...closeSession({ session, now }), paymentStatus: "unpaid" as const }));
         const sessions = uniqueSessionsById([
           ...unpaid.map(session => ({
             ...session, status: "closed" as const,
             endedAt: session.endedAt ?? now,
             paymentStatus: session.paymentStatus ?? "unpaid",
           })),
-          ...active.map(session => ({ ...closeSession({ session, now }), paymentStatus: "unpaid" as const })),
+          ...running,
         ]);
-        // The grant is only in memory until commitCheckout performs the whole
+        // The grant is only in memory until the commit performs the whole
         // checkout (grant + debit + session close + settlement) in one transaction.
         const recharged = grantAssets({
           playerId: input.playerId,
@@ -370,9 +372,8 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
         if (compareCents(details.walletBalanceBefore, details.total) < 0) {
           throw new PrismDomainError("充值后的可用余额不足以支付当前账单。", "INSUFFICIENT_RECHARGE_BALANCE");
         }
-        assertCheckoutBalance(details.availableHoldings, details.total, now);
         details.originalHoldings = originalHoldings;
-        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, now, undefined, undefined, {
+        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, running, now, undefined, undefined, {
           staffId: input.staffId,
           amount: centsOf(input.amount),
           ledgerEntries: recharged.assetLedgerEntries,
@@ -402,10 +403,7 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
           ...closedActiveSessions,
         ]);
         const details = await calculateUnifiedCheckoutDetails(dependencies, input.playerId, closedSessions, assetHoldings, now);
-        if (input.closeSessionsBeforeBalanceCheck === false) assertCheckoutBalance(details.availableHoldings, centsOf(input.total), now);
-        for (const session of closedActiveSessions) session.paymentStatus = "unpaid";
-        if (input.closeSessionsBeforeBalanceCheck !== false) await saveSessions(dependencies.sessions, closedActiveSessions);
-        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, now, {
+        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, closedActiveSessions, now, {
           total: input.total,
           id: "staff.override",
           source: `staff.override:${input.staffId}`,
@@ -416,18 +414,14 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
   };
 }
 
+function eventsOf(dependencies: SettlementServiceDependencies): ShopEventStore {
+  if (!dependencies.events) throw new PrismDomainError("Billing has nowhere to be recorded.", "CHECKOUT_COMMIT_NOT_CONFIGURED");
+  return dependencies.events;
+}
+
 async function assertWalletPlayer(dependencies: SettlementServiceDependencies, playerId: string): Promise<void> {
   if ((await dependencies.players?.findById(playerId))?.paymentMode === "cashier")
     throw new PrismDomainError("请在前台确认现场收款", "CASHIER_PAYMENT_REQUIRED");
-}
-
-function assertCheckoutBalance(holdings: readonly AssetHolding[], amount: Cents, now: Date): void {
-  deductCurrency(holdings.map((holding) => ({ ...holding })), {
-    amount,
-    reason: "checkout.balance-check",
-    refId: "preflight",
-    now,
-  });
 }
 
 async function calculateUnifiedCheckoutDetails(
@@ -768,6 +762,8 @@ async function persistUnifiedPlayerCheckout(
   dependencies: SettlementServiceDependencies,
   playerId: string,
   details: Awaited<ReturnType<typeof calculateUnifiedCheckoutDetails>>,
+  /** The sessions this checkout stops, closed as of its time. */
+  running: readonly Session[],
   now: Date,
   overrideTotal?: {
     total: number;
@@ -924,19 +920,12 @@ async function persistUnifiedPlayerCheckout(
     },
   };
   // Cash taken at the counter moves nothing the player holds.
-  const effects: EventEffect[] = externalPayment ? [] : [
-    assetEffect(diffAssetHoldings(details.originalHoldings, nextHoldings), assetLedgerEntries),
+  const effects: EventEffect[] = [
+    ...(externalPayment ? [] : [assetEffect(diffAssetHoldings(details.originalHoldings, nextHoldings), assetLedgerEntries)]),
+    { kind: "visit", close: running, pay: sessions },
+    { kind: "bill", checkout, settlements, pricingHistory: pricingHistoryEntries, pricingCapHistory },
   ];
-  if (dependencies.commitCheckout) {
-    await dependencies.commitCheckout({ event, effects, checkout, settlements, sessions, pricingHistory: pricingHistoryEntries, pricingCapHistory });
-  } else {
-    if (!dependencies.events) throw new PrismDomainError("Checkout has nowhere to be recorded.", "CHECKOUT_COMMIT_NOT_CONFIGURED");
-    await dependencies.events.commit(event, effects);
-    await savePlayerCheckout(dependencies.settlements, checkout, settlements);
-    await saveSessions(dependencies.sessions, sessions);
-    await dependencies.pricingHistory?.appendEntries(pricingHistoryEntries);
-    await dependencies.pricingCapHistory?.appendEntries(pricingCapHistory);
-  }
+  await eventsOf(dependencies).commit(event, effects);
   return result;
 }
 
@@ -983,26 +972,6 @@ async function findSessionOrThrow(sessions: SessionRepository, playerId: string,
     throw new PrismDomainError("Player has no active session.", "ACTIVE_SESSION_NOT_FOUND");
   }
   return latestActive;
-}
-
-async function saveSessions(
-  sessions: SessionRepository,
-  records: readonly Session[],
-): Promise<void> {
-  if (records.length === 0) return;
-  if (sessions.saveMany) {
-    await sessions.saveMany(records);
-    return;
-  }
-  for (const record of records) await sessions.save(record);
-}
-
-async function savePlayerCheckout(
-  settlements: SettlementRepository,
-  checkout: PlayerCheckout,
-  records: readonly SettlementRecord[],
-): Promise<void> {
-  await settlements.saveCheckout(checkout, records);
 }
 
 async function resolvePricingProviders(

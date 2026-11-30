@@ -557,7 +557,6 @@ staffRouter.post("/players/:playerId/checkout/override", async (c) => {
       playerId: c.req.param("playerId"),
       total: body.finalTotal,
       reason: body.reason,
-      closeSessionsBeforeBalanceCheck: false,
     });
     return c.json(toPlayerCheckoutResultView(result));
   });

@@ -483,7 +483,6 @@ playerRouter.post("/checkout/confirm", async (c) => {
   return runPlayerOperation(c, shop.id, "checkout/confirm", body, async () => {
     const result = await deps.playerCheckoutCommands.checkout({
       playerId: player.id,
-      closeSessionsBeforeBalanceCheck: false,
     });
     return c.json(toPlayerCheckoutResultView(result));
   });

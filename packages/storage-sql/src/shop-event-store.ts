@@ -1,21 +1,30 @@
 import type { DeviceEvent, EventEffect, EventEffectRecord, ShopEvent } from "@prism/core";
+import { billStatements } from "./bill-writes";
 import { insertEvent } from "./device-event-repository";
 import { assetHoldingDeleteStatements, assetHoldingUpsertStatements } from "./asset-holding-statements";
+import { proofStatements } from "./proof-writes";
 import { sqlShop } from "./shop-scope";
+import { sessionWriteError, visitStatements } from "./visit-writes";
 import type { CreateSqlRepositoriesInput, SqlStatement } from "./repositories";
 
-/** A `ShopEventStore` that other SQL writes can join. */
+/** An event and what it changes. */
+export type ShopEventCommit = { event: ShopEvent; effects: readonly EventEffect[] };
+
+/** A `ShopEventStore` that can also commit what happened to several players at once. */
 export type SqlShopEventStore = {
-  /** `alongside`: records of the same happening, written first in the same batch. */
-  commit(event: ShopEvent, effects: readonly EventEffect[], alongside?: readonly SqlStatement[]): Promise<DeviceEvent>;
+  commit(event: ShopEvent, effects: readonly EventEffect[]): Promise<DeviceEvent>;
+  /** All of the events with all of their effects, or none. */
+  commitAll(commits: readonly ShopEventCommit[]): Promise<DeviceEvent[]>;
 };
+
+type Written = { records: EventEffectRecord[]; statements: SqlStatement[] };
 
 /** How one kind of effect is carried out, and what its event keeps saying of it. */
 type EffectWriter<Kind extends EventEffect["kind"]> = (
   effect: Extract<EventEffect, { kind: Kind }>,
   event: ShopEvent,
   input: CreateSqlRepositoriesInput,
-) => { records: EventEffectRecord[]; statements: SqlStatement[] };
+) => Written | Promise<Written>;
 
 const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
   asset: (effect, event, input) => ({
@@ -29,12 +38,18 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       ...assetHoldingDeleteStatements(input.executor, event.playerId, effect.holdings.deleteIds),
     ],
   }),
-  redemption: ({ record }, _event, input) => ({
+  redemption: ({ record, mint }, _event, input) => ({
     records: [{ kind: "redemption", codeId: record.codeId, presentId: record.presentId }],
-    statements: [{
-      sql: `INSERT INTO redeem_records (shop_id, id, player_id, code_id, present_id, redeemed_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?)`,
-      params: [input.id(), record.playerId, record.codeId, record.presentId, record.redeemedAt.toISOString()],
-    }],
+    statements: [
+      ...(mint ? [{
+        sql: `INSERT INTO redeem_codes (shop_id, id, code, present_id, active_at, expires_at, max_use_count) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?, ?)`,
+        params: [mint.id, mint.code, mint.presentId, mint.activeAt?.toISOString() ?? null, mint.expiresAt?.toISOString() ?? null, mint.maxUseCount],
+      }] : []),
+      {
+        sql: `INSERT INTO redeem_records (shop_id, id, player_id, code_id, present_id, redeemed_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?)`,
+        params: [input.id(), record.playerId, record.codeId, record.presentId, record.redeemedAt.toISOString()],
+      },
+    ],
   }),
   player: ({ player }, _event, input) => ({
     records: [{ kind: "player" }],
@@ -52,15 +67,61 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       params: [receipt.platform, receipt.orderNumber, event.id, receipt.amountCents, receipt.paymentTime, receipt.timeZone, event.occurredAt.toISOString()],
     }],
   }),
+  visit: (effect, _event, input) => ({
+    records: ([["closed", effect.close], ["opened", effect.open], ["paid", effect.pay]] as const).flatMap(([change, sessions]) =>
+      (sessions ?? []).map((session) => ({ kind: "visit" as const, change, sessionId: session.id, planId: session.pricingConfigId ?? null }))),
+    statements: visitStatements(sqlShop(input.executor), effect),
+  }),
+  // The table is the platform's (`table_seats`): a shop has one place per player.
+  seat: ({ seat, leftResourceId }, event, input) => {
+    const shop = sqlShop(input.executor);
+    return {
+      records: [{ kind: "seat", resourceId: seat?.resourceId ?? null, leftResourceId: leftResourceId ?? null }],
+      statements: [
+        { sql: `DELETE FROM table_seats WHERE shop_id = ${shop} AND player_id = ?`, params: [event.playerId] },
+        ...(seat ? [{
+          sql: `INSERT INTO table_seats(shop_id, player_id, machine_id, session_id, entry_session_id, entry_owned, joined_at)
+                VALUES (${shop}, ?, ?, ?, ?, ?, ?)`,
+          params: [event.playerId, seat.resourceId, seat.sessionId, seat.entrySessionId, seat.entryOwned ? 1 : 0, seat.joinedAt],
+        }] : []),
+      ],
+    };
+  },
+  bill: async (effect, _event, input) => ({
+    records: [{ kind: "bill", checkoutId: effect.checkout.id }],
+    statements: await billStatements(input, effect),
+  }),
+  proofs: ({ orderId, proofs }, _event, input) => ({
+    records: [{ kind: "proofs", orderId, count: proofs.length }],
+    statements: proofStatements(sqlShop(input.executor), orderId, proofs),
+  }),
+  kiosk_cart: ({ resourceId, userId, receipt, receiptExpiresAt }, _event, input) => {
+    const shop = sqlShop(input.executor);
+    return {
+      records: [{ kind: "kiosk_cart", resourceId }],
+      statements: [
+        { sql: `DELETE FROM resource_shop_cart_items WHERE shop_id = ${shop} AND resource_id = ? AND user_id = ?`, params: [resourceId, userId] },
+        {
+          sql: `INSERT INTO resource_shop_cart_views(shop_id, resource_id, user_id, view, receipt_json, receipt_expires_at) VALUES (${shop}, ?, ?, 'receipt', ?, ?)
+                ON CONFLICT(shop_id, resource_id, user_id) DO UPDATE SET view = 'receipt', receipt_json = excluded.receipt_json, receipt_expires_at = excluded.receipt_expires_at`,
+          params: [resourceId, userId, JSON.stringify(receipt), receiptExpiresAt.toISOString()],
+        },
+      ],
+    };
+  },
 };
 
 const write = (effect: EventEffect, event: ShopEvent, input: CreateSqlRepositoriesInput) =>
   (effectWriters[effect.kind] as EffectWriter<EventEffect["kind"]>)(effect, event, input);
 
 export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShopEventStore {
-  return {
-    async commit(event, effects, alongside = []) {
-      const written = effects.map((effect) => write(effect, event, input));
+  async function commitAll(commits: readonly ShopEventCommit[]): Promise<DeviceEvent[]> {
+    const rows: DeviceEvent[] = [];
+    const statements: SqlStatement[] = [];
+    for (const { event, effects } of commits) {
+      const written: Written[] = [];
+      for (const effect of effects) written.push(await write(effect, event, input));
+      const records = written.flatMap((effect) => effect.records);
       const row: DeviceEvent = {
         id: event.id,
         deviceId: event.resourceId ?? null,
@@ -75,15 +136,24 @@ export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShop
         payload: event.payload,
         occurredAt: event.occurredAt,
         via: event.via ?? null,
-        effects: written.flatMap((effect) => effect.records),
+        ...(records.length ? { effects: records } : {}),
       };
+      rows.push(row);
       // The event goes in before its effects: a second commit of the same happening fails on it.
-      await input.executor.batch([
-        ...alongside,
-        insertEvent(sqlShop(input.executor), row),
-        ...written.flatMap((effect) => effect.statements),
-      ]);
-      return row;
+      statements.push(insertEvent(sqlShop(input.executor), row), ...written.flatMap((effect) => effect.statements));
+    }
+    if (!statements.length) return rows;
+    try {
+      await input.executor.batch(statements);
+    } catch (error) {
+      throw sessionWriteError(error);
+    }
+    return rows;
+  }
+  return {
+    commitAll,
+    async commit(event, effects) {
+      return (await commitAll([{ event, effects }]))[0]!;
     },
   };
 }

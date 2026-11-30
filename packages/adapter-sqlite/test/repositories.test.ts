@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
+import { seedCapHistory, seedCheckout, seedPricingHistory, seedSession, seedSettlement } from "@prism/storage-sql/testing";
 
 function createDb() {
   const db = new Database(":memory:");
@@ -498,7 +499,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingHistory.appendEntries([
+    await seedPricingHistory(repositories, [
       {
         id: "history-1",
         playerId: "player-1",
@@ -567,7 +568,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingCapHistory.appendEntries([
+    await seedCapHistory(repositories, [
       {
         id: "cap-history-1",
         playerId: "player-1",
@@ -701,7 +702,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.sessions.save({
+    await seedSession(repositories, {
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
@@ -955,7 +956,7 @@ describe("createSqliteRepositories", () => {
       id: () => "settlement-row-id",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.sessions.save({
+    await seedSession(repositories, {
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
@@ -963,7 +964,7 @@ describe("createSqliteRepositories", () => {
       status: "closed",
     });
 
-    await repositories.settlements.saveSettlement({
+    await seedSettlement(repositories, {
       settlement: {
         sessionId: "session-1",
         subtotal: centsOf(30),
@@ -1025,7 +1026,7 @@ describe("createSqliteRepositories", () => {
       id: () => "settlement-1",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.sessions.save({
+    await seedSession(repositories, {
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
@@ -1033,7 +1034,7 @@ describe("createSqliteRepositories", () => {
       status: "closed",
     });
 
-    await repositories.settlements.saveSettlement({
+    await seedSettlement(repositories, {
       settlement: {
         sessionId: "session-1",
         subtotal: centsOf(20),
@@ -1059,7 +1060,7 @@ describe("createSqliteRepositories", () => {
       adjustments: [],
     });
 
-    await repositories.settlements.saveCheckout!({
+    await seedCheckout(repositories, {
       id: "checkout-1",
       playerId: "player-1",
       subtotal: centsOf(20),

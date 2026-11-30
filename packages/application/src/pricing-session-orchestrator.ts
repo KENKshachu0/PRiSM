@@ -5,7 +5,8 @@
  * asks this service to activate or deactivate a plan instead of writing sessions
  * itself. The service resolves the relation graph of the release the player is
  * billed under, plans the transition, refuses states the graph does not allow,
- * and writes every change of one transition at one instant in one batch.
+ * and commits every change of one transition at one instant as the effect of
+ * one event: a visit starting, or one being stopped.
  *
  * Prices are never touched here: which sessions are open is orchestrated, what
  * they cost is still the pricing engine's business.
@@ -28,6 +29,7 @@ import {
   type Session,
   type SessionRepository,
   type SessionTransitionWrite,
+  type ShopEventStore,
   type TransitionPlan,
 } from "@prism/core";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "./operation-lock";
@@ -79,6 +81,8 @@ export type PricingActivationInput = {
   metadata?: Record<string, unknown>;
   /** Shared instant for callers that move several players at once. */
   at?: Date;
+  /** The resource the start was asked at, kept on its event. */
+  resourceId?: string;
 };
 
 export type PricingDeactivationInput = {
@@ -89,7 +93,9 @@ export type PricingDeactivationInput = {
 };
 
 export type PricingSessionOrchestratorDependencies = {
-  sessions: SessionRepository & { applyTransition: NonNullable<SessionRepository["applyTransition"]> };
+  sessions: SessionRepository;
+  /** Where a start or a stop is committed. */
+  events: ShopEventStore;
   operationLocks?: OperationLockRepository;
   /**
    * Every config of the release the player is billed under: the release their
@@ -97,12 +103,6 @@ export type PricingSessionOrchestratorDependencies = {
    * archived configs are included so relation targets always resolve.
    */
   pricingCatalog(playerId: string): Promise<readonly PricingConfig[]>;
-  /**
-   * Runs after a transition is written, with the sessions it closed, so what
-   * hangs off those sessions (a table seat) can be released. Never undoes the
-   * transition; a failure only leaves the cleanup for later.
-   */
-  afterClose?(closed: readonly Session[]): Promise<void>;
   /** Display label for a started session the caller did not label; display only. */
   labelOf?(planId: string, catalog: readonly PricingConfig[]): string | undefined;
   /** False when a plan's own rules do not bill at `at`. */
@@ -116,7 +116,11 @@ export type PricingSessionOrchestratorDependencies = {
 };
 
 export type PricingSessionOrchestrator = {
-  /** Prepare several changes without writing. The caller holds the player's billing lock through commit. */
+  /**
+   * Plan several changes without committing them, for a caller that commits them
+   * with something else of its own (a table move). It holds the player's billing
+   * lock through that commit.
+   */
   prepare(playerId: string, changes: readonly PricingSessionChange[]): Promise<SessionTransitionWrite & { active: Session[]; transitions: PricingSessionTransition[] }>;
   getActive(playerId: string): Promise<PricingSessionState>;
   previewActivate(input: PricingActivationInput): Promise<PricingSessionTransition>;
@@ -139,10 +143,8 @@ export function createPricingSessionOrchestrator(
     byPlan: Map<string, Session>;
   };
 
-  async function load(playerId: string): Promise<LoadedState> {
-    const configs = await dependencies.pricingCatalog(playerId);
+  function stateOf(configs: readonly PricingConfig[], sessions: readonly Session[]): LoadedState {
     const graph = buildPricingRelationGraph(configs.filter((config) => isStartablePricingKind(config.kind)));
-    const sessions = await dependencies.sessions.findActiveByPlayerId(playerId);
     const active = activePlanSessions(sessions);
     const byPlan = new Map<string, Session>();
     for (const entry of active) {
@@ -150,6 +152,10 @@ export function createPricingSessionOrchestrator(
       if (session) byPlan.set(entry.planId, session);
     }
     return { configs, graph, active, byPlan };
+  }
+
+  async function load(playerId: string): Promise<LoadedState> {
+    return stateOf(await dependencies.pricingCatalog(playerId), await dependencies.sessions.findActiveByPlayerId(playerId));
   }
 
   function lease<T>(playerId: string, action: () => Promise<T>): Promise<T> {
@@ -220,14 +226,6 @@ export function createPricingSessionOrchestrator(
     };
   }
 
-  async function releaseClosed(closed: readonly Session[]) {
-    try {
-      await dependencies.afterClose?.(closed);
-    } catch (error) {
-      console.error("Releasing what closed sessions held failed", error);
-    }
-  }
-
   /** Refuses a planned end state the graph does not allow, before anything is written. */
   function assertSatisfiedAfter(state: LoadedState, plan: TransitionPlan) {
     const after = new Set([...plan.keepPlanIds, ...plan.startPlanIds]);
@@ -236,29 +234,110 @@ export function createPricingSessionOrchestrator(
     }
   }
 
+  /** What activating would stop and start from `state`, and what to answer about it. */
+  async function activation(input: PricingActivationInput, state: LoadedState, at: Date) {
+    assertRevision(input.expectedRevision, state.active);
+    const plan = planActivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
+
+    // Stopping something while the target already runs means the live state
+    // breaks the relations. A plain repeat must not end sessions nobody
+    // agreed to end; a caller confirming a preview's revision may.
+    const targetRunning = state.byPlan.has(input.pricingConfigId);
+    if (targetRunning && plan.stopPlanIds.length > 0 && input.expectedRevision === undefined) {
+      throw new PrismDomainError("当前计费状态与方案关系不一致，请联系店员处理", "PRICING_STATE_INCONSISTENT");
+    }
+    await assertStartableNow(input.playerId, state.configs, plan.startPlanIds, at);
+    assertSatisfiedAfter(state, plan);
+
+    const labelFor = (planId: string) => {
+      const label = planId === input.pricingConfigId && input.label ? input.label : dependencies.labelOf?.(planId, state.configs);
+      return label ? { label } : {};
+    };
+    const close = plan.stopPlanIds.map((planId) => closeSession({ session: state.byPlan.get(planId)!, now: at }));
+    const create = plan.startPlanIds.map((planId) =>
+      startSession({
+        playerId: input.playerId,
+        now: at,
+        id: planId === input.pricingConfigId && input.sessionId ? input.sessionId : dependencies.id(),
+        pricingConfigId: planId,
+        ...labelFor(planId),
+        ...(input.metadata ? { metadata: input.metadata } : {}),
+      }),
+    );
+
+    const session = state.byPlan.get(input.pricingConfigId) ?? create.find((item) => item.pricingConfigId === input.pricingConfigId)!;
+    const result: PricingActivationResult = {
+      ...describe({
+        action: "activate",
+        targetPricingConfigId: input.pricingConfigId,
+        configs: state.configs,
+        plan,
+        byPlan: state.byPlan,
+        created: create,
+        changed: close.length > 0 || create.length > 0,
+        at,
+      }),
+      session: { ...session, status: "active" as const },
+    };
+    return { close, create, result };
+  }
+
+  function deactivation(input: PricingDeactivationInput, state: LoadedState, at: Date) {
+    assertRevision(input.expectedRevision, state.active);
+    const plan = planDeactivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
+    const close = plan.stopPlanIds.map((planId) => closeSession({ session: state.byPlan.get(planId)!, now: at }));
+    const result = {
+      ...describe({
+        action: "deactivate",
+        targetPricingConfigId: input.pricingConfigId,
+        configs: state.configs,
+        plan,
+        byPlan: state.byPlan,
+        changed: close.length > 0,
+        at,
+      }),
+      closed: close,
+    };
+    return { close, create: [] as Session[], result };
+  }
+
+  /**
+   * Commits one transition: a start when it opens anything, otherwise a stop.
+   * The event names the session the change was about; every session it stopped
+   * and started is in its effect.
+   */
+  async function commit(
+    change: { close: readonly Session[]; create: readonly Session[] },
+    about: Session,
+    input: { playerId: string; resourceId?: string },
+    at: Date,
+  ) {
+    await dependencies.events.commit({
+      id: crypto.randomUUID(),
+      name: change.create.length ? "session.started" : "session.stopped",
+      playerId: input.playerId,
+      ...(input.resourceId ? { resourceId: input.resourceId } : {}),
+      occurredAt: at,
+      payload: { sessionId: about.id, pricingConfigId: about.pricingConfigId ?? null },
+    }, [{ kind: "visit", close: change.close, open: change.create }]);
+  }
+
   return {
     async prepare(playerId, changes) {
       const original = await dependencies.sessions.findActiveByPlayerId(playerId);
       const staged = new Map(original.map(session => [session.id, session]));
       const catalog = await dependencies.pricingCatalog(playerId);
-      // Run the same orchestrator against staged sessions; no SQL or cleanup runs until commit.
-      const planner = createPricingSessionOrchestrator({
-        ...dependencies,
-        operationLocks: undefined,
-        afterClose: undefined,
-        pricingCatalog: async () => catalog,
-        sessions: {
-          ...dependencies.sessions,
-          findActiveByPlayerId: async () => [...staged.values()].filter(session => session.status === "active"),
-          applyTransition: async ({ close, create }) => {
-            for (const session of [...close, ...create]) staged.set(session.id, session);
-          },
-        },
-      });
       const transitions: PricingSessionTransition[] = [];
       for (const change of changes) {
+        // Each change is planned on what the ones before it leave running.
+        const state = stateOf(catalog, [...staged.values()].filter(session => session.status === "active"));
         const input = { ...change, playerId };
-        transitions.push(change.action === "activate" ? await planner.activate(input) : await planner.deactivate(input));
+        const at = input.at ?? dependencies.now();
+        const planned = change.action === "activate"
+          ? await activation(input as PricingActivationInput, state, at)
+          : deactivation(input as PricingDeactivationInput, state, at);
+        for (const session of [...planned.close, ...planned.create]) staged.set(session.id, session);
+        transitions.push(planned.result);
       }
       return {
         close: original.filter(session => staged.get(session.id)?.status === "closed").map(session => staged.get(session.id)!),
@@ -299,55 +378,13 @@ export function createPricingSessionOrchestrator(
     activate(input) {
       return lease(input.playerId, async () => {
         const at = input.at ?? dependencies.now();
-        const state = await load(input.playerId);
-        assertRevision(input.expectedRevision, state.active);
-        const plan = planActivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
-
-        // Stopping something while the target already runs means the live state
-        // breaks the relations. A plain repeat must not end sessions nobody
-        // agreed to end; a caller confirming a preview's revision may.
-        const targetRunning = state.byPlan.has(input.pricingConfigId);
-        if (targetRunning && plan.stopPlanIds.length > 0 && input.expectedRevision === undefined) {
-          throw new PrismDomainError("当前计费状态与方案关系不一致，请联系店员处理", "PRICING_STATE_INCONSISTENT");
+        const { close, create, result } = await activation(input, await load(input.playerId), at);
+        if (result.changed) {
+          // About the target when it started, otherwise about the first session that moved.
+          const about = create.find((session) => session.id === result.session.id) ?? create[0] ?? close[0]!;
+          await commit({ close, create }, about, input, at);
         }
-        await assertStartableNow(input.playerId, state.configs, plan.startPlanIds, at);
-        assertSatisfiedAfter(state, plan);
-
-        const labelFor = (planId: string) => {
-          const label = planId === input.pricingConfigId && input.label ? input.label : dependencies.labelOf?.(planId, state.configs);
-          return label ? { label } : {};
-        };
-        const changed = plan.startPlanIds.length > 0 || plan.stopPlanIds.length > 0;
-        const close = plan.stopPlanIds.map((planId) => closeSession({ session: state.byPlan.get(planId)!, now: at }));
-        const create = plan.startPlanIds.map((planId) =>
-          startSession({
-            playerId: input.playerId,
-            now: at,
-            id: planId === input.pricingConfigId && input.sessionId ? input.sessionId : dependencies.id(),
-            pricingConfigId: planId,
-            ...labelFor(planId),
-            ...(input.metadata ? { metadata: input.metadata } : {}),
-          }),
-        );
-        if (changed) {
-          await dependencies.sessions.applyTransition({ close, create });
-          if (close.length) await releaseClosed(close);
-        }
-
-        const session = state.byPlan.get(input.pricingConfigId) ?? create.find((item) => item.pricingConfigId === input.pricingConfigId)!;
-        return {
-          ...describe({
-            action: "activate",
-            targetPricingConfigId: input.pricingConfigId,
-            configs: state.configs,
-            plan,
-            byPlan: state.byPlan,
-            created: create,
-            changed,
-            at,
-          }),
-          session: { ...session, status: "active" as const },
-        };
+        return result;
       });
     },
 
@@ -370,25 +407,9 @@ export function createPricingSessionOrchestrator(
       return lease(input.playerId, async () => {
         const at = input.at ?? dependencies.now();
         const state = await load(input.playerId);
-        assertRevision(input.expectedRevision, state.active);
-        const plan = planDeactivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
-        const closed = plan.stopPlanIds.map((planId) => closeSession({ session: state.byPlan.get(planId)!, now: at }));
-        if (closed.length > 0) {
-          await dependencies.sessions.applyTransition({ close: closed, create: [] });
-          await releaseClosed(closed);
-        }
-        return {
-          ...describe({
-            action: "deactivate",
-            targetPricingConfigId: input.pricingConfigId,
-            configs: state.configs,
-            plan,
-            byPlan: state.byPlan,
-            changed: closed.length > 0,
-            at,
-          }),
-          closed,
-        };
+        const { close, create, result } = deactivation(input, state, at);
+        if (close.length) await commit({ close, create }, state.byPlan.get(input.pricingConfigId)!, { playerId: input.playerId }, at);
+        return result;
       });
     },
   };

@@ -19,6 +19,13 @@ import {
 import { createPriorityTimePricingProvider, createTimePricingProvider } from "@prism/core";
 import { createAssetDefinitionEffectProvider, createAvailableAssetReader, createSettlementService } from "../src/index";
 import { MemoryAssetRepository } from "./memory-assets";
+import { recording } from "./memory-billing";
+
+/** The service over these doubles: what it commits lands in them. */
+const settlementOver = (dependencies: Parameters<typeof createSettlementService>[0]) => createSettlementService({
+  ...dependencies,
+  ...(dependencies.events ? { events: recording(dependencies.events, dependencies) } : {}),
+});
 
 const wired = (assets: MemoryAssetRepository) => ({ assets, events: assets });
 
@@ -253,7 +260,7 @@ describe("createSettlementService", () => {
       },
     ]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -317,7 +324,7 @@ describe("createSettlementService", () => {
       assetDefinitions,
       now: () => now,
     });
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -331,10 +338,9 @@ describe("createSettlementService", () => {
 
     const preview = await service.previewCheckout({ playerId: "player-1" });
     expect(preview.wallet).toEqual({ balanceBefore: centsOf(0), balanceAfter: centsOf(-20) });
-    await expect(service.checkout({
-      playerId: "player-1",
-      closeSessionsBeforeBalanceCheck: false,
-    })).rejects.toMatchObject({ code: "INSUFFICIENT_BALANCE" });
+    await expect(service.checkout({ playerId: "player-1" })).rejects.toMatchObject({ code: "INSUFFICIENT_BALANCE" });
+    expect(assets.events).toHaveLength(0);
+    expect((await sessions.findActiveByPlayerId("player-1")).map((session) => session.status)).toEqual(["active"]);
   });
 
   it("checks out by closing the session, settling, and persisting mutations", async () => {
@@ -355,7 +361,7 @@ describe("createSettlementService", () => {
       },
     ]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -447,7 +453,7 @@ describe("createSettlementService", () => {
       },
     ]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -472,7 +478,8 @@ describe("createSettlementService", () => {
     expect(sessions.saved.find((session) => session.id === "session-music")?.status).toBe("active");
     expect(settlements.saved).toEqual([]);
     expect(assets.savedHoldings).toEqual([]);
-    expect(assets.events).toEqual([]);
+    // Stopping charges nothing, and is on record.
+    expect(assets.events.map((event) => [event.name, event.payload.sessionId])).toEqual([["session.stopped", "session-mahjong"]]);
   });
 
   it("previews all active and unpaid sessions for one player without persisting mutations", async () => {
@@ -504,7 +511,7 @@ describe("createSettlementService", () => {
       },
     ]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -576,7 +583,7 @@ describe("createSettlementService", () => {
       },
     ]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -688,7 +695,7 @@ describe("createSettlementService", () => {
       "session-charge": 10,
       "session-discount": -3,
     };
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -749,7 +756,7 @@ describe("createSettlementService", () => {
       "session-charge": 2,
       "session-discount": -5,
     };
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -803,7 +810,7 @@ describe("createSettlementService", () => {
       },
     ]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -881,7 +888,7 @@ describe("createSettlementService", () => {
       },
     ]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -943,7 +950,7 @@ describe("createSettlementService", () => {
       quantity: centsOf(100),
     }]);
     const settlements = new MemorySettlementRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions, assets, settlements,
       pricingProviders: [pricing], assetEffectProviders: [],
@@ -1003,7 +1010,7 @@ describe("createSettlementService", () => {
         },
       },
     ]);
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -1085,7 +1092,7 @@ describe("createSettlementService", () => {
     const settlements = new MemorySettlementRepository();
     settlements.sessions = sessions;
 
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -1133,7 +1140,7 @@ describe("createSettlementService", () => {
     ]);
     const settlements = new MemorySettlementRepository();
     const pricingCapHistory = new MemoryPricingCapHistoryRepository();
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions,
       assets,
@@ -1243,7 +1250,7 @@ describe("createSettlementService", () => {
     const pricingCapHistory = new MemoryPricingCapHistoryRepository({
       "cap-config@day@2026-07-09T02:00:00.000Z": centsOf(50),
     });
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([])),
       settlements: new MemorySettlementRepository(),
@@ -1322,7 +1329,7 @@ describe("createSettlementService", () => {
       "session-b": 14_808_000_000,
       "session-c": 23_824_000_000,
     };
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([])),
       settlements: new MemorySettlementRepository(),
@@ -1393,7 +1400,7 @@ describe("createSettlementService", () => {
       "session-b": 14_808_000_000,
       "session-c": 23_824_000_000,
     };
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([])),
       settlements: new MemorySettlementRepository(),
@@ -1452,7 +1459,7 @@ describe("createSettlementService", () => {
       roundGraceMinutes: 5,
       priceCap: 50,
     });
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([])),
       settlements: new MemorySettlementRepository(),
@@ -1486,7 +1493,7 @@ describe("createSettlementService", () => {
       roundGraceMinutes: 5,
       priceCap: 50,
     });
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([])),
       settlements: new MemorySettlementRepository(),
@@ -1522,7 +1529,7 @@ describe("createSettlementService", () => {
       roundGraceMinutes: 5,
       priceCap: 50,
     });
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([])),
       settlements: new MemorySettlementRepository(),
@@ -1559,7 +1566,7 @@ describe("createSettlementService", () => {
       roundGraceMinutes: 5,
       priceCap: 50,
     });
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([])),
       settlements: new MemorySettlementRepository(),
@@ -1585,20 +1592,13 @@ describe("createSettlementService", () => {
       { type: "currency", code: "paid", name: "充值余额", stackable: true, status: "active", metadata: null },
     ]);
     const settlements = new MemorySettlementRepository();
-    const commits: Array<import("@prism/core").CheckoutCommit> = [];
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions, assets, settlements,
       assetDefinitions: definitions,
       availableAssets: createAvailableAssetReader({
         assets, assetDefinitions: definitions, now: () => new Date("2026-07-09T03:00:00Z"),
       }),
-      commitCheckout: async data => {
-        commits.push(data);
-        await assets.commit(data.event, data.effects);
-        await settlements.saveCheckout(data.checkout, data.settlements);
-        for (const session of data.sessions) await sessions.save(session);
-      },
       pricingProviders: [pricing],
       assetEffectProviders: [],
       now: () => new Date("2026-07-09T03:00:00Z"),
@@ -1611,7 +1611,6 @@ describe("createSettlementService", () => {
     expect(yuanOf(result.playerSettlement.total)).toBe(40);
     expect(yuanOf(result.wallet.balanceBefore)).toBe(55);
     expect(yuanOf(result.wallet.balanceAfter)).toBe(15);
-    expect(commits).toHaveLength(1);
     expect(assets.events).toHaveLength(1);
     expect(assets.events[0]).toMatchObject({
       name: "checkout.settled",
@@ -1643,14 +1642,12 @@ describe("createSettlementService", () => {
       { type: "currency", code: "paid", name: "充值余额", stackable: true, status: "active", metadata: null },
     ]);
     const settlements = new MemorySettlementRepository();
-    let commits = 0;
-    const service = createSettlementService({
+    const service = settlementOver({
       events: assets,
       sessions, assets, settlements, assetDefinitions: definitions,
       availableAssets: createAvailableAssetReader({
         assets, assetDefinitions: definitions, now: () => new Date("2026-07-09T03:00:00Z"),
       }),
-      commitCheckout: async () => { commits++; },
       pricingProviders: [pricing], assetEffectProviders: [],
       now: () => new Date("2026-07-09T03:00:00Z"),
       id: () => "generated-recharge-id",
@@ -1658,7 +1655,6 @@ describe("createSettlementService", () => {
     await expect(service.checkoutWithRecharge({
       playerId: "player-1", staffId: "staff-1", amount: 34.99,
     })).rejects.toMatchObject({ code: "INSUFFICIENT_RECHARGE_BALANCE" });
-    expect(commits).toBe(0);
     expect(assets.savedHoldings).toHaveLength(0);
     expect(assets.events).toHaveLength(0);
     expect(settlements.saved).toHaveLength(0);
@@ -1668,7 +1664,7 @@ describe("createSettlementService", () => {
         playerId: "player-1", staffId: "staff-1", amount,
       })).rejects.toMatchObject({ code: "INVALID_CHECKOUT_RECHARGE_AMOUNT" });
     }
-    expect(commits).toBe(0);
+    expect(assets.events).toHaveLength(0);
   });
 
   it("fails closed if atomic checkout or the paid currency definition is unavailable", async () => {
@@ -1685,14 +1681,13 @@ describe("createSettlementService", () => {
       pricingProviders: [pricing], assetEffectProviders: [],
       now: () => new Date("2026-07-09T03:00:00Z"),
     };
-    await expect(createSettlementService({
+    await expect(settlementOver({
       events: assets,
       ...common,
-      commitCheckout: async () => {},
     }).checkoutWithRecharge({
       playerId: "player-1", staffId: "staff-1", amount: 20,
     })).rejects.toMatchObject({ code: "RECHARGE_ASSET_UNAVAILABLE" });
-    await expect(createSettlementService(common).checkoutWithRecharge({
+    await expect(settlementOver(common).checkoutWithRecharge({
       playerId: "player-1", staffId: "staff-1", amount: 20,
     })).rejects.toMatchObject({ code: "RECHARGE_CHECKOUT_NOT_CONFIGURED" });
     expect(assets.events).toHaveLength(0);
@@ -1705,7 +1700,7 @@ describe("createSettlementService", () => {
       { id: "visit", playerId: "player-1", startedAt: new Date("2026-06-07T14:20:00.000Z"), status: "active", paymentStatus: "unpaid" },
     ]);
     const history: Array<{ ruleId: string; amount: number }> = [];
-    const service = createSettlementService({
+    const service = settlementOver({
       sessions,
       ...wired(new MemoryAssetRepository([{ id: "wallet", assetType: "currency", assetCode: "paid", quantity: centsOf(200) }])),
       settlements: new MemorySettlementRepository(),

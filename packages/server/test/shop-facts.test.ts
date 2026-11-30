@@ -36,13 +36,13 @@ function fixture() {
   ).all() as Array<Record<string, string | null>>;
   const store = journaled(createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() }).events);
   /** Commits as the real services do, for the stubs that stand in for them. */
-  const commit: Commit = async (name, playerId, payload, staffId) => {
-    await store.commit({ id: crypto.randomUUID(), name, playerId, ...(staffId ? { staffId } : {}), occurredAt: new Date(), payload }, []);
+  const commit: Commit = async (name, playerId, payload, staffId, resourceId) => {
+    await store.commit({ id: crypto.randomUUID(), name, playerId, ...(staffId ? { staffId } : {}), ...(resourceId ? { resourceId } : {}), occurredAt: new Date(), payload }, []);
   };
   return { sqlite, runtime, origin, facts, commit };
 }
 
-type Commit = (name: string, playerId: string, payload: Record<string, unknown>, staffId?: string) => Promise<void>;
+type Commit = (name: string, playerId: string, payload: Record<string, unknown>, staffId?: string, resourceId?: string) => Promise<void>;
 
 /** The services a caller reaches, answering as the real ones do: what moves a bill or a balance commits its event. */
 function services(calls: string[], commit: Commit = async () => {}) {
@@ -63,10 +63,14 @@ function services(calls: string[], commit: Commit = async () => {}) {
   };
   return {
     repositories: { marker: "shared" },
+    playerCommands: { async startSession() { return {}; } },
     resourceBilling: {
       async activate(input: { resourceId?: string; playerId: string }) {
         calls.push("activate");
-        return { created: input.playerId !== "already-in", session: { id: "s1", pricingConfigId: "plan" } };
+        const created = input.playerId !== "already-in";
+        // A plan that was already running starts nothing, and nothing is committed.
+        if (created) await commit("session.started", input.playerId, { sessionId: "s1", pricingConfigId: "plan" }, undefined, input.resourceId);
+        return { created, session: { id: "s1", pricingConfigId: "plan" } };
       },
       async planOf() { return "plan"; },
     },

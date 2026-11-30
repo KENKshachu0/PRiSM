@@ -1,8 +1,8 @@
-import { shopCartQuote, shopReceiptStatement, type ShopCartItem } from "./shop-cart.js";
+import { shopCartQuote, shopReceiptExpiry, type ShopCartItem } from "./shop-cart.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
-import { createSqlRepositories, type SqlStatement } from "@prism/storage-sql";
+import { createSqlRepositories } from "@prism/storage-sql";
 import { createAvailableAssetReader, withOperationLease, PLAYER_BILLING_LOCK_SCOPE } from "@prism/application";
-import { assetEffect, assetQuantityOf, assetQuantityToNatural, diffAssetHoldings, evaluateAssetHoldingAvailability, grantAssets, PrismDomainError, type AssetLedgerEntry } from "@prism/core";
+import { assetEffect, assetQuantityOf, assetQuantityToNatural, diffAssetHoldings, evaluateAssetHoldingAvailability, grantAssets, PrismDomainError, type AssetLedgerEntry, type EventEffect } from "@prism/core";
 import type { ShopConfig } from "./capabilities/catalog.js";
 import { journaled } from "../events/event-scope.js";
 
@@ -60,9 +60,10 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
       holdings = result.holdings;
       entries.push(...result.assetLedgerEntries);
     }
-    const statements: SqlStatement[] = [];
-    if ("config" in input) statements.push({ sql: "DELETE FROM resource_shop_cart_items WHERE shop_id=? AND resource_id=? AND user_id=?", params: [shopId, resourceId, input.userId] });
-    if ("config" in input) statements.push(shopReceiptStatement(shopId, resourceId, input.userId, products, now));
+    // Exchanged from the kiosk's screen: its cart empties and the screen shows the receipt.
+    const kiosk: EventEffect[] = "config" in input
+      ? [{ kind: "kiosk_cart", resourceId, userId: input.userId, receipt: products, receiptExpiresAt: shopReceiptExpiry(now) }]
+      : [];
     const spent = new Map<string, { assetType: string; assetCode: string; quantity: number }>();
     for (const { product, quantity } of products) for (const cost of product.costs) {
       const key = `${cost.assetType}\u0000${cost.assetCode}`;
@@ -81,7 +82,7 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
         costSummary,
         items: products.map(({ product, quantity }) => ({ productId: product.id, name: product.name, quantity, costs: product.costs, delivery: product.delivery.kind })),
       },
-    }, [assetEffect(diffAssetHoldings(before, holdings), entries)], statements);
+    }, [assetEffect(diffAssetHoldings(before, holdings), entries), ...kiosk]);
     return products;
   });
 }

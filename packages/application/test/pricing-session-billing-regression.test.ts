@@ -17,6 +17,7 @@ import type {
 } from "@prism/core";
 import { centsOf, createPricingProviderFromConfig, yuanOf } from "@prism/core";
 import { createPricingSessionOrchestrator, createSettlementService } from "../src/index";
+import { recording } from "./memory-billing";
 import { MemoryAssetRepository } from "./memory-assets";
 
 const at = new Date("2026-10-01T00:00:00.000Z");
@@ -191,13 +192,15 @@ function fixture() {
   const nextId = () => `id-${++counter}`;
   const orchestrator = createPricingSessionOrchestrator({
     sessions,
+    events: recording(assets, { sessions }),
     pricingCatalog: () => pricingConfigs.listAll(),
     operationLocks,
     now: () => clock,
     id: nextId,
   });
   const settlement = createSettlementService({
-    events: assets,
+    // A checkout writes its sessions as they end up, past the guards on starting one.
+    events: recording(assets, { sessions: { findById: (id: string) => sessions.findById(id), save: (session: Session) => sessions.save(session) }, settlements }),
     sessions,
     operationLocks,
     assets,

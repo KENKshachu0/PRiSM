@@ -8,6 +8,8 @@ import {
   type SessionTransitionWrite,
 } from "@prism/core";
 import { createPricingSessionOrchestrator } from "../src/index";
+import { MemoryAssetRepository } from "./memory-assets";
+import { recording } from "./memory-billing";
 
 const T0 = new Date("2026-10-24T00:00:00.000Z");
 const minutes = (n: number) => new Date(T0.getTime() + n * 60_000);
@@ -83,8 +85,10 @@ function setup(configs: PricingConfig[] = mahjongShop, options: { canStart?: (id
   const sessions = new MemorySessions();
   let clock = T0;
   let seq = 0;
+  const events = new MemoryAssetRepository();
   const orchestrator = createPricingSessionOrchestrator({
     sessions,
+    events: recording(events, { sessions }),
     pricingCatalog: async () => configs,
     canStartPlanAt: options.canStart ? ({ config }) => options.canStart!(config.id) : undefined,
     now: () => clock,

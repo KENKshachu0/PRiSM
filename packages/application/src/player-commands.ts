@@ -4,12 +4,14 @@ import type {
   PricingConfigRepository,
   Session,
   SessionRepository,
+  ShopEventStore,
 } from "@prism/core";
 import { PrismDomainError, startSession } from "@prism/core";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "./operation-lock";
 
 export type PlayerCommandServiceDependencies = {
   sessions: SessionRepository;
+  events: ShopEventStore;
   pricingConfigs?: PricingConfigRepository;
   resolvePricingConfigs?: (playerId: string) => Promise<import("@prism/core").PricingConfig[]>;
   playerIdentities?: PlayerIdentityRepository;
@@ -24,6 +26,8 @@ export type StartPlayerSessionCommand = {
   pricingConfigIds?: string[];
   label?: string;
   metadata?: Record<string, unknown>;
+  /** The resource the start was asked at, kept on its event. */
+  resourceId?: string;
 };
 
 export type PlayerCommandService = {
@@ -82,7 +86,14 @@ export function createPlayerCommandService(dependencies: PlayerCommandServiceDep
       metadata: input.metadata,
     });
 
-    await dependencies.sessions.save(session);
+    await dependencies.events.commit({
+      id: crypto.randomUUID(),
+      name: "session.started",
+      playerId: input.playerId,
+      ...(input.resourceId ? { resourceId: input.resourceId } : {}),
+      occurredAt: now,
+      payload: { sessionId: session.id, pricingConfigId: session.pricingConfigId ?? null },
+    }, [{ kind: "visit", open: [session] }]);
     const saved = await dependencies.sessions.findById(session.id);
     return { ...session, pricingReleaseId: saved?.pricingReleaseId };
   }
