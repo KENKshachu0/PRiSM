@@ -20,6 +20,7 @@ import { walletAssetVisual } from "./wallet.js";
 export const PROOF_MAX_BYTES = 2 * 1024 * 1024;
 
 export type RechargeInput = {
+  uploadUrl?: string;
   item?: string;
   offers?: SelfServiceGiftOffer[];
   /** At checkout: what the page sent, as it can be bought now, and the quote a purchase of it has to name. */
@@ -144,6 +145,8 @@ function checkoutStep(t: Translate, input: RechargeInput): RechargeSheet {
       }),
       pageUi.upload("proofs", {
         name: "proofs",
+        uploadUrl: input.uploadUrl,
+        processingLabel: t("处理中…"),
         label: t("转账凭证"),
         hint: t("需含金额、完整订单号和支付时间；分几笔付款时每笔传一张"),
         required: true,

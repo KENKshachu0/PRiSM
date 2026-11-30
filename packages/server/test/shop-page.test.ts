@@ -911,7 +911,16 @@ describe("self-service purchase through the page action", () => {
       expect((await read("view=redeem&item=checkout&values=nonsense")).blocks[0]).toMatchObject({ style: "status", text: "购物车还是空的" });
       const payloadOf = (page: Page) => (page.footer![0] as unknown as { payload: Record<string, unknown> }).payload;
 
-      const proofs = ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="];
+      const images = ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="];
+      const proofs: string[] = [];
+      for (const proof of images) {
+        const uploaded = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/player/proof-uploads", {
+          method: "POST", headers, body: JSON.stringify({ proof }),
+        }), env);
+        expect(uploaded.status).toBe(201);
+        proofs.push(((await uploaded.json()) as { data: { key: string } }).data.key);
+      }
+      expect(checkout.blocks[2]).toMatchObject({ uploadUrl: "/api/v1/shops/shop-code/player/proof-uploads" });
       // A price changed under the player: nothing is bought at a sum they did not see.
       sqlite.run("UPDATE self_service_gift_offers SET price=6000");
       const stale = await press({ ...payloadOf(checkout), proofs });
@@ -927,7 +936,7 @@ describe("self-service purchase through the page action", () => {
       expect(granted.page.blocks[2]).toMatchObject({ items: [{ value: expect.stringContaining("×2") }, { value: "¥120.00" }, {}] });
       // The same operation again answers the same receipt without granting twice.
       expect((await press(payload, operationId)).page.blocks).toEqual(granted.page.blocks);
-      expect(sqlite.query("SELECT data FROM self_service_gift_order_proofs ORDER BY position").all()).toEqual(proofs.map((data) => ({ data })));
+      expect(sqlite.query("SELECT data FROM self_service_gift_order_proofs ORDER BY position").all()).toEqual(images.map((data) => ({ data })));
       // The record names the order; the pictures are read from it, not kept in the event.
       expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name LIKE 'gift.%' AND payload_json LIKE '%base64%'").get()).toEqual({ n: 0 });
       // A client that does not know `sheet.close` sends it: it gets the form back, not an error.

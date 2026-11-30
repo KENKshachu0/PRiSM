@@ -18,6 +18,7 @@ export type PageContextValue = {
   onExpired: () => void;
   /** A card swipe or a card being read: nothing else can be done meanwhile. */
   setCardsBusy: (busy: boolean) => void;
+  setUploadsBusy: (busy: boolean) => void;
   /** Adding a card takes the place of what is done with one. */
   addingCard: boolean;
   setAddingCard: (adding: boolean) => void;

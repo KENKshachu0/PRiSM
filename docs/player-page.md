@@ -125,7 +125,7 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 - `select`: `{ kind: "select", id, name?, label?, style?: "list" | "segmented", options: Array<{ value, label, detail?, disabled? }>, defaultValue?, required?, enabled? }` — 单选列表或分段选择器。
 - `toggle`: `{ kind: "toggle", id, name?, label, description?, defaultValue?, required?, enabled? }` — 开关控件。
 
-- `upload`: `{ kind: "upload", id, name?, label, hint?, required?, enabled?, maxFiles, maxBytes, addLabel, previewLabel, removeLabel, closeLabel, errors: { unsupported, tooLarge, unreadable, tooMany } }` — 图片字段，最多 `maxFiles` 张。值和提交值总是按选择顺序排列的数组，元素是 `image/png`、`image/jpeg` 或 `image/webp` 的 data URL；每张原图超过 `maxBytes`（或 App Clip 上是 HEIC）时客户端先缩小并转成 JPEG，仍超过才显示 `tooLarge`。手机截图是竖的，所以两端都画成一排 4 个 9:16 的竖版缩略图，后面是添加格（满了就不显示）；点缩略图看大图，右上角移除。超过 `maxFiles` 时只收前几张并显示 `tooMany`，内容完全相同的图片只收一次。网页支持多选和拖入，App Clip 用系统照片选择器 `PhotosPicker`。`required` 时一张都没有按钮保持禁用。每个 `id` 各自保存，换一个字段不会带走已选图片。
+- `upload`: `{ kind: "upload", id, name?, uploadUrl?, processingLabel?, label, hint?, required?, enabled?, maxFiles, maxBytes, addLabel, previewLabel, removeLabel, closeLabel, errors: { unsupported, tooLarge, unreadable, tooMany } }` — 图片字段，最多 `maxFiles` 张。值和提交值总是按选择顺序排列的数组；指定 `uploadUrl` 时元素是上传成功返回的键，未指定时是 `image/png`、`image/jpeg` 或 `image/webp` 的 data URL；每张原图超过 `maxBytes`（或 App Clip 上是 HEIC）时客户端先缩小并转成 JPEG，仍超过才显示 `tooLarge`。手机截图是竖的，所以两端都画成一排 4 个 9:16 的竖版缩略图，后面是添加格（满了就不显示）；点缩略图看大图，右上角移除。超过 `maxFiles` 时只收前几张并显示 `tooMany`，内容完全相同的图片只收一次。网页支持多选和拖入，App Clip 用系统照片选择器 `PhotosPicker`。`required` 时一张都没有按钮保持禁用。每个 `id` 各自保存，换一个字段不会带走已选图片。
 
 ### 页签、复制与外链
 
@@ -338,7 +338,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 模型还核对订单号与支付时间是否匹配，返回 `orderNumberTime: "match" | "mismatch" | "none"`。微信、支付宝订单号通常内嵌下单日期；下单到支付的正常间隔和跨午夜的相邻两天算相符，认不出时间信息为 `none`。`mismatch` 拒绝自动发货；模型漏填这一项按信息不完整处理，不能跳过核对。这项核对不改变 `paymentTime`，它仍只取截图上显示的时间。服务端不自行解析订单号格式，这项判断以模型结果为准。
 
-提示词要求模型：具备可实际调用的 SynthID 检测工具时（例如接口背后接的是带该工具的网页版反代）必须用它检测图片，返回 `synthid: "detected" | "not_detected" | "unavailable"`。只有 `detected` 拒绝发货；没有能力、调用失败、漏填或填了其他值都按 `unavailable` 放行。服务端无法核实模型是否真的调用过工具，`not_detected` 不能证明图片不是生成的。模型可能先调用工具再回答，因此单张凭证的模型超时为 90 秒，下单持有的玩家资产锁为 150 秒，两端上传请求超时为 120 秒。
+提示词要求模型：具备可实际调用的 SynthID 检测工具时（例如接口背后接的是带该工具的网页版反代）必须用它检测图片，返回 `synthid: "detected" | "not_detected" | "unavailable"`。只有 `detected` 拒绝发货；没有能力、调用失败、漏填或填了其他值都按 `unavailable` 放行。服务端无法核实模型是否真的调用过工具，`not_detected` 不能证明图片不是生成的。模型可能先调用工具再回答，因此单张凭证的模型超时为 90 秒，下单持有的玩家资产锁为 150 秒，两端凭证提交的审核等待超时为 120 秒。
 
 模型同时检查金额、订单号、支付时间等区域的可见篡改迹象，返回 `tampering: "none" | "suspected" | "uncertain"`。`none` 仅表示未发现可见迹象，不能证明真实；疑似篡改或明确无法判断时拒绝自动发货，转联系 staff。正常主题、字体差异、压缩或系统隐藏状态栏本身不应作为篡改证据。
 
@@ -392,3 +392,9 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 界面完全由服务端（`page-blocks/shop.ts`）组合 section、row、divider、text、button、status、stepper、tally 和 footer 原语生成，客户端不含小卖铺业务逻辑；为此给通用的 `row` 增加了 `layout` 和 `swipe`、给 `button` 增加了 `size` 和 `answerAsToast`、给 `section` 和 `text` 分别增加了 `item` 和 `count` 样式（见上文），这几项需要更新 App Clip 后原生端才按新样式显示（旧版 App Clip 没有左滑删除，仍可用「−」减到 0）。商家商品编辑器使用资产名称下拉选择，分为「玩家支付」和「玩家获得」。
 
 消费仅限当前有效背包资产，不接收法币或充值凭证；充值仍是法币换资产的独立流程。
+
+### 独立上传充值凭证
+
+充值 `upload` 块通过可选的 `uploadUrl` 指定同源 API 路径。Web 与 App Clip 在选图、压缩后立即 POST `{ proof: "data:image/...;base64,..." }`，成功返回 `{ key }`；表单的 `proofs` 数组仅保存键，`gift.purchase` 和 `/player/self-service-gifts` 只接受 UUID 键数组。选图后在本机读取、压缩得到预览，上传中的图片先显示为灰阶、降低不透明度的缩略图，覆盖半透明遮罩与按实际请求体上传字节计算的26px 扇形填充进度（从 12 点方向顺时针增长，不显示数字，读屏仍提供百分比）；Web 使用 XMLHttpRequest upload 事件，App Clip 使用 URLSessionTaskDelegate 的发送字节回调，传输到 100% 后显示服务端下发的 `processingLabel`（处理中…），等待服务器返回键；单张上传成功立即去掉遮罩并恢复彩色预览，只有返回键的图片进入表单。上传中禁用提交，失败移除临时预览、显示错误并允许重新选图。未指定 `uploadUrl` 的通用块保持本地 data URL 行为。
+
+接口为 `/api/v1/shops/:shopCode/player/proof-uploads`，单张最多 2 MiB，每玩家每店每分钟 20 次；读取 `GET /:key` 返回 `{ proof }` 恢复预览，禁止缓存。上传和读取都要求绑定玩家，键仅限同店同玩家使用，有效期 24 小时；临时数据分段保存在 `payment_proof_uploads`，定时任务分批清除过期数据，店铺备份不导出临时上传，删除店铺时一并删除。提交失败可以复用未过期的键；成功或拒绝订单继续按原规则保存凭证副本，重放已完成操作不依赖临时图片。凭证审核仍在提交时执行，客户端仍保留 120 秒审核等待时间。部署前应用 `20261130061710_payment_proof_uploads.sql`。

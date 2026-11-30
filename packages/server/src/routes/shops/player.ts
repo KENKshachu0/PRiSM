@@ -1,3 +1,4 @@
+import { uploadPaymentProof, readPaymentProof } from "../../resources/payment-proof-uploads.js";
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { keepRefusedGiftPurchase, purchaseGiftCart, PROOF_MAX_FILES } from "../../resources/self-service-gifts.js";
 import { publishShopFacts, withEventsHeard, type ShopFact } from "../../events/shop-facts.js";
@@ -657,6 +658,27 @@ async function handleLiveActivityRoute(
   jsonError(404, "未知的实时活动操作");
 }
 
+const proofImageSchema = z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32)
+  .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/)
+  .refine(value => { const encoded = value.split(",")[1]; if (!encoded || encoded.length % 4 !== 0) return false; return encoded.length * 3 / 4 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0) <= PROOF_MAX_BYTES; });
+
+playerRouter.post("/proof-uploads", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  await enforceRateLimits(c, [{ key: `proof-upload:${shop.id}:${player.id}`, limit: 20 }]);
+  const { proof } = z.object({ proof: proofImageSchema }).parse(await c.req.json());
+  const key = await uploadPaymentProof(c.env.DB, shop.id, player.id, proof);
+  return c.json({ key }, 201);
+});
+
+playerRouter.get("/proof-uploads/:key", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  const key = z.string().uuid().parse(c.req.param("key"));
+  c.header("Cache-Control", "no-store");
+  return c.json({ proof: await readPaymentProof(c.env.DB, shop.id, player.id, key) });
+});
+
 playerRouter.post("/self-service-gifts", async (c) => {
   const shop = getShop(c);
   const player = await requireShopPlayer(c, shop);
@@ -665,16 +687,15 @@ playerRouter.post("/self-service-gifts", async (c) => {
     operationId: z.string().uuid(),
     quote: z.string().min(1).max(200),
     items: z.array(z.object({ presentId: z.string().min(1).max(200), quantity: z.number().int().min(1).max(99) })).min(1).max(100),
-    // Base64 of at most PROOF_MAX_BYTES each, behind the data URL's prefix.
-    proofs: z.array(z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32)
-      .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/)).min(1).max(PROOF_MAX_FILES),
+    proofs: z.array(z.string().uuid()).min(1).max(PROOF_MAX_FILES).refine(keys => new Set(keys).size === keys.length),
   }).parse(await c.req.json());
   return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
+    const input = { ...body, proofs: await Promise.all(body.proofs.map(key => readPaymentProof(c.env.DB, shop.id, player.id, key))) };
     const publish = (fact: ShopFact) => publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"), [fact]);
     const runtime = { db: c.env.DB, env: c.env, shopId: shop.id };
-    const order = await withEventsHeard(runtime, requestOrigin(c, "page"), () => purchaseGiftCart(c.env.DB, shop, player.id, body)).catch(async (error: unknown) => {
+    const order = await withEventsHeard(runtime, requestOrigin(c, "page"), () => purchaseGiftCart(c.env.DB, shop, player.id, input)).catch(async (error: unknown) => {
       // Recording the refusal must never replace what the player is told.
-      const refused = await keepRefusedGiftPurchase(c.env.DB, shop.id, player.id, body, error).catch((failure: unknown) => {
+      const refused = await keepRefusedGiftPurchase(c.env.DB, shop.id, player.id, input, error).catch((failure: unknown) => {
         log.error("recording a refused purchase failed", { event: "refused_purchase_unrecorded", shopId: shop.id, playerId: player.id, error: failure });
         return null;
       });

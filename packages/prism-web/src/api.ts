@@ -704,6 +704,10 @@ async function fetchApi<T>(
     await new Promise((resolve) => setTimeout(resolve, 300));
     response = await send();
   }
+  return readApiResponse<T>(response);
+}
+
+async function readApiResponse<T>(response: Response): Promise<T> {
   const payload = (await response.json().catch(() => ({}))) as {
     data?: T;
     error?: { code: string; message: string; details?: unknown; notice?: Notice; reason?: string };
@@ -719,6 +723,37 @@ async function fetchApi<T>(
       payload.error?.reason,
     );
   return payload.data as T;
+}
+
+/** XHR reports bytes sent; reaching 100% still waits for the server's keyed upload response. */
+export function uploadApi<T>(path: string, body: unknown, onProgress: (fraction: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const startedAt = performance.now();
+    xhr.open("POST", path);
+    xhr.withCredentials = true;
+    xhr.timeout = 120_000;
+    xhr.setRequestHeader("content-type", "application/json");
+    xhr.setRequestHeader("accept-language", activeLocale());
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && event.total > 0) onProgress(Math.min(1, event.loaded / event.total));
+    };
+    xhr.upload.onload = () => onProgress(1);
+    xhr.onload = () => {
+      pageReport.request("POST", performance.now() - startedAt, true);
+      void readApiResponse<T>(new Response(xhr.responseText || null, {
+        status: xhr.status, headers: { "retry-after": xhr.getResponseHeader("retry-after") ?? "" },
+      })).then(value => { invalidatePlayerReads(); resolve(value); }, reject);
+    };
+    const failed = (message: string) => {
+      pageReport.request("POST", performance.now() - startedAt, false);
+      reject(new TypeError(message));
+    };
+    xhr.onerror = () => failed("Network request failed");
+    xhr.ontimeout = () => failed("Upload timed out");
+    xhr.onabort = () => failed("Upload cancelled");
+    xhr.send(JSON.stringify(body));
+  });
 }
 
 export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {

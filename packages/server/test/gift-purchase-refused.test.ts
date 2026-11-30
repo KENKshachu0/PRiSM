@@ -1,3 +1,4 @@
+import { clearRateLimitMemory } from "../src/middleware/rate-limit.js";
 import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -14,6 +15,7 @@ const NOW = "2026-11-20T06:00:00.000Z";
 const PROOF = "data:image/png;base64,YQ==";
 
 async function fixture() {
+  clearRateLimitMemory();
   const sqlite = new Database(":memory:");
   const dir = resolve(import.meta.dir, "../../../migrations");
   for (const file of readdirSync(dir).filter((name) => name.endsWith(".sql")).sort())
@@ -45,17 +47,23 @@ async function fixture() {
   const app = createApp();
   const buy = async (quote?: string) => {
     const items = [{ presentId: "gift", quantity: 2 }];
+    const upload = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-pub/player/proof-uploads", {
+      method: "POST", headers: { cookie: "arcadelink_session=token", "content-type": "application/json", origin: "https://prism.test" },
+      body: JSON.stringify({ proof: PROOF }),
+    }), env);
+    expect(upload.status).toBe(201);
+    const { data: { key } } = await upload.json() as { data: { key: string } };
     return app.fetch(new Request("https://prism.test/api/v1/shops/shop-pub/player/self-service-gifts", {
       method: "POST",
       headers: { cookie: "arcadelink_session=token", "content-type": "application/json", origin: "https://prism.test" },
-      body: JSON.stringify({ operationId: crypto.randomUUID(), items, proofs: [PROOF],
+      body: JSON.stringify({ operationId: crypto.randomUUID(), items, proofs: [key],
         quote: quote ?? await giftCartQuote(giftCartLines(await listSelfServiceGiftOffers(db, "shop", "p1"), items)) }),
     }), env);
   };
   const events = () => (sqlite.query("SELECT name, player_id, payload_json FROM shop_events WHERE capability='shop' ORDER BY rowid").all() as
     Array<{ name: string; player_id: string; payload_json: string }>)
     .map((row) => ({ name: row.name, playerId: row.player_id, payload: JSON.parse(row.payload_json) }));
-  return { sqlite, db, buy, events, announced };
+  return { sqlite, db, buy, events, announced, app, env };
 }
 
 test("a refused receipt leaves a record with why and the picture, and tells the player no more than before", async () => {
@@ -108,5 +116,24 @@ test("a cart that went stale is shown again, not recorded as refused", async () 
     expect(await (await buy("stale")).text()).toContain("GIFT_CART_CHANGED");
     expect(events()).toEqual([]);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_order_proofs").get()).toEqual({ n: 0 });
+  } finally { sqlite.close(); }
+});
+
+test("proof uploads require authentication, return only keys, and purchase rejects inline images", async () => {
+  const { sqlite, app, env } = await fixture();
+  try {
+    const path = "https://prism.test/api/v1/shops/shop-pub/player";
+    const headers = { cookie: "arcadelink_session=token", "content-type": "application/json", origin: "https://prism.test" };
+    const send = (suffix: string, body: unknown, authenticated = true) => app.fetch(new Request(path + suffix, {
+      method: "POST", headers: authenticated ? headers : { "content-type": "application/json", origin: "https://prism.test" }, body: JSON.stringify(body),
+    }), env);
+    expect((await send("/proof-uploads", { proof: PROOF }, false)).status).toBe(401);
+    expect((await send("/proof-uploads", { proof: "https://external/image.png" })).status).toBe(422);
+    const response = await send("/proof-uploads", { proof: PROOF });
+    const answer = await response.json() as { data: { key: string } };
+    expect(Object.keys(answer.data)).toEqual(["key"]);
+    const preview = await app.fetch(new Request(path + "/proof-uploads/" + answer.data.key, { headers }), env);
+    expect(await preview.json()).toMatchObject({ data: { proof: PROOF } });
+    expect((await send("/self-service-gifts", { operationId: crypto.randomUUID(), quote: "quote", items: [{ presentId: "gift", quantity: 1 }], proofs: [PROOF] })).status).toBe(422);
   } finally { sqlite.close(); }
 });
