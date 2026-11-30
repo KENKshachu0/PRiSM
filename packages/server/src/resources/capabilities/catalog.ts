@@ -135,6 +135,12 @@ export type CapabilitySpec<Config> = {
   legacyTargetKind: "facility" | "game_machine";
   /** Input may omit defaulted fields; the parsed output is always complete. */
   config: z.ZodType<Config, z.ZodTypeDef, unknown>;
+  /**
+   * A stored config as this release reads it: whatever names something the
+   * catalog no longer has is left out, so that retiring a name never makes the
+   * rest of a config unreadable. What is sent to be saved is held to `config`.
+   */
+  stored?: (config: Record<string, unknown>) => Record<string, unknown>;
   /** Names of encrypted values stored in `secret_json`. */
   secrets: readonly string[];
   actions: Partial<Record<ActionName, ActionSpec>>;
@@ -637,7 +643,31 @@ const botConfig = z.object({
 });
 export type BotConfig = z.infer<typeof botConfig>;
 
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const entriesWhere = (value: unknown, keep: (key: string, entry: unknown) => boolean) =>
+  isRecord(value) ? Object.fromEntries(Object.entries(value).filter(([key, entry]) => keep(key, entry))) : value;
+const eachRecord = (value: unknown, change: (item: Record<string, unknown>) => Record<string, unknown>) =>
+  Array.isArray(value) ? value.map((item) => (isRecord(item) ? change(item) : item)) : value;
+
+/** A bot's broadcast groups name events, sources and wordings from the catalog, which releases add to and retire. */
+function currentBotConfig(config: Record<string, unknown>): Record<string, unknown> {
+  // A wording that is no longer valid is already not said: the catalog's own is (`renderBotReplyTemplate`).
+  const wordings = (value: unknown) => entriesWhere(value, (key, text) => typeof text === "string" && !botReplyTemplateError(key, text));
+  const present = (record: Record<string, unknown>, field: string, change: (value: unknown) => unknown) =>
+    (field in record ? { ...record, [field]: change(record[field]) } : record);
+  const group = (item: Record<string, unknown>) => present(present(item, "templates", wordings), "events", (events) => {
+    const known = entriesWhere(events, (key) => isAnnouncementKey(key));
+    return isRecord(known) ? Object.fromEntries(Object.entries(known).map(([key, rule]) => [key, isRecord(rule)
+      ? present(rule, "sources", (sources) => (Array.isArray(sources) ? sources.filter((source) => isShopAnnouncementSource(String(source))) : sources))
+      : rule])) : known;
+  });
+  return present(present(present(config, "replyTemplates", wordings),
+    "replyGroups", (groups) => eachRecord(groups, (item) => present(item, "templates", wordings))),
+    "announceGroups", (groups) => eachRecord(groups, group));
+}
+
 export const bot: CapabilitySpec<BotConfig> = {
+  stored: currentBotConfig,
   id: "bot",
   label: "店铺 Bot",
   needsLink: false,

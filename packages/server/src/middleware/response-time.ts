@@ -20,7 +20,6 @@ const untouchedKeys = new Set([
   "store",
   "homeAssistantConnection",
   "ttLockConnection",
-  "hinataIoDevices",
   "pricingExplanation",
 ]);
 const isEventKey = (key: string) => eventKey.test(key) || boundaryKeys.has(key);

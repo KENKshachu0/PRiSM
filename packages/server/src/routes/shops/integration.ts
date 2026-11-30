@@ -5,7 +5,7 @@ import { sha256Hex } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { confirmPlatformBinding } from "./binding.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
-import { botConfigView, ensureBotResource } from "../../resources/bot.js";
+import { botConfigView, requireBotResource } from "../../resources/bot.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import { loadResources, matchesRef } from "../../resources/resource.js";
 import { loadScannedResource } from "../platform/resource-ticket.js";
@@ -103,9 +103,7 @@ integrationSocketRouter.get("/ws", async (c) => {
   const hub = (c.env.SHOP_HUB as unknown as { getByName(name: string): Promise<{ fetch(request: Request): Promise<Response> }> } | undefined);
   if (!hub) jsonError(503, "店铺连接服务尚未配置", "SHOP_HUB_UNAVAILABLE");
   const { code, id } = await shopOfIntegrationToken(c);
-  // A credential from before bots were resources gets one when it connects.
-  const tokenRow = await integrationToken(c, { id });
-  const bot = await ensureBotResource(c.env.DB, id, tokenRow);
+  const bot = await requireBotResource(c.env.DB, id, (await integrationToken(c, { id })).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
   const headers = new Headers(c.req.raw.headers);
   headers.set("x-prism-hub-shop", id);
@@ -119,6 +117,8 @@ integrationRouter.get("/ws", async (c) => {
   const hub = (c.env.SHOP_HUB as unknown as { getByName(name: string): { fetch(request: Request): Promise<Response> } } | undefined);
   if (!hub) jsonError(503, "店铺连接服务尚未配置", "SHOP_HUB_UNAVAILABLE");
   const shop = getShop(c);
+  const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
+  if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
   const code = c.req.path.match(/^\/api\/v1\/shops\/([^/]+)\//)?.[1] ?? shop.id;
   const headers = new Headers(c.req.raw.headers);
   headers.set("x-prism-hub-shop", shop.id);
@@ -186,7 +186,7 @@ integrationRouter.post("/players/by-identity/register", async (c) => {
 integrationRouter.post("/players/by-identity/session/start", async (c) => {
   const shop = getShop(c);
   const deps = getShopDeps(c);
-  const bot = await ensureBotResource(c.env.DB, shop.id, await integrationToken(c, shop));
+  const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
   const body = await c.req.json<any>();
   if (body.pricingConfigIds !== undefined || body.label !== undefined)
@@ -322,7 +322,7 @@ integrationRouter.post("/players/by-identity/wallet/adjustment", async (c) => {
 // reads this when it connects and again when told its configuration changed.
 integrationRouter.get("/bot", async (c) => {
   const shop = getShop(c);
-  const bot = await ensureBotResource(c.env.DB, shop.id, await integrationToken(c, shop));
+  const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
   // The shop is told here so a bot joined by credential alone learns it once.
   return c.json({

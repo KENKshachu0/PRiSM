@@ -92,7 +92,7 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
 - **按标签组织与筛选的事件表**：播报面板顶部支持按事件声明的 `tags`（如「全部标签」「开关机」「门锁」「告警」「闲置」等）筛选；左侧按主标签分组列出目录里的每一项（组内按「尝试」「事实」「提醒」归类），每项前面的圆点表示这一组播不播它，改过文案的后面有 ✎。点开一项，右侧展示标签徽章与该项设置：尝试按结果（已发出、被拒绝、失败）分别有开关和文案，事实和提醒各一份；每份文案上方是按示例数据渲染的预览（被拒绝、失败各配它真会遇到的原因，例如入场被拒是「当前不在营业时段」；结账被拒预览的是余额不足时那张「⛔ 结账失败」账单，而不是结算账单），「编辑文案」展开编辑器，变量按钮同时展示 `{变量}` 与中文参数说明（来自事件的 `params` 定义），可插入变量或恢复默认。事实会注明需要什么硬件才会发生。下方是这一项只听哪些来源。桌面宽度下两栏各自滚动、固定在弹窗标题栏和保存按钮之间，事件表翻到底也不会把右侧设置挤出视野。
 - 手机宽度下，点开的那一项直接在它下面展开，不用滚到列表底部。
 
-数据存在 Bot 能力的 `announceGroups`：每组是 `{id, name, to, events, templates, ignorePrivacyMode?}`，`events` 以播报目录的项为键，值是 `{on, sources}`（没有的项就是不播），`templates` 是这一组自己的文案，键与下文「播报消息模板」相同。一个 Bot 最多 10 组；未知的事件、来源，或不是播报的文案键，保存时拒绝。Bot 级的 `replyTemplates` 只存默认命令回复，不再接受播报文案。迁移 `0054` 把每条旧的监听规则变成一个播报组（「播报组 1」「播报组 2」……），事件、来源、目的地原样保留；勾了「私聊店员」的规则，把迁移时本店的店员（本店成员和启用中的店员账号所绑定的聊天平台身份）逐个写成 `平台:private:用户号` 加进目的地，以后店员变动要手动改。Bot 原来的播报文案复制到每一组里，然后删掉 `announceRules`。迁移 `0060`（`0060_receipts_to_staff_group.sql`）把原本开启了旧开关「结账回执发给店员」（`receiptsToStaff`）的 Bot 追加一组名为「结账回执」的播报组（订阅全部来源的 `checkout.settled`，目的地为迁移时本店成员及启用中店员账号绑定的私聊），并移除 `receiptsToStaff` 字段。
+数据存在 Bot 能力的 `announceGroups`：每组是 `{id, name, to, events, templates, ignorePrivacyMode?}`，`events` 以播报目录的项为键，值是 `{on, sources}`（没有的项就是不播），`templates` 是这一组自己的文案，键与下文「播报消息模板」相同。一个 Bot 最多 10 组；未知的事件、来源，或不是播报的文案键，保存时拒绝。读取已保存的配置时则忽略目录里已经没有的事件、来源和文案（含回复文案里已失效的项），其余设置照常生效，下次保存时按当前目录写回（`capabilities/catalog.ts` 的 `stored`）。所以下架一个播报项不会让整份 Bot 配置读不出来。任何能力的配置读不出来时会记错误日志 `capability_unreadable`。Bot 级的 `replyTemplates` 只存默认命令回复，不再接受播报文案。迁移 `0054` 把每条旧的监听规则变成一个播报组（「播报组 1」「播报组 2」……），事件、来源、目的地原样保留；勾了「私聊店员」的规则，把迁移时本店的店员（本店成员和启用中的店员账号所绑定的聊天平台身份）逐个写成 `平台:private:用户号` 加进目的地，以后店员变动要手动改。Bot 原来的播报文案复制到每一组里，然后删掉 `announceRules`。迁移 `0060`（`0060_receipts_to_staff_group.sql`）把原本开启了旧开关「结账回执发给店员」（`receiptsToStaff`）的 Bot 追加一组名为「结账回执」的播报组（订阅全部来源的 `checkout.settled`，目的地为迁移时本店成员及启用中店员账号绑定的私聊），并移除 `receiptsToStaff` 字段。
 
 
 ### 命令回复模板与回复组
@@ -124,7 +124,7 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
 
 ### Bot 是一种资源：设置由服务端下发
 
-每个机器人对应一个带 `bot` 能力的资源，在商户工作台「资源」页添加和编辑（见[资源与资源组](resources.md)）。添加时签发它的接入凭据（只显示一次），删除资源、关闭 Bot 能力或「重新签发」都会吊销旧凭据，旧连接随之断开。凭据与 Bot 资源一一对应：新建店铺时勾选「创建 Bot 接入凭据」会同时建好它的 Bot 资源（默认资源组）；迁移会把旧版遗留的接入凭据一并迁成 Bot 资源（`0043_legacy_bot_resources.sql`），正在运行的 Bot 不会因此断线。Bot 资源不能被玩家扫码。
+每个机器人对应一个带 `bot` 能力的资源，在商户工作台「资源」页添加和编辑（见[资源与资源组](resources.md)）。添加时签发它的接入凭据（只显示一次），删除资源、关闭 Bot 能力或「重新签发」都会吊销旧凭据，旧连接随之断开；删除资源和关闭能力时，如果另有资源仍绑定同一凭据，则不吊销。**资源只在有人明确操作时创建，Bot 连接从不建资源**：没有任何资源绑定的凭据，在连接以及读取 Bot 配置、按身份上桌时返回 403 `BOT_RESOURCE_MISSING`，需要在「资源」页添加 Bot 并换用它签发的凭据；已有资源但配置读不出来时返回 503 `BOT_CONFIG_UNREADABLE`。凭据与 Bot 资源一一对应：新建店铺时勾选「创建 Bot 接入凭据」会同时建好它的 Bot 资源（默认资源组）；迁移会把旧版遗留的接入凭据一并迁成 Bot 资源（`0043_legacy_bot_resources.sql`），正在运行的 Bot 不会因此断线。Bot 资源不能被玩家扫码。
 
 资源页像 HINATA IO 一样显示 Bot 在线、离线或连接未知，每 15 秒刷新，也可手动刷新设备状态。`botOnline` 来自 ShopHub 当前的 WebSocket，按有效凭据对应到已启用的 Bot 资源；不以 HA 监听席位或历史使用时间代替在线状态，Hub 无法查询时显示未知。旧版遗留且仍保持连接的 Bot 会在读取状态时补齐凭据使用记录，无需重启 Bot。
 
@@ -389,7 +389,7 @@ Bot、员工和 integration API 用 `target.ref` 引用设备，匹配设备 ID�
 
 ### 旧版设备注册表
 
-早期部署把 HA、HINATA IO、TTLock 设备存在店铺设置（`devices.homeassistant` + `devices.homeassistant_connection`、`devices.hinata_io`、`devices.ttlock`）。读取设备列表时（设备看板、Bot 动作、设备状态），这些条目会**自动转成正式设备**：固定 ID `legacy:ha|io|lock:<店铺>:<原 id>`，原 id（HA 实体等）加入别名以保持 Bot 指令可用，旧操作记录里以原 id 或名称记录的设备改指向新设备，然后删除注册表（`devices.homeassistant_connection` 与 `devices.ttlock_connection` 保留）。转换需要平台加密密钥，未配置 `URL_ENCRYPTION_KEY` 时保持原样等待下次。原来的 `scripts/import-legacy-devices.ts` 因此删除。
+早期部署把 HA、HINATA IO、TTLock 设备列表存在店铺设置（`devices.homeassistant`、`devices.hinata_io`、`devices.ttlock`）。平台不再读取这些键，也不会据此创建资源；`/staff/settings` 里对应的三个设备列表字段已删除。设备一律在「资源」页添加。账号连接配置 `devices.homeassistant_connection` 与 `devices.ttlock_connection` 仍在使用。
 
 ### TTLock
 

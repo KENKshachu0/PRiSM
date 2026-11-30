@@ -238,15 +238,6 @@ describe("a bot is a resource", () => {
     expect(refreshes).toBe(2);
   });
 
-  it("gives a token issued before bots were resources a resource of its own", async () => {
-    const { sqlite, bot, call } = await fixture();
-    sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','old','旧 Bot','integration','prism_integration',?,'active',?)",
-      [await sha256Hex("legacy-token"), NOW]);
-    expect((await bot("legacy-token").get("bot")).body.bot.name).toBe("旧 Bot");
-    const listed = await call("GET", "/api/v1/merchant/machines?shopId=shop", OWNER);
-    expect(listed.body.machines.some((machine: { name: string; bot: unknown }) => machine.name === "旧 Bot" && machine.bot)).toBe(true);
-  });
-
   it("reports the current credential's first use for the setup guide, and resets it on rotation or revocation", async () => {
     const { sqlite, bot, call, createBot } = await fixture();
     const created = await createBot();

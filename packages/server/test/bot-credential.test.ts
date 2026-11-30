@@ -16,7 +16,7 @@ const OWNER = "owner-token";
 /**
  * A bot credential names its shop: Koishi is configured with an address and a
  * token, never a shop code. Rotating a credential keeps the resource it belongs
- * to, and a credential from before bots were resources gets one on first use.
+ * to. A credential no resource holds is refused: connecting never adds one.
  */
 async function fixture() {
   const sqlite = new Database(":memory:");
@@ -90,15 +90,17 @@ describe("a bot credential names its shop", () => {
     expect((await readBot(created.body.botToken)).status).toBe(403);
   });
 
-  it("gives a credential from before bots were resources its own, in the default group", async () => {
-    const { sqlite, call, readBot } = await fixture();
-    sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','old','旧 Bot','integration','prism_integration',?, 'active',?)",
-      [await sha256Hex("legacy-token"), NOW]);
-    const boot = await readBot("legacy-token");
-    expect(boot.status).toBe(200);
-    expect(boot.body.bot.name).toBe("旧 Bot");
-    const row = sqlite.query("SELECT resource_group_id AS grp FROM machines WHERE id=?").get(boot.body.bot.id) as { grp: string | null };
-    expect(row.grp).toBeNull();
+  it("refuses a credential no bot resource holds, and adds none", async () => {
+    const { sqlite, call, machines, readBot } = await fixture();
+    sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','unheld','Bot','integration','prism_integration',?, 'active',?)",
+      [await sha256Hex("unheld-token"), NOW]);
+    expect((await readBot("unheld-token")).status).toBe(403);
+    const seated = await call("POST", "/api/v1/shops/shop-code/integration/players/by-identity/session/start",
+      { identity: { provider: "onebot", subject: "1" } }, "unheld-token");
+    expect(seated.status).toBe(403);
+    expect(machines()).toHaveLength(0);
+    // The credential is left as it was.
+    expect(sqlite.query("SELECT status FROM api_tokens WHERE id='unheld'").get()).toEqual({ status: "active" });
   });
 
   it("carries every live integration credential into a bot resource when the migration runs", async () => {

@@ -8,7 +8,6 @@ import { createD1DatabaseFromSqlite, type SqliteD1PreparedStatement } from "../s
 import { sha256Hex } from "../src/crypto.js";
 import { ShopHub } from "../src/durable-objects/shop-hub.js";
 import { botRequestUrl, parseBotFrame } from "../src/durable-objects/shop-hub-bot.js";
-import { ensureBotResource } from "../src/resources/bot.js";
 
 const migrations = resolve(import.meta.dir, "../../../migrations");
 const TOKEN = "integration_test_token";
@@ -34,6 +33,14 @@ beforeEach(() => {
 afterEach(() => {
   delete (globalThis as any).WebSocketPair;
 });
+
+/** The bot resource someone added for the fixture's credential. */
+function addBot(sqlite: Database) {
+  sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','bot-1','bot-1-pub','bot','',1)");
+  sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
+    VALUES ('shop','bot-1','bot','{"tokenId":"t1"}','{}','2026-01-01','2026-01-01')`);
+  return { id: "bot-1" };
+}
 
 async function fixture(options: { databaseLatency?: boolean } = {}) {
   const sqlite = new Database(":memory:");
@@ -135,7 +142,7 @@ describe("bot connection", () => {
 
   it("finds a legacy live socket without an HA watch and backfills its credential usage", async () => {
     const { hub, ws, sqlite } = await fixture();
-    const bot = await ensureBotResource(createD1DatabaseFromSqlite(sqlite), "shop", { id: "t1", label: "bot" });
+    const bot = addBot(sqlite);
     const usedAt = () => (sqlite.query("SELECT last_used_at FROM api_tokens WHERE id='t1'").get() as { last_used_at: string | null }).last_used_at;
     expect(usedAt()).toBeNull();
     expect(await hub.connectedBots()).toEqual([bot.id]);
@@ -152,7 +159,7 @@ describe("bot connection", () => {
 
   it("excludes live sockets whose resource is disabled or whose credential is revoked or rotated", async () => {
     const { hub, sqlite } = await fixture();
-    const bot = await ensureBotResource(createD1DatabaseFromSqlite(sqlite), "shop", { id: "t1", label: "bot" });
+    const bot = addBot(sqlite);
     sqlite.run("UPDATE machines SET enabled=0 WHERE id=?", [bot.id]);
     expect(await hub.connectedBots()).toEqual([]);
     sqlite.run("UPDATE machines SET enabled=1 WHERE id=?", [bot.id]);
@@ -316,6 +323,12 @@ describe("bot connection route", () => {
     expect((await connect("")).status).toBe(403);
     // Rejected before the hub: a bad credential learns nothing about the shop.
     expect(forwarded).toHaveLength(0);
+    // A credential no bot resource holds does not connect, and connecting adds none.
+    const unheld = await connect(TOKEN);
+    expect(unheld.status).toBe(403);
+    expect(await unheld.json()).toMatchObject({ error: { code: "BOT_RESOURCE_MISSING" } });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM machines").get()).toEqual({ n: 0 });
+    addBot(sqlite);
     // No middleware may rebuild the handshake, or the Bot sees a 500.
     try {
       const handshake = await connect(TOKEN);

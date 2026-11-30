@@ -1,13 +1,14 @@
 /**
  * A shop bot as a resource.
  *
- * Each integration token belongs to one bot resource, which carries the bot's
+ * A bot connects with the credential of its resource, which carries the bot's
  * settings in its `bot` capability. What the bot needs to know about the shop
  * (who is staff, what the currency is called, which tables and door exist) is
  * read from the platform when the bot asks, never configured twice.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { randomToken } from "../crypto.js";
+import { jsonError } from "../http.js";
+import { logger } from "../log.js";
 import { resourceBilledSql } from "./billed-sql.js";
 import { capabilities, type BotConfig } from "./capabilities/catalog.js";
 import { platformIdentitySql } from "./platform-identities.js";
@@ -15,7 +16,9 @@ import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
 
 export type BotResource = { id: string; name: string; enabled: boolean; config: BotConfig };
 
-const parse = (json: string | null) => capabilities.bot.config.safeParse(JSON.parse(json || "{}"));
+const log = logger("bot");
+
+const parse = (json: string | null) => capabilities.bot.config.safeParse(capabilities.bot.stored!(JSON.parse(json || "{}")));
 
 /** The bot resource a token belongs to, or null. */
 export async function findBotByToken(db: D1DatabaseLike, shopId: string, tokenId: string): Promise<BotResource | null> {
@@ -32,32 +35,27 @@ export async function findBotByToken(db: D1DatabaseLike, shopId: string, tokenId
   return config.success ? { id: row.id, name: row.name, enabled: row.enabled === 1, config: config.data } : null;
 }
 
+/** Revokes a bot's credential, unless a resource other than the one giving it up still holds it. */
+export const releaseBotTokenStatement = (db: D1DatabaseLike, shopId: string, tokenId: string, resourceId: string, now: string) =>
+  db.prepare(`UPDATE api_tokens SET status = 'revoked', revoked_at = ? WHERE shop_id = ? AND id = ? AND status = 'active'
+    AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = api_tokens.shop_id AND c.capability = 'bot'
+      AND json_extract(c.config_json, '$.tokenId') = api_tokens.id AND c.device_id != ?)`).bind(now, shopId, tokenId, resourceId);
+
 /**
- * The bot resource of a token. A credential issued before bots were resources
- * gets one the first time it connects, so every connected bot shows up on the
- * resources page. Rotation never comes here: it keeps the resource it rotates.
+ * The bot resource of a connecting credential. A resource exists only because
+ * someone added it, so a credential without one is refused.
  */
-export async function ensureBotResource(
-  db: D1DatabaseLike,
-  shopId: string,
-  token: { id: string; label: string },
-): Promise<BotResource> {
-  const existing = await findBotByToken(db, shopId, token.id);
+export async function requireBotResource(db: D1DatabaseLike, shopId: string, tokenId: string): Promise<BotResource> {
+  const existing = await findBotByToken(db, shopId, tokenId);
   if (existing) return existing;
-  const id = crypto.randomUUID();
-  const now = new Date().toISOString();
-  const config = capabilities.bot.config.parse({ tokenId: token.id });
-  await db.batch([
-    db.prepare(
-      `INSERT INTO machines(id, public_id, shop_id, name, enabled, kind, aliases_json, hinata_url_encrypted)
-       VALUES (?, ?, ?, ?, 1, 'machine', '[]', '')`,
-    ).bind(id, randomToken(12), shopId, token.label || "Bot"),
-    db.prepare(
-      `INSERT INTO device_capabilities(shop_id, device_id, capability, config_json, secret_json, created_at, updated_at)
-       VALUES (?, ?, 'bot', ?, '{}', ?, ?)`,
-    ).bind(shopId, id, JSON.stringify(config), now, now),
-  ]);
-  return { id, name: token.label || "Bot", enabled: true, config };
+  const bound = await db.prepare(
+    "SELECT device_id FROM device_capabilities WHERE shop_id = ? AND capability = 'bot' AND json_extract(config_json, '$.tokenId') = ?",
+  ).bind(shopId, tokenId).first<{ device_id: string }>();
+  if (bound) {
+    log.error("a bot's stored settings cannot be read", { event: "bot_config_unreadable", shopId, resourceId: bound.device_id });
+    jsonError(503, "这个 Bot 的配置无法读取，请联系管理员", "BOT_CONFIG_UNREADABLE");
+  }
+  jsonError(403, "这个接入凭据没有对应的 Bot 资源，请在资源页添加 Bot 并使用它签发的凭据", "BOT_RESOURCE_MISSING");
 }
 
 /** What the shop calls its money: its paid currency first. */

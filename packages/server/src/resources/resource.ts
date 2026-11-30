@@ -6,7 +6,6 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { decryptSecret } from "../crypto.js";
 import { adoptHaBindings } from "./capabilities/ha-connections.js";
-import { adoptLegacyRegistries } from "./capabilities/legacy-registries.js";
 import {
   capabilities,
   capabilitySpec,
@@ -97,8 +96,13 @@ function bind(row: CapabilityRow): BoundCapability | null {
   const spec = capabilitySpec(row.capability);
   // A capability this release does not know is ignored rather than guessed at.
   if (!spec) return null;
-  const parsed = spec.config.safeParse(parseObject(row.config_json));
-  if (!parsed.success) return null;
+  const raw = parseObject(row.config_json);
+  const parsed = spec.config.safeParse(spec.stored?.(raw) ?? raw);
+  if (!parsed.success) {
+    // Left unbound, a resource looks as if it never had the capability: say why somewhere.
+    log.error(`a stored ${spec.id} capability cannot be read and is left out`, { event: "capability_unreadable", capability: spec.id, error: parsed.error });
+    return null;
+  }
   const secrets = parseObject(row.secret_json);
   return {
     id: spec.id,
@@ -251,8 +255,8 @@ export async function loadResource(db: D1DatabaseLike, shopId: string, deviceId:
 }
 
 /**
- * Every device of a shop exactly as stored. Unlike `loadDevices` it never adopts
- * registry entries or old bindings, so it only reads: for views that are opened
+ * Every device of a shop exactly as stored. Unlike `loadResources` it never moves
+ * old bindings, so it only reads: for views that are opened
  * often and must not write.
  */
 export async function listResources(db: D1DatabaseLike, shopId: string): Promise<Resource[]> {
@@ -265,16 +269,12 @@ export async function listResources(db: D1DatabaseLike, shopId: string): Promise
   return assemble(db, shopId, rows);
 }
 
-/**
- * Every device of a shop. Registry entries left by older deployments are
- * adopted as devices first, so a listing is always complete.
- */
+/** Every device of a shop. Old Home Assistant bindings move onto shop connections first. */
 export async function loadResources(
   db: D1DatabaseLike,
   shopId: string,
   encryptionKey: string | undefined,
 ): Promise<Resource[]> {
-  await adoptLegacyRegistries({ db, shopId, encryptionKey });
   try {
     await adoptHaBindings(db, shopId, encryptionKey);
   } catch (error) {

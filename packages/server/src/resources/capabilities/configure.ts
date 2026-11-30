@@ -47,7 +47,8 @@ export async function storedCapabilities(
         (entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1],
       ),
     );
-    stored.set(spec.id, { config: parseObject(row.config_json), secrets, credentialHash: row.credential_hash });
+    const config = parseObject(row.config_json);
+    stored.set(spec.id, { config: spec.stored?.(config) ?? config, secrets, credentialHash: row.credential_hash });
   }
   // An IO stored with its coin in it is edited as the IO and a coin of its own.
   const io = stored.get("hinata_io");

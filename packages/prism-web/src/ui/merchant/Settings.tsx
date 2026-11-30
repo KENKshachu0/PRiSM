@@ -31,7 +31,6 @@ type Settings = {
   registration: { defaultPresentId: string | null };
   privacyModeEnabled?: boolean;
   homeAssistantConnection: { url: string; token: string };
-  homeAssistantDevices: { id: string; name: string; alias?: string[] }[];
   ttLockConnection?: {
     baseUrl: string;
     clientId: string;
@@ -43,22 +42,6 @@ type Settings = {
     accessTokenExpiresAt?: number | null;
     callbackSecret?: string;
   };
-  ttLockDevices?: {
-    id: string;
-    name: string;
-    aliases: string[];
-    lockId: number;
-  }[];
-  hinataIoDevices: {
-    id: string;
-    name: string;
-    url: string;
-    password: string;
-    salt: string;
-    coinKey: number;
-    cardType: string;
-    aliases: string[];
-  }[];
 };
 const groups = [
   {

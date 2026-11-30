@@ -95,6 +95,7 @@ import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
 import { assertBillablePlan } from "./merchant-resource-groups.js";
+import { releaseBotTokenStatement } from "../../resources/bot.js";
 
 /** Restore pre-fork merchant machine discovery and audit-history contracts. */
 export const merchantResourceRouter = new Hono<AppBindings>();
@@ -1570,7 +1571,7 @@ async function nextCapabilities(
 }
 
 async function nextBot(
-  c: C, shopId: string, stored: ReadonlyMap<CapabilityId, StoredCapability>,
+  c: C, shopId: string, machineId: string, stored: ReadonlyMap<CapabilityId, StoredCapability>,
   next: Map<CapabilityId, StoredCapability>, body: MachineInput, name: string,
 ) {
   const before = stored.get("bot")?.config as BotConfig | undefined;
@@ -1581,7 +1582,8 @@ async function nextBot(
   ).bind(now, shopId, tokenId));
   if (body.bot === null) {
     next.delete("bot");
-    if (before) revoke(before.tokenId);
+    // Another resource may hold the same credential; unbinding this one must not cut it off.
+    if (before) statements.push(releaseBotTokenStatement(c.env.DB, shopId, before.tokenId, machineId, now));
     return { statements, token: null as string | null };
   }
   if (body.bot === undefined && !body.rotateBotToken) return { statements, token: null as string | null };
@@ -1662,7 +1664,7 @@ async function changeResource(c: C, machineId?: string) {
     iotChanged,
     selfIotNodeId,
   } = await nextCapabilities(c, shopId, id, name, enabled === 1, stored, body);
-  const bot = await nextBot(c, shopId, stored, next, body, name);
+  const bot = await nextBot(c, shopId, id, stored, next, body, name);
 
   // Enforce declarative capability conflicts & dependencies.
   const capError = validateCapabilitySet(next.keys());
@@ -1781,9 +1783,7 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
     : [];
 
   await c.env.DB.batch([
-    ...(botToken?.tokenId ? [c.env.DB.prepare(
-      "UPDATE api_tokens SET status='revoked',revoked_at=? WHERE shop_id=? AND id=? AND status='active'",
-    ).bind(new Date().toISOString(), machine.shop_id, botToken.tokenId)] : []),
+    ...(botToken?.tokenId ? [releaseBotTokenStatement(c.env.DB, machine.shop_id, botToken.tokenId, id, new Date().toISOString())] : []),
     c.env.DB.prepare("DELETE FROM machine_tickets WHERE machine_id=?").bind(id),
     c.env.DB.prepare("DELETE FROM device_capabilities WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("UPDATE device_events SET device_id=NULL WHERE shop_id=? AND device_id=? AND effects_json IS NOT NULL").bind(machine.shop_id, id),

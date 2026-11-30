@@ -1372,9 +1372,10 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
         [shopId, entryPlanId!],
       );
 
-      // The bot becomes a resource on first use; the shared fixture predates
-      // encrypted machine fields.
-      sqlite.run("ALTER TABLE machines ADD COLUMN hinata_url_encrypted TEXT");
+      // The bot resource someone added for the fixture's credential.
+      sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,enabled) VALUES (?,'bot-1','bot-1-pub','bot',1)", [shopId]);
+      sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
+        VALUES (?,'bot-1','bot','{"tokenId":"tok_1"}','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, [shopId]);
       const entry = await post("/players/by-identity/session/start", {
         identity,
       });

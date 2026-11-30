@@ -1817,7 +1817,6 @@
   "店员、货币名称、麻将桌和门锁由平台自动提供：员工账号绑定的平台身份就是店员。": "Staff, the currency name, mahjong tables and doors come from the platform: the platform identities bound to staff accounts are the staff.",
   "全部命令": "All commands",
   "未设置": "Not set",
-  "每个 Bot 都是一个资源：在「资源」页添加 Bot 会同时签发凭据，Bot 的设置也在那里修改。这里创建的凭据在 Bot 第一次连接时会自动出现在资源页。": "Each bot is a resource: adding a bot on the Resources page issues its token, and its settings live there. A token created here appears on the Resources page the first time its bot connects.",
   "去资源页": "Go to Resources",
   "新增方案": "New plans",
   "结束方案": "Ending plans",
