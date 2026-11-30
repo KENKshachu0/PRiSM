@@ -72,9 +72,9 @@ test("OAuth consent, PKCE, single-use code, MCP transport, tenant isolation and 
   const listed = await rpc("/mcp", "tools/list");
   const catalog = (await listed.json() as { result: { tools: { name: string; annotations: { readOnlyHint: boolean } }[] } }).result.tools;
   expect(catalog.map(tool => tool.name)).toContain("list_authorized_shops");
-  expect(catalog.map(tool => tool.name)).toContain("get_player_assets");
+  expect(catalog.map(tool => tool.name)).toContain("list_events");
   expect(catalog.filter(tool => !tool.annotations.readOnlyHint).map(tool => tool.name)).toEqual(["revoke_mcp_authorization"]);
-  const players = await rpc("/mcp", "tools/call", { name: "list_live_players", arguments: { limit: 5 } });
+  const players = await rpc("/mcp", "tools/call", { name: "list_players", arguments: { liveOnly: true, limit: 5 } });
   expect((await players.json() as { result: { structuredContent: { players: unknown[] } } }).result.structuredContent.players).toEqual([]);
   const otherShop = await rpc("/mcp", "tools/call", { name: "get_shop_info", arguments: { shopCode: "b" } });
   expect((await otherShop.json() as { result: { isError?: boolean } }).result.isError).toBe(true);
@@ -290,36 +290,97 @@ test("read tools use real shop services and preserve currency units and tenant b
   db.run("INSERT INTO player_checkouts (shop_id,id,player_id,subtotal,total,status,settled_at) VALUES ('a','bill','p',1234,1234,'settled','2026-06-01'),('b','bill','p',9999,9999,'settled','2026-06-01')");
   const requests: Array<[string, Record<string, unknown>]> = [
     ["list_authorized_shops", {}],
-    ["get_shop_info", {}], ["list_players", { search: "alice", limit: 1 }], ["get_player", { playerId: "p" }],
-    ["get_player_assets", { playerId: "p" }], ["list_player_sessions", { playerId: "p" }], ["get_player_session", { playerId: "p", sessionId: "session-p" }],
-    ["list_player_redemptions", { playerId: "p" }], ["list_player_checkouts", { playerId: "p" }],
-    ["list_active_sessions", {}], ["list_roster", {}], ["list_resource_occupancy", {}], ["list_resources", {}], ["list_resource_groups", {}],
-    ["list_device_states", {}], ["list_machine_connections", {}], ["list_nodes", {}], ["list_asset_definitions", {}], ["list_pricing_effects", {}],
-    ["list_pricing_configs", {}], ["list_pricing_changes", {}], ["list_occupancy_history", { resourceId: "missing" }], ["list_presents", {}], ["list_redemption_codes", {}],
-    ["get_checkout", { checkoutId: "bill" }], ["preview_session_change", { playerId: "p", pricingConfigId: "fixed" }],
-    ["get_reports_analytics", { days: 7 }], ["list_operation_events", {}], ["list_mcp_authorizations", {}],
+    ["get_shop_info", {}],
+    ["list_players", { search: "alice", limit: 1 }],
+    ["list_players", { liveOnly: true, limit: 5 }],
+    ["get_player", { playerId: "p", includeAssets: true, includeRecentSessions: true }],
+    ["get_player_session", { playerId: "p", sessionId: "session-p" }],
+    ["get_live_status", { view: "roster" }],
+    ["get_live_status", { view: "sessions" }],
+    ["preview_player_action", { action: "checkout", playerId: "p" }],
+    ["preview_player_action", { action: "session_change", playerId: "p", pricingConfigId: "fixed" }],
+    ["list_resources", { view: "resources" }],
+    ["list_resources", { view: "groups" }],
+    ["list_resources", { view: "occupancy" }],
+    ["list_resources", { view: "states" }],
+    ["list_resources", { view: "connections" }],
+    ["list_resources", { view: "nodes" }],
+    ["list_billing_catalog", { kind: "asset_definitions" }],
+    ["list_billing_catalog", { kind: "pricing_effects" }],
+    ["list_billing_catalog", { kind: "pricing_configs" }],
+    ["list_billing_catalog", { kind: "pricing_changes" }],
+    ["list_billing_catalog", { kind: "presents" }],
+    ["list_billing_catalog", { kind: "redemption_codes" }],
+    ["query_checkouts", { checkoutId: "bill" }],
+    ["query_checkouts", { playerId: "p" }],
+    ["get_reports", { view: "analytics", days: 7 }],
+    ["list_events", {}],
+    ["list_event_types", {}],
+    ["list_mcp_authorizations", {}],
   ];
   const dates = { from: "2026-01-01T00:00:00Z", to: "2027-01-01T00:00:00Z" };
-  requests.push(["get_reports_summary", dates], ["list_checkouts", dates], ["list_settlements", dates], ["list_report_players", dates]);
+  requests.push(
+    ["get_reports", { view: "summary", ...dates }],
+    ["get_reports", { view: "players", ...dates }],
+    ["get_reports", { view: "settlements", ...dates }],
+    ["query_checkouts", dates],
+  );
   for (const [name, args] of requests) {
     const response = await callTool(tokens.access_token, name, args);
     expect({ name, error: response.isError ? response.content : null }).toEqual({ name, error: null });
     expect(JSON.stringify(response)).not.toContain("Secret other shop");
     expect(JSON.stringify(response)).not.toContain(tokens.refresh_token);
   }
-  const assets = await callTool(tokens.access_token, "get_player_assets", { playerId: "p" });
-  expect((assets.structuredContent.holdings as Array<{ quantity: number }>)[0]!.quantity).toBe(12.34);
-  const bill = await callTool(tokens.access_token, "get_checkout", { checkoutId: "bill" });
+  const player = await callTool(tokens.access_token, "get_player", { playerId: "p", includeAssets: true });
+  expect((player.structuredContent.holdings as Array<{ quantity: number }>)[0]!.quantity).toBe(12.34);
+  const bill = await callTool(tokens.access_token, "query_checkouts", { checkoutId: "bill" });
   expect((bill.structuredContent.record as { total: number }).total).toBe(12.34);
   const simulation = await callTool(tokens.access_token, "simulate_billing", { sessions: [{ startedAt: "2026-06-01T00:00:00Z", endedAt: "2026-06-01T01:00:00Z", pricingConfigId: "fixed" }] });
   expect(simulation.isError).not.toBe(true);
   expect(simulation.structuredContent.total).toBe(5);
   const missing = await callTool(tokens.access_token, "get_player", { playerId: "missing" });
   expect(missing.isError).toBe(true);
-  const invalidRange = await callTool(tokens.access_token, "get_reports_analytics", { startDate: "2026-01-01" });
+  const invalidRange = await callTool(tokens.access_token, "get_reports", { view: "analytics", startDate: "2026-01-01" });
   expect(invalidRange.isError).toBe(true);
   expect(db.query("SELECT quantity FROM asset_holdings WHERE id='balance'").get()).toEqual({ quantity: 1234 });
   expect(db.query("SELECT status FROM sessions WHERE id='session-p'").get()).toEqual({ status: "active" });
+});
+
+test("unified list_events supports time-range, names, onlyEffects, and omits raw payload while list_event_types exposes catalog", async () => {
+  const { tokens } = await offlineTokens();
+  db.run("INSERT INTO players (shop_id,id,display_name,status,created_at) VALUES ('a','p1','Alice','active','2026-01-01')");
+  db.run(
+    "INSERT INTO shop_events (shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,effects_json) VALUES " +
+      "('a','e1',NULL,'shop','signal','gift.redeemed','platform','p1','{\"secret\":\"hidden\",\"presentName\":\"VIP\"}','2026-05-01T10:00:00.000Z','[{\"kind\":\"claim\",\"presentId\":\"pr1\",\"codeId\":\"c1\"}]')," +
+      "('a','e2',NULL,'shop','signal','checkout.settled','platform','p1','{\"total\":1500}','2026-05-02T10:00:00.000Z','[{\"kind\":\"bill\",\"checkoutId\":\"chk1\"}]')," +
+      "('a','e3','m1','power','signal','power.on','platform','p1','{}','2026-05-03T10:00:00.000Z',NULL)",
+  );
+  const types = await callTool(tokens.access_token, "list_event_types", { category: "redeem" });
+  expect(types.isError).not.toBe(true);
+  const redeemNames = (types.structuredContent.events as Array<{ name: string }>).map((e) => e.name);
+  expect(redeemNames).toContain("gift.redeemed");
+  expect(redeemNames).toContain("gift.purchased");
+
+  const byNames = await callTool(tokens.access_token, "list_events", {
+    playerId: "p1",
+    names: ["gift.redeemed"],
+  });
+  expect(byNames.isError).not.toBe(true);
+  const byNamesEvents = byNames.structuredContent.events as Array<Record<string, unknown>>;
+  expect(byNamesEvents.map((e) => e.id)).toEqual(["e1"]);
+  expect(byNamesEvents[0]!.payload).toBeUndefined();
+  expect(JSON.stringify(byNames)).not.toContain("hidden");
+
+  const byTime = await callTool(tokens.access_token, "list_events", {
+    from: "2026-05-01T12:00:00Z",
+    to: "2026-05-02T12:00:00Z",
+  });
+  expect((byTime.structuredContent.events as Array<{ id: string }>).map((e) => e.id)).toEqual(["e2"]);
+
+  const onlyEffects = await callTool(tokens.access_token, "list_events", {
+    onlyEffects: true,
+  });
+  expect((onlyEffects.structuredContent.events as Array<{ id: string }>).map((e) => e.id)).toEqual(["e2", "e1"]);
 });
 
 test("authorization management is owner-scoped and revokes access and refresh together", async () => {
@@ -354,37 +415,38 @@ async function writerTokens() {
 
 test("MCP writers reuse normal APIs with idempotent player, wallet, asset and checkout operations", async () => {
   const { tokens } = await writerTokens();
-  const create = { displayName: "MCP writer player", operationId: crypto.randomUUID() };
-  const created = await callTool(tokens.access_token, "create_player", create);
+  const create = { action: "create", displayName: "MCP writer player", operationId: crypto.randomUUID() };
+  const created = await callTool(tokens.access_token, "manage_player", create);
   expect(created.isError).not.toBe(true);
   const playerId = (created.structuredContent.data as { player: { id: string } }).player.id;
-  const replay = await callTool(tokens.access_token, "create_player", create);
+  const replay = await callTool(tokens.access_token, "manage_player", create);
   expect(replay.structuredContent.replayed).toBe(true);
   expect(db.query("SELECT count(*) AS count FROM players WHERE shop_id='a'").get()).toEqual({ count: 1 });
   db.run("INSERT INTO asset_definitions (shop_id,type,code,name) VALUES ('a','currency','free','Free balance'),('a','currency','paid','Paid balance'),('a','token','ticket','Ticket')");
-  const adjustment = { playerId, amount: 12.34, reason: "MCP test credit", operationId: crypto.randomUUID() };
-  const adjusted = await callTool(tokens.access_token, "adjust_wallet", adjustment);
+  const adjustment = { action: "adjust_wallet", playerId, amount: 12.34, reason: "MCP test credit", operationId: crypto.randomUUID() };
+  const adjusted = await callTool(tokens.access_token, "adjust_player_balance", adjustment);
   expect(adjusted.isError).not.toBe(true);
   expect((adjusted.structuredContent.data as { balanceAfter: number }).balanceAfter).toBe(12.34);
-  expect((await callTool(tokens.access_token, "adjust_wallet", adjustment)).structuredContent.replayed).toBe(true);
-  expect((await callTool(tokens.access_token, "adjust_wallet", { ...adjustment, amount: 99 })).isError).toBe(true);
+  expect((await callTool(tokens.access_token, "adjust_player_balance", adjustment)).structuredContent.replayed).toBe(true);
+  expect((await callTool(tokens.access_token, "adjust_player_balance", { ...adjustment, amount: 99 })).isError).toBe(true);
   expect(db.query("SELECT quantity FROM asset_holdings WHERE player_id=? AND asset_type='currency'").get(playerId)).toEqual({ quantity: 1234 });
   const status = await callTool(tokens.access_token, "get_operation_status", { operationId: adjustment.operationId });
   expect(status.structuredContent.status).toBe("completed");
-  const granted = await callTool(tokens.access_token, "grant_player_assets", { playerId, grants: [{ assetType: "token", assetCode: "ticket", amount: 2 }], reason: "MCP test tickets", operationId: crypto.randomUUID() });
+  const granted = await callTool(tokens.access_token, "adjust_player_balance", { action: "grant_assets", playerId, grants: [{ assetType: "token", assetCode: "ticket", amount: 2 }], reason: "MCP test tickets", operationId: crypto.randomUUID() });
   expect(granted.isError).not.toBe(true);
-  const plan = await callTool(tokens.access_token, "create_pricing_config", {
+  const plan = await callTool(tokens.access_token, "manage_pricing", {
+    action: "create_config",
     operationId: crypto.randomUUID(), kind: "time.priority", name: "Hourly", enabled: true,
     provider: { id: "hourly", rules: [{ id: "all", label: "Every hour", priority: 1, timeRange: { start: "00:00", end: "00:00" }, pricing: { unitMinutes: 60, unitPrice: 1, roundGraceMinutes: 0, priceCap: 100 } }] },
   });
   expect(plan.isError).not.toBe(true);
   const pricingConfigId = (plan.structuredContent.data as { pricingConfig: { id: string } }).pricingConfig.id;
-  const preview = await callTool(tokens.access_token, "preview_session_change", { playerId, pricingConfigId });
-  const started = await callTool(tokens.access_token, "start_player_session", { playerId, pricingConfigId, expectedRevision: preview.structuredContent.revision, operationId: crypto.randomUUID() });
+  const preview = await callTool(tokens.access_token, "preview_player_action", { action: "session_change", playerId, pricingConfigId });
+  const started = await callTool(tokens.access_token, "manage_player_session", { action: "start", playerId, pricingConfigId, expectedRevision: preview.structuredContent.revision, operationId: crypto.randomUUID() });
   expect(started.isError ? started.content : null).toBeNull();
   const sessionId = (started.structuredContent.data as { session: { id: string } }).session.id;
-  expect((await callTool(tokens.access_token, "stop_player_session", { playerId, sessionId, operationId: crypto.randomUUID() })).isError).not.toBe(true);
-  const checkout = { playerId, operationId: crypto.randomUUID() };
+  expect((await callTool(tokens.access_token, "manage_player_session", { action: "stop", playerId, sessionId, operationId: crypto.randomUUID() })).isError).not.toBe(true);
+  const checkout = { mode: "normal", playerId, operationId: crypto.randomUUID() };
   expect((await callTool(tokens.access_token, "checkout_player", checkout)).isError).not.toBe(true);
   expect((await callTool(tokens.access_token, "checkout_player", checkout)).structuredContent.replayed).toBe(true);
   expect(db.query("SELECT count(*) AS count FROM player_checkouts WHERE player_id=?").get(playerId)).toEqual({ count: 1 });
@@ -393,24 +455,24 @@ test("MCP writers reuse normal APIs with idempotent player, wallet, asset and ch
 
 test("read-only scope and current staff permissions cannot be bypassed by write tools or refresh", async () => {
   const reader = await offlineTokens();
-  expect((await callTool(reader.tokens.access_token, "create_player", { displayName: "Forbidden", operationId: crypto.randomUUID() })).isError).toBe(true);
+  expect((await callTool(reader.tokens.access_token, "manage_player", { action: "create", displayName: "Forbidden", operationId: crypto.randomUUID() })).isError).toBe(true);
   const writer = await writerTokens();
-  expect((await callTool(writer.tokens.access_token, "create_player", { displayName: "Allowed", operationId: crypto.randomUUID() })).isError).not.toBe(true);
+  expect((await callTool(writer.tokens.access_token, "manage_player", { action: "create", displayName: "Allowed", operationId: crypto.randomUUID() })).isError).not.toBe(true);
   const refreshed = await request("/oauth/mcp/token", form({ grant_type: "refresh_token", client_id: writer.grant.client_id, refresh_token: writer.tokens.refresh_token }));
   expect(refreshed.status).toBe(200);
   const next = await refreshed.json() as Tokens;
   expect(next.scope).toContain("prism:write");
   db.run("UPDATE staff_users SET role='viewer' WHERE shop_id='a'");
-  expect((await callTool(next.access_token, "create_player", { displayName: "Forbidden again", operationId: crypto.randomUUID() })).isError).toBe(true);
+  expect((await callTool(next.access_token, "manage_player", { action: "create", displayName: "Forbidden again", operationId: crypto.randomUUID() })).isError).toBe(true);
   expect((await request("/oauth/mcp/token", form({ grant_type: "refresh_token", client_id: writer.grant.client_id, refresh_token: next.refresh_token }))).status).toBe(403);
   expect(db.query("SELECT count(*) AS count FROM players").get()).toEqual({ count: 1 });
 });
 
 test("MCP writes respect owner-only actions and resource tenant boundaries", async () => {
   const { tokens } = await writerTokens();
-  await callTool(tokens.access_token, "create_player", { displayName: "Bootstrap", operationId: crypto.randomUUID() });
+  await callTool(tokens.access_token, "manage_player", { action: "create", displayName: "Bootstrap", operationId: crypto.randomUUID() });
   db.run("UPDATE staff_users SET role='manager' WHERE shop_id='a'");
-  const denied = await callTool(tokens.access_token, "set_report_settings", { stayCapHours: 12, operationId: crypto.randomUUID() });
+  const denied = await callTool(tokens.access_token, "update_shop_settings", { target: "report", stayCapHours: 12, operationId: crypto.randomUUID() });
   expect(denied.isError).toBe(true);
   expect(denied.structuredContent.status).toBe(403);
   db.run("INSERT INTO machines (id,public_id,shop_id,name,kind,enabled) VALUES ('other-resource','other-resource','b','Other resource','machine',1)");
@@ -430,61 +492,61 @@ test("catalogue, pricing, resource and cashier write tools use their normal API 
     return response.structuredContent.data as Record<string, unknown>;
   }
   const returnedId = (data: Record<string, unknown>, key: string) => (data[key] as { id: string }).id;
-  await mutate("save_asset_definition", { assetType: "currency", assetCode: "free", name: "Free" });
-  await mutate("save_asset_definition", { assetType: "currency", assetCode: "paid", name: "Paid" });
-  await mutate("save_pricing_effect", { effectId: "discount", name: "Free visit", type: "free", scope: "unified", consumable: false });
-  await mutate("save_asset_definition", { assetType: "token", assetCode: "ticket", name: "Ticket", pricingEffectId: "discount" });
+  await mutate("manage_asset_definition", { action: "save", assetType: "currency", assetCode: "free", name: "Free" });
+  await mutate("manage_asset_definition", { action: "save", assetType: "currency", assetCode: "paid", name: "Paid" });
+  await mutate("manage_pricing_effect", { action: "save", effectId: "discount", name: "Free visit", type: "free", scope: "unified", consumable: false });
+  await mutate("manage_asset_definition", { action: "save", assetType: "token", assetCode: "ticket", name: "Ticket", pricingEffectId: "discount" });
   expect(db.query("SELECT type FROM pricing_effects WHERE id='discount'").get()).toEqual({ type: "free" });
   for (const action of ["archive", "restore"]) {
-    await mutate(`${action}_asset_definition`, { assetType: "token", assetCode: "ticket" });
-    await mutate(`${action}_pricing_effect`, { effectId: "discount" });
+    await mutate("manage_asset_definition", { action, assetType: "token", assetCode: "ticket" });
+    await mutate("manage_pricing_effect", { action, effectId: "discount" });
   }
-  const presentId = returnedId(await mutate("create_present", { name: "Gift", grants: [{ assetType: "token", assetCode: "ticket", amount: 1 }] }), "present");
-  await mutate("archive_present", { presentId });
-  await mutate("restore_present", { presentId });
-  const codeId = returnedId(await mutate("create_redemption_code", { code: "MCP-TEST", presentId, maxUseCount: 1 }), "redeemCode");
-  await mutate("revoke_redemption_code", { codeId });
-  await mutate("create_redemption_code_batch", { prefix: "MCP-", presentId, maxUseCount: 1, count: 2 });
-  const pricingConfigId = returnedId(await mutate("create_pricing_config", { kind: "charge.fixed", name: "Admission", enabled: true, provider: { id: "admission", label: "Admission", amount: 2 } }), "pricingConfig");
-  await mutate("update_pricing_config", { pricingConfigId, name: "Admission", enabled: true, provider: { id: "admission", label: "Admission", amount: 3 } });
-  await mutate("archive_pricing_config", { pricingConfigId });
-  await mutate("restore_pricing_config", { pricingConfigId });
-  const change = await mutate("save_pricing_change", { effectiveAt: "2099-01-01T00:00:00Z", plans: [] });
-  await mutate("save_pricing_change", { changeId: change.id, effectiveAt: "2099-01-02T00:00:00Z", plans: [] });
-  await mutate("cancel_pricing_change", { changeId: change.id });
-  const next = await mutate("save_pricing_change", { effectiveAt: "2099-01-01T00:00:00Z", plans: [] });
-  await mutate("apply_pricing_change", { changeId: next.id });
-  const groupId = returnedId(await mutate("create_resource_group", { name: "MCP group" }), "resourceGroup");
-  await mutate("update_resource_group", { groupId, name: "Updated MCP group" });
-  const resourceId = returnedId(await mutate("create_resource", { name: "MCP desk", kind: "machine", enabled: true, aliases: [], resourceGroupId: groupId, pricingConfigOverrideId: pricingConfigId, capacity: 1 }), "machine");
-  await mutate("update_resource", { resourceId, name: "Updated desk", kind: "machine", enabled: true, aliases: [] });
-  await mutate("update_shop_settings", { autoRegister: true, botContact: "", cashierEnabled: true, cashierResourceId: resourceId });
-  const profileId = returnedId(await mutate("register_cashier_profile", { displayName: "Cashier test", card: { kind: "type-a", uid: "AABBCCDD" } }), "profile");
-  await mutate("start_cashier_visit", { playerId: profileId });
-  const preview = await callTool(tokens.access_token, "preview_checkout", { playerId: profileId });
+  const presentId = returnedId(await mutate("manage_presents", { action: "create_present", name: "Gift", grants: [{ assetType: "token", assetCode: "ticket", amount: 1 }] }), "present");
+  await mutate("manage_presents", { action: "archive_present", presentId });
+  await mutate("manage_presents", { action: "restore_present", presentId });
+  const codeId = returnedId(await mutate("manage_presents", { action: "create_code", code: "MCP-TEST", presentId, maxUseCount: 1 }), "redeemCode");
+  await mutate("manage_presents", { action: "revoke_code", codeId });
+  await mutate("manage_presents", { action: "create_code_batch", prefix: "MCP-", presentId, maxUseCount: 1, count: 2 });
+  const pricingConfigId = returnedId(await mutate("manage_pricing", { action: "create_config", kind: "charge.fixed", name: "Admission", enabled: true, provider: { id: "admission", label: "Admission", amount: 2 } }), "pricingConfig");
+  await mutate("manage_pricing", { action: "update_config", pricingConfigId, name: "Admission", enabled: true, provider: { id: "admission", label: "Admission", amount: 3 } });
+  await mutate("manage_pricing", { action: "archive_config", pricingConfigId });
+  await mutate("manage_pricing", { action: "restore_config", pricingConfigId });
+  const change = await mutate("manage_pricing", { action: "save_change", effectiveAt: "2099-01-01T00:00:00Z", plans: [] });
+  await mutate("manage_pricing", { action: "save_change", changeId: change.id, effectiveAt: "2099-01-02T00:00:00Z", plans: [] });
+  await mutate("manage_pricing", { action: "cancel_change", changeId: change.id });
+  const next = await mutate("manage_pricing", { action: "save_change", effectiveAt: "2099-01-01T00:00:00Z", plans: [] });
+  await mutate("manage_pricing", { action: "apply_change", changeId: next.id });
+  const groupId = returnedId(await mutate("manage_resource", { target: "group", action: "create", name: "MCP group" }), "resourceGroup");
+  await mutate("manage_resource", { target: "group", action: "update", groupId, name: "Updated MCP group" });
+  const resourceId = returnedId(await mutate("manage_resource", { target: "resource", action: "create", name: "MCP desk", kind: "machine", enabled: true, aliases: [], resourceGroupId: groupId, pricingConfigOverrideId: pricingConfigId, capacity: 1 }), "machine");
+  await mutate("manage_resource", { target: "resource", action: "update", resourceId, name: "Updated desk", kind: "machine", enabled: true, aliases: [] });
+  await mutate("update_shop_settings", { target: "shop", autoRegister: true, botContact: "", cashierEnabled: true, cashierResourceId: resourceId });
+  const profileId = returnedId(await mutate("manage_cashier", { action: "register", displayName: "Cashier test", card: { kind: "type-a", uid: "AABBCCDD" } }), "profile");
+  await mutate("manage_cashier", { action: "start_visit", playerId: profileId });
+  const preview = await callTool(tokens.access_token, "preview_player_action", { action: "checkout", playerId: profileId });
   const quote = preview.structuredContent.settlementPreview as { previewedAt: string; total: number; sessionIds: string[] };
-  const settled = await mutate("settle_cashier_checkout", { playerId: profileId, method: "cash", previewedAt: quote.previewedAt, expectedTotal: quote.total, sessionIds: quote.sessionIds });
+  const settled = await mutate("manage_cashier", { action: "settle_checkout", playerId: profileId, method: "cash", previewedAt: quote.previewedAt, expectedTotal: quote.total, sessionIds: quote.sessionIds });
   expect(settled.playerSettlement).toBeDefined();
-  const bills = await callTool(tokens.access_token, "list_player_checkouts", { playerId: profileId });
+  const bills = await callTool(tokens.access_token, "query_checkouts", { playerId: profileId });
   const checkoutId = (bills.structuredContent.records as Array<{ checkoutId: string }>)[0]!.checkoutId;
   await mutate("set_checkout_archived", { checkoutId, archived: true });
-  await mutate("set_player_report_options", { playerId: profileId, privacyMode: true });
-  await mutate("set_report_settings", { stayCapHours: 12 });
-  const unusedId = returnedId(await mutate("create_resource", { name: "Unused", kind: "machine", enabled: true, aliases: [] }), "machine");
-  await mutate("delete_resource", { resourceId: unusedId });
-  const unusedGroup = returnedId(await mutate("create_resource_group", { name: "Unused group" }), "resourceGroup");
-  await mutate("delete_resource_group", { groupId: unusedGroup });
+  await mutate("manage_player", { action: "set_report_options", playerId: profileId, privacyMode: true });
+  await mutate("update_shop_settings", { target: "report", stayCapHours: 12 });
+  const unusedId = returnedId(await mutate("manage_resource", { target: "resource", action: "create", name: "Unused", kind: "machine", enabled: true, aliases: [] }), "machine");
+  await mutate("manage_resource", { target: "resource", action: "delete", resourceId: unusedId });
+  const unusedGroup = returnedId(await mutate("manage_resource", { target: "group", action: "create", name: "Unused group" }), "resourceGroup");
+  await mutate("manage_resource", { target: "group", action: "delete", groupId: unusedGroup });
 });
 
 test("a lost MCP result cannot cause a second debit", async () => {
   const { tokens } = await writerTokens();
   db.run("INSERT INTO players (shop_id,id,display_name,status,created_at) VALUES ('a','p','Player','active','2026-01-01')");
   db.run("INSERT INTO asset_definitions (shop_id,type,code,name) VALUES ('a','currency','free','Free balance')");
-  const body = { playerId: "p", amount: 5, reason: "Lost result", operationId: crypto.randomUUID() };
+  const body = { action: "adjust_wallet", playerId: "p", amount: 5, reason: "Lost result", operationId: crypto.randomUUID() };
   db.run("CREATE TRIGGER reject_mcp_result BEFORE UPDATE ON player_operations WHEN NEW.kind LIKE 'mcp/%' AND NEW.status='completed' BEGIN SELECT RAISE(ABORT,'test lost result'); END");
-  expect((await callTool(tokens.access_token, "adjust_wallet", body)).isError).toBe(true);
+  expect((await callTool(tokens.access_token, "adjust_player_balance", body)).isError).toBe(true);
   db.run("DROP TRIGGER reject_mcp_result");
-  expect((await callTool(tokens.access_token, "adjust_wallet", body)).isError).toBe(true);
+  expect((await callTool(tokens.access_token, "adjust_player_balance", body)).isError).toBe(true);
   expect(db.query("SELECT quantity FROM asset_holdings WHERE shop_id='a' AND player_id='p'").get()).toEqual({ quantity: 500 });
   expect((await callTool(tokens.access_token, "get_operation_status", { operationId: body.operationId })).structuredContent.status).toBe("pending");
 });
@@ -509,29 +571,29 @@ test("remaining player, asset, refund and settlement mutations preserve normal s
     expect({ name, error: response.isError ? response.content : null }).toEqual({ name, error: null });
     return response.structuredContent.data as Record<string, unknown>;
   }
-  const created = await mutate("create_player", { displayName: "Remaining operations" });
+  const created = await mutate("manage_player", { action: "create", displayName: "Remaining operations" });
   const playerId = (created.player as { id: string }).id;
-  await mutate("set_player_status", { playerId, status: "disabled" });
-  await mutate("set_player_status", { playerId, status: "active" });
-  await mutate("bind_player_identity", { playerId, provider: "qq", subject: "12345678" });
-  await mutate("unbind_player_identity", { playerId, provider: "qq", subject: "12345678" });
+  await mutate("manage_player", { action: "set_status", playerId, status: "disabled" });
+  await mutate("manage_player", { action: "set_status", playerId, status: "active" });
+  await mutate("manage_player_identity", { action: "bind", playerId, provider: "qq", subject: "12345678" });
+  await mutate("manage_player_identity", { action: "unbind", playerId, provider: "qq", subject: "12345678" });
   db.run("INSERT INTO asset_definitions (shop_id,type,code,name) VALUES ('a','currency','free','Free'),('a','currency','paid','Paid'),('a','token','ticket','Ticket')");
-  await mutate("grant_player_assets", { playerId, grants: [{ assetType: "token", assetCode: "ticket", amount: 3 }], reason: "Test tickets" });
-  await mutate("adjust_player_assets", { playerId, adjustments: [{ assetType: "token", assetCode: "ticket", quantityDelta: -1, reason: "Test ticket use" }] });
+  await mutate("adjust_player_balance", { action: "grant_assets", playerId, grants: [{ assetType: "token", assetCode: "ticket", amount: 3 }], reason: "Test tickets" });
+  await mutate("adjust_player_balance", { action: "adjust_assets", playerId, adjustments: [{ assetType: "token", assetCode: "ticket", quantityDelta: -1, reason: "Test ticket use" }] });
   expect(db.query("SELECT quantity FROM asset_holdings WHERE player_id=? AND asset_type='token'").get(playerId)).toEqual({ quantity: 2 });
-  await mutate("adjust_wallet", { playerId, amount: 20, reason: "Test balance" });
+  await mutate("adjust_player_balance", { action: "adjust_wallet", playerId, amount: 20, reason: "Test balance" });
   db.run("INSERT INTO sessions (shop_id,id,player_id,started_at,status) VALUES ('a','override-session',?,?,'active')", [playerId, new Date().toISOString()]);
-  const override = await mutate("override_player_checkout", { playerId, finalTotal: 1.23, reason: "Test override" });
+  const override = await mutate("checkout_player", { mode: "override", playerId, finalTotal: 1.23, reason: "Test override" });
   expect((override.playerSettlement as { total: number }).total).toBe(1.23);
   db.run("INSERT INTO sessions (shop_id,id,player_id,started_at,status) VALUES ('a','recharge-session',?,?,'active')", [playerId, new Date().toISOString()]);
-  await mutate("recharge_and_checkout_player", { playerId, amount: 2 });
+  await mutate("checkout_player", { mode: "recharge", playerId, amount: 2 });
   expect(db.query("SELECT SUM(quantity) AS paid FROM asset_holdings WHERE player_id=? AND asset_type='currency' AND asset_code='paid'").get(playerId)).toEqual({ paid: 200 });
   db.run("INSERT INTO sessions (shop_id,id,player_id,started_at,status) VALUES ('a','bulk-session',?,?,'active')", [playerId, new Date().toISOString()]);
-  await mutate("checkout_all_players", {});
+  await mutate("checkout_player", { mode: "all" });
   expect(db.query("SELECT count(*) AS count FROM sessions WHERE status='active'").get()).toEqual({ count: 0 });
 });
 
-test("permission catalog maps every single MCP tool cleanly (85 tools total)", async () => {
+test("permission catalog maps every single MCP tool cleanly (31 tools total)", async () => {
   const { tokens } = await writerTokens();
   const listed = await request("/mcp", {
     method: "POST",
@@ -546,7 +608,7 @@ test("permission catalog maps every single MCP tool cleanly (85 tools total)", a
   const tools = (
     (await listed.json()) as { result: { tools: Array<{ name: string }> } }
   ).result.tools.map((t) => t.name);
-  expect(tools.length).toBe(85);
+  expect(tools.length).toBe(31);
   expect(tools.slice().sort()).toEqual(Object.keys(MCP_TOOL_PERMISSION_MAP).sort());
 });
 
@@ -702,14 +764,15 @@ test("upgraded consent UI supports bilingual CSP rendering, granular selection, 
   ).result.tools.map((t) => t.name);
   expect(toolNames).toContain("list_authorized_shops");
   expect(toolNames).toContain("list_players");
-  expect(toolNames).toContain("create_player");
+  expect(toolNames).toContain("manage_player");
   expect(toolNames).toContain("get_operation_status");
   expect(toolNames).not.toContain("request_device_action");
-  expect(toolNames).not.toContain("get_reports_summary");
-  expect(toolNames.length).toBe(22);
+  expect(toolNames).not.toContain("get_reports");
+  expect(toolNames.length).toBe(10);
 
   // Calling an unselected tool fails
-  const forbiddenTool = await callTool(issued.access_token, "get_reports_summary", {
+  const forbiddenTool = await callTool(issued.access_token, "get_reports", {
+    view: "summary",
     from: "2026-01-01T00:00:00Z",
     to: "2026-01-02T00:00:00Z",
   });
@@ -870,14 +933,16 @@ test("multi-shop OAuth consent selects subsets and enforces per-shop roles and s
   expect(((await callTool(tokens.access_token, "get_shop_info", { shopCode: "c" })).structuredContent as { id: string }).id).toBe("c");
 
   // Mixed-role write safety: write on owner shop a succeeds, write on viewer shop c is blocked
-  const writeA = await callTool(tokens.access_token, "create_player", {
+  const writeA = await callTool(tokens.access_token, "manage_player", {
     shopCode: "a",
+    action: "create",
     displayName: "Shop A Player",
     operationId: crypto.randomUUID(),
   });
   expect(writeA.isError).not.toBe(true);
-  const writeC = await callTool(tokens.access_token, "create_player", {
+  const writeC = await callTool(tokens.access_token, "manage_player", {
     shopCode: "c",
+    action: "create",
     displayName: "Blocked Viewer Write",
     operationId: crypto.randomUUID(),
   });
@@ -1072,7 +1137,7 @@ test("user account OAuth session management supports cross-shop listing, live sh
     (await toolsAfterPatch.json()) as { result: { tools: Array<{ name: string }> } }
   ).result.tools.map((t) => t.name);
   expect(narrowedNames).not.toContain("request_device_action");
-  expect(narrowedNames).toContain("create_player");
+  expect(narrowedNames).toContain("manage_player");
 
   // Downgrade authA to read-only and turn off offlineAccess
   const patchReadOnly = await request(`/api/v1/account/oauth-authorizations/${authA.id}`, {
@@ -1085,9 +1150,9 @@ test("user account OAuth session management supports cross-shop listing, live sh
   expect(updatedA.scope).toBe("prism:read");
   expect(updatedA.offlineAccessEnabled).toBe(false);
 
-  // Existing access token still works for read:players, fails on create_player, and refresh token was deleted
-  expect((await callTool(sessionA.tokens.access_token, "list_live_players")).isError).not.toBe(true);
-  expect((await callTool(sessionA.tokens.access_token, "create_player", { displayName: "Blocked", operationId: crypto.randomUUID() })).isError).toBe(true);
+  // Existing access token still works for read:players, fails on manage_player, and refresh token was deleted
+  expect((await callTool(sessionA.tokens.access_token, "list_players", { liveOnly: true })).isError).not.toBe(true);
+  expect((await callTool(sessionA.tokens.access_token, "manage_player", { action: "create", displayName: "Blocked", operationId: crypto.randomUUID() })).isError).toBe(true);
   expect(
     (
       await request(

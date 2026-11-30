@@ -39,19 +39,31 @@ const grant = z.object({
 const relations = z
   .object({ requires: z.array(id).max(50), conflicts: z.array(id).max(50) })
   .optional();
-const pricing = {
+const pricingPlanSchema = z.object({
+  id,
+  kind: z.enum(["time.priority", "time.cap", "charge.fixed"]),
   name,
   enabled: z.boolean(),
   provider: z.record(z.unknown()),
   relations,
-};
+  status: z.enum(["active", "archived"]).optional(),
+});
 const segment = encodeURIComponent;
+
+function reqField<T>(value: T | undefined, fieldName: string): T {
+  if (value === undefined) {
+    throw new Error(`MISSING_REQUIRED_FIELD: ${fieldName}`);
+  }
+  return value;
+}
 
 type WriteRequest = {
   method: "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   body?: Record<string, unknown>;
   resourceId?: string;
+  nestedGuard?: boolean;
+  convertWalletResponse?: boolean;
 };
 
 type WriteShopContext = {
@@ -139,20 +151,9 @@ export function registerShopWriteTools(
                   "DEVICE_NOT_FOUND",
                 );
             }
-            // API entrypoints with their own idempotency guard receive a distinct inner ID.
-            // The outer guard records the complete request and reply for every MCP mutation.
-            const nestedGuard = [
-              "adjust_wallet",
-              "grant_player_assets",
-              "checkout_player",
-              "override_player_checkout",
-              "recharge_and_checkout_player",
-              "checkout_all_players",
-              "request_device_action",
-            ].includes(toolName);
             const body = {
               ...target.body,
-              ...(nestedGuard ? { operationId: crypto.randomUUID() } : {}),
+              ...(target.nestedGuard ? { operationId: crypto.randomUUID() } : {}),
             };
             const request = new Request(
               `https://prism.internal${target.path}`,
@@ -176,7 +177,7 @@ export function registerShopWriteTools(
                 }
               })(),
             );
-            if (toolName === "adjust_wallet" && reply.ok) {
+            if (target.convertWalletResponse && reply.ok) {
               const result = (await reply.json()) as {
                 balanceBefore: number;
                 balanceAfter: number;
@@ -238,85 +239,81 @@ export function registerShopWriteTools(
     );
   }
 
+  // --- write:players ---
   register(
     "write:players",
-    "create_player",
-    "Create a player using normal registration defaults.",
-    { displayName: name },
-    (input, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players`,
-      body: input,
-    }),
-  );
-  register(
-    "write:players",
-    "set_player_status",
-    "Activate or disable a shop player.",
-    { playerId: id, status: z.enum(["active", "disabled"]) },
-    ({ playerId, ...body }, { base }) => ({
-      method: "PATCH",
-      path: `${base}/staff/players/${segment(playerId)}/status`,
-      body,
-    }),
-  );
-  register(
-    "write:players",
-    "bind_player_identity",
-    "Bind a platform identity to a player.",
-    { playerId: id, provider: name, subject: name },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/identities`,
-      body,
-    }),
-  );
-  register(
-    "write:players",
-    "unbind_player_identity",
-    "Remove a player's exact platform identity binding.",
-    { playerId: id, provider: name, subject: name },
-    ({ playerId, ...body }, { base }) => ({
-      method: "DELETE",
-      path: `${base}/staff/players/${segment(playerId)}/identities`,
-      body,
-    }),
-  );
-  register(
-    "write:players",
-    "adjust_wallet",
-    "Add or deduct wallet balance. amount is signed CNY yuan, positive additions follow the staff API's free balance default. A reason is required.",
+    "manage_player",
+    "Create a player (action='create', displayName), activate/disable a player (action='set_status', playerId, status), or update report/privacy options (action='set_report_options', playerId, excludeFromReports?, privacyMode?).",
     {
+      action: z.enum(["create", "set_status", "set_report_options"]),
+      playerId: id.optional(),
+      displayName: name.optional(),
+      status: z.enum(["active", "disabled"]).optional(),
+      excludeFromReports: z.boolean().optional(),
+      privacyMode: z.boolean().optional(),
+    },
+    (input, { base }) => {
+      if (input.action === "create") {
+        return {
+          method: "POST",
+          path: `${base}/staff/players`,
+          body: { displayName: reqField(input.displayName, "displayName") },
+        };
+      }
+      const playerId = reqField(input.playerId, "playerId");
+      if (input.action === "set_status") {
+        return {
+          method: "PATCH",
+          path: `${base}/staff/players/${segment(playerId)}/status`,
+          body: { status: reqField(input.status, "status") },
+        };
+      }
+      return {
+        method: "PUT",
+        path: `${base}/staff/players/${segment(playerId)}/options`,
+        body: {
+          ...(input.excludeFromReports !== undefined
+            ? { excludeFromReports: input.excludeFromReports }
+            : {}),
+          ...(input.privacyMode !== undefined
+            ? { privacyMode: input.privacyMode }
+            : {}),
+        },
+      };
+    },
+  );
+
+  register(
+    "write:players",
+    "manage_player_identity",
+    "Bind or unbind a platform identity for a player.",
+    {
+      action: z.enum(["bind", "unbind"]),
+      playerId: id,
+      provider: name,
+      subject: name,
+    },
+    ({ action, playerId, provider, subject }, { base }) => ({
+      method: action === "bind" ? "POST" : "DELETE",
+      path: `${base}/staff/players/${segment(playerId)}/identities`,
+      body: { provider, subject },
+    }),
+  );
+
+  register(
+    "write:players",
+    "adjust_player_balance",
+    "Modify a player's wallet or asset holdings (currency amounts are CNY yuan): action='adjust_wallet' (signed non-zero amount + reason), action='grant_assets' (grants[] + reason), or action='adjust_assets' (adjustments[]).",
+    {
+      action: z.enum(["adjust_wallet", "grant_assets", "adjust_assets"]),
       playerId: id,
       amount: z
         .number()
         .finite()
-        .refine((value) => value !== 0),
-      reason: name,
-    },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/wallet/adjustment`,
-      body,
-    }),
-  );
-  register(
-    "write:players",
-    "grant_player_assets",
-    "Grant assets to a player. Currency grant amounts are CNY yuan.",
-    { playerId: id, grants: z.array(grant).min(1).max(100), reason: name },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/assets/grants`,
-      body,
-    }),
-  );
-  register(
-    "write:players",
-    "adjust_player_assets",
-    "Adjust asset holdings with signed natural quantities, using CNY yuan for currency.",
-    {
-      playerId: id,
+        .refine((value) => value !== 0)
+        .optional(),
+      reason: name.optional(),
+      grants: z.array(grant).min(1).max(100).optional(),
       adjustments: z
         .array(
           z.object({
@@ -330,125 +327,457 @@ export function registerShopWriteTools(
           }),
         )
         .min(1)
-        .max(100),
+        .max(100)
+        .optional(),
     },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/assets/adjustments`,
-      body,
-    }),
+    (input, { base }) => {
+      const playerId = segment(input.playerId);
+      if (input.action === "adjust_wallet") {
+        return {
+          method: "POST",
+          path: `${base}/staff/players/${playerId}/wallet/adjustment`,
+          body: {
+            amount: reqField(input.amount, "amount"),
+            reason: reqField(input.reason, "reason"),
+          },
+          nestedGuard: true,
+          convertWalletResponse: true,
+        };
+      }
+      if (input.action === "grant_assets") {
+        return {
+          method: "POST",
+          path: `${base}/staff/players/${playerId}/assets/grants`,
+          body: {
+            grants: reqField(input.grants, "grants"),
+            reason: reqField(input.reason, "reason"),
+          },
+          nestedGuard: true,
+        };
+      }
+      return {
+        method: "POST",
+        path: `${base}/staff/players/${playerId}/assets/adjustments`,
+        body: { adjustments: reqField(input.adjustments, "adjustments") },
+      };
+    },
   );
+
+  // --- write:sessions ---
   register(
     "write:sessions",
-    "start_player_session",
-    "Activate a billing plan. Use preview_session_change first to obtain expectedRevision.",
-    { playerId: id, pricingConfigId: id, expectedRevision: z.string() },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/session/start`,
-      body,
-    }),
+    "manage_player_session",
+    "Start a billing plan session (action='start', pricingConfigId, expectedRevision from preview_player_action) or stop an active session (action='stop', sessionId).",
+    {
+      action: z.enum(["start", "stop"]),
+      playerId: id,
+      pricingConfigId: id.optional(),
+      expectedRevision: z.string().optional(),
+      sessionId: id.optional(),
+    },
+    (input, { base }) => {
+      const playerId = segment(input.playerId);
+      if (input.action === "start") {
+        return {
+          method: "POST",
+          path: `${base}/staff/players/${playerId}/session/start`,
+          body: {
+            pricingConfigId: reqField(input.pricingConfigId, "pricingConfigId"),
+            expectedRevision: reqField(
+              input.expectedRevision,
+              "expectedRevision",
+            ),
+          },
+        };
+      }
+      const sessionId = reqField(input.sessionId, "sessionId");
+      return {
+        method: "POST",
+        path: `${base}/staff/players/${playerId}/sessions/${segment(sessionId)}/stop`,
+      };
+    },
   );
-  register(
-    "write:sessions",
-    "stop_player_session",
-    "Stop one player's billing session.",
-    { playerId: id, sessionId: id },
-    ({ playerId, sessionId }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/sessions/${segment(sessionId)}/stop`,
-    }),
-  );
+
   register(
     "write:sessions",
     "checkout_player",
-    "Settle a player's outstanding sessions using the normal checkout rules and wallet balance.",
-    { playerId: id },
-    ({ playerId }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/checkout/confirm`,
-    }),
-  );
-  register(
-    "write:sessions",
-    "override_player_checkout",
-    "Settle a player at an explicitly overridden final CNY yuan amount with a reason.",
+    "Settle outstanding sessions in CNY yuan: mode='normal' (playerId), mode='override' (playerId, finalTotal, reason), mode='recharge' (playerId, paid amount), or mode='all' (settle all active players; may partially complete).",
     {
-      playerId: id,
-      finalTotal: z.number().finite().nonnegative(),
-      reason: name,
+      mode: z.enum(["normal", "override", "recharge", "all"]).default("normal"),
+      playerId: id.optional(),
+      finalTotal: z.number().finite().nonnegative().optional(),
+      amount: z.number().finite().positive().optional(),
+      reason: name.optional(),
     },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/checkout/override`,
-      body,
-    }),
+    (input, { base }) => {
+      if (input.mode === "all") {
+        return {
+          method: "POST",
+          path: `${base}/staff/sessions/active/checkout`,
+          nestedGuard: true,
+        };
+      }
+      const playerId = segment(reqField(input.playerId, "playerId"));
+      if (input.mode === "normal") {
+        return {
+          method: "POST",
+          path: `${base}/staff/players/${playerId}/checkout/confirm`,
+          nestedGuard: true,
+        };
+      }
+      if (input.mode === "override") {
+        return {
+          method: "POST",
+          path: `${base}/staff/players/${playerId}/checkout/override`,
+          body: {
+            finalTotal: reqField(input.finalTotal, "finalTotal"),
+            reason: reqField(input.reason, "reason"),
+          },
+          nestedGuard: true,
+        };
+      }
+      return {
+        method: "POST",
+        path: `${base}/staff/players/${playerId}/checkout/recharge`,
+        body: { amount: reqField(input.amount, "amount") },
+        nestedGuard: true,
+      };
+    },
   );
-  register(
-    "write:sessions",
-    "recharge_and_checkout_player",
-    "Add paid balance and settle the player in one normal atomic checkout transaction. amount is CNY yuan.",
-    { playerId: id, amount: z.number().finite().positive() },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/players/${segment(playerId)}/checkout/recharge`,
-      body,
-    }),
-  );
+
   register(
     "write:sessions",
     "set_checkout_archived",
     "Archive or restore a checkout in reports.",
     { checkoutId: id, archived: z.boolean() },
-    ({ checkoutId, ...body }, { base }) => ({
+    ({ checkoutId, archived }, { base }) => ({
       method: "POST",
       path: `${base}/staff/reports/checkouts/${segment(checkoutId)}/archive`,
-      body,
+      body: { archived },
     }),
   );
-  register(
-    "write:players",
-    "set_player_report_options",
-    "Change a player's report exclusion and privacy options.",
-    {
-      playerId: id,
-      excludeFromReports: z.boolean().optional(),
-      privacyMode: z.boolean().optional(),
-    },
-    ({ playerId, ...body }, { base }) => ({
-      method: "PUT",
-      path: `${base}/staff/players/${segment(playerId)}/options`,
-      body,
-    }),
-  );
-  register(
-    "write:resources",
-    "set_report_settings",
-    "Set the effective stay cap in hours using the report API. Owner permission is required.",
-    { stayCapHours: z.number().int().positive() },
-    (body, { base }) => ({
-      method: "PUT",
-      path: `${base}/staff/reports/settings`,
-      body,
-    }),
-  );
+
   register(
     "write:sessions",
-    "checkout_all_players",
-    "Settle all active players using normal per-player checkout rules. This operation can partially complete, so inspect its operation status and bills if the outcome is uncertain.",
-    {},
-    (_input, { base }) => ({
-      method: "POST",
-      path: `${base}/staff/sessions/active/checkout`,
-    }),
+    "manage_cashier",
+    "Cashier operations: action='register' (displayName, card), action='start_visit' (playerId), or action='settle_checkout' (playerId, method, previewedAt, expectedTotal in CNY yuan, sessionIds).",
+    {
+      action: z.enum(["register", "start_visit", "settle_checkout"]),
+      playerId: id.optional(),
+      displayName: name.optional(),
+      card: z
+        .object({ kind: z.enum(["type-a", "felica"]), uid: name })
+        .optional(),
+      method: z.enum(["wechat", "alipay", "cash", "other"]).optional(),
+      previewedAt: z.string().datetime({ offset: true }).optional(),
+      expectedTotal: z.number().finite().nonnegative().optional(),
+      sessionIds: z.array(id).min(1).max(100).optional(),
+    },
+    (input, { base }) => {
+      if (input.action === "register") {
+        return {
+          method: "POST",
+          path: `${base}/cashier/register`,
+          body: {
+            displayName: reqField(input.displayName, "displayName"),
+            card: reqField(input.card, "card"),
+          },
+        };
+      }
+      const playerId = segment(reqField(input.playerId, "playerId"));
+      if (input.action === "start_visit") {
+        return {
+          method: "POST",
+          path: `${base}/cashier/profiles/${playerId}/entry`,
+        };
+      }
+      return {
+        method: "POST",
+        path: `${base}/cashier/profiles/${playerId}/checkout/confirm`,
+        body: {
+          method: reqField(input.method, "method"),
+          previewedAt: reqField(input.previewedAt, "previewedAt"),
+          expectedTotal: reqField(input.expectedTotal, "expectedTotal"),
+          sessionIds: reqField(input.sessionIds, "sessionIds"),
+        },
+      };
+    },
   );
+
+  // --- write:billing ---
+  register(
+    "write:billing",
+    "manage_asset_definition",
+    "Create/update (action='save'), archive, or restore an asset definition.",
+    {
+      action: z.enum(["save", "archive", "restore"]),
+      assetType: id,
+      assetCode: id,
+      name: name.optional(),
+      stackable: z.boolean().default(true),
+      pricingEffectId: id.nullable().optional(),
+      activeAt: date,
+      expiresAt: date,
+      metadata,
+    },
+    ({ action, assetType, assetCode, ...body }, { base }) => {
+      const targetPath = `${base}/staff/asset-definitions/${segment(assetType)}/${segment(assetCode)}`;
+      if (action === "save") {
+        return {
+          method: "PUT",
+          path: targetPath,
+          body: {
+            ...body,
+            name: reqField(body.name, "name"),
+          },
+        };
+      }
+      return {
+        method: "POST",
+        path: `${targetPath}/${action}`,
+      };
+    },
+  );
+
+  register(
+    "write:billing",
+    "manage_pricing_effect",
+    "Create/update (action='save'), archive, or restore an asset pricing effect.",
+    {
+      action: z.enum(["save", "archive", "restore"]),
+      effectId: id,
+      name: name.optional(),
+      type: z
+        .enum(["free", "discount", "percentage-discount", "surcharge"])
+        .optional(),
+      scope: z.enum(["session", "unified"]).optional(),
+      value: z.number().finite().nullable().optional(),
+      consumable: z.boolean().optional(),
+      limitPerDay: z.number().int().positive().nullable().optional(),
+      activeAt: date,
+      expiresAt: date,
+      config: z.record(z.unknown()).optional(),
+    },
+    ({ action, effectId, ...body }, { base }) => {
+      const targetPath = `${base}/staff/pricing-effects/${segment(effectId)}`;
+      if (action === "save") {
+        return {
+          method: "PUT",
+          path: targetPath,
+          body: {
+            ...body,
+            name: reqField(body.name, "name"),
+            type: reqField(body.type, "type"),
+            scope: reqField(body.scope, "scope"),
+            consumable: reqField(body.consumable, "consumable"),
+          },
+        };
+      }
+      return {
+        method: "POST",
+        path: `${targetPath}/${action}`,
+      };
+    },
+  );
+
+  register(
+    "write:billing",
+    "manage_pricing",
+    "Manage billing plans and scheduled pricing changes: create_config, update_config, archive_config, restore_config, save_change (omit changeId to create; null effectiveAt applies immediately), cancel_change, or apply_change.",
+    {
+      action: z.enum([
+        "create_config",
+        "update_config",
+        "archive_config",
+        "restore_config",
+        "save_change",
+        "cancel_change",
+        "apply_change",
+      ]),
+      pricingConfigId: id.optional(),
+      kind: z.enum(["time.priority", "time.cap", "charge.fixed"]).optional(),
+      name: name.optional(),
+      enabled: z.boolean().optional(),
+      provider: z.record(z.unknown()).optional(),
+      relations,
+      changeId: id.optional(),
+      effectiveAt: date,
+      plans: z.array(pricingPlanSchema).max(200).optional(),
+      bindings: z
+        .object({
+          groups: z.record(id.nullable()).optional(),
+          resources: z.record(id.nullable()).optional(),
+          tables: z.record(id.nullable()).optional(),
+        })
+        .optional(),
+      note: z.string().max(200).nullable().optional(),
+    },
+    (input, { base }) => {
+      switch (input.action) {
+        case "create_config":
+          return {
+            method: "POST",
+            path: `${base}/pricing`,
+            body: {
+              kind: reqField(input.kind, "kind"),
+              name: reqField(input.name, "name"),
+              enabled: reqField(input.enabled, "enabled"),
+              provider: reqField(input.provider, "provider"),
+              ...(input.relations ? { relations: input.relations } : {}),
+            },
+          };
+        case "update_config": {
+          const pricingConfigId = reqField(
+            input.pricingConfigId,
+            "pricingConfigId",
+          );
+          return {
+            method: "PATCH",
+            path: `${base}/pricing/${segment(pricingConfigId)}`,
+            body: {
+              name: reqField(input.name, "name"),
+              enabled: reqField(input.enabled, "enabled"),
+              provider: reqField(input.provider, "provider"),
+              ...(input.relations ? { relations: input.relations } : {}),
+            },
+          };
+        }
+        case "archive_config":
+        case "restore_config": {
+          const pricingConfigId = reqField(
+            input.pricingConfigId,
+            "pricingConfigId",
+          );
+          const suffix =
+            input.action === "archive_config" ? "archive" : "restore";
+          return {
+            method: "POST",
+            path: `${base}/pricing/${segment(pricingConfigId)}/${suffix}`,
+          };
+        }
+        case "save_change":
+          return {
+            method: input.changeId ? "PATCH" : "POST",
+            path: `${base}/pricing/changes${input.changeId ? `/${segment(input.changeId)}` : ""}`,
+            body: {
+              effectiveAt: input.effectiveAt ?? null,
+              plans: reqField(input.plans, "plans"),
+              bindings: input.bindings ?? {},
+              ...(input.note !== undefined ? { note: input.note } : {}),
+            },
+          };
+        case "cancel_change": {
+          const changeId = reqField(input.changeId, "changeId");
+          return {
+            method: "POST",
+            path: `${base}/pricing/changes/${segment(changeId)}/cancel`,
+          };
+        }
+        case "apply_change": {
+          const changeId = reqField(input.changeId, "changeId");
+          return {
+            method: "POST",
+            path: `${base}/pricing/changes/${segment(changeId)}/apply-now`,
+          };
+        }
+      }
+    },
+  );
+
+  register(
+    "write:billing",
+    "manage_presents",
+    "Manage gift definitions and redemption codes: create_present, archive_present, restore_present, create_code (returns usable code), create_code_batch (returns usable codes), or revoke_code.",
+    {
+      action: z.enum([
+        "create_present",
+        "archive_present",
+        "restore_present",
+        "create_code",
+        "create_code_batch",
+        "revoke_code",
+      ]),
+      presentId: id.optional(),
+      name: name.optional(),
+      oncePerPlayer: z.boolean().default(false),
+      grants: z.array(grant).min(1).max(100).optional(),
+      code: name.optional(),
+      prefix: z.string().max(100).optional(),
+      maxUseCount: z.number().int().positive().optional(),
+      count: z.number().int().min(1).max(100).optional(),
+      codeId: id.optional(),
+      activeAt: date,
+      expiresAt: date,
+    },
+    (input, { base }) => {
+      switch (input.action) {
+        case "create_present":
+          return {
+            method: "POST",
+            path: `${base}/redeem/presents`,
+            body: {
+              name: reqField(input.name, "name"),
+              oncePerPlayer: input.oncePerPlayer,
+              grants: reqField(input.grants, "grants"),
+              activeAt: input.activeAt,
+              expiresAt: input.expiresAt,
+            },
+          };
+        case "archive_present":
+        case "restore_present": {
+          const presentId = reqField(input.presentId, "presentId");
+          const suffix =
+            input.action === "archive_present" ? "archive" : "restore";
+          return {
+            method: "POST",
+            path: `${base}/redeem/presents/${segment(presentId)}/${suffix}`,
+          };
+        }
+        case "create_code":
+          return {
+            method: "POST",
+            path: `${base}/redeem/codes`,
+            body: {
+              code: reqField(input.code, "code"),
+              presentId: reqField(input.presentId, "presentId"),
+              maxUseCount: reqField(input.maxUseCount, "maxUseCount"),
+              activeAt: input.activeAt,
+              expiresAt: input.expiresAt,
+            },
+          };
+        case "create_code_batch":
+          return {
+            method: "POST",
+            path: `${base}/redeem/codes/batch`,
+            body: {
+              prefix: reqField(input.prefix, "prefix"),
+              presentId: reqField(input.presentId, "presentId"),
+              maxUseCount: reqField(input.maxUseCount, "maxUseCount"),
+              count: reqField(input.count, "count"),
+              activeAt: input.activeAt,
+              expiresAt: input.expiresAt,
+            },
+          };
+        case "revoke_code": {
+          const codeId = reqField(input.codeId, "codeId");
+          return {
+            method: "POST",
+            path: `${base}/redeem/codes/${segment(codeId)}/revoke`,
+          };
+        }
+      }
+    },
+  );
+
+  // --- write:resources ---
   register(
     "write:resources",
     "update_shop_settings",
-    "Update shop entry, privacy and cashier settings. Owner permission is required.",
+    "Update shop settings (target='shop': entry, privacy, cashier, geo) or report settings (target='report': stayCapHours). Owner permission is required.",
     {
-      autoRegister: z.boolean(),
-      botContact: z.string().max(500),
+      target: z.enum(["shop", "report"]).default("shop"),
+      autoRegister: z.boolean().optional(),
+      botContact: z.string().max(500).optional(),
       identityBindingRequired: z.boolean().optional(),
       cashierEnabled: z.boolean().optional(),
       cashierResourceId: id.nullable().optional(),
@@ -457,355 +786,122 @@ export function registerShopWriteTools(
       checkinGeo: z.boolean().optional(),
       checkoutGeo: z.boolean().optional(),
       machineGeo: z.boolean().optional(),
+      stayCapHours: z.number().int().positive().optional(),
     },
-    (body, { base }) => ({ method: "PUT", path: `${base}/settings`, body }),
-  );
-  const resourceFields = {
-    name,
-    kind: z.enum(["machine", "door"]),
-    enabled: z.boolean(),
-    aliases: z.array(name).max(32),
-    resourceGroupId: id.nullable().optional(),
-    pricingConfigOverrideId: id.nullable().optional(),
-    capacity: z.number().int().min(0).max(16).optional(),
-  };
-  register(
-    "write:resources",
-    "create_resource",
-    "Create a resource identity, capacity and billing binding. Hardware connections can be configured through the merchant UI.",
-    resourceFields,
-    (body, { shop }) => ({
-      method: "POST",
-      path: "/api/v1/merchant/machines",
-      body: { ...body, shopId: shop.id },
-    }),
-  );
-  register(
-    "write:resources",
-    "update_resource",
-    "Update a resource's name, kind, enabled flag, aliases, capacity and billing binding. Supply the intended full name/kind/enabled/aliases values.",
-    { resourceId: id, ...resourceFields },
-    ({ resourceId, ...body }, { shop }) => ({
-      method: "PATCH",
-      path: `/api/v1/merchant/machines/${segment(resourceId)}`,
-      body: { ...body, shopId: shop.id },
-      resourceId,
-    }),
-  );
-  register(
-    "write:resources",
-    "delete_resource",
-    "Delete an unused resource. The normal API rejects resources with usage history.",
-    { resourceId: id },
-    ({ resourceId }) => ({
-      method: "DELETE",
-      path: `/api/v1/merchant/machines/${segment(resourceId)}`,
-      resourceId,
-    }),
-  );
-  register(
-    "write:resources",
-    "create_resource_group",
-    "Create a resource group and its default billing plan.",
-    {
-      name,
-      enabled: z.boolean().default(true),
-      defaultPricingConfigId: id.nullable().default(null),
+    (input, { base }) => {
+      if (input.target === "report") {
+        return {
+          method: "PUT",
+          path: `${base}/staff/reports/settings`,
+          body: { stayCapHours: reqField(input.stayCapHours, "stayCapHours") },
+        };
+      }
+      const { target: _target, stayCapHours: _stayCapHours, ...shopBody } = input;
+      return {
+        method: "PUT",
+        path: `${base}/settings`,
+        body: {
+          ...shopBody,
+          autoRegister: reqField(input.autoRegister, "autoRegister"),
+          botContact: reqField(input.botContact, "botContact"),
+        },
+      };
     },
-    (body, { shop }) => ({
-      method: "POST",
-      path: "/api/v1/merchant/resource-groups",
-      body: { ...body, shopId: shop.id },
-    }),
-  );
-  register(
-    "write:resources",
-    "update_resource_group",
-    "Update a resource group and its default billing plan.",
-    {
-      groupId: id,
-      name: name.optional(),
-      enabled: z.boolean().optional(),
-      defaultPricingConfigId: id.nullable().optional(),
-    },
-    ({ groupId, ...body }, { shop }) => ({
-      method: "PATCH",
-      path: `/api/v1/merchant/resource-groups/${segment(groupId)}`,
-      body: { ...body, shopId: shop.id },
-    }),
-  );
-  register(
-    "write:resources",
-    "delete_resource_group",
-    "Delete an unused non-default resource group.",
-    { groupId: id },
-    ({ groupId }, { shop }) => ({
-      method: "DELETE",
-      path: `/api/v1/merchant/resource-groups/${segment(groupId)}?shopId=${segment(shop.id)}`,
-    }),
-  );
-  register(
-    "write:sessions",
-    "register_cashier_profile",
-    "Register a cashier card profile using its card kind and UID.",
-    {
-      displayName: name,
-      card: z.object({ kind: z.enum(["type-a", "felica"]), uid: name }),
-    },
-    (body, { base }) => ({
-      method: "POST",
-      path: `${base}/cashier/register`,
-      body,
-    }),
-  );
-  register(
-    "write:sessions",
-    "start_cashier_visit",
-    "Start the cashier-associated player's visit using the configured cashier resource.",
-    { playerId: id },
-    ({ playerId }, { base }) => ({
-      method: "POST",
-      path: `${base}/cashier/profiles/${segment(playerId)}/entry`,
-    }),
-  );
-  register(
-    "write:sessions",
-    "settle_cashier_checkout",
-    "Record an external payment and settle a cashier visit against its preview. expectedTotal is CNY yuan.",
-    {
-      playerId: id,
-      method: z.enum(["wechat", "alipay", "cash", "other"]),
-      previewedAt: z.string().datetime({ offset: true }),
-      expectedTotal: z.number().finite().nonnegative(),
-      sessionIds: z.array(id).min(1).max(100),
-    },
-    ({ playerId, ...body }, { base }) => ({
-      method: "POST",
-      path: `${base}/cashier/profiles/${segment(playerId)}/checkout/confirm`,
-      body,
-    }),
   );
 
   register(
-    "write:billing",
-    "save_asset_definition",
-    "Create or update an asset definition.",
+    "write:resources",
+    "manage_resource",
+    "Create, update, or delete a shop resource (target='resource', resourceId) or resource group (target='group', groupId). Unused resources/groups only for delete.",
     {
-      assetType: id,
-      assetCode: id,
-      name,
-      stackable: z.boolean().default(true),
-      pricingEffectId: id.nullable().optional(),
-      activeAt: date,
-      expiresAt: date,
-      metadata,
+      target: z.enum(["resource", "group"]),
+      action: z.enum(["create", "update", "delete"]),
+      resourceId: id.optional(),
+      groupId: id.optional(),
+      name: name.optional(),
+      kind: z.enum(["machine", "door"]).optional(),
+      enabled: z.boolean().optional(),
+      aliases: z.array(name).max(32).optional(),
+      resourceGroupId: id.nullable().optional(),
+      pricingConfigOverrideId: id.nullable().optional(),
+      capacity: z.number().int().min(0).max(16).optional(),
+      defaultPricingConfigId: id.nullable().optional(),
     },
-    ({ assetType, assetCode, ...body }, { base }) => ({
-      method: "PUT",
-      path: `${base}/staff/asset-definitions/${segment(assetType)}/${segment(assetCode)}`,
-      body,
-    }),
-  );
-  register(
-    "write:billing",
-    "save_pricing_effect",
-    "Create or update an asset pricing effect using the staff API representation.",
-    {
-      effectId: id,
-      name,
-      type: z.enum(["free", "discount", "percentage-discount", "surcharge"]),
-      scope: z.enum(["session", "unified"]),
-      value: z.number().finite().nullable().optional(),
-      consumable: z.boolean(),
-      limitPerDay: z.number().int().positive().nullable().optional(),
-      activeAt: date,
-      expiresAt: date,
-      config: z.record(z.unknown()).optional(),
+    (input, { shop }) => {
+      if (input.target === "resource") {
+        if (input.action === "delete") {
+          const resourceId = reqField(input.resourceId, "resourceId");
+          return {
+            method: "DELETE",
+            path: `/api/v1/merchant/machines/${segment(resourceId)}`,
+            resourceId,
+          };
+        }
+        const body = {
+          shopId: shop.id,
+          name: reqField(input.name, "name"),
+          kind: reqField(input.kind, "kind"),
+          enabled: reqField(input.enabled, "enabled"),
+          aliases: reqField(input.aliases, "aliases"),
+          ...(input.resourceGroupId !== undefined
+            ? { resourceGroupId: input.resourceGroupId }
+            : {}),
+          ...(input.pricingConfigOverrideId !== undefined
+            ? { pricingConfigOverrideId: input.pricingConfigOverrideId }
+            : {}),
+          ...(input.capacity !== undefined ? { capacity: input.capacity } : {}),
+        };
+        if (input.action === "create") {
+          return { method: "POST", path: "/api/v1/merchant/machines", body };
+        }
+        const resourceId = reqField(input.resourceId, "resourceId");
+        return {
+          method: "PATCH",
+          path: `/api/v1/merchant/machines/${segment(resourceId)}`,
+          body,
+          resourceId,
+        };
+      }
+      if (input.action === "delete") {
+        const groupId = reqField(input.groupId, "groupId");
+        return {
+          method: "DELETE",
+          path: `/api/v1/merchant/resource-groups/${segment(groupId)}?shopId=${segment(shop.id)}`,
+        };
+      }
+      if (input.action === "create") {
+        return {
+          method: "POST",
+          path: "/api/v1/merchant/resource-groups",
+          body: {
+            shopId: shop.id,
+            name: reqField(input.name, "name"),
+            enabled: input.enabled ?? true,
+            defaultPricingConfigId: input.defaultPricingConfigId ?? null,
+          },
+        };
+      }
+      const groupId = reqField(input.groupId, "groupId");
+      return {
+        method: "PATCH",
+        path: `/api/v1/merchant/resource-groups/${segment(groupId)}`,
+        body: {
+          shopId: shop.id,
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          ...(input.defaultPricingConfigId !== undefined
+            ? { defaultPricingConfigId: input.defaultPricingConfigId }
+            : {}),
+        },
+      };
     },
-    ({ effectId, ...body }, { base }) => ({
-      method: "PUT",
-      path: `${base}/staff/pricing-effects/${segment(effectId)}`,
-      body,
-    }),
   );
-  register(
-    "write:billing",
-    "create_pricing_config",
-    "Create a billing plan. Provider fields use the same units and schema as the pricing API.",
-    { kind: z.enum(["time.priority", "time.cap", "charge.fixed"]), ...pricing },
-    (body, { base }) => ({ method: "POST", path: `${base}/pricing`, body }),
-  );
-  register(
-    "write:billing",
-    "update_pricing_config",
-    "Update a billing plan and synchronize its pricing history.",
-    { pricingConfigId: id, ...pricing },
-    ({ pricingConfigId, ...body }, { base }) => ({
-      method: "PATCH",
-      path: `${base}/pricing/${segment(pricingConfigId)}`,
-      body,
-    }),
-  );
-  register(
-    "write:billing",
-    "save_pricing_change",
-    "Create or update a scheduled pricing change. Null effectiveAt applies a new change immediately. Plan provider fields follow the pricing API.",
-    {
-      changeId: id.optional(),
-      effectiveAt: date,
-      plans: z
-        .array(
-          z.object({
-            id,
-            kind: z.enum(["time.priority", "time.cap", "charge.fixed"]),
-            ...pricing,
-            status: z.enum(["active", "archived"]).optional(),
-          }),
-        )
-        .max(200),
-      bindings: z
-        .object({
-          groups: z.record(id.nullable()).optional(),
-          resources: z.record(id.nullable()).optional(),
-          tables: z.record(id.nullable()).optional(),
-        })
-        .default({}),
-      note: z.string().max(200).nullable().optional(),
-    },
-    ({ changeId, effectiveAt, ...body }, { base }) => ({
-      method: changeId ? "PATCH" : "POST",
-      path: `${base}/pricing/changes${changeId ? `/${segment(changeId)}` : ""}`,
-      body: { ...body, effectiveAt: effectiveAt ?? null },
-    }),
-  );
-  register(
-    "write:billing",
-    "create_present",
-    "Create a gift definition and its asset grants.",
-    {
-      name,
-      oncePerPlayer: z.boolean().default(false),
-      grants: z.array(grant).min(1).max(100),
-      activeAt: date,
-      expiresAt: date,
-    },
-    (body, { base }) => ({
-      method: "POST",
-      path: `${base}/redeem/presents`,
-      body,
-    }),
-  );
-  register(
-    "write:billing",
-    "create_redemption_code",
-    "Create a redemption code for an existing gift. The result contains the usable code.",
-    {
-      code: name,
-      presentId: id,
-      maxUseCount: z.number().int().positive(),
-      activeAt: date,
-      expiresAt: date,
-    },
-    (body, { base }) => ({
-      method: "POST",
-      path: `${base}/redeem/codes`,
-      body,
-    }),
-  );
-  register(
-    "write:billing",
-    "create_redemption_code_batch",
-    "Create a batch of gift redemption codes. The result contains the usable codes.",
-    {
-      prefix: z.string().max(100),
-      presentId: id,
-      maxUseCount: z.number().int().positive(),
-      count: z.number().int().min(1).max(100),
-      activeAt: date,
-      expiresAt: date,
-    },
-    (body, { base }) => ({
-      method: "POST",
-      path: `${base}/redeem/codes/batch`,
-      body,
-    }),
-  );
-  register(
-    "write:billing",
-    "revoke_redemption_code",
-    "Revoke a gift redemption code.",
-    { codeId: id },
-    ({ codeId }, { base }) => ({
-      method: "POST",
-      path: `${base}/redeem/codes/${segment(codeId)}/revoke`,
-    }),
-  );
-  for (const action of ["archive", "restore"] as const) {
-    register(
-      "write:billing",
-      `${action}_asset_definition`,
-      `${action} an asset definition.`,
-      { assetType: id, assetCode: id },
-      ({ assetType, assetCode }, { base }) => ({
-        method: "POST",
-        path: `${base}/staff/asset-definitions/${segment(assetType)}/${segment(assetCode)}/${action}`,
-      }),
-    );
-    register(
-      "write:billing",
-      `${action}_pricing_effect`,
-      `${action} an asset pricing effect.`,
-      { effectId: id },
-      ({ effectId }, { base }) => ({
-        method: "POST",
-        path: `${base}/staff/pricing-effects/${segment(effectId)}/${action}`,
-      }),
-    );
-    register(
-      "write:billing",
-      `${action}_pricing_config`,
-      `${action} a billing plan. Existing usage constraints still apply.`,
-      { pricingConfigId: id },
-      ({ pricingConfigId }, { base }) => ({
-        method: "POST",
-        path: `${base}/pricing/${segment(pricingConfigId)}/${action}`,
-      }),
-    );
-    register(
-      "write:billing",
-      `${action}_present`,
-      `${action} a gift definition.`,
-      { presentId: id },
-      ({ presentId }, { base }) => ({
-        method: "POST",
-        path: `${base}/redeem/presents/${segment(presentId)}/${action}`,
-      }),
-    );
-  }
-  register(
-    "write:billing",
-    "cancel_pricing_change",
-    "Cancel a pending pricing change.",
-    { changeId: id },
-    ({ changeId }, { base }) => ({
-      method: "POST",
-      path: `${base}/pricing/changes/${segment(changeId)}/cancel`,
-    }),
-  );
-  register(
-    "write:billing",
-    "apply_pricing_change",
-    "Apply a pending pricing change immediately.",
-    { changeId: id },
-    ({ changeId }, { base }) => ({
-      method: "POST",
-      path: `${base}/pricing/changes/${segment(changeId)}/apply-now`,
-    }),
-  );
+
+  // --- write:devices ---
   register(
     "write:devices",
     "request_device_action",
-    "Operate one resource: power, door, coin, card scan, named key, climate or table seating. Physical execution may be pending; inspect operation records before retrying.",
+    "Operate one resource: power, door, coin, card scan, named key, climate or table seating. Physical execution may be pending; inspect list_events or get_operation_status before retrying.",
     {
       resourceId: id,
       ...actionSchema.omit({ ticket: true, operationId: true, location: true })
@@ -816,9 +912,11 @@ export function registerShopWriteTools(
       path: `/api/v1/merchant/machines/${segment(resourceId)}/actions`,
       body,
       resourceId,
+      nestedGuard: true,
     }),
   );
 
+  // --- write:any ---
   const statusInputSchema: z.ZodRawShape = {
     shopCode: shopCodeSchema,
     operationId: z.string().uuid(),
@@ -827,7 +925,7 @@ export function registerShopWriteTools(
     "get_operation_status",
     {
       description:
-        "Read the status and saved result of your MCP operation in this shop. An unknown or pending outcome must be investigated using operation records before submitting a new operation ID.",
+        "Read the status and saved result of your MCP operation in this shop. An unknown or pending outcome must be investigated using list_events before submitting a new operation ID.",
       inputSchema: statusInputSchema,
       annotations: {
         readOnlyHint: true,

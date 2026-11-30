@@ -1,7 +1,12 @@
 import type { Context } from "hono";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { yuanOf } from "@prism/core";
+import {
+  announcementCatalog,
+  internalEventCatalog,
+  yuanOf,
+  type EventLogCategory,
+} from "@prism/core";
 import { simulateBilling } from "@prism/application";
 import type {
   AppBindings,
@@ -25,6 +30,7 @@ import { shopCodeSchema, type McpShopContext } from "./mcp.js";
 import { reportExclusions } from "./shops/staff.js";
 import {
   toPlayerAssetsView,
+  toPlayerCheckoutPreviewView,
   toSessionHistoryView,
   toSessionHistoryDetailView,
   toAssetDefinitionManagementView,
@@ -50,10 +56,16 @@ const annotations = {
   destructiveHint: false,
   openWorldHint: false,
 };
-const range = {
-  from: z.string().datetime({ offset: true }),
-  to: z.string().datetime({ offset: true }),
-};
+const isoDateTime = z.string().datetime({ offset: true });
+const eventCategorySchema = z.enum([
+  "all",
+  "checkout",
+  "session",
+  "wallet",
+  "redeem",
+  "device",
+  "shop",
+]);
 
 type ShopToolContext = {
   shop: TenantShop;
@@ -84,12 +96,47 @@ function required<T>(query: T | undefined): T {
   return query;
 }
 
-function dateRange(input: { from: string; to: string }) {
+function dateRange(input: { from?: string; to?: string }) {
+  if (!input.from || !input.to) throw new Error("INVALID_REPORT_RANGE");
   const from = new Date(input.from);
   const to = new Date(input.to);
   if (from >= to) throw new Error("INVALID_REPORT_RANGE");
   return { from, to };
 }
+
+type EventTypeCatalogItem = {
+  name: string;
+  label: string;
+  category: EventLogCategory;
+  kind: "attempt" | "fact" | "internal";
+};
+
+const EVENT_TYPE_CATALOG: readonly EventTypeCatalogItem[] = (() => {
+  const seen = new Set<string>();
+  const items: EventTypeCatalogItem[] = [];
+  for (const entry of announcementCatalog) {
+    if (entry.kind === "notice") continue;
+    if (seen.has(entry.key)) continue;
+    seen.add(entry.key);
+    items.push({
+      name: entry.key,
+      label: entry.logLabel ?? entry.label,
+      category: entry.logCategory ?? "device",
+      kind: entry.kind,
+    });
+  }
+  for (const [name, entry] of Object.entries(internalEventCatalog)) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    items.push({
+      name,
+      label: entry.label,
+      category: entry.logCategory ?? "device",
+      kind: "internal",
+    });
+  }
+  return items;
+})();
 
 export function registerShopReadTools(
   server: McpServer,
@@ -184,6 +231,7 @@ export function registerShopReadTools(
     };
   }
 
+  // --- read:resources ---
   registerShopTool(
     "read:resources",
     "get_shop_info",
@@ -205,20 +253,132 @@ export function registerShopReadTools(
   );
 
   registerShopTool(
+    "read:resources",
+    "list_resources",
+    {
+      description:
+        "Read shop resources, resource groups, current occupancy, device states, HINATA IO connections, or edge nodes via the `view` selector. Credentials and hardware configs are omitted. For historical occupancy or device logs, use list_events.",
+      inputSchema: {
+        view: z
+          .enum([
+            "resources",
+            "groups",
+            "occupancy",
+            "states",
+            "connections",
+            "nodes",
+          ])
+          .default("resources"),
+        ...pagination,
+      },
+      annotations,
+    },
+    async ({ view, limit, offset }, { shop, deps, queries }) => {
+      switch (view) {
+        case "resources": {
+          const rows = await db
+            .prepare(
+              "SELECT id,public_id AS publicId,name,kind,enabled,resource_group_id AS groupId,pricing_config_override_id AS pricingConfigId,capacity FROM machines WHERE shop_id=? ORDER BY id LIMIT ? OFFSET ?",
+            )
+            .bind(shop.id, limit + 1, offset)
+            .all();
+          return result({
+            view,
+            resources: rows.results.slice(0, limit),
+            page: { limit, offset, hasMore: rows.results.length > limit },
+          });
+        }
+        case "groups":
+          return result({
+            view,
+            ...page(await listResourceGroups(db, shop.id), limit, offset),
+          });
+        case "occupancy":
+          return result({
+            view,
+            ...page(await deps.occupancy.current(), limit, offset),
+          });
+        case "states":
+          return result({
+            view,
+            ...page(
+              (await required(queries.listDeviceStates)()).map(toDeviceStateView),
+              limit,
+              offset,
+            ),
+          });
+        case "connections":
+          return result({
+            view,
+            ...page(
+              (await required(queries.listMachineConnections)()).map(
+                toMachineConnectionView,
+              ),
+              limit,
+              offset,
+            ),
+          });
+        case "nodes":
+          return result({
+            view,
+            ...page(
+              (await listNodes(db, shop.id)).map((node) => ({
+                id: node.id,
+                name: node.name,
+                kind: node.kind,
+                enabled: node.enabled,
+                createdAt: node.createdAt,
+                updatedAt: node.updatedAt,
+              })),
+              limit,
+              offset,
+            ),
+          });
+      }
+    },
+  );
+
+  // --- read:players ---
+  registerShopTool(
     "read:players",
     "list_players",
     {
       description:
-        "Search the shop's players by ID or display name. Balances are CNY yuan. Returns a paginated list without platform identity bindings.",
+        "List shop players. Set liveOnly=true to list currently active in-shop players with stay duration and session summaries; otherwise searches all registered players by ID, displayName, or status. Balances are CNY yuan; platform identity bindings are omitted.",
       inputSchema: {
-        ...pagination,
+        liveOnly: z.boolean().default(false),
         search: z.string().max(200).optional(),
         status: z.enum(["active", "disabled", "banned"]).optional(),
+        ...pagination,
       },
       annotations,
     },
-    async ({ limit, offset, search, status }, { queries }) => {
+    async ({ liveOnly, search, status, limit, offset }, { shop, deps, queries }) => {
       const needle = search?.toLocaleLowerCase();
+      if (liveOnly) {
+        const players = (
+          await deps.staffOperations.listLivePlayers({ summary: true })
+        ).filter(
+          (p) =>
+            !needle ||
+            p.playerId.toLocaleLowerCase().includes(needle) ||
+            (p.displayName ?? "").toLocaleLowerCase().includes(needle),
+        );
+        return result({
+          shop: { id: shop.public_id, name: shop.name, timeZone: shop.time_zone },
+          total: players.length,
+          limit,
+          offset,
+          hasMore: offset + limit < players.length,
+          players: players.slice(offset, offset + limit).map((player) => ({
+            playerId: player.playerId,
+            displayName: player.displayName,
+            walletTotal: player.walletTotal,
+            stayDurationMinutes: player.stayDurationMinutes,
+            sessions: player.sessions,
+          })),
+        });
+      }
       const players = (await queries.listPlayers())
         .filter(
           (p) =>
@@ -244,74 +404,57 @@ export function registerShopReadTools(
       );
     },
   );
+
   registerShopTool(
     "read:players",
     "get_player",
     {
       description:
-        "Read one shop player's status and wallet balance in CNY yuan.",
-      inputSchema: { playerId: id },
+        "Read one player's profile, wallet balance (CNY yuan), and current asset holdings (when includeAssets=true, default). Optionally include paginated session history (includeRecentSessions=true). For asset ledger, redemptions, or visit audit trail, use list_events(playerId=...).",
+      inputSchema: {
+        playerId: id,
+        includeAssets: z.boolean().default(true),
+        includeRecentSessions: z.boolean().default(false),
+        limit: z.number().int().min(1).max(100).default(20),
+        offset: z.number().int().min(0).default(0),
+      },
       annotations,
     },
-    async ({ playerId }, { queries }) => result(await readPlayer(queries, playerId)),
-  );
-  registerShopTool(
-    "read:players",
-    "get_player_assets",
-    {
-      description:
-        "Read a player's asset holdings and paginated ledger. Currency quantities are CNY yuan.",
-      inputSchema: { playerId: id, ...pagination },
-      annotations,
-    },
-    async ({ playerId, limit, offset }, { queries }) => {
-      await readPlayer(queries, playerId);
-      const assets = await required(queries.getPlayerAssets)(playerId);
-      return result({
-        ...toPlayerAssetsView({
-          ...assets,
-          ledgerEntries: assets.ledgerEntries.slice(offset, offset + limit),
-        }),
-        ledgerPage: {
-          total: assets.ledgerEntries.length,
-          limit,
-          offset,
-          hasMore: offset + limit < assets.ledgerEntries.length,
-        },
-      });
-    },
-  );
-  registerShopTool(
-    "read:players",
-    "list_player_sessions",
-    {
-      description:
-        "Read a player's paginated session history. Monetary amounts are CNY yuan.",
-      inputSchema: { playerId: id, ...pagination },
-      annotations,
-    },
-    async ({ playerId, limit, offset }, { queries }) => {
-      await readPlayer(queries, playerId);
-      const sessions = await required(queries.getPlayerSessionHistory)(
-        playerId,
-      );
-      return result({
-        ...toSessionHistoryView(sessions.slice(offset, offset + limit)),
-        page: {
+    async (
+      { playerId, includeAssets, includeRecentSessions, limit, offset },
+      { queries },
+    ) => {
+      const player = await readPlayer(queries, playerId);
+      const out: Record<string, unknown> = { ...player };
+      if (includeAssets) {
+        const assets = await required(queries.getPlayerAssets)(playerId);
+        const view = toPlayerAssetsView({ ...assets, ledgerEntries: [] });
+        out.holdings = view.holdings;
+      }
+      if (includeRecentSessions) {
+        const sessions = await required(queries.getPlayerSessionHistory)(
+          playerId,
+        );
+        out.sessions = toSessionHistoryView(
+          sessions.slice(offset, offset + limit),
+        ).sessions;
+        out.sessionsPage = {
           total: sessions.length,
           limit,
           offset,
           hasMore: offset + limit < sessions.length,
-        },
-      });
+        };
+      }
+      return result(out);
     },
   );
+
   registerShopTool(
     "read:players",
     "get_player_session",
     {
       description:
-        "Read one player's session and its charge details. Amounts are CNY yuan.",
+        "Read one player's session and its detailed billing/charge breakdown. Monetary amounts are CNY yuan.",
       inputSchema: { playerId: id, sessionId: id },
       annotations,
     },
@@ -325,47 +468,42 @@ export function registerShopReadTools(
       return result(toSessionHistoryDetailView(session));
     },
   );
+
   registerShopTool(
     "read:players",
-    "list_player_redemptions",
+    "get_live_status",
     {
       description:
-        "Read a player's redemption history. Returns gift and code IDs, without usable redemption codes.",
-      inputSchema: { playerId: id, ...pagination },
+        "Read current in-shop player status: view='roster' groups current players by resource or billing plan; view='sessions' lists paginated active billing sessions (optionally filtered by playerId).",
+      inputSchema: {
+        view: z.enum(["roster", "sessions"]).default("roster"),
+        playerId: id.optional(),
+        ...pagination,
+      },
       annotations,
     },
-    async ({ playerId, limit, offset }, { queries }) => {
-      await readPlayer(queries, playerId);
-      const records = await required(queries.listPlayerRedeemRecords)(playerId);
-      return result(
-        page(
-          records.map((record) => ({
-            codeId: record.codeId,
-            presentId: record.presentId,
-            presentName: record.presentName,
-            redeemedAt: record.redeemedAt,
+    async ({ view, playerId, limit, offset }, { deps, queries }) => {
+      if (view === "roster") {
+        const roster = await deps.roster.list();
+        return result({
+          view,
+          total: roster.total,
+          groups: roster.groups.map((group) => ({
+            ...group,
+            members: group.members.map((member) => ({
+              playerId: member.playerId,
+              displayName: member.displayName,
+              since: member.since,
+            })),
           })),
-          limit,
-          offset,
-        ),
-      );
-    },
-  );
-  registerShopTool(
-    "read:players",
-    "list_active_sessions",
-    {
-      description:
-        "Read paginated active billing sessions in the shop, optionally for one player.",
-      inputSchema: { ...pagination, playerId: id.optional() },
-      annotations,
-    },
-    async ({ limit, offset, playerId }, { queries }) => {
+        });
+      }
       const sessions = (await queries.listActiveSessions()).filter(
         (s) => !playerId || s.playerId === playerId,
       );
-      return result(
-        page(
+      return result({
+        view,
+        ...page(
           sessions.map((s) => ({
             id: s.id,
             playerId: s.playerId,
@@ -379,508 +517,36 @@ export function registerShopReadTools(
           limit,
           offset,
         ),
-      );
+      });
     },
   );
+
   registerShopTool(
     "read:players",
-    "list_roster",
+    "preview_player_action",
     {
       description:
-        "Read where current players are grouped by resource or billing plan. Platform identity bindings are omitted.",
-      inputSchema: {},
-      annotations,
-    },
-    async (_input, { deps }) => {
-      const roster = await deps.roster.list();
-      return result({
-        total: roster.total,
-        groups: roster.groups.map((group) => ({
-          ...group,
-          members: group.members.map((member) => ({
-            playerId: member.playerId,
-            displayName: member.displayName,
-            since: member.since,
-          })),
-        })),
-      });
-    },
-  );
-  registerShopTool(
-    "read:resources",
-    "list_resource_occupancy",
-    {
-      description:
-        "Read current resource occupancy and whether each occupant is being billed.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { deps }) =>
-      result(page(await deps.occupancy.current(), limit, offset)),
-  );
-  registerShopTool(
-    "read:resources",
-    "list_occupancy_history",
-    {
-      description:
-        "Read a resource's occupancy history before an optional ISO timestamp.",
+        "Preview a player action without mutating state: action='checkout' estimates checkout total and receipt (CNY yuan); action='session_change' previews which billing plans would start, stop, or continue and returns expectedRevision.",
       inputSchema: {
-        resourceId: id,
-        limit: pagination.limit,
-        before: z.string().datetime({ offset: true }).optional(),
+        action: z.enum(["checkout", "session_change"]),
+        playerId: id,
+        pricingConfigId: id.optional(),
       },
       annotations,
     },
-    async ({ resourceId, limit, before }, { deps }) =>
-      result({
-        history: await deps.occupancy.history(resourceId, {
-          limit,
-          ...(before ? { before: new Date(before) } : {}),
-        }),
-      }),
-  );
-  registerShopTool(
-    "read:resources",
-    "list_resources",
-    {
-      description:
-        "Read paginated resource identities and billing bindings. Hardware credentials and connection configuration are omitted.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { shop }) => {
-      const rows = await db
-        .prepare(
-          "SELECT id,public_id AS publicId,name,kind,enabled,resource_group_id AS groupId,pricing_config_override_id AS pricingConfigId,capacity FROM machines WHERE shop_id=? ORDER BY id LIMIT ? OFFSET ?",
-        )
-        .bind(shop.id, limit + 1, offset)
-        .all();
-      return result({
-        resources: rows.results.slice(0, limit),
-        page: { limit, offset, hasMore: rows.results.length > limit },
-      });
-    },
-  );
-  registerShopTool(
-    "read:resources",
-    "list_resource_groups",
-    {
-      description: "Read resource groups and their default billing plans.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { shop }) =>
-      result(page(await listResourceGroups(db, shop.id), limit, offset)),
-  );
-  registerShopTool(
-    "read:resources",
-    "list_device_states",
-    {
-      description:
-        "Read reported power and online states of shop devices. This sends no device commands.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { queries }) =>
-      result(
-        page(
-          (await required(queries.listDeviceStates)()).map(toDeviceStateView),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:resources",
-    "list_machine_connections",
-    {
-      description: "Read HINATA IO machine connection status and timestamps.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { queries }) =>
-      result(
-        page(
-          (await required(queries.listMachineConnections)()).map(
-            toMachineConnectionView,
-          ),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:resources",
-    "list_nodes",
-    {
-      description:
-        "Read shop edge node names, kinds and enabled status. Credentials, channels and node configuration are omitted.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { shop }) =>
-      result(
-        page(
-          (await listNodes(db, shop.id)).map((node) => ({
-            id: node.id,
-            name: node.name,
-            kind: node.kind,
-            enabled: node.enabled,
-            createdAt: node.createdAt,
-            updatedAt: node.updatedAt,
-          })),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:billing",
-    "list_asset_definitions",
-    {
-      description:
-        "Read asset definitions, activation windows and billing effects using the staff API representation.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { deps }) =>
-      result(
-        page(
-          (await deps.staffAssetDefinitionCommands.listAssetDefinitions()).map(
-            toAssetDefinitionManagementView,
-          ),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:billing",
-    "list_pricing_effects",
-    {
-      description:
-        "Read asset billing effects using the staff API representation.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { deps }) =>
-      result(
-        page(
-          (await deps.staffPricingEffectCommands.listPricingEffects()).map(
-            toPricingEffectManagementView,
-          ),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:billing",
-    "list_pricing_configs",
-    {
-      description:
-        "Read billing plans and rules using the pricing API representation. Provider monetary fields retain the pricing API's units.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { deps }) =>
-      result(
-        page(
-          (await deps.staffPricingCommands.listPricingConfigs()).map(
-            toPricingConfigManagementView,
-          ),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:billing",
-    "list_pricing_changes",
-    {
-      description:
-        "Read applied, pending and failed pricing changes. Uses the pricing history API's timestamp cursor.",
-      inputSchema: {
-        limit: pagination.limit,
-        before: z.string().datetime({ offset: true }).optional(),
-      },
-      annotations,
-    },
-    async (input, { shop }) => result(await pricingTimeline(db, shop.id, input)),
-  );
-  registerShopTool(
-    "read:billing",
-    "get_pricing_change",
-    {
-      description:
-        "Read a pricing change and its plan snapshot using the pricing API representation.",
-      inputSchema: { changeId: id },
-      annotations,
-    },
-    async ({ changeId }, { shop }) => {
-      const detail = await pricingChangeDetail(db, shop.id, changeId);
-      return result({
-        entry: detail.entry,
-        snapshot: {
-          ...detail.snapshot,
-          configs: detail.snapshot.configs.map(toPricingConfigManagementView),
-        },
-      });
-    },
-  );
-  registerShopTool(
-    "read:billing",
-    "list_presents",
-    {
-      description:
-        "Read gift definitions and asset grants using the staff API representation. No redemption code secrets are returned.",
-      inputSchema: pagination,
-      annotations,
-    },
-    async ({ limit, offset }, { deps }) =>
-      result(
-        page(
-          (await deps.staffRedeemCommands.listPresents()).map(
-            toPresentManagementView,
-          ),
-          limit,
-          offset,
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:billing",
-    "list_redemption_codes",
-    {
-      description:
-        "Read paginated redemption code IDs, validity and usage counts. Usable code strings are omitted.",
-      inputSchema: {
-        ...pagination,
-        presentId: id.optional(),
-        usage: z.enum(["unused", "partial", "exhausted", "revoked"]).optional(),
-        validity: z.enum(["valid", "pending", "expired"]).optional(),
-      },
-      annotations,
-    },
-    async (input, { deps }) => {
-      const codes = await required(
-        deps.staffRedeemQueries?.listRedeemCodesPage,
-      )(input);
-      return result({
-        total: codes.total,
-        hasMore: codes.hasMore,
-        codes: codes.codes.map((code) => ({
-          id: code.id,
-          presentId: code.presentId,
-          activeAt: code.activeAt,
-          expiresAt: code.expiresAt,
-          maxUseCount: code.maxUseCount,
-          usageCount: code.usageCount ?? 0,
-        })),
-      });
-    },
-  );
-  registerShopTool(
-    "read:reports",
-    "get_reports_summary",
-    {
-      description:
-        "Read shop revenue and activity totals for an ISO timestamp range. Amounts are CNY yuan.",
-      inputSchema: range,
-      annotations,
-    },
-    async (input, { queries }) =>
-      result(
-        toStaffReportsSummaryView(
-          await required(queries.getReportsSummary)(dateRange(input)),
-        ),
-      ),
-  );
-  registerShopTool(
-    "read:reports",
-    "get_reports_analytics",
-    {
-      description:
-        "Read revenue and visit analytics for the last 7, 14 or 30 days, or a custom startDate/endDate of at most 366 days. Dates use the shop timezone. Applies dashboard report exclusions. Amounts are CNY yuan.",
-      inputSchema: {
-        days: z.union([z.literal(7), z.literal(14), z.literal(30)]).default(7),
-        startDate: z.string().date().optional(),
-        endDate: z.string().date().optional(),
-      },
-      annotations,
-    },
-    async ({ days, startDate, endDate }, { shop, queries }) => {
-      if (startDate || endDate) {
-        if (!startDate || !endDate) throw new Error("INVALID_REPORT_RANGE");
-        const span =
-          (Date.parse(endDate) - Date.parse(startDate)) / 86400000 + 1;
-        if (span < 1 || span > 366) throw new Error("INVALID_REPORT_RANGE");
-      }
-      return result(
-        toStaffReportsAnalyticsView(
-          await required(queries.getReportsAnalytics)({
-            days,
-            ...(startDate ? { startDate, endDate } : {}),
-            timeZone: shop.time_zone,
-            excludedPlayerIds: await reportExclusions(db, shop.id),
-          }),
-        ),
-      );
-    },
-  );
-  registerShopTool(
-    "read:reports",
-    "list_checkouts",
-    {
-      description:
-        "Read paginated checkout bills for an ISO timestamp range. Applies the dashboard's exclusions to active reports. Amounts follow the staff checkout API in CNY yuan.",
-      inputSchema: {
-        ...range,
-        ...pagination,
-        archive: z.enum(["active", "archived", "all"]).default("active"),
-      },
-      annotations,
-    },
-    async ({ limit, offset, archive, ...dates }, { shop, queries }) => {
-      const records = await required(queries.listReportCheckouts)({
-        ...dateRange(dates),
-        archive,
-        limit: limit + 1,
-        offset,
-        excludedPlayerIds:
-          archive === "active" ? await reportExclusions(db, shop.id) : [],
-      });
-      return result({
-        records: records.slice(0, limit),
-        page: { limit, offset, hasMore: records.length > limit },
-      });
-    },
-  );
-  registerShopTool(
-    "read:players",
-    "list_player_checkouts",
-    {
-      description:
-        "Read a player's complete paginated checkout history, including archived bills. Amounts are CNY yuan.",
-      inputSchema: { playerId: id, ...pagination },
-      annotations,
-    },
-    async ({ playerId, limit, offset }, { queries }) => {
+    async ({ action, playerId, pricingConfigId }, { deps, queries }) => {
       await readPlayer(queries, playerId);
-      const records = await required(queries.listReportCheckouts)({
+      if (action === "checkout") {
+        return result(
+          toPlayerCheckoutPreviewView(
+            await deps.staffCheckoutCommands.previewCheckout({ playerId }),
+          ),
+        );
+      }
+      const preview = await deps.resourceBilling.preview({
         playerId,
-        archive: "all",
-        limit: limit + 1,
-        offset,
+        ...(pricingConfigId ? { pricingConfigId } : {}),
       });
-      return result({
-        records: records.slice(0, limit),
-        page: { limit, offset, hasMore: records.length > limit },
-      });
-    },
-  );
-  registerShopTool(
-    "read:reports",
-    "get_checkout",
-    {
-      description:
-        "Read a checkout bill and receipt by ID. Amounts follow the staff checkout API in CNY yuan.",
-      inputSchema: { checkoutId: id },
-      annotations,
-    },
-    async ({ checkoutId }, { queries }) => {
-      const checkout = await required(queries.getReportCheckout)(checkoutId);
-      if (!checkout) throw new Error("CHECKOUT_NOT_FOUND");
-      return result(checkout);
-    },
-  );
-  registerShopTool(
-    "read:reports",
-    "list_report_players",
-    {
-      description:
-        "Read paginated per-player revenue reports for an ISO timestamp range. Amounts are CNY yuan.",
-      inputSchema: { ...range, ...pagination },
-      annotations,
-    },
-    async ({ limit, offset, ...dates }, { queries }) => {
-      const rows = await required(queries.listReportPlayers)({
-        ...dateRange(dates),
-        limit: limit + 1,
-        offset,
-      });
-      return result({
-        players: rows.slice(0, limit).map(toStaffReportPlayerView),
-        page: { limit, offset, hasMore: rows.length > limit },
-      });
-    },
-  );
-  registerShopTool(
-    "read:reports",
-    "list_settlements",
-    {
-      description:
-        "Read paginated session settlements for an ISO timestamp range. Amounts are CNY yuan.",
-      inputSchema: { ...range, ...pagination },
-      annotations,
-    },
-    async ({ limit, offset, ...dates }, { queries }) => {
-      const rows = await required(queries.listReportSettlements)({
-        ...dateRange(dates),
-        limit: limit + 1,
-        offset,
-      });
-      return result({
-        settlements: rows.slice(0, limit).map(toStaffReportSettlementView),
-        page: { limit, offset, hasMore: rows.length > limit },
-      });
-    },
-  );
-  registerShopTool(
-    "read:reports",
-    "list_operation_events",
-    {
-      description:
-        "Read paginated shop operation history with actors and resource names. Raw event payloads are omitted.",
-      inputSchema: {
-        limit: pagination.limit,
-        before: id.optional(),
-        playerId: id.optional(),
-        resourceId: id.optional(),
-        category: z
-          .enum([
-            "all",
-            "checkout",
-            "session",
-            "wallet",
-            "redeem",
-            "device",
-            "shop",
-          ])
-          .default("all"),
-      },
-      annotations,
-    },
-    async (input, { shop }) => {
-      const history = await listShopOperationEvents(db, shop.id, input);
-      return result({
-        ...history,
-        events: history.events.map(({ payload, ...event }) => event),
-      });
-    },
-  );
-  registerShopTool(
-    "read:players",
-    "preview_session_change",
-    {
-      description:
-        "Preview which billing plans would start, stop or continue for a player. Does not change the session.",
-      inputSchema: { playerId: id, pricingConfigId: id.optional() },
-      annotations,
-    },
-    async (input, { deps, queries }) => {
-      await readPlayer(queries, input.playerId);
-      const preview = await deps.resourceBilling.preview(input);
       return result({
         pricingConfigId: preview.pricingConfigId,
         planName: preview.planName,
@@ -889,6 +555,122 @@ export function registerShopReadTools(
       });
     },
   );
+
+  // --- read:billing ---
+  registerShopTool(
+    "read:billing",
+    "list_billing_catalog",
+    {
+      description:
+        "Read shop billing definitions and gift catalogs via `kind`: asset_definitions, pricing_effects, pricing_configs, pricing_changes (pass changeId for a single change snapshot, or before cursor for timeline), presents, or redemption_codes (usable code strings are omitted).",
+      inputSchema: {
+        kind: z.enum([
+          "asset_definitions",
+          "pricing_effects",
+          "pricing_configs",
+          "pricing_changes",
+          "presents",
+          "redemption_codes",
+        ]),
+        changeId: id.optional(),
+        before: isoDateTime.optional(),
+        presentId: id.optional(),
+        usage: z.enum(["unused", "partial", "exhausted", "revoked"]).optional(),
+        validity: z.enum(["valid", "pending", "expired"]).optional(),
+        ...pagination,
+      },
+      annotations,
+    },
+    async (
+      { kind, changeId, before, presentId, usage, validity, limit, offset },
+      { shop, deps },
+    ) => {
+      switch (kind) {
+        case "asset_definitions":
+          return result({
+            kind,
+            ...page(
+              (await deps.staffAssetDefinitionCommands.listAssetDefinitions()).map(
+                toAssetDefinitionManagementView,
+              ),
+              limit,
+              offset,
+            ),
+          });
+        case "pricing_effects":
+          return result({
+            kind,
+            ...page(
+              (await deps.staffPricingEffectCommands.listPricingEffects()).map(
+                toPricingEffectManagementView,
+              ),
+              limit,
+              offset,
+            ),
+          });
+        case "pricing_configs":
+          return result({
+            kind,
+            ...page(
+              (await deps.staffPricingCommands.listPricingConfigs()).map(
+                toPricingConfigManagementView,
+              ),
+              limit,
+              offset,
+            ),
+          });
+        case "pricing_changes": {
+          if (changeId) {
+            const detail = await pricingChangeDetail(db, shop.id, changeId);
+            return result({
+              kind,
+              entry: detail.entry,
+              snapshot: {
+                ...detail.snapshot,
+                configs: detail.snapshot.configs.map(
+                  toPricingConfigManagementView,
+                ),
+              },
+            });
+          }
+          return result({
+            kind,
+            ...(await pricingTimeline(db, shop.id, { limit, before })),
+          });
+        }
+        case "presents":
+          return result({
+            kind,
+            ...page(
+              (await deps.staffRedeemCommands.listPresents()).map(
+                toPresentManagementView,
+              ),
+              limit,
+              offset,
+            ),
+          });
+        case "redemption_codes": {
+          const codes = await required(
+            deps.staffRedeemQueries?.listRedeemCodesPage,
+          )({ limit, offset, presentId, usage, validity });
+          return result({
+            kind,
+            total: codes.total,
+            hasMore: codes.hasMore,
+            codes: codes.codes.map((code) => ({
+              id: code.id,
+              presentId: code.presentId,
+              activeAt: code.activeAt,
+              expiresAt: code.expiresAt,
+              maxUseCount: code.maxUseCount,
+              usageCount: code.usageCount ?? 0,
+            })),
+          });
+        }
+      }
+    },
+  );
+
   registerShopTool(
     "read:billing",
     "simulate_billing",
@@ -899,8 +681,8 @@ export function registerShopReadTools(
         sessions: z
           .array(
             z.object({
-              startedAt: z.string().datetime({ offset: true }),
-              endedAt: z.string().datetime({ offset: true }),
+              startedAt: isoDateTime,
+              endedAt: isoDateTime,
               pricingConfigId: id,
             }),
           )
@@ -918,6 +700,196 @@ export function registerShopReadTools(
         }),
       ),
   );
+
+  // --- read:reports (including unified event search) ---
+  registerShopTool(
+    "read:reports",
+    "list_events",
+    {
+      description:
+        "Unified audit and event search across all shop events (checkouts, sessions, wallet/asset adjustments, redemptions/purchases, occupancy, device commands, and shop/player changes). Returns human-readable display details and self-declared structured effects without raw payloads. Call list_event_types to discover exact event names.",
+      inputSchema: {
+        category: eventCategorySchema.default("all"),
+        scope: z.enum(["all", "non_resource", "resource"]).default("all"),
+        names: z.array(id).max(50).optional(),
+        capability: id.optional(),
+        playerId: id.optional(),
+        resourceId: id.optional(),
+        onlyEffects: z.boolean().optional(),
+        from: isoDateTime.optional(),
+        to: isoDateTime.optional(),
+        limit: pagination.limit,
+        before: id.optional(),
+      },
+      annotations,
+    },
+    async (input, { shop }) => {
+      const history = await listShopOperationEvents(db, shop.id, input);
+      return result({
+        ...history,
+        events: history.events.map(({ payload: _payload, ...event }) => event),
+      });
+    },
+  );
+
+  registerUserTool(
+    "read:reports",
+    "list_event_types",
+    {
+      description:
+        "List known shop event names, labels, and log categories for filtering list_events.",
+      inputSchema: {
+        category: eventCategorySchema.default("all"),
+      },
+      annotations,
+    },
+    async ({ category }) => {
+      const filtered =
+        category === "all"
+          ? EVENT_TYPE_CATALOG
+          : EVENT_TYPE_CATALOG.filter((item) => item.category === category);
+      return result({
+        categories: ["checkout", "session", "wallet", "redeem", "device", "shop"],
+        total: filtered.length,
+        events: filtered,
+      });
+    },
+  );
+
+  registerShopTool(
+    "read:reports",
+    "get_reports",
+    {
+      description:
+        "Read shop revenue and activity reports via `view`: 'analytics' (last 7/14/30 days or startDate/endDate up to 366 days, applies dashboard exclusions), 'summary' (ISO from/to totals), 'players' (paginated per-player revenue for ISO from/to), or 'settlements' (paginated session settlements for ISO from/to). Amounts are CNY yuan.",
+      inputSchema: {
+        view: z
+          .enum(["analytics", "summary", "players", "settlements"])
+          .default("analytics"),
+        days: z.union([z.literal(7), z.literal(14), z.literal(30)]).default(7),
+        startDate: z.string().date().optional(),
+        endDate: z.string().date().optional(),
+        from: isoDateTime.optional(),
+        to: isoDateTime.optional(),
+        ...pagination,
+      },
+      annotations,
+    },
+    async (
+      { view, days, startDate, endDate, from, to, limit, offset },
+      { shop, queries },
+    ) => {
+      if (view === "analytics") {
+        if (startDate || endDate) {
+          if (!startDate || !endDate) throw new Error("INVALID_REPORT_RANGE");
+          const span =
+            (Date.parse(endDate) - Date.parse(startDate)) / 86400000 + 1;
+          if (span < 1 || span > 366) throw new Error("INVALID_REPORT_RANGE");
+        }
+        return result(
+          toStaffReportsAnalyticsView(
+            await required(queries.getReportsAnalytics)({
+              days,
+              ...(startDate ? { startDate, endDate } : {}),
+              timeZone: shop.time_zone,
+              excludedPlayerIds: await reportExclusions(db, shop.id),
+            }),
+          ),
+        );
+      }
+      const window = dateRange({ from, to });
+      if (view === "summary") {
+        return result(
+          toStaffReportsSummaryView(
+            await required(queries.getReportsSummary)(window),
+          ),
+        );
+      }
+      if (view === "players") {
+        const rows = await required(queries.listReportPlayers)({
+          ...window,
+          limit: limit + 1,
+          offset,
+        });
+        return result({
+          view,
+          players: rows.slice(0, limit).map(toStaffReportPlayerView),
+          page: { limit, offset, hasMore: rows.length > limit },
+        });
+      }
+      const rows = await required(queries.listReportSettlements)({
+        ...window,
+        limit: limit + 1,
+        offset,
+      });
+      return result({
+        view,
+        settlements: rows.slice(0, limit).map(toStaffReportSettlementView),
+        page: { limit, offset, hasMore: rows.length > limit },
+      });
+    },
+  );
+
+  registerShopTool(
+    "read:reports",
+    "query_checkouts",
+    {
+      description:
+        "Read settled checkout bills in CNY yuan. Pass checkoutId for one bill & receipt, playerId for a player's paginated checkout history (defaults to archive='all'), or ISO from/to for a shop-wide date range (defaults to archive='active' with dashboard exclusions).",
+      inputSchema: {
+        checkoutId: id.optional(),
+        playerId: id.optional(),
+        from: isoDateTime.optional(),
+        to: isoDateTime.optional(),
+        archive: z.enum(["active", "archived", "all"]).optional(),
+        ...pagination,
+      },
+      annotations,
+    },
+    async (
+      { checkoutId, playerId, from, to, archive, limit, offset },
+      { shop, queries },
+    ) => {
+      if (checkoutId) {
+        const checkout = await required(queries.getReportCheckout)(checkoutId);
+        if (!checkout) throw new Error("CHECKOUT_NOT_FOUND");
+        return result(checkout);
+      }
+      if (playerId) {
+        await readPlayer(queries, playerId);
+        const effectiveArchive = archive ?? "all";
+        const rangeParams = from || to ? dateRange({ from, to }) : {};
+        const records = await required(queries.listReportCheckouts)({
+          playerId,
+          ...rangeParams,
+          archive: effectiveArchive,
+          limit: limit + 1,
+          offset,
+        });
+        return result({
+          records: records.slice(0, limit),
+          page: { limit, offset, hasMore: records.length > limit },
+        });
+      }
+      const effectiveArchive = archive ?? "active";
+      const records = await required(queries.listReportCheckouts)({
+        ...dateRange({ from, to }),
+        archive: effectiveArchive,
+        limit: limit + 1,
+        offset,
+        excludedPlayerIds:
+          effectiveArchive === "active"
+            ? await reportExclusions(db, shop.id)
+            : [],
+      });
+      return result({
+        records: records.slice(0, limit),
+        page: { limit, offset, hasMore: records.length > limit },
+      });
+    },
+  );
+
+  // --- manage:authorizations ---
   registerUserTool(
     "manage:authorizations",
     "list_mcp_authorizations",
@@ -936,6 +908,7 @@ export function registerShopReadTools(
         ).map((item) => ({ ...item, current: item.id === currentFamilyId })),
       }),
   );
+
   registerUserTool(
     "manage:authorizations",
     "revoke_mcp_authorization",

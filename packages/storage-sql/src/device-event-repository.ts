@@ -342,6 +342,14 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
         conditions.push("(player_id = ? OR json_extract(payload_json, '$.forPlayerId') = ?)");
         params.push(input.playerId, input.playerId);
       }
+      if (input.from) {
+        conditions.push("occurred_at >= ?");
+        params.push(input.from.toISOString());
+      }
+      if (input.to) {
+        conditions.push("occurred_at <= ?");
+        params.push(input.to.toISOString());
+      }
       const baseWhere = conditions.join(" AND ");
       const cursorClause = input.before
         ? `AND (occurred_at, id) < (SELECT occurred_at, id FROM shop_events WHERE ${baseWhere} AND id = ?)`

@@ -271,6 +271,10 @@ export type ListShopEventsInput = {
   /** The marks put on these orders. */
   marksOf?: readonly string[];
   playerId?: string;
+  /** Inclusive lower bound on `occurred_at`. */
+  from?: Date;
+  /** Inclusive upper bound on `occurred_at`. */
+  to?: Date;
   limit: number;
   before?: string;
 };
