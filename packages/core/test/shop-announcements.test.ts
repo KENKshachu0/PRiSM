@@ -116,6 +116,48 @@ describe("shop announcement catalog", () => {
         payload: { electricQuantity: 15 },
       }),
     ).toEqual({ battery: "15" });
+
+    expect(
+      extractAnnouncementValues("assets.adjusted", {
+        payload: { reason: "机台吞币补偿" },
+        effects: [
+          {
+            kind: "asset",
+            label: "资产变动",
+            template: "{asset} {delta}",
+            params: { asset: "兑换券", delta: "+3" },
+            text: "兑换券 +3",
+          },
+        ],
+      }),
+    ).toEqual({ effects: "兑换券 +3", reason: "机台吞币补偿" });
+
+    expect(
+      extractAnnouncementValues("session.started", {
+        payload: {},
+        effects: [
+          {
+            kind: "visit",
+            label: "计费场次",
+            template: "{action} {plan}",
+            params: { action: "开始", plan: "畅玩套餐", sessionId: "s1" },
+            text: "开始 畅玩套餐",
+          },
+        ],
+      }),
+    ).toEqual({ plan: "畅玩套餐", effects: "开始 畅玩套餐" });
+
+    expect(
+      extractAnnouncementValues("climate.set_temperature.sent", {
+        payload: { temperature: 25 },
+      }),
+    ).toEqual({ temperature: "25" });
+
+    expect(
+      extractAnnouncementValues("key.press.sent", {
+        payload: { label: "投币键" },
+      }),
+    ).toEqual({ key: "投币键" });
   });
 
   it("previews a self-service purchase as the purchase, not as the sample checkout bill", () => {

@@ -151,6 +151,8 @@ export type DeviceEvent = {
   parentOperationId: string | null;
   at: string;
   payload: Record<string, unknown>;
+  /** Self-declared human-readable effect descriptions emitted by the server. */
+  effects?: import("@prism/core").EffectDescription[];
 };
 
 /** Who is on a resource now, as the resources page shows it. */

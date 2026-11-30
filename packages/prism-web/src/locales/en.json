@@ -4123,5 +4123,15 @@
   "支持 PRiSM JSON 备份，分片传输，无 10 MiB 文件大小限制。": "PRiSM JSON backups are uploaded in parts, with no 10 MiB file size limit.",
   "数据备份与恢复": "Backup and restore",
   "导出 JSON 备份，需要时导入恢复。": "Export a JSON backup, and import it to restore.",
-  "玩家第一次扫码登录后自动建档。": "A player profile is created the first time someone scans and signs in."
+  "玩家第一次扫码登录后自动建档。": "A player profile is created the first time someone scans and signs in.",
+  "事件日志": "Event log",
+  "机台刷卡登录": "Cabinet card login",
+  "账单：{id}": "Bill: {id}",
+  "结果：{result}": "Result: {result}",
+  "查看详情": "View details",
+  "收起详情": "Hide details",
+  "全店事件流：包含设备动作、刷卡登录、入场结账、资产与余额变动、兑换以及玩家与店铺配置变更；每条事件可展开查看完整元数据与原始载荷。": "Shop-wide event stream covering device actions, cabinet logins, check-ins & checkouts, asset & balance changes, redemptions, and player/shop config updates. Expand any row for full metadata and raw payload.",
+  "按玩家筛选": "Filter by player",
+  "所有玩家": "All players",
+  "只看数据变更": "State changes only"
 }

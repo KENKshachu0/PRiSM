@@ -12,6 +12,7 @@
  * Refusal/failed reason mapping also lives here so backend extractors and error wordings share one source.
  */
 import { yuanOf, type Cents } from "./money";
+import type { EffectDescription } from "./shop-events";
 
 export type AnnouncementKind = "attempt" | "fact" | "notice";
 export type AttemptOutcome = "sent" | "refused" | "failed";
@@ -21,6 +22,7 @@ export type AnnouncementExtractInput = {
   payload: Record<string, unknown>;
   operationId?: string | null;
   via?: string | null;
+  effects?: readonly EffectDescription[];
 };
 
 /** Input passed to event `match` predicates in `announcementKeyOf`. */
@@ -126,6 +128,20 @@ const DOOR_ALERT_RECORD_TYPES = new Set([29, 48]);
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 const intStr = (value: unknown) => String(typeof value === "number" ? value : 0);
+const formatEffectsSummary = (effects?: readonly EffectDescription[]) =>
+  effects?.length ? effects.map((effect) => effect.text).join("；") : "";
+
+function formatGrantedItems(payload: Record<string, unknown>, effects?: readonly EffectDescription[]): string {
+  if (Array.isArray(payload.granted)) {
+    const parts = (payload.granted as Array<{ name?: unknown; quantity?: unknown }>)
+      .filter((item) => typeof item.name === "string" && item.name)
+      .map((item) => `${String(item.name)} ×${String(item.quantity ?? 1)}`);
+    if (parts.length) return parts.join("、");
+  }
+  const assetEffects = effects?.filter((effect) => effect.kind === "asset") ?? [];
+  if (assetEffects.length) return assetEffects.map((effect) => effect.text).join("、");
+  return "已发放";
+}
 
 function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -389,11 +405,25 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     "coin",
     "投币",
     {
-      sent: "🪙 {player} {where}给 {device} 投币",
+      sent: "🪙 {player} {where}给 {device} 投币 {coins} 枚",
       refused: { text: refused("投币"), reasonSample: "投币冷却中" },
       failed: failed("给 {device} 投币"),
     },
     {
+      params: {
+        coins: {
+          label: "投币数",
+          sample: "1",
+          from: ({ payload }) =>
+            String(
+              typeof payload.coins === "number"
+                ? payload.coins
+                : typeof payload.count === "number"
+                  ? payload.count
+                  : 1,
+            ),
+        },
+      },
       match: (event, outcome) => {
         if (event.payload?.cause === "card") return false;
         const expected = outcome === "failed" ? ["coin.failed", "coin.unanswered"] : [`coin.${outcome}`];
@@ -411,9 +441,17 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     },
   ),
   ...attempt(["投币"], "key.press", "机台按键", {
-    sent: "⌨️ {player} {where}按下了 {device} 的按键",
+    sent: "⌨️ {player} {where}按下了 {device} 的 {key}",
     refused: { text: refused("按机台按键"), reasonSample: "权限不足" },
     failed: failed("按下 {device} 按键"),
+  }, {
+    params: {
+      key: {
+        label: "按键",
+        sample: "测试键",
+        from: ({ payload }) => str(payload.label) || str(payload.key) || "按键",
+      },
+    },
   }),
   fact(["投币"], "cabinet.coin", "机台入币", "🪙 {device} 投币 {coins} 个，当前 {credit} 币", {
     needs: "直连的 HINATA IO",
@@ -423,9 +461,21 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     needs: "直连的 HINATA IO",
     params: cabinetParams,
   }),
-  fact(["投币"], "cabinet.reset", "投币计数清零", "🧾 {device} 投币计数已清零", {
+  fact(["投币"], "cabinet.reset", "投币计数清零", "🧾 {device} 投币计数已清零（原累计 {previousTotalCoin} 枚）", {
     needs: "直连的 HINATA IO",
-    params: cabinetParams,
+    params: {
+      ...cabinetParams,
+      previousTotalCoin: {
+        label: "清零前累计投币",
+        sample: "120",
+        from: ({ payload }) => intStr(payload.previousTotalCoin),
+      },
+      totalCoin: {
+        label: "当前累计投币",
+        sample: "0",
+        from: ({ payload }) => intStr(payload.totalCoin),
+      },
+    },
   }),
 
   ...attempt(["账单"], "entry", "入场", {
@@ -461,8 +511,42 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact(["账单"], "session.started", "入场", "🚪 {player} {where}入场"),
-  fact(["账单"], "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
+  fact(["账单"], "session.started", "入场", "🚪 {player} {where}入场（{plan}）", {
+    params: {
+      plan: {
+        label: "计费方案",
+        sample: "畅玩套餐",
+        from: ({ payload, effects }) =>
+          effects?.find((effect) => effect.kind === "visit")?.params.plan ||
+          str(payload.planName) ||
+          str(payload.label) ||
+          "标准计费",
+      },
+      effects: {
+        label: "变更明细",
+        sample: "开始 畅玩套餐",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
+    },
+  }),
+  fact(["账单"], "session.stopped", "停止计费", "⏹ {player} 停止计费（{plan}）", {
+    params: {
+      plan: {
+        label: "计费方案",
+        sample: "畅玩套餐",
+        from: ({ payload, effects }) =>
+          effects?.find((effect) => effect.kind === "visit")?.params.plan ||
+          str(payload.planName) ||
+          str(payload.label) ||
+          "计费项",
+      },
+      effects: {
+        label: "变更明细",
+        sample: "停止 畅玩套餐",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
+    },
+  }),
   fact(["账单"], "checkout.settled", "结账", "{bill}", {
     params: {
       bill: {
@@ -474,15 +558,40 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
         sample: "20",
         from: ({ payload }) => String(yuanOf((typeof payload.total === "number" ? payload.total : 0) as Cents)),
       },
+      effects: {
+        label: "变更明细",
+        sample: "充值余额 -20.00",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
     },
   }),
-  fact(["账单"], "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}", {
+  fact(["账单"], "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}（{reason}）", {
     params: {
       amount: {
         label: "变动金额",
         sample: "+20",
         from: ({ payload }) =>
           typeof payload.amount === "number" ? `${payload.amount > 0 ? "+" : ""}${payload.amount}` : "",
+      },
+      reason: {
+        label: "调整原因",
+        sample: "活动充值",
+        from: ({ payload }) => str(payload.reason) || "后台调整",
+      },
+      balanceBefore: {
+        label: "调整前余额",
+        sample: "10",
+        from: ({ payload }) => (typeof payload.balanceBefore === "number" ? String(payload.balanceBefore) : ""),
+      },
+      balanceAfter: {
+        label: "调整后余额",
+        sample: "30",
+        from: ({ payload }) => (typeof payload.balanceAfter === "number" ? String(payload.balanceAfter) : ""),
+      },
+      effects: {
+        label: "变更明细",
+        sample: "充值余额 +20.00",
+        from: ({ effects }) => formatEffectsSummary(effects),
       },
     },
   }),
@@ -492,18 +601,52 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
         label: "购买凭据",
         sample: "充值购买（已发放，待店家核账）\n小明\n项目：50 元余额\n金额：50 元\n订单：A1B2C3\n付款：微信 · 订单号 4200001234567890 · 2026-11-29 14:30:00 · 50 元\n（附转账凭证截图）",
       },
+      effects: {
+        label: "变更明细",
+        sample: "充值余额 +50.00",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
     },
   }),
-  fact(["账单"], "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
-  fact(["账单"], "gift.redeemed", "兑换码兑换", "🎁 {player} 用兑换码兑换了「{item}」", {
+  fact(["账单"], "assets.adjusted", "调整资产", "🎒 {player} 资产变更：{effects}（{reason}）", {
+    params: {
+      effects: {
+        label: "变更明细",
+        sample: "兑换券 +3",
+        from: ({ effects }) => formatEffectsSummary(effects) || "资产调整",
+      },
+      reason: {
+        label: "调整原因",
+        sample: "活动发放",
+        from: ({ payload }) => str(payload.reason) || "后台调整",
+      },
+    },
+  }),
+  fact(["账单"], "gift.redeemed", "兑换码兑换", "🎁 {player} 用兑换码兑换了「{item}」（{granted}）", {
     params: {
       item: { label: "兑换内容", sample: "开业礼包", from: ({ payload }) => str(payload.presentName) || "礼物" },
+      code: { label: "兑换码", sample: "OPEN-1", from: ({ payload }) => str(payload.code) },
+      granted: {
+        label: "发放内容",
+        sample: "兑换券 ×3",
+        from: ({ payload, effects }) => formatGrantedItems(payload, effects),
+      },
+      effects: {
+        label: "变更明细",
+        sample: "兑换券 +3；领取 开业礼包（兑换码）",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
     },
   }),
   fact(["账单"], "kiosk.exchanged", "小卖铺兑换", "🛒 {player} 在 {device} 兑换了 {item}（花费 {cost}）", {
     params: {
       item: { label: "兑换的商品", sample: "可乐 ×2", from: ({ payload }) => str(payload.summary) || "商品" },
       cost: { label: "花费", sample: "4 兑换券", from: ({ payload }) => str(payload.costSummary) || "-" },
+      effects: {
+        label: "变更明细",
+        sample: "兑换券 -4",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
     },
   }),
 
@@ -661,11 +804,20 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     "climate.set_temperature",
     "空调调温",
     {
-      sent: "🌡️ {player} {where}调整了 {device} 温度",
+      sent: "🌡️ {player} {where}将 {device} 温度调至 {temperature}°C",
       refused: refused("调整温度"),
       failed: failed("调整 {device} 温度"),
     },
-    { tags: ["门禁与环境"] },
+    {
+      tags: ["门禁与环境"],
+      params: {
+        temperature: {
+          label: "目标温度",
+          sample: "26",
+          from: ({ payload }) => (typeof payload.temperature === "number" ? String(payload.temperature) : ""),
+        },
+      },
+    },
   ),
   ...attempt(
     ["门禁与环境"],
@@ -679,11 +831,31 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   ),
   fact(["门禁与环境"], "seat.joined", "桌游上桌", "🎲 {player} {where}加入了 {device}", {
     tags: ["桌游", "门禁与环境"],
+    params: {
+      from: {
+        label: "原桌位",
+        sample: "1 号桌",
+        from: ({ payload, effects }) =>
+          effects?.find((effect) => effect.kind === "seat")?.params.from || str(payload.left),
+      },
+      effects: {
+        label: "变更明细",
+        sample: "入座 2 号桌",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
+    },
     match: (event) =>
       event.type === "seat.changed" && event.payload?.moved === true && event.payload?.joined === true,
   }),
   fact(["门禁与环境"], "seat.left", "桌游下桌", "🎲 {player} {where}离开了 {device}", {
     tags: ["桌游", "门禁与环境"],
+    params: {
+      effects: {
+        label: "变更明细",
+        sample: "离座 2 号桌",
+        from: ({ effects }) => formatEffectsSummary(effects),
+      },
+    },
     match: (event) =>
       event.type === "seat.changed" && event.payload?.moved === true && event.payload?.joined === false,
   }),

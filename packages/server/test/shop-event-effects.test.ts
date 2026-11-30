@@ -67,6 +67,12 @@ test("a redeemed code, what it gave and the record that uses it up are one commi
     ],
   }]);
   expect(announced.map((event) => event.key)).toEqual(["gift.redeemed"]);
+  expect(announced[0]!.values).toMatchObject({
+    item: "开业礼包",
+    code: "OPEN-1",
+    granted: "兑换券 ×3",
+    effects: "兑换券 +3；领取 开业礼包（兑换码）",
+  });
   // A single-use code is spent.
   await expect(deps.playerRedeemCommands.redeemCode({ playerId: "p2", code: "OPEN-1" })).rejects.toMatchObject({ code: "REDEEM_CODE_MAX_USE_REACHED" });
 });
@@ -200,5 +206,43 @@ test("commits player status, options, and identity changes atomically as shop_ev
     ["ev-bind", [{ kind: "player_identity", action: "bind", provider: "qq", subject: "123456" }]],
     ["ev-unbind", [{ kind: "player_identity", action: "unbind", provider: "qq", subject: "123456" }]],
   ]);
+  sqlite.close();
+});
+
+test("listShopOperationEvents returns self-declared effect descriptions with resolved names and supports onlyEffects filter", async () => {
+  const { sqlite, db, deps } = await fixture();
+  sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','m1','m1-pub','舞萌 1 号','',1)");
+  // Event with effects (redeem code grants asset + claim)
+  await deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" });
+  // Event without effects (machine.login)
+  sqlite.run(
+    "INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at) VALUES ('shop','ev-login','m1','aime','signal','machine.login','device','p1',?,?)",
+    [JSON.stringify({ result: "ok" }), "2026-11-20T06:01:00.000Z"],
+  );
+
+  const all = await listShopOperationEvents(db, "shop", {});
+  expect(all.events.map((e) => e.name)).toContain("machine.login");
+  expect(all.events.map((e) => e.name)).toContain("gift.redeemed");
+
+  const redeemEvent = all.events.find((e) => e.name === "gift.redeemed")!;
+  expect(redeemEvent.effects).toEqual([
+    {
+      kind: "asset",
+      label: "资产变动",
+      template: "{asset} {delta}",
+      params: { asset: "兑换券", delta: "+3", assetType: "item", assetCode: "ticket", reason: "gift.redeem" },
+      text: "兑换券 +3",
+    },
+    {
+      kind: "claim",
+      label: "领取礼物",
+      template: "领取 {present}（兑换码）",
+      params: { present: "开业礼包", codeId: "code" },
+      text: "领取 开业礼包（兑换码）",
+    },
+  ]);
+
+  const onlyEffects = await listShopOperationEvents(db, "shop", { onlyEffects: "1" });
+  expect(onlyEffects.events.map((e) => e.name)).toEqual(["gift.redeemed"]);
   sqlite.close();
 });

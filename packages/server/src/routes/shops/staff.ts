@@ -994,6 +994,7 @@ staffRouter.get("/events", async (c) => {
     category: c.req.query("category"),
     capability: c.req.query("capability"),
     playerId: c.req.query("playerId"),
+    onlyEffects: c.req.query("onlyEffects"),
     limit: c.req.query("limit"),
     before: c.req.query("before"),
   }));

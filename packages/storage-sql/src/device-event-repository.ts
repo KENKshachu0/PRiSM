@@ -325,6 +325,9 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
         conditions.push(`name NOT IN (${input.excludeNames.map(() => "?").join(", ")})`);
         params.push(...input.excludeNames);
       }
+      if (input.onlyEffects) {
+        conditions.push("effects_json IS NOT NULL");
+      }
       if (input.names?.length) {
         const isAllOrders = input.names.length === ORDER_EVENT_NAMES.length &&
           ORDER_EVENT_NAMES.every((name) => input.names!.includes(name));
