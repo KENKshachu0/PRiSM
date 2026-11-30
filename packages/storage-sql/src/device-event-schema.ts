@@ -7,6 +7,12 @@
  * Capability names, event kinds and action names are validated by the
  * capability catalog in code, never by CHECK constraints.
  */
+/** Written as the partial indexes `device_events_asset_effects` and `device_events_player_asset_effects` have it, so SQLite serves asset-effect queries from them. */
+export const ASSET_EFFECTS_CONDITION = `instr(effects_json, '"kind":"asset"') > 0`;
+/** Written as the partial index `device_events_orders` has it, so SQLite serves all-order queries from it without sorting. */
+export const ORDER_EVENT_NAMES = ["gift.purchased", "gift.redeemed", "kiosk.exchanged"] as const;
+export const ORDER_EVENTS_CONDITION = "name IN ('gift.purchased', 'gift.redeemed', 'kiosk.exchanged')";
+
 export const deviceEventSchema = [
   `CREATE TABLE IF NOT EXISTS shop_nodes (
     shop_id TEXT NOT NULL,
@@ -122,11 +128,13 @@ export const deviceEventSchema = [
   `CREATE UNIQUE INDEX IF NOT EXISTS device_capabilities_credential ON device_capabilities(credential_hash) WHERE credential_hash IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS device_events_device ON device_events(shop_id, device_id, occurred_at)`,
   `CREATE INDEX IF NOT EXISTS device_events_shop_occurred ON device_events(shop_id, occurred_at, id)`,
+  `CREATE INDEX IF NOT EXISTS device_events_shop_name ON device_events(shop_id, name, occurred_at, id)`,
+  `CREATE INDEX IF NOT EXISTS device_events_orders ON device_events(shop_id, occurred_at, id) WHERE ${ORDER_EVENTS_CONDITION}`,
   `CREATE INDEX IF NOT EXISTS device_events_operation ON device_events(shop_id, operation_id)`,
-  // Reading what changed (a player's asset history, grants in a period) looks only at events with effects.
+  // Reading what changed (a player's asset history, grants in a period) looks only at events with asset effects.
   `CREATE INDEX IF NOT EXISTS device_events_order_marks ON device_events(shop_id, json_extract(payload_json, '$.orderEventId'), occurred_at) WHERE name IN ('order.voided', 'order.restored')`,
-  `CREATE INDEX IF NOT EXISTS device_events_effects ON device_events(shop_id, occurred_at, id) WHERE effects_json IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS device_events_player_effects ON device_events(shop_id, player_id, occurred_at, id) WHERE effects_json IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS device_events_asset_effects ON device_events(shop_id, occurred_at, id) WHERE ${ASSET_EFFECTS_CONDITION}`,
+  `CREATE INDEX IF NOT EXISTS device_events_player_asset_effects ON device_events(shop_id, player_id, occurred_at, id) WHERE ${ASSET_EFFECTS_CONDITION}`,
   `CREATE INDEX IF NOT EXISTS device_events_via ON device_events(shop_id, via_resource_id, occurred_at) WHERE via_resource_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS device_operations_player ON device_operations(shop_id, player_id, requested_at)`,
   `CREATE INDEX IF NOT EXISTS device_operations_device ON device_operations(shop_id, device_id, requested_at)`,

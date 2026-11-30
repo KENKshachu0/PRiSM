@@ -22,6 +22,7 @@ import {
 import { buildBillTimeline } from "@prism/application";
 import { sqlShop } from "./shop-scope";
 import { createDeviceEventRepository } from "./device-event-repository";
+import { ASSET_EFFECTS_CONDITION } from "./device-event-schema";
 import type {
   ApplicationQueries,
   PlayerAssets,
@@ -619,7 +620,7 @@ async function getReportsSummary(
          AND NOT EXISTS(SELECT 1 FROM checkout_report_states a WHERE a.shop_id=pc.shop_id AND a.checkout_id=pc.id AND a.archived=1)
      ), asset_summary AS (
        SELECT COUNT(*) AS asset_grant_total
-       FROM (SELECT * FROM device_events WHERE shop_id = ${sqlShop(input.executor)} AND effects_json IS NOT NULL) e,
+       FROM (SELECT * FROM device_events WHERE shop_id = ${sqlShop(input.executor)} AND ${ASSET_EFFECTS_CONDITION}) e,
          json_each(e.effects_json) effect, bounds
        WHERE json_extract(effect.value, '$.kind') = 'asset' AND json_extract(effect.value, '$.delta') > 0
          AND e.occurred_at >= bounds.from_at AND e.occurred_at < bounds.to_at
@@ -804,7 +805,7 @@ async function getReportsAnalyticsSource(
     ),
     input.executor.first<{ asset_grant_count: number }>(
       `SELECT COUNT(*) AS asset_grant_count
-       FROM (SELECT * FROM device_events WHERE shop_id = ${shop} AND effects_json IS NOT NULL) e, json_each(e.effects_json) effect
+       FROM (SELECT * FROM device_events WHERE shop_id = ${shop} AND ${ASSET_EFFECTS_CONDITION}) e, json_each(e.effects_json) effect
        WHERE json_extract(effect.value, '$.kind') = 'asset' AND json_extract(effect.value, '$.delta') > 0
          AND e.occurred_at >= ? AND e.occurred_at < ? AND e.player_id NOT IN (SELECT value FROM json_each(?))`,
       [periodFromIso, endExclusiveIso, excluded],
@@ -1322,7 +1323,7 @@ async function listPlayerAssets(
          COALESCE(json_extract(e.payload_json, '$.summary'), json_extract(e.payload_json, '$.presentName')) AS event_summary,
          json_extract(e.payload_json, '$.reason') AS event_note,
          e.occurred_at AS created_at
-       FROM (SELECT * FROM device_events WHERE shop_id = ${sqlShop(input.executor)} AND effects_json IS NOT NULL) e,
+       FROM (SELECT * FROM device_events WHERE shop_id = ${sqlShop(input.executor)} AND ${ASSET_EFFECTS_CONDITION}) e,
          json_each(e.effects_json) effect
        INNER JOIN (SELECT * FROM asset_definitions WHERE shop_id = ${sqlShop(input.executor)}) d
          ON d.type = json_extract(effect.value, '$.assetType') AND d.code = json_extract(effect.value, '$.assetCode')
