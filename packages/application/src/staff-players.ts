@@ -15,6 +15,7 @@ import { assetEffect, diffAssetHoldings, grantAssets, isActiveInWindow, normaliz
 import { assertPresentGrantAssetDefinitionsActive } from "./redeem-service";
 
 export type StaffCreatePlayerInput = {
+  staffId?: string;
   displayName: string;
   initialGrants?: Array<{
     assetType: string;
@@ -28,17 +29,20 @@ export type StaffCreatePlayerInput = {
 };
 
 export type StaffUpdatePlayerStatusInput = {
+  staffId?: string;
   playerId: string;
   status: PlayerStatus;
 };
 
 export type StaffBindPlayerIdentityInput = {
+  staffId?: string;
   playerId: string;
   provider: string;
   subject: string;
 };
 
 export type StaffDeletePlayerIdentityInput = {
+  staffId?: string;
   exact?: boolean;
   playerId: string;
   provider: string;
@@ -94,7 +98,18 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
           };
 
       if (!grantPlan.grants.length) {
-        await dependencies.players.save(player);
+        if (dependencies.events) {
+          await dependencies.events.commit({
+            id: `player.created:${player.id}`,
+            name: "player.changed",
+            playerId: player.id,
+            staffId: input.staffId ?? null,
+            occurredAt: player.createdAt,
+            payload: { displayName: player.displayName },
+          }, [{ kind: "player", player }]);
+        } else {
+          await dependencies.players.save(player);
+        }
         return player;
       }
       if (!dependencies.assets || !dependencies.events) {
@@ -115,6 +130,7 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
         id: `asset-tx:${grantPlan.transactionKind}:${player.id}`,
         name: "signup.granted",
         playerId: player.id,
+        ...(input.staffId ? { staffId: input.staffId } : {}),
         occurredAt: player.createdAt,
         payload: { ...grantPlan.metadata, source: grantPlan.transactionKind },
       }, [
@@ -131,7 +147,20 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
         throw new PrismDomainError("Player not found.", "PLAYER_NOT_FOUND");
       }
 
-      await dependencies.players.updateStatus(input.playerId, input.status);
+      if (dependencies.events) {
+        if (player.status !== input.status) {
+          await dependencies.events.commit({
+            id: dependencies.id(),
+            name: "player.changed",
+            playerId: input.playerId,
+            staffId: input.staffId ?? null,
+            occurredAt: dependencies.now(),
+            payload: { status: input.status, previousStatus: player.status },
+          }, [{ kind: "player_update", status: input.status }]);
+        }
+      } else {
+        await dependencies.players.updateStatus(input.playerId, input.status);
+      }
       return {
         ...player,
         status: input.status,
@@ -153,7 +182,24 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
         ...bindableIdentity(input),
         createdAt: dependencies.now(),
       };
-      await dependencies.playerIdentities.save(identity);
+      if (dependencies.events) {
+        const existingOwner = await dependencies.playerIdentities.findPlayerByIdentity(identity.provider, identity.subject);
+        if (existingOwner && existingOwner.id !== input.playerId) {
+          throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
+        }
+        if (!existingOwner) {
+          await dependencies.events.commit({
+            id: dependencies.id(),
+            name: "player.changed",
+            playerId: input.playerId,
+            staffId: input.staffId ?? null,
+            occurredAt: identity.createdAt,
+            payload: { provider: identity.provider, subject: identity.subject },
+          }, [{ kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: identity.createdAt }]);
+        }
+      } else {
+        await dependencies.playerIdentities.save(identity);
+      }
       return identity;
     },
 
@@ -168,7 +214,18 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
       }
 
       const identity = input.exact ? input : normalizeExternalIdentity(input);
-      await dependencies.playerIdentities.delete(input.playerId, identity.provider, identity.subject);
+      if (dependencies.events) {
+        await dependencies.events.commit({
+          id: dependencies.id(),
+          name: "player.changed",
+          playerId: input.playerId,
+          staffId: input.staffId ?? null,
+          occurredAt: dependencies.now(),
+          payload: { provider: identity.provider, subject: identity.subject },
+        }, [{ kind: "player_identity", action: "unbind", provider: identity.provider, subject: identity.subject }]);
+      } else {
+        await dependencies.playerIdentities.delete(input.playerId, identity.provider, identity.subject);
+      }
     },
 
     async resolvePlayerIdentity(input) {

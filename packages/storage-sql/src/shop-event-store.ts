@@ -5,7 +5,7 @@ import { assetHoldingDeleteStatements, assetHoldingUpsertStatements } from "./as
 import { proofStatements } from "./proof-writes";
 import { sqlShop } from "./shop-scope";
 import { sessionWriteError, visitStatements } from "./visit-writes";
-import type { CreateSqlRepositoriesInput, SqlStatement } from "./repositories";
+import type { CreateSqlRepositoriesInput, SqlStatement, SqlValue } from "./repositories";
 
 /** An event and what it changes. */
 export type ShopEventCommit = { event: ShopEvent; effects: readonly EventEffect[] };
@@ -52,6 +52,60 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       params: [player.id, player.displayName, player.status, player.createdAt.toISOString()],
     }],
   }),
+  player_update: (effect, event, input) => {
+    const sets: string[] = [];
+    const params: SqlValue[] = [];
+    const record: Extract<EventEffectRecord, { kind: "player_update" }> = { kind: "player_update" };
+    if (effect.status !== undefined) {
+      sets.push("status = ?");
+      params.push(effect.status);
+      record.status = effect.status;
+    }
+    if (effect.displayName !== undefined) {
+      sets.push("display_name = ?");
+      params.push(effect.displayName);
+      record.displayName = effect.displayName;
+    }
+    if (effect.reportExcluded !== undefined) {
+      sets.push("report_excluded = ?");
+      params.push(effect.reportExcluded ? 1 : 0);
+      record.reportExcluded = effect.reportExcluded;
+    }
+    if (effect.privacyMode !== undefined) {
+      sets.push("privacy_mode = ?");
+      params.push(effect.privacyMode ? 1 : 0);
+      record.privacyMode = effect.privacyMode;
+    }
+    if (!sets.length) return { records: [], statements: [] };
+    params.push(event.playerId);
+    return {
+      records: [record],
+      statements: [{
+        sql: `UPDATE players SET ${sets.join(", ")} WHERE shop_id = ${sqlShop(input.executor)} AND id = ?`,
+        params,
+      }],
+    };
+  },
+  player_identity: ({ action, provider, subject, createdAt }, event, input) => {
+    const shop = sqlShop(input.executor);
+    return action === "bind"
+      ? {
+          records: [{ kind: "player_identity", action, provider, subject }],
+          statements: [{
+            sql: `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
+                  VALUES (${shop}, ?, ?, ?, ?)
+                  ON CONFLICT(shop_id, provider, subject) DO NOTHING`,
+            params: [event.playerId, provider, subject, (createdAt ?? event.occurredAt).toISOString()],
+          }],
+        }
+      : {
+          records: [{ kind: "player_identity", action, provider, subject }],
+          statements: [{
+            sql: `DELETE FROM player_identities WHERE shop_id = ${shop} AND player_id = ? AND provider = ? AND subject = ?`,
+            params: [event.playerId, provider, subject],
+          }],
+        };
+  },
   // Its primary key is the transfer: a second use of it fails the whole commit.
   payment: ({ receipt }, event, input) => ({
     records: [{ kind: "payment", platform: receipt.platform, orderNumber: receipt.orderNumber }],

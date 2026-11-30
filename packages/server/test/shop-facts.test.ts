@@ -87,10 +87,21 @@ function services(calls: string[], commit: Commit = async () => {}) {
     },
     playerRedeemCommands: { async redeemCode() { return { grantedAssets: [{ assetName: "券", quantity: 2, assetCode: "t", assetType: "ticket" }] }; } },
     staffPlayerCommands: {
-      async createPlayer() { return { id: "p-new", status: "active" }; },
-      async updatePlayerStatus(input: { playerId: string; status: string }) { return { id: input.playerId, status: input.status }; },
-      async bindPlayerIdentity() { return {}; },
-      async deletePlayerIdentity() {},
+      async createPlayer() {
+        await commit("player.changed", "p-new", {});
+        return { id: "p-new", status: "active" };
+      },
+      async updatePlayerStatus(input: { playerId: string; status: string }) {
+        await commit("player.changed", input.playerId, { status: input.status });
+        return { id: input.playerId, status: input.status };
+      },
+      async bindPlayerIdentity(input: { playerId: string }) {
+        await commit("player.changed", input.playerId, {});
+        return {};
+      },
+      async deletePlayerIdentity(input: { playerId: string }) {
+        await commit("player.changed", input.playerId, {});
+      },
       async resolvePlayerIdentity() { return null; },
     },
     staffAssetDefinitionCommands: {
@@ -172,10 +183,10 @@ describe("shop facts", () => {
   });
 
   it("says a player's standing and the shop's own rules changed, and nothing for a read", async () => {
-    const { sqlite, runtime, origin, facts } = fixture();
+    const { sqlite, runtime, origin, facts, commit } = fixture();
     const calls: string[] = [];
     const merchant = origin({ channel: "merchant", resourceId: null });
-    const deps = withOrigin(services(calls), runtime, merchant);
+    const deps = withOrigin(services(calls, commit), runtime, merchant);
     await deps.staffPlayerCommands.updatePlayerStatus({ playerId: "p4", status: "disabled" } as never);
     await deps.staffPlayerCommands.deletePlayerIdentity({ playerId: "p4", provider: "onebot", subject: "1" } as never);
     await deps.staffPricingCommands.archivePricingConfig({ pricingConfigId: "plan" });
