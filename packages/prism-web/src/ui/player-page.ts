@@ -189,10 +189,10 @@ export function operationKey(action: string, payload: Record<string, unknown> | 
   return `${action}:${text.length}:${(a >>> 0).toString(16)}-${(b >>> 0).toString(16)}`;
 }
 
-/** An action uploading a picture is given long enough to send it. */
+/** Receipt submission keeps enough time for model review, including when pictures were uploaded separately. */
 export function actionRetry(payload: Record<string, unknown> | undefined) {
-  const uploads = Object.values(payload ?? {}).flat().some((value) => typeof value === "string" && value.length > 64_000);
-  // Several pictures take time to send and to be reviewed.
+  const uploads = Array.isArray(payload?.proofs) && payload.proofs.length > 0 || Object.values(payload ?? {}).flat().some((value) => typeof value === "string" && value.length > 64_000);
+  // Several receipts take time to be reviewed.
   return uploads ? { ...ACTION_RETRY, timeoutMs: 120_000 } : ACTION_RETRY;
 }
 

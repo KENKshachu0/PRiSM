@@ -317,6 +317,10 @@ export type PageToggleField = {
  * submitted are always a list of image data URLs, in the order picked.
  */
 export type PageUploadField = {
+  /** POST { proof: data URL } to this same-origin API path; collect the returned key. GET /:key restores a preview. */
+  uploadUrl?: string;
+  /** Bytes have been sent; waiting for the server to return the key. */
+  processingLabel?: string;
   kind: "upload";
   id: string;
   name?: string;

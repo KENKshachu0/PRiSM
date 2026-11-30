@@ -286,7 +286,7 @@ async function readShopView(
     const cart = giftCartLines(offers, giftCartFrom(opts.values ?? {}));
     return renderAccountSheetPage({
       locale, view: "redeem", head, checkoutGeo: false,
-      recharge: { item: opts.item, offers, cart, quote: await giftCartQuote(cart), paymentQrLinks, channels },
+      recharge: { uploadUrl: `/api/v1/shops/${encodeURIComponent(shop.public_id)}/player/proof-uploads`, item: opts.item, offers, cart, quote: await giftCartQuote(cart), paymentQrLinks, channels },
     });
   }
 

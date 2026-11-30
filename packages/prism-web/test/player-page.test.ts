@@ -1,3 +1,4 @@
+import { actionRetry } from "../src/ui/player-page";
 import { noticeDuration } from "../src/ui/page-blocks/notices";
 import { notice } from "../../server/src/notices";
 import { describe, expect, test } from "bun:test";
@@ -261,4 +262,9 @@ describe("pendingOperations", () => {
       (globalThis as { sessionStorage?: unknown }).sessionStorage = previous;
     }
   });
+});
+
+test("receipt keys keep the long model-review timeout", () => {
+  expect(actionRetry({ proofs: [crypto.randomUUID()] }).timeoutMs).toBe(120_000);
+  expect(actionRetry({ code: "redeem" }).timeoutMs).toBe(10_000);
 });

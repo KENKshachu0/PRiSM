@@ -1,6 +1,7 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { Env } from "../bindings.js";
 import { isDeploymentMaintenance } from "../deployment-gate.js";
+import { purgeProofUploadsStatement } from "../resources/payment-proof-uploads.js";
 import { purgeRefusedProofsStatement } from "../resources/self-service-gifts.js";
 import { logger } from "../log.js";
 
@@ -52,6 +53,8 @@ export async function purgeExpiredPlatformState(
     ).bind(historyCutoff),
   ]);
   // A statement of its own: it holds large rows, and its failing should cost no other cleanup.
+  await purgeProofUploadsStatement(env.DB, now).run()
+    .catch((error: unknown) => log.error("removing expired proof uploads failed", { event: "proof_uploads_unpurged", error }));
   await purgeRefusedProofsStatement(env.DB, now).run()
     .catch((error: unknown) => log.error("removing old receipts of refused purchases failed", { event: "refused_proofs_unpurged", error }));
 }

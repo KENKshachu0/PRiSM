@@ -1,3 +1,4 @@
+import { uploadPaymentProof, readPaymentProof, purgeProofUploadsStatement, PROOF_UPLOAD_TTL_MS } from "../src/resources/payment-proof-uploads.js";
 import { expect, test, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -232,4 +233,24 @@ test("receipts of refused purchases are removed after a while; an order's are ke
   expect(sqlite.query("SELECT order_id FROM self_service_gift_order_proofs ORDER BY order_id").all())
     .toEqual([{ order_id: "0f8e-order" }, { order_id: ids[1]! }]);
   sqlite.close();
+});
+
+test("uploaded receipts are chunked, scoped to shop and player, reusable until expiry and purged", async () => {
+  const { sqlite, db } = fixture();
+  try {
+    const proof = "data:image/png;base64," + "A".repeat(2_000_000);
+    const now = new Date();
+    const key = await uploadPaymentProof(db, "shop", "player", proof, now);
+    expect(key).toMatch(/^[a-f0-9-]{36}$/);
+    expect(await readPaymentProof(db, "shop", "player", key, now)).toBe(proof);
+    expect(await readPaymentProof(db, "shop", "player", key, now)).toBe(proof);
+    await expect(readPaymentProof(db, "other", "player", key, now)).rejects.toThrow();
+    await expect(readPaymentProof(db, "shop", "other", key, now)).rejects.toThrow();
+    await expect(readPaymentProof(db, "shop", "player", crypto.randomUUID(), now)).rejects.toThrow();
+    const expired = new Date(now.getTime() + PROOF_UPLOAD_TTL_MS + 1);
+    await expect(readPaymentProof(db, "shop", "player", key, expired)).rejects.toThrow();
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM payment_proof_uploads").get()).toEqual({ n: 3 });
+    await purgeProofUploadsStatement(db, expired).run();
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM payment_proof_uploads").get()).toEqual({ n: 0 });
+  } finally { sqlite.close(); }
 });

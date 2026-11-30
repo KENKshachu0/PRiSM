@@ -59,13 +59,14 @@ export function PlayerPageBlocks({
 }) {
   useNoticeTemplates(page.clientNotices);
   const [cardsBusy, setCardsBusy] = useState(false);
+  const [uploadsBusy, setUploadsBusy] = useState(false);
   const [addingCard, setAddingCard] = useState(false);
   const [soleBlockId, setSoleBlockId] = useState<string | null>(null);
   const refresh = () => void read();
   const blocks = allPageBlocks(page);
   const form = usePageForm(blocks, initialValues);
   useEffect(() => { onValues?.(form.edits); }, [form.edits, onValues]);
-  const actions = usePageActions({ blocks, act, onExpired, onRefresh: refresh, onCelebrate, cardsBusy, disabled });
+  const actions = usePageActions({ blocks, act, onExpired, onRefresh: refresh, onCelebrate, cardsBusy: cardsBusy || uploadsBusy, disabled });
 
   useEffect(() => {
     onBusyChange?.(!!actions.busy);
@@ -85,7 +86,7 @@ export function PlayerPageBlocks({
 
   const contextValue = {
     page, ticket, form, actions, act, refresh, cardAsks, onExpired,
-    setCardsBusy, addingCard, setAddingCard, soleBlockId, setSoleBlockId,
+    setCardsBusy, setUploadsBusy, addingCard, setAddingCard, soleBlockId, setSoleBlockId,
     openTarget, closeSheet, loadMore, loadingMoreId, loadMoreError,
   };
 

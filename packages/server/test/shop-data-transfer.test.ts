@@ -505,6 +505,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       mcp_tokens:"authorised clients",
       operation_locks:"short-lived locks",
       page_reports:"network diagnostics of scanned pages",
+      payment_proof_uploads:"temporary player-owned uploads, expired after 24 hours",
       platform_binding_codes:"short-lived binding codes",
       player_cards:"sealed with the platform key; bound again at the next swipe",
       player_operations:"request deduplication",
