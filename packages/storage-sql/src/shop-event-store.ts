@@ -43,6 +43,15 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       params: [player.id, player.displayName, player.status, player.createdAt.toISOString()],
     }],
   }),
+  // Its primary key is the transfer: a second use of it fails the whole commit.
+  payment: ({ receipt }, event, input) => ({
+    records: [{ kind: "payment", platform: receipt.platform, orderNumber: receipt.orderNumber }],
+    statements: [{
+      sql: `INSERT INTO verified_payment_receipts (shop_id, platform, order_number, purchase_id, amount_cents, payment_time, time_zone, created_at)
+            VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [receipt.platform, receipt.orderNumber, event.id, receipt.amountCents, receipt.paymentTime, receipt.timeZone, event.occurredAt.toISOString()],
+    }],
+  }),
 };
 
 const write = (effect: EventEffect, event: ShopEvent, input: CreateSqlRepositoriesInput) =>

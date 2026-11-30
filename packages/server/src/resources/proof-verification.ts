@@ -22,6 +22,20 @@ export const receiptSchema = z.object({
   paymentTime: z.string().regex(/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/),
 });
 
+/** What could be read off one screenshot; `proof` counts them from one. Fields the model could not read are absent. */
+export type RecognizedPayment = { proof: number } & Partial<Pick<z.infer<typeof receiptSchema>, "platform" | "orderNumber" | "amountCents" | "paymentTime">>;
+
+/** Read leniently: a refused receipt is often incomplete, and what it does show helps staff judge it. */
+export function recognizedPayments(extracted: readonly unknown[]): RecognizedPayment[] {
+  return extracted.flatMap((value, index) => {
+    const fields = Object.fromEntries((["platform", "orderNumber", "amountCents", "paymentTime"] as const).flatMap((field) => {
+      const read = receiptSchema.shape[field].safeParse((value as Record<string, unknown> | undefined)?.[field]);
+      return read.success ? [[field, read.data]] : [];
+    }));
+    return Object.keys(fields).length ? [{ proof: index + 1, ...fields } as RecognizedPayment] : [];
+  });
+}
+
 const localClock = (date: Date, zone: string) => new Intl.DateTimeFormat("en-GB", {
   timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 }).format(date);

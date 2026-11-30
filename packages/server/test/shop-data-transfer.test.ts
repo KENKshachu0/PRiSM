@@ -13,7 +13,7 @@ import type { Env } from "../src/bindings.js";
 const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
-const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders","self_service_gift_order_proofs","pricing_changes"];
+const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_order_proofs","pricing_changes"];
 /** The tables of a v8 export of the same shop: the asset history in two tables of its own, and events that did not say what changed. */
 function v8Tables(current:Tables):Tables{
   return {...current,
@@ -533,13 +533,12 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','staff','员工',?,?,?)",[JSON.stringify([{type:"item",code:"staff-card"}]),now,now]);
     sqlite.run("INSERT INTO presents(shop_id,id,name,grants_json,status) VALUES ('source','gift-1','Gift','[]','active')");
     sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price,section,sort_order) VALUES ('source','gift-1',1,500,'Top up',2)");
-    sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,items_json,price,created_at) VALUES ('source','order-1','p1','[]',500,?)",[now]);
     sqlite.run("INSERT INTO self_service_gift_order_proofs(shop_id,order_id,position,part,data) VALUES ('source','order-1',0,0,'proof')");
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status) VALUES ('source','s1','p1',?,'closed','[]','paid')",[now]);
     sqlite.run("INSERT INTO table_seats(shop_id,player_id,machine_id,session_id,entry_session_id,entry_owned,joined_at) VALUES ('source','p1','m1','s1','s1',1,?)",[now]);
     return host;
   }
-  const newTables=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders","self_service_gift_order_proofs"] as const;
+  const newTables=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_order_proofs"] as const;
   const exportBackup=async(app:ReturnType<typeof createApp>,env:Env,headers:Record<string,string>,scope:"business"|"configuration"="business")=>{
     const response=await app.fetch(new Request(`https://prism.test/api/v1/shops/source/data/export?scope=${scope}`,{headers}),env);
     expect(response.status).toBe(200);
@@ -589,7 +588,6 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','old','旧身份组','[]',?,?)",[now,now]);
       sqlite.run("INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES ('destination','old','iot','Old',1,'iot_old',NULL,'{}',?,?)",[now,now]);
       sqlite.run("INSERT INTO self_service_gift_offers(shop_id,present_id,enabled,price) VALUES ('destination','old-gift',1,1)");
-      sqlite.run("INSERT INTO self_service_gift_orders(shop_id,id,player_id,items_json,price,created_at) VALUES ('destination','old-order','old','[]',1,?)",[now]);
       sqlite.run("INSERT INTO self_service_gift_order_proofs(shop_id,order_id,position,part,data) VALUES ('destination','old-order',0,0,'')");
     };
     seed(to.sqlite);
@@ -647,14 +645,12 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers,"configuration");
-    expect(Object.keys(backup.tables)).not.toContain("self_service_gift_orders");
     // Nor the source shop's price history: its scheduled changes are whole price lists of that shop.
     expect(Object.keys(backup.tables)).not.toContain("pricing_changes");
     await restore(to.app,to.env,to.headers,"destination",backup);
     expect(rowsOf(to.sqlite,"identity_groups","destination")).toHaveLength(1);
     expect(rowsOf(to.sqlite,"shop_nodes","destination")).toHaveLength(3);
     expect(rowsOf(to.sqlite,"self_service_gift_offers","destination")).toHaveLength(1);
-    expect(rowsOf(to.sqlite,"self_service_gift_orders","destination")).toEqual([]);
 
     // A group of the same name under another id cannot be merged: say which, before applying.
     const clash=await transferFixture();

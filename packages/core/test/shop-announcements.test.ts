@@ -120,7 +120,7 @@ describe("shop announcement catalog", () => {
 
   it("previews a self-service purchase as the purchase, not as the sample checkout bill", () => {
     const { bill } = announcementSamplesOf("gift.purchased");
-    expect(bill).toStartWith("自助购买（已发放，待店家核账）");
+    expect(bill).toStartWith("充值购买（已发放，待店家核账）");
     expect(bill).not.toContain("结算账单");
   });
 

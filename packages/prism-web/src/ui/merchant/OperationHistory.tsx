@@ -4,6 +4,7 @@ import { announcementEventLabels } from "@prism/core";
 import { api, type DeviceEvent, type Resource } from "../../api";
 import { useI18n } from "../../i18n";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
+import { paymentLines } from "./payment-lines";
 import { climateModeName } from "../ClimateControls";
 import { State, button, buttonQuiet, date, input, money, segment, useResource } from "./shared";
 
@@ -67,8 +68,8 @@ export const actionLabels: Record<string, string> = {
   checkout: "结账",
   entry: "入场",
   "wallet.adjust": "调整余额",
-  redeem: "兑换",
-  "gift.purchase": "自助购买",
+  redeem: "兑换码兑换",
+  "gift.purchase": "充值购买",
   "power.on": "开机",
   "power.off": "关机",
   "power.keep": "延迟关机",
@@ -137,12 +138,14 @@ export const actionLabels: Record<string, string> = {
   "checkout.refused": "结账失败",
   "entry.refused": "入场被拒绝",
   "wallet.adjust.refused": "调整余额被拒绝",
-  "redeem.refused": "兑换被拒绝",
+  "redeem.refused": "兑换码兑换被拒绝",
+  "order.voided": "订单被否决",
+  "order.restored": "撤销订单否决",
   "resource.visited": "访问资源链接",
   "wallet.adjusted": "调整余额",
   "assets.adjusted": "调整资产",
-  "gift.redeemed": "兑换礼物",
-  "gift.purchased": "自助购买（已发放，待核账）",
+  "gift.redeemed": "兑换码兑换",
+  "gift.purchased": "充值购买（待核账）",
   "kiosk.exchanged": "小卖铺兑换",
   "signup.granted": "新玩家赠礼",
   "player.changed": "玩家档案",
@@ -188,9 +191,12 @@ const playerStatusLabels: Record<string, string> = {
   banned: "已封禁",
 };
 
-/** The transfer receipts of a self-service order or a refused purchase, read when its record is on screen. */
-function OrderProofs({ orderId }: { orderId: string }) {
+/** The transfer receipts of a self-service order or a refused purchase, read when it is on screen. */
+export function OrderProofs({ orderId }: { orderId: string }) {
+  const { t } = useI18n();
   const proofs = useResource<{ proofs: string[] }>(`gift-store/orders/${encodeURIComponent(orderId)}/proofs`);
+  // A refused purchase's receipts are kept for a while only.
+  if (proofs.data && !proofs.data.proofs.length) return <p className="mt-2 text-xs text-ink/45">{t("凭证图片已清理")}</p>;
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {proofs.data?.proofs.map((proof, index) => <img key={index} src={proof} alt="转账凭证" className="max-h-48 max-w-full rounded-lg object-contain" />)}
@@ -281,6 +287,10 @@ function OperationEventRow({
   }
   if (typeof e.payload.presentName === "string") detail.push(e.payload.presentName);
   if (typeof e.payload.summary === "string") detail.push(e.payload.summary);
+  detail.push(...paymentLines(e.payload.payments, t));
+  if ((e.name === "order.voided" || e.name === "order.restored") && typeof e.payload.reason === "string") {
+    detail.push(t("原因：{reason}", { reason: e.payload.reason }));
+  }
   if (typeof e.payload.price === "number") detail.push(`¥${(e.payload.price / 100).toFixed(2)}`);
   if (typeof e.payload.orderId === "string") detail.push(`订单：${e.payload.orderId}`);
   if (e.name === "gift.redeemed" && Array.isArray(e.payload.granted)) {
@@ -597,7 +607,7 @@ export function ShopOperationHistory({
             <option value="checkout">{t("结账")}</option>
             <option value="session">{t("入场与计时")}</option>
             <option value="wallet">{t("余额与资产")}</option>
-            <option value="redeem">{t("兑换与商品")}</option>
+            <option value="redeem">{t("充值与兑换")}</option>
             <option value="device">{t("设备操作")}</option>
             <option value="shop">{t("玩家与店铺")}</option>
           </select>

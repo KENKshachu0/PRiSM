@@ -63,6 +63,13 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
     const statements: SqlStatement[] = [];
     if ("config" in input) statements.push({ sql: "DELETE FROM resource_shop_cart_items WHERE shop_id=? AND resource_id=? AND user_id=?", params: [shopId, resourceId, input.userId] });
     if ("config" in input) statements.push(shopReceiptStatement(shopId, resourceId, input.userId, products, now));
+    const spent = new Map<string, { assetType: string; assetCode: string; quantity: number }>();
+    for (const { product, quantity } of products) for (const cost of product.costs) {
+      const key = `${cost.assetType}\u0000${cost.assetCode}`;
+      spent.set(key, { assetType: cost.assetType, assetCode: cost.assetCode, quantity: (spent.get(key)?.quantity ?? 0) + cost.quantity * quantity });
+    }
+    const costSummary = (await Promise.all([...spent.values()].map(async ({ assetType, assetCode, quantity }) =>
+      `${quantity} ${(await repos.assetDefinitions.findByCode(assetType, assetCode))?.name ?? assetCode}`))).join("、");
     const resource = await db.prepare("SELECT name FROM machines WHERE shop_id=? AND id=?").bind(shopId, resourceId).first<{ name: string }>();
     await journaled(repos.events).commit({
       id: `shop:${operationId}`, name: "kiosk.exchanged", playerId, resourceId, occurredAt: now,
@@ -71,6 +78,7 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
         // Kept in the event, which outlives the kiosk it happened at.
         resourceName: resource?.name ?? "",
         summary: products.map(({ product, quantity }) => quantity > 1 ? `${product.name} ×${quantity}` : product.name).join("、"),
+        costSummary,
         items: products.map(({ product, quantity }) => ({ productId: product.id, name: product.name, quantity, costs: product.costs, delivery: product.delivery.kind })),
       },
     }, [assetEffect(diffAssetHoldings(before, holdings), entries)], statements);

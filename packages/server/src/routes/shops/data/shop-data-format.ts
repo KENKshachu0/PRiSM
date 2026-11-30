@@ -15,7 +15,7 @@ export const businessTables = [
   "cashier_payments",
 ] as const;
 /** Tables the platform no longer has, which older files still carry: an import leaves them out. */
-export const retiredTables: readonly string[] = ["business_items", "business_item_orders"];
+export const retiredTables: readonly string[] = ["business_items", "business_item_orders", "self_service_gift_orders"];
 /**
  * Files up to v8 carry the asset history in these two tables. Since v9 events say
  * what they changed; an import turns the rows into events instead of storing them.

@@ -42,7 +42,7 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
   - `src/app.ts` 与 `src/worker.ts`：顶层 Hono 应用装配工厂（`createApp()` / `app`）与 Cloudflare Worker 入口点。整合 CORS、响应耗时、静态资源兜底代理（`serveWebAssets`）、领域错误分发转换、多租户及遗留路由挂载；Worker 入口导出 `fetch`、`scheduled` 定时任务处理器与 `LiveBilling` Durable Object。
   - `src/durable-objects`：Apple Live Activity 实时活动与实时计费状态机。包含 `LiveBilling` Cloudflare Durable Object（支持闹钟定时唤醒与自适应指数退避重试）、实时账单增量计算（`live-activity-billing.ts`）以及 Apple APNs 推送协议与令牌校验实现（`live-activity-push.ts`）。
   - `src/deployment-gate.ts`：零停机部署栅栏门控。拦截 `/__prism_deploy` 部署动作与检查请求，执行维护窗口隔离、SQL schema 锁检查与 D1 状态围栏。
-  - `src/tasks/cron-handlers.ts`：后台定时任务处理模块。实现 `purgeExpiredPlatformState`，按批次（每次最多 500 条）安全清理过期的临时验证凭据与已注销的平台状态。
+  - `src/tasks/cron-handlers.ts`：后台定时任务处理模块。实现 `purgeExpiredPlatformState`，按批次（每次最多 500 条）安全清理过期的临时验证凭据与已注销的平台状态，并删除保存满 30 天的失败购买凭证图片。
   - `src/migrations/shop-time-zone-migration.ts`：店铺位置 IANA 时区幂等迁移脚本，基于经纬度地理编码解析缺失的时区配置并批量入库。
   - `src/local-server.ts` 与 `src/serve.ts`：本地 Bun 原生运行入口与独立服务端运行时。实现 `createD1DatabaseFromSqlite` 将 `bun:sqlite` 封装为 `D1DatabaseLike` 适配器；实现 `initializeLocalDatabase` 自动初始化 `@prism/storage-sql` 与平台表结构并配置默认管理用户与店铺计费；通过 `createLocalServer` 启动 `Bun.serve`，支持离线单店开发调试与 HTTP 请求处理（机台直连 `/io/ws` 依赖 Durable Object，只在 Worker／`wrangler dev` 下可用）。
 - `packages/application`：用例编排与跨适配器契约层。结合核心领域规则与仓储端口编排结算、员工现场操作和统一资产效果（设备动作的端口定义在这里，实现在 `packages/server/src/devices`）；查询 DTO 与插件目录契约也定义在这里，避免内层依赖 Hono。`available-assets` 和 SQL 读模型都必须调用 core 的 `evaluateAssetHoldingAvailability`，不得重复实现可用性判断。
@@ -114,10 +114,11 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 改动资产的唯一入口是 `ShopEventStore.commit(event, effects)`：事件和它的全部副作用在同一个原子单元里提交（SQLite 事务，D1 batch），要么全部生效要么全部不生效。`AssetRepository` 只能读持有量。
 
 - **事件**说明原因：`name`、玩家、员工、资源、来源（`via`）和 `payload`（买了什么、兑了哪个码、账单、员工填写的原因）。同一件只能发生一次的事使用固定 ID（如 `asset-tx:session.settlement:<会话>`、`self:<请求编号>`、`shop:<请求编号>`；沿用旧资产交易 ID，迁移前后的防重复一致），重复提交会在事件主键上失败。
-- **副作用**是要做的改动。每一种在 `packages/storage-sql/src/shop-event-store.ts` 里有一个处理器，给出要执行的语句和记在事件上的结果（`effects_json`）。现有三种：`asset`（改 `asset_holdings`，每笔变化记资产、`delta`、`reason`；`reason` 只用来区分同一事件里的几笔，如优惠券抵扣与扣余额）、`redemption`（写兑换记录，限次按它计算）、`player`（建玩家，用于带赠礼的建档）。接入新的改动只需增加一种副作用及其处理器，提交入口、事件表和历史查询不变。
-- 和事件属于同一件事的其他记录可随同一批写入：结账的账单、会话与计费历史（`commitCheckout`），自助购买的订单、凭证与付款订单号，小卖铺的购物车与回执。它们目前不是副作用。
+- **副作用**是要做的改动。每一种在 `packages/storage-sql/src/shop-event-store.ts` 里有一个处理器，给出要执行的语句和记在事件上的结果（`effects_json`）。现有四种：`asset`（改 `asset_holdings`，每笔变化记资产、`delta`、`reason`；`reason` 只用来区分同一事件里的几笔，如优惠券抵扣与扣余额）、`redemption`（写兑换记录，限次按它计算）、`player`（建玩家，用于带赠礼的建档）、`payment`（用掉一笔转账：写入付款订单号查重表，同一笔不能付两次）。接入新的改动只需增加一种副作用及其处理器，提交入口、事件表和历史查询不变。
+- 和事件属于同一件事的其他记录可随同一批写入：结账的账单、会话与计费历史（`commitCheckout`），自助购买的凭证，小卖铺的购物车与回执。它们目前不是副作用。
 - **通知**：服务端的仓储经过 `events/event-scope.ts`，提交时补上来源和员工并记下写入的事件；服务调用结束后统一交给订阅者（Bot 播报、玩家页面与实时活动刷新），调用方不需要自己发布。提交之后调用才失败时，已提交的事件仍会通知。不改变数据的业务事实（入场、被拒绝等）仍由 `publishShopFacts` 事后写入。
 - **读取**：玩家资产流水和报表的资产入账笔数直接从事件日志按副作用筛选（带 `effects_json` 的部分索引）；流水的原因取自事件本身（事件名、`payload.summary`／`presentName`、`payload.reason`）。当前持有量仍存于 `asset_holdings`，不靠重放事件计算。
+- **订单**就是从事件日志里筛出的充值购买、兑换码兑换和小卖铺兑换，否决是另一个事件，见 [orders.md](orders.md)。
 - 带副作用的事件不删除：删除资源时它们只清空 `device_id`（资源名称记在 `payload` 里），店铺删除时随店铺删除。
 - 迁移 `20261130041402_asset_changes_into_events.sql` 把旧的资产交易与流水转成名为 `assets.recorded` 的事件（沿用交易 ID，原元数据进 `payload`；没有交易的流水各成一个事件），删除重复的 `gift.granted` 事件，再删掉两张旧表。`assets.recorded` 只用于解释资产来历，不出现在操作记录里。
 

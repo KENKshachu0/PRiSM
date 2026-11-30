@@ -103,6 +103,16 @@ export const occupancySubscriber: InlineSubscriber<EventContext> = {
 };
 
 /** Who a fact without a known player is about: a card nobody here owns. Anything else was staff. */
+/** The transfers a purchase's receipts showed, a line each, for staff to find in their payment records. */
+function paymentLines(payments: unknown): string {
+  return (Array.isArray(payments) ? payments as Array<Record<string, unknown>> : []).map((payment) => `付款：${[
+    payment.platform === "wechat" ? "微信" : payment.platform === "alipay" ? "支付宝" : "平台未识别",
+    `订单号 ${payment.orderNumber ?? "未识别"}`,
+    typeof payment.paymentTime === "string" ? payment.paymentTime.replace("T", " ") : "时间未识别",
+    ...(typeof payment.amountCents === "number" ? [`${payment.amountCents / 100} 元`] : []),
+  ].join(" · ")}\n`).join("");
+}
+
 async function shopWords(context: EventContext): Promise<{ currency: string; timeZone: string }> {
   const [currency, row] = await Promise.all([
     shopCurrencyName(context.db, context.shopId),
@@ -159,8 +169,8 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
         const bought = key === "gift.purchased";
         const proofsId = bought ? payload.orderId : payload.proofsId;
         values.bill = [
-          ...botMessage(bought ? "自助购买（已发放，待店家核账）\n" : `⛔ 自助购买被拒绝（未发放）：${values.reason ?? ""}\n`, ...(who ? [who] : []),
-            `\n礼物：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n${bought ? `订单：${payload.orderId}\n` : ""}`),
+          ...botMessage(bought ? "充值购买（已发放，待店家核账）\n" : `⛔ 充值购买被拒绝（未发放）：${values.reason ?? ""}\n`, ...(who ? [who] : []),
+            `\n项目：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n${bought ? `订单：${payload.orderId}\n` : ""}${paymentLines(payload.payments)}`),
           // The event names its receipts, which are too big to be kept in it.
           ...(typeof proofsId === "string" ? await readGiftOrderProofs(context.db, context.shopId, proofsId) : []).map((image) => ({ image })),
         ];

@@ -122,6 +122,7 @@ The root `package.json` owns the release SemVer. `bun run version:bump patch|min
 - [截图中的入场失败与时区](docs/pricing-timezone-analysis.md)
 - [UTC 业务时间与 UI 展示时间](docs/utc-time-contract.md)
 - [Architecture](docs/architecture.md)
+- [订单与否决](docs/orders.md)
 - [API Reference](docs/api.md)
 - [商户工作台的开店指引](docs/merchant-setup-guide.md)
 - [快速创建计费](docs/billing-setup.md)

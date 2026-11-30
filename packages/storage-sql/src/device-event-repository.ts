@@ -150,6 +150,11 @@ function toState(row: StateRow): DeviceStateValue {
   };
 }
 
+/** What staff say of an order afterwards, naming it in `payload.orderEventId`. */
+export const ORDER_MARK_EVENTS = { voided: "order.voided", restored: "order.restored" } as const;
+/** Written as the partial index `device_events_order_marks` has it, so that the index serves it. */
+const ORDER_MARKS_CONDITION = "name IN ('order.voided', 'order.restored')";
+
 export function insertEvent(shop: string, event: DeviceEvent): SqlStatement {
   return {
     sql: `INSERT INTO device_events (shop_id, ${eventColumns})
@@ -304,6 +309,16 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
       if (input.excludeCapabilities?.length) {
         conditions.push(`capability NOT IN (${input.excludeCapabilities.map(() => "?").join(", ")})`);
         params.push(...input.excludeCapabilities);
+      }
+      if (input.marksOf) {
+        conditions.push(`${ORDER_MARKS_CONDITION} AND json_extract(payload_json, '$.orderEventId') IN (SELECT value FROM json_each(?))`);
+        params.push(JSON.stringify(input.marksOf));
+      }
+      if (input.orderStatus) {
+        // How an order stands is what the latest mark on it says; one never marked is valid.
+        conditions.push(`COALESCE((SELECT mark.name FROM device_events mark WHERE mark.shop_id = device_events.shop_id
+          AND ${ORDER_MARKS_CONDITION.replaceAll("name", "mark.name")} AND json_extract(mark.payload_json, '$.orderEventId') = device_events.id
+          ORDER BY mark.occurred_at DESC, mark.rowid DESC LIMIT 1), '') ${input.orderStatus === "voided" ? "=" : "!="} '${ORDER_MARK_EVENTS.voided}'`);
       }
       if (input.excludeNames?.length) {
         conditions.push(`name NOT IN (${input.excludeNames.map(() => "?").join(", ")})`);

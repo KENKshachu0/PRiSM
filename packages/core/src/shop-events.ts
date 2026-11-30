@@ -33,14 +33,26 @@ export type EventEffect =
   /** A gift was taken: what use limits of codes and once-per-player gifts count. */
   | { kind: "redemption"; record: RedeemRecord }
   /** The player the event is about was created. */
-  | { kind: "player"; player: Player };
+  | { kind: "player"; player: Player }
+  /** A transfer paid for this and can pay for nothing else. */
+  | { kind: "payment"; receipt: PaymentReceipt };
+
+/** A transfer as read off its screenshot. `paymentTime` is the local time it shows, in `timeZone`. */
+export type PaymentReceipt = {
+  platform: "wechat" | "alipay";
+  orderNumber: string;
+  amountCents: number;
+  paymentTime: string;
+  timeZone: string;
+};
 
 /** What an event keeps saying one of its effects did. One asset effect leaves a record per change. */
 export type EventEffectRecord =
   /** `delta` is in stored units; `reason` tells the changes of one event apart, such as a coupon from the payment. */
   | { kind: "asset"; assetType: string; assetCode: string; delta: number; reason: string }
   | { kind: "redemption"; codeId: string; presentId: string }
-  | { kind: "player" };
+  | { kind: "player" }
+  | { kind: "payment"; platform: PaymentReceipt["platform"]; orderNumber: string };
 
 export type ShopEventStore = {
   /** Writes the event and applies its effects, all or none. Answers the event as it was written. */

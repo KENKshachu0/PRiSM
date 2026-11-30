@@ -1,5 +1,5 @@
 import { readShopModel } from "./shop-model.js";
-import { proofVerificationEnabled, reviewPaymentProofs, invalidProof, incompleteProof, mismatchedProofs, PROOF_MODEL_TIMEOUT_MS } from "./proof-verification.js";
+import { proofVerificationEnabled, reviewPaymentProofs, invalidProof, incompleteProof, mismatchedProofs, recognizedPayments, PROOF_MODEL_TIMEOUT_MS, type RecognizedPayment } from "./proof-verification.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createSqlRepositories, type SqlStatement } from "@prism/storage-sql";
 import { assetEffect, assetQuantityToNatural, diffAssetHoldings, redeemGift, PrismDomainError, type AssetHolding, type AssetLedgerEntry, type EventEffect } from "@prism/core";
@@ -102,9 +102,28 @@ const proofStatements = (shopId: string, orderId: string, proofs: string[]): Sql
 /** Not news: the cart on screen went stale and is shown again, or the player's last purchase is still being reviewed. */
 const NOT_REFUSALS = new Set(["GIFT_CART_EMPTY", "GIFT_CART_CHANGED", "OPERATION_IN_PROGRESS"]);
 
+/** How long the receipts of a refused purchase are kept; the refusal's event stays. */
+export const REFUSED_PROOF_DAYS = 30;
+/** Dated, so that the old ones can be told by their names. */
+const REFUSED_PROOFS = "refused-at:";
+
+/** Drops the receipts of purchases refused too long ago. A shop being exported keeps them until it is done. */
+export function purgeRefusedProofsStatement(db: D1DatabaseLike, now: Date) {
+  const cutoff = new Date(now.getTime() - REFUSED_PROOF_DAYS * 86_400_000).toISOString().slice(0, 10);
+  return db.prepare(`DELETE FROM self_service_gift_order_proofs WHERE rowid IN (SELECT rowid FROM self_service_gift_order_proofs p
+    WHERE p.order_id >= ?1 AND p.order_id < ?2 AND NOT EXISTS(SELECT 1 FROM shop_data_exports e
+      WHERE e.shop_id = p.shop_id AND e.status = 'active' AND e.expires_at > ?3) LIMIT 200)`)
+    .bind(REFUSED_PROOFS, REFUSED_PROOFS + cutoff, now.toISOString());
+}
+
+/** Carried by a purchase's error for the record of its refusal. */
+type Refused = { reason?: string; payments?: RecognizedPayment[] };
+
 /** What the shop is told of a purchase it turned away. */
 export type RefusedGiftPurchase = {
   code: string; message: string; items: SelfServiceGiftOrderItem[]; presentName: string; price: number;
+  /** What the model read off the receipts, in the shop's time zone; none when they were not reviewed. */
+  payments: RecognizedPayment[];
   /** What the receipts are kept under, as an order's are under its number; absent when they could not be kept. */
   proofsId?: string;
 };
@@ -117,10 +136,10 @@ export async function keepRefusedGiftPurchase(db: D1DatabaseLike, shopId: string
   input: { items: GiftCartItem[]; proofs: string[] }, error: unknown): Promise<RefusedGiftPurchase | null> {
   if (!(error instanceof PrismDomainError) || NOT_REFUSALS.has(error.code)) return null;
   const lines = giftCartLines(await listSelfServiceGiftOffers(db, shopId, playerId), input.items);
-  const refusal = { code: error.code, message: (error as PrismDomainError & { reason?: string }).reason ?? error.message,
-    ...orderSummary(lines), price: giftCartTotal(lines) };
+  const { reason, payments = [] } = error as PrismDomainError & Refused;
+  const refusal = { code: error.code, message: reason ?? error.message, ...orderSummary(lines), price: giftCartTotal(lines), payments };
   // Never the operation's id, which the player names: no refusal may take the place of an order's receipts.
-  const proofsId = `refused:${crypto.randomUUID()}`;
+  const proofsId = `${REFUSED_PROOFS}${new Date().toISOString().slice(0, 10)}:${crypto.randomUUID()}`;
   try {
     await createD1Executor(db, shopId).batch(proofStatements(shopId, proofsId, input.proofs));
   } catch (failure) {
@@ -130,7 +149,7 @@ export async function keepRefusedGiftPurchase(db: D1DatabaseLike, shopId: string
   return { ...refusal, proofsId };
 }
 
-/** The order, its receipts, every redemption and the asset ledger commit in one database batch. */
+/** The purchase's event, the transfers that paid, every redemption, the assets and the receipts commit in one database batch. */
 export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; time_zone: string }, playerId: string,
   input: { operationId: string; quote: string; items: GiftCartItem[]; proofs: string[] }): Promise<SelfServiceGiftOrder> {
   const shopId = shop.id;
@@ -151,12 +170,15 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
     if (verify && !config) throw invalidProof("店铺开启了凭证审核，但没有配置审核模型");
     // The shop's zone, never one the player sends: whoever names the zone can make an old payment look recent.
     const review = verify ? await reviewPaymentProofs(db, shopId, config!, input.proofs, total, shop.time_zone) : undefined;
+    const payments = review ? recognizedPayments(review.extracted) : [];
     if (review && !review.passed) {
       // The player reads a general sentence; the shop's record of the refusal keeps why.
       const reason = review.reasons.join("；");
-      if (review.code === "PAYMENT_PROOF_INCOMPLETE") throw incompleteProof(reason);
-      throw review.code === "PAYMENT_PROOF_AMOUNT_MISMATCH" ? mismatchedProofs(reason) : invalidProof(reason);
+      throw Object.assign(review.code === "PAYMENT_PROOF_INCOMPLETE" ? incompleteProof(reason)
+        : review.code === "PAYMENT_PROOF_AMOUNT_MISMATCH" ? mismatchedProofs(reason) : invalidProof(reason), { payments });
     }
+    const receipts: EventEffect[] = (review?.passed ? review.receipts : []).map(({ platform, orderNumber, amountCents, paymentTime }) =>
+      ({ kind: "payment", receipt: { platform, orderNumber, amountCents, paymentTime, timeZone: shop.time_zone } }));
     const now = new Date();
     const existingHoldings = await repos.assets.listAssetHoldings(playerId);
     let holdings: AssetHolding[] = [...existingHoldings];
@@ -193,22 +215,18 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
       }
     }
     const { items, presentName } = orderSummary(lines);
-    statements.push({ sql: "INSERT INTO self_service_gift_orders(shop_id,id,player_id,items_json,price,created_at) VALUES (?,?,?,?,?,?)",
-      params: [shopId, input.operationId, playerId, JSON.stringify(items), total, now.toISOString()] });
     statements.push(...proofStatements(shopId, input.operationId, input.proofs));
-    for (const receipt of review?.passed ? review.receipts : []) statements.unshift({ sql: `INSERT INTO verified_payment_receipts
-      (shop_id,platform,order_number,purchase_id,amount_cents,payment_time,time_zone,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-      params: [shopId, receipt.platform, receipt.orderNumber, input.operationId, receipt.amountCents, receipt.paymentTime, shop.time_zone, now.toISOString()] });
     const order: SelfServiceGiftOrder = {
       orderId: input.operationId, presentName, price: total, items, status: "granted",
       grants: ledger.filter((entry) => entry.delta > 0).map(({ assetType, assetCode, delta }) =>
         ({ assetType, assetCode, quantity: assetQuantityToNatural(assetType, delta) })),
     };
     try {
-      await journaled(repos.events).commit({ id: `self:${input.operationId}`, name: "gift.purchased", playerId, occurredAt: now, payload: { ...order } },
-        [assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...redemptions], statements);
+      await journaled(repos.events).commit({ id: `self:${input.operationId}`, name: "gift.purchased", playerId, occurredAt: now,
+        payload: { ...order, ...(payments.length ? { payments, timeZone: shop.time_zone } : {}) } },
+        [...receipts, assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...redemptions], statements);
     } catch (error) {
-      if (review && String(error).includes("verified_payment_receipts")) throw invalidProof("该平台订单号已用于领取商品");
+      if (review && String(error).includes("verified_payment_receipts")) throw Object.assign(invalidProof("该平台订单号已用于领取商品"), { payments });
       throw error;
     }
     return order;

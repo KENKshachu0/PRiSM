@@ -6,7 +6,7 @@ import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createD1Repositories } from "@prism/adapter-d1";
 import { createD1DatabaseFromSqlite, initializeLocalDatabase } from "../src/local-server.js";
 import {
-  giftCartFrom, readGiftOrderProofs, giftCartLines, giftCartQuote, listSelfServiceGiftOffers, purchaseGiftCart,
+  giftCartFrom, readGiftOrderProofs, purgeRefusedProofsStatement, REFUSED_PROOF_DAYS, giftCartLines, giftCartQuote, listSelfServiceGiftOffers, purchaseGiftCart,
 } from "../src/resources/self-service-gifts.js";
 import { botMessage, botMessageText, maskBotMessagePlayers } from "@prism/core";
 
@@ -49,7 +49,7 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
   // Replaying the operation grants nothing twice.
   await expect(purchaseGiftCart(db, SHOP, "player", input)).rejects.toThrow();
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
-  sqlite.run("CREATE TRIGGER fail_order BEFORE INSERT ON self_service_gift_orders BEGIN SELECT RAISE(ABORT, 'order failed'); END");
+  sqlite.run("CREATE TRIGGER fail_order BEFORE INSERT ON device_events WHEN NEW.name='gift.purchased' BEGIN SELECT RAISE(ABORT, 'order failed'); END");
   await expect(purchaseGiftCart(db, SHOP, "player", await order(db, "player"))).rejects.toThrow("order failed");
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get()).toEqual({ n: 1 });
@@ -127,7 +127,7 @@ test("verified purchases read payment times in the shop's zone and reject duplic
     await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
     expect(await repos.assets.listAssetHoldings("p2")).toEqual([]);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 1 });
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 1 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
     sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','store.proof_verification','true',?)", [new Date().toISOString()]);
     sqlite.run("DELETE FROM app_settings WHERE key='ai.model'");
     await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
@@ -154,7 +154,7 @@ test("one order buys several items by the unit and holds once-only items to one"
     items: [{ presentId: "gift", quantity: 2, price: 1000 }, { presentId: "once", quantity: 1, price: 500 }] });
   expect((await repos.assets.listAssetHoldings("p1")).reduce((sum, holding) => sum + holding.quantity, 0)).toBe(3000);
   expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get()).toEqual({ n: 3 });
-  expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 1 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
   expect((await listSelfServiceGiftOffers(db, "shop", "p1")).map((offer) => offer.limit)).toEqual([99, 0]);
   await expect(purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }]))).rejects.toThrow("购物车是空的");
   sqlite.close();
@@ -189,6 +189,17 @@ test("several transfers pay one cart only when each passes and together they mat
     expect((await repos.assets.listAssetHoldings("p1"))[0]?.quantity).toBe(1000);
     expect(sqlite.query("SELECT order_number, amount_cents FROM verified_payment_receipts ORDER BY order_number").all())
       .toEqual([{ order_number: "11111111111111111111", amount_cents: 600 }, { order_number: "22222222222222222222", amount_cents: 400 }]);
+    // The purchase's event says which transfers paid, with the number and time the model read, and which it used up.
+    const [purchase] = await repos.deviceEvents.listShopEvents!({ names: ["gift.purchased"], limit: 10 });
+    expect(purchase!.payload).toMatchObject({ timeZone: "Asia/Tokyo", payments: [
+      { proof: 1, platform: "wechat", orderNumber: "11111111111111111111", amountCents: 600, paymentTime: expect.any(String) },
+      { proof: 2, platform: "wechat", orderNumber: "22222222222222222222", amountCents: 400, paymentTime: expect.any(String) },
+    ] });
+    expect(purchase!.effects?.filter((effect) => effect.kind === "payment")).toEqual([
+      { kind: "payment", platform: "wechat", orderNumber: "11111111111111111111" },
+      { kind: "payment", platform: "wechat", orderNumber: "22222222222222222222" },
+    ]);
+    expect(sqlite.query("SELECT DISTINCT purchase_id FROM verified_payment_receipts").all()).toEqual([{ purchase_id: purchase!.id }]);
     // A transfer that has paid for something never pays again.
     await expect(buy([again, second])).rejects.toMatchObject({ code: "INVALID_PAYMENT_PROOF" });
   } finally { fetchMock.mockRestore(); sqlite.close(); }
@@ -204,5 +215,17 @@ test("receipts larger than a database row come back whole and in order", async (
   await purchaseGiftCart(db, SHOP, "p1", input);
   expect(await readGiftOrderProofs(db, "shop", input.operationId)).toEqual(input.proofs);
   expect((sqlite.query("SELECT MAX(LENGTH(data)) AS n FROM self_service_gift_order_proofs").get() as { n: number }).n).toBeLessThan(1_000_000);
+  sqlite.close();
+});
+
+test("receipts of refused purchases are removed after a while; an order's are kept", async () => {
+  const { sqlite, db } = fixture();
+  const now = new Date("2026-12-31T08:00:00.000Z");
+  const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  const ids = [`refused-at:${daysAgo(REFUSED_PROOF_DAYS + 1)}:old`, `refused-at:${daysAgo(REFUSED_PROOF_DAYS - 1)}:recent`, "0f8e-order"];
+  for (const id of ids) sqlite.run("INSERT INTO self_service_gift_order_proofs(shop_id,order_id,position,part,data) VALUES ('shop',?,0,0,'x')", [id]);
+  await purgeRefusedProofsStatement(db, now).run();
+  expect(sqlite.query("SELECT order_id FROM self_service_gift_order_proofs ORDER BY order_id").all())
+    .toEqual([{ order_id: "0f8e-order" }, { order_id: ids[1]! }]);
   sqlite.close();
 });

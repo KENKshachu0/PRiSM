@@ -101,3 +101,58 @@ test("a player's asset history reads why off the events, which outlive the resou
   sqlite.run("INSERT INTO device_events(shop_id,id,capability,kind,name,origin,player_id,payload_json,occurred_at) VALUES ('shop','old','shop','signal','assets.recorded','platform','p1','{}',?)", [NOW]);
   expect((await listShopOperationEvents(db, "shop", {})).events.map((event) => event.name)).not.toContain("assets.recorded");
 });
+
+test("orders are the events a player got something in; staff void them without taking anything back", async () => {
+  const { sqlite, db, env, repos, deps } = await fixture();
+  sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','kiosk','kiosk-pub','前台小卖铺','',1)");
+  await deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" });
+  await exchangeShopProduct(db, "shop", "p1", "op-1", "kiosk",
+    { id: "water", name: "矿泉水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }], delivery: { kind: "physical", instructions: "自取" } });
+  // A change to a balance by hand is no order.
+  await deps.staffAssetCommands.adjustWallet({ staffId: "st1", playerId: "p1", amount: 5, reason: "补偿" });
+
+  const app = createApp();
+  const call = async (path: string, body?: unknown, token = "token") => {
+    const answered = await app.fetch(new Request(`https://prism.test/api/v1/shops/shop-pub/staff/${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { cookie: `arcadelink_session=${token}`, origin: "https://prism.test", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }), env);
+    return { status: answered.status, data: ((await answered.json()) as { data: any }).data };
+  };
+  const orders = async (query = "") => ((await call(`orders${query}`)).data.orders as Array<{ id: string; type: string; voided: any; payload: any }>);
+
+  const all = await orders();
+  expect(all.map((order) => order.type).sort()).toEqual(["kiosk", "redeem"]);
+  expect(all.find((order) => order.type === "kiosk")!.payload).toMatchObject({ summary: "矿泉水", costSummary: "1 兑换券", resourceName: "前台小卖铺" });
+  expect((await orders("?type=redeem")).map((order) => order.type)).toEqual(["redeem"]);
+  const kiosk = all.find((order) => order.type === "kiosk")!;
+  const holdings = await repos.assets.listAssetHoldings("p1");
+
+  expect((await call(`orders/${encodeURIComponent(kiosk.id)}/void`, { reason: "没有取货" })).status).toBe(200);
+  expect((await call(`orders/${encodeURIComponent(kiosk.id)}/void`, {})).status).toBe(409);
+  expect(await orders("?status=voided")).toEqual([expect.objectContaining({ id: kiosk.id, voided: expect.objectContaining({ reason: "没有取货" }) })]);
+  expect((await orders("?status=valid")).map((order) => order.type)).toEqual(["redeem"]);
+  // Only marked: nothing is given back or taken, and the order's own event is as it was.
+  expect(await repos.assets.listAssetHoldings("p1")).toEqual(holdings);
+  expect((await orders()).find((order) => order.id === kiosk.id)!.payload).toEqual(kiosk.payload);
+
+  await new Promise((done) => setTimeout(done, 5));
+  expect((await call(`orders/${encodeURIComponent(kiosk.id)}/restore`, {})).status).toBe(200);
+  expect(await orders("?status=voided")).toEqual([]);
+  expect(await orders("?status=valid")).toHaveLength(2);
+  expect((await orders()).every((order) => order.voided === null)).toBe(true);
+
+  const [adjustment] = await repos.deviceEvents.listShopEvents!({ names: ["wallet.adjusted"], limit: 1 });
+  expect((await call(`orders/${encodeURIComponent(adjustment!.id)}/void`, {})).status).toBe(404);
+
+  // Someone who may only look reads the orders and voids none.
+  sqlite.run("INSERT INTO users(id, role, created_at, updated_at) VALUES ('viewer','user',?,?)", [NOW, NOW]);
+  sqlite.run("INSERT INTO auth_sessions(id, user_id, token_hash, expires_at, created_at) VALUES ('as2','viewer',?,?,?)",
+    [await sha256("viewer-token"), new Date(Date.now() + 3600_000).toISOString(), NOW]);
+  sqlite.run("INSERT INTO staff_users(shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('shop','s-view','viewer','只读','h','s','viewer','active',?,?)", [NOW, NOW]);
+  sqlite.run("INSERT INTO shop_staff_accounts(shop_id,user_id,staff_id) VALUES ('shop','viewer','s-view')");
+  sqlite.run("INSERT INTO shop_members(id, shop_id, user_id, role, created_at) VALUES ('m2','shop','viewer','manager',?)", [NOW]);
+  expect((await call("orders", undefined, "viewer-token")).status).toBe(200);
+  expect((await call(`orders/${encodeURIComponent(kiosk.id)}/void`, {}, "viewer-token")).status).toBe(403);
+});

@@ -11,6 +11,7 @@ import { useSearchParams } from "react-router-dom";
 import { Api, api, type Resource } from "../../api";
 import { useI18n } from "../../i18n";
 import { ShopOperationHistory } from "./OperationHistory";
+import { ShopOrders } from "./Orders";
 import { shopApi } from "../BillingPages";
 import { BillTimeline, BillTotal } from "../BillTimeline";
 import { displayDateTime } from "../bill-time";
@@ -76,10 +77,11 @@ function ReportsContent() {
   const { shopId, shopCode, timeZone } = useMerchant();
   const request = useStaffApi();
   const [searchParams, setSearchParams] = useSearchParams();
-  const view = searchParams.get("view") === "operations" ? "operations" : "overview";
-  const setView = (next: "overview" | "operations") => {
+  const requestedView = searchParams.get("view");
+  const view = requestedView === "operations" || requestedView === "orders" ? requestedView : "overview";
+  const setView = (next: "overview" | "orders" | "operations") => {
     const updated = new URLSearchParams(searchParams);
-    if (next === "operations") updated.set("view", "operations");
+    if (next !== "overview") updated.set("view", next);
     else updated.delete("view");
     setSearchParams(updated, { replace: true });
   };
@@ -268,6 +270,7 @@ function ReportsContent() {
         {(
           [
             ["overview", "经营与结账"],
+            ["orders", "订单"],
             ["operations", "操作记录"],
           ] as const
         ).map(([key, label]) => (
@@ -288,7 +291,12 @@ function ReportsContent() {
       </div>
       {exportError && <p role="alert" className="text-sm text-coral">{exportError}</p>}
 
-      {view === "operations" ? (
+      {view === "orders" ? (
+        <section className="grid gap-4 rounded-2xl border border-ink/10 bg-panel p-5 shadow-soft" aria-label={t("订单")}>
+          <h3 className="text-base font-semibold">{t("订单")}</h3>
+          <ShopOrders refreshSignal={refreshSignal} />
+        </section>
+      ) : view === "operations" ? (
         <section
           className="grid gap-4 rounded-2xl border border-ink/10 bg-panel p-5 shadow-soft"
           aria-label={t("操作记录")}

@@ -679,7 +679,7 @@ playerRouter.post("/self-service-gifts", async (c) => {
         log.error("recording a refused purchase failed", { event: "refused_purchase_unrecorded", shopId: shop.id, playerId: player.id, error: failure });
         return null;
       });
-      if (refused) await publish({ name: "gift.purchase.refused", playerId: player.id, payload: { ...refused } });
+      if (refused) await publish({ name: "gift.purchase.refused", playerId: player.id, payload: { ...refused, timeZone: shop.time_zone } });
       throw error;
     });
     return c.json({ order }, 201);

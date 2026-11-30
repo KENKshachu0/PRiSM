@@ -1,6 +1,10 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { Env } from "../bindings.js";
 import { isDeploymentMaintenance } from "../deployment-gate.js";
+import { purgeRefusedProofsStatement } from "../resources/self-service-gifts.js";
+import { logger } from "../log.js";
+
+const log = logger("cron");
 
 export async function purgeExpiredPlatformState(
   env: { DB: D1DatabaseLike },
@@ -47,6 +51,9 @@ export async function purgeExpiredPlatformState(
       "DELETE FROM page_reports WHERE rowid IN (SELECT rowid FROM page_reports WHERE reported_at < ? ORDER BY reported_at LIMIT 500)",
     ).bind(historyCutoff),
   ]);
+  // A statement of its own: it holds large rows, and its failing should cost no other cleanup.
+  await purgeRefusedProofsStatement(env.DB, now).run()
+    .catch((error: unknown) => log.error("removing old receipts of refused purchases failed", { event: "refused_proofs_unpurged", error }));
 }
 
 export async function handleScheduledCron(

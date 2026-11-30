@@ -937,7 +937,7 @@ describe("self-service purchase through the page action", () => {
       }), env);
       expect(((await closed.json()) as { data: { ok: boolean; page: Page } }).data.page.blocks.map((block) => block.kind))
         .toEqual(["segments"]);
-      expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 1 });
+      expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
 
       // A once-only item already claimed is in no cart: its checkout is empty.
       sqlite.run("UPDATE presents SET once_per_player=1 WHERE id='gift'");
@@ -1063,7 +1063,7 @@ it("tests receipt recognition using saved recipient rules without granting or re
     expect(passed).toMatchObject({ passed: true, timeZone: "Asia/Shanghai" });
     expect(passed.extracted.recipient).toBe("月见游戏室");
     expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 0 });
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
     recipient = "其他收款方";
     expect((await test()).reasons[0]).toContain("关键词不匹配");
     recipient = "月见游戏室";

@@ -76,7 +76,6 @@ describe("sqliteSchema", () => {
       "resource_shop_cart_views",
       "self_service_gift_offers",
       "self_service_gift_order_proofs",
-      "self_service_gift_orders",
       "session_pricing_releases",
       "sessions",
       "settlement_adjustments",

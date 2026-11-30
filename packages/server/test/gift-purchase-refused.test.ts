@@ -79,16 +79,20 @@ test("a refused receipt leaves a record with why and the picture, and tells the 
     expect(events()).toHaveLength(1);
     expect(refused).toMatchObject({ name: "gift.purchase.refused", playerId: "p1", payload: {
       code: "PAYMENT_PROOF_AMOUNT_MISMATCH", message: "金额不符：识别到合计 ¥5.00，目标 ¥20.00", presentName: "充值 ×2", price: 2000,
-      items: [{ presentId: "gift", quantity: 2, price: 1000 }],
+      items: [{ presentId: "gift", quantity: 2, price: 1000 }], timeZone: "Asia/Shanghai",
+      payments: [{ proof: 1, platform: "wechat", orderNumber: "11111111111111111111", amountCents: 500, paymentTime: expect.any(String) }],
     } });
+    expect(refused!.payload.proofsId).toStartWith("refused-at:");
     expect(await readGiftOrderProofs(db, "shop", refused!.payload.proofsId)).toEqual([PROOF]);
     // The shop's bots hear it with why and the picture.
     expect(announced.map((event) => event.key)).toEqual(["gift.purchase.refused"]);
-    expect(JSON.stringify(announced[0]!.values.bill)).toContain("自助购买被拒绝（未发放）：金额不符");
+    expect(JSON.stringify(announced[0]!.values.bill)).toContain("充值购买被拒绝（未发放）：金额不符");
+    // What the model read off the receipt goes with the refusal, for staff to look up.
+    expect(JSON.stringify(announced[0]!.values.bill)).toContain("订单号 11111111111111111111");
     expect(announced[0]!.values.bill.at(-1)).toEqual({ image: PROOF });
 
     // Nothing was sold, and the transfer can still pay for something.
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM self_service_gift_orders").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
     expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 0 });
 
     // The model not answering is a refusal the shop has to hear of too.

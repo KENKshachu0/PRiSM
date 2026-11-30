@@ -30,6 +30,7 @@ import { confirmPlatformBinding } from "./binding.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
 import { runPlayerOperation } from "./player-operation.js";
 import { listShopOperationEvents } from "../../events/operation-history.js";
+import { listShopOrders, markShopOrder } from "../../resources/orders.js";
 import { withPrismAccountIdentities } from "./shop-player-identities.js";
 import {
   toGrantAssetsView,
@@ -976,6 +977,30 @@ staffRouter.get("/events", async (c) => {
     before: c.req.query("before"),
   }));
 });
+
+staffRouter.get("/orders", async (c) => {
+  const shop = getShop(c);
+  await staffPrincipal(c, shop, true);
+  return c.json(await listShopOrders(c.env.DB, shop.id, {
+    type: c.req.query("type"),
+    status: c.req.query("status"),
+    playerId: c.req.query("playerId"),
+    limit: c.req.query("limit"),
+    before: c.req.query("before"),
+  }));
+});
+
+for (const [action, voided] of [["void", true], ["restore", false]] as const) {
+  staffRouter.post(`/orders/:orderId/${action}`, async (c) => {
+    const shop = getShop(c);
+    const principal = await staffPrincipal(c, shop);
+    if (principal.staffRole === "viewer") jsonError(403, "只读员工不能否决订单", "FORBIDDEN");
+    const { reason } = z.object({ reason: z.string().trim().max(500).optional() }).parse(await c.req.json().catch(() => ({})));
+    await markShopOrder(c.env.DB, shop.id, getShopDeps(c).repositories.events,
+      { orderId: c.req.param("orderId"), voided, staffId: principal.staffId, ...(reason ? { reason } : {}) });
+    return c.json({ ok: true });
+  });
+}
 
 staffRouter.get("/settings", async (c) => {
   // This settings DTO contains HA / TTLock access tokens and Hinata passwords.

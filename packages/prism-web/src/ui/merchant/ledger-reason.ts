@@ -9,7 +9,7 @@ export type LedgerWhy = {
 const EVENT_TITLES: Record<string, string> = {
   "checkout.settled": "结账",
   "gift.redeemed": "兑换码兑换",
-  "gift.purchased": "自助购买",
+  "gift.purchased": "充值购买",
   "kiosk.exchanged": "小卖铺兑换",
   "wallet.adjusted": "调整余额",
   "assets.adjusted": "调整资产",

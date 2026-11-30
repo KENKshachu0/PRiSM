@@ -1,6 +1,6 @@
 # 店铺 JSON 数据备份与迁移
 
-店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**，v8 格式还需要 **0072_shop_backup_v8_tables.sql**，v9 还需要 **20261130041402_asset_changes_into_events.sql**（新纳入备份的表在导出时加写锁、改动时让已检查的导入失效）。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
+店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**，v8 格式还需要 **0072_shop_backup_v8_tables.sql**，v9 还需要 **20261130041402_asset_changes_into_events.sql** 和 **20261130044745_orders_from_events.sql**（新纳入备份的表在导出时加写锁、改动时让已检查的导入失效）。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
 
 ## 备份范围
 
@@ -63,7 +63,7 @@ prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：�
 
 上述是结构示意，不能直接导入。每行省略 `shop_id`，其余字段是数据库原始列和值；`device_capabilities.secret_json` 中的密钥以明文导出。
 
-旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；
+旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）和 `self_service_gift_orders`（订单就是购买事件，见迁移 `20261130044745_orders_from_events.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；
 
 当前导出 **v9**。与 v8 相比去掉 `asset_transactions`、`asset_ledger_entries` 两张表，`device_events` 增加 `effects_json` 列：资产历史随事件日志一起备份。导入 v1–v8 的业务备份时，这两张表照常上传和校验，应用时按与迁移 `20261130041402_asset_changes_into_events.sql` 相同的语句转成 `assets.recorded` 事件（`assetHistoryEventStatements`），不再存成表。v8 的内容与格式见下一段。
 

@@ -446,17 +446,17 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   ...attempt(["账单"], "wallet.adjust", "调整余额", {
     refused: { text: refused("调整余额"), reasonSample: "余额不足" },
   }),
-  ...attempt(["账单"], "redeem", "兑换", {
-    refused: { text: refused("兑换"), reasonSample: "余额不足" },
+  ...attempt(["账单"], "redeem", "兑换码兑换被拒绝", {
+    refused: { text: refused("用兑换码兑换"), reasonSample: "兑换码已用完" },
   }),
-  ...attempt(["账单"], "gift.purchase", "自助购买", {
+  ...attempt(["账单"], "gift.purchase", "充值购买被拒绝", {
     refused: {
       text: "{bill}",
       reasonSample: "金额不符：识别到合计 ¥5.00，目标 ¥50.00",
       params: {
         bill: {
           label: "购买凭据",
-          sample: "⛔ 自助购买被拒绝（未发放）：金额不符：识别到合计 ¥5.00，目标 ¥50.00\n小明\n礼物：新手礼包\n金额：50 元\n（附转账凭证截图）",
+          sample: "⛔ 充值购买被拒绝（未发放）：金额不符：识别到合计 ¥5.00，目标 ¥50.00\n小明\n项目：50 元余额\n金额：50 元\n付款：微信 · 订单号 4200001234567890 · 2026-11-29 14:30:00 · 5 元\n（附转账凭证截图）",
         },
       },
     },
@@ -486,16 +486,26 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact(["账单"], "gift.purchased", "自助礼物待核账", "{bill}", {
+  fact(["账单"], "gift.purchased", "充值购买（待核账）", "{bill}", {
     params: {
       bill: {
         label: "购买凭据",
-        sample: "自助购买（已发放，待店家核账）\n小明\n礼物：新手礼包\n金额：50 元\n订单：A1B2C3\n（附转账凭证截图）",
+        sample: "充值购买（已发放，待店家核账）\n小明\n项目：50 元余额\n金额：50 元\n订单：A1B2C3\n付款：微信 · 订单号 4200001234567890 · 2026-11-29 14:30:00 · 50 元\n（附转账凭证截图）",
       },
     },
   }),
   fact(["账单"], "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
-  fact(["账单"], "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
+  fact(["账单"], "gift.redeemed", "兑换码兑换", "🎁 {player} 用兑换码兑换了「{item}」", {
+    params: {
+      item: { label: "兑换内容", sample: "开业礼包", from: ({ payload }) => str(payload.presentName) || "礼物" },
+    },
+  }),
+  fact(["账单"], "kiosk.exchanged", "小卖铺兑换", "🛒 {player} 在 {device} 兑换了 {item}（花费 {cost}）", {
+    params: {
+      item: { label: "兑换的商品", sample: "可乐 ×2", from: ({ payload }) => str(payload.summary) || "商品" },
+      cost: { label: "花费", sample: "4 兑换券", from: ({ payload }) => str(payload.costSummary) || "-" },
+    },
+  }),
 
   ...attempt(
     ["门禁与环境"],

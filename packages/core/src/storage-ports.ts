@@ -282,6 +282,10 @@ export type ListShopEventsInput = {
   excludeCapabilities?: readonly string[];
   names?: readonly string[];
   excludeNames?: readonly string[];
+  /** Orders that staff have voided and not restored, or all the others. */
+  orderStatus?: "valid" | "voided";
+  /** The marks put on these orders. */
+  marksOf?: readonly string[];
   playerId?: string;
   limit: number;
   before?: string;
