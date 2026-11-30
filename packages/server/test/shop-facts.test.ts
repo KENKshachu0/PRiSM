@@ -296,7 +296,7 @@ describe("shop facts", () => {
     expect(told.map((frame) => [frame.key, said(frame)])).toEqual([
       ["card.bound", "💳 <小明> 添加了一张 Aime 卡"],
       ["coin.auto.sent", "🪙 <小明> 刷卡后，舞萌 自动投了一枚币"],
-      ["coin.sent", "🪙 <小明> 在扫码页给 舞萌 投币"],
+      ["coin.sent", "🪙 <小明> 在扫码页给 舞萌 投币 1 枚"],
       ["card.consumed", "💳 <小明> 在 舞萌 刷卡"],
       ["card.consumed", "💳 <小明> 在 舞萌 虚拟刷卡"],
     ]);
@@ -416,11 +416,11 @@ describe("shop facts", () => {
       heard("power.on.refused", { deviceId: "m1", capability: "power", playerId: null, payload: { code: "SOMETHING_NEW", message: "请先开机" } }),
     ]);
     expect(told.map((frame) => [frame.key, frame.via, frame.resourceName, frame.botId ?? null, said(frame)])).toEqual([
-      ["session.started", "page", "舞萌", null, "🚪 <小明> 在扫码页入场"],
+      ["session.started", "page", "舞萌", null, "🚪 <小明> 在扫码页入场（标准计费）"],
       // Without a bill to word, the amount alone.
       ["checkout.settled", "page", "", null, "🧾 <小明> 结账 25"],
       // Through a bot: that bot answered it already and is not told again.
-      ["wallet.adjusted", "bot", "", "bot-1", "💰 <小明> 余额调整 -5"],
+      ["wallet.adjusted", "bot", "", "bot-1", "💰 <小明> 余额调整 -5（后台调整）"],
       ["coin.refused", "page", "舞萌", null, "⛔ <小明> 在扫码页投币被拒绝：达到机台投币上限"],
       // A reason the platform has no word for is told in the refusal's own.
       ["power.on.refused", "page", "舞萌", null, "⛔ 店员 在扫码页开机被拒绝：请先开机"],

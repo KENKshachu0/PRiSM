@@ -23,7 +23,7 @@ describe("what the platform tells a bot to say", () => {
 
   it("says where an attempt came from, and why it did not go through", () => {
     expect(words(announcementMessage({ ...place, key: "power.on.sent", player: alice, via: "page" }))).toBe("✅ <Alice> 在扫码页开启了 舞萌");
-    expect(words(announcementMessage({ ...place, key: "coin.sent", player: alice, via: "bot" }))).toBe("🪙 <Alice> 通过 Bot 给 舞萌 投币");
+    expect(words(announcementMessage({ ...place, key: "coin.sent", player: alice, via: "bot", values: { coins: "1" } }))).toBe("🪙 <Alice> 通过 Bot 给 舞萌 投币 1 枚");
     expect(words(announcementMessage({ ...place, key: "coin.auto.sent", player: alice, via: "system" }))).toBe("🪙 <Alice> 刷卡后，舞萌 自动投了一枚币");
     expect(words(announcementMessage({ ...place, key: "coin.refused", player: alice, via: "page", values: { reason: "达到机台投币上限" } })))
       .toBe("⛔ <Alice> 在扫码页投币被拒绝：达到机台投币上限");
