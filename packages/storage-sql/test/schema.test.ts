@@ -40,18 +40,13 @@ describe("sqliteSchema", () => {
       "app_settings",
       "asset_definitions",
       "asset_holdings",
-      "cashier_payments",
       "cashier_profiles",
-      "checkout_report_states",
       "checkout_timelines",
       "device_capabilities",
-      "device_commands",
       "device_operations",
       "device_state",
-      "device_states",
       "ha_event_connections",
       "identity_groups",
-      "machine_connections",
       "operation_locks",
       "player_cards",
       "player_checkouts",
@@ -172,14 +167,6 @@ describe("sqliteSchema", () => {
       "metadata_json",
     ]);
 
-    expect(() => db.run(
-      "INSERT INTO device_commands (id, type, device_id, target_kind, executor_kind, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      ["hinata-command", "coin", "machine-1", "game_machine", "hinata_io", "acked", "2026-08-15T00:00:00.000Z"],
-    )).not.toThrow();
-    expect(db.query<{ name: string }, []>(
-      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'device_states'",
-    ).all().map((row) => row.name)).toContain("idx_device_states_reported_at");
-
     // The device event tables are read by code and inferred by the backup format
     // from sqliteSchema, so their columns must match the D1 migration exactly.
     const runtime = new Database(":memory:");
@@ -287,25 +274,6 @@ describe("sqliteSchema", () => {
       ["redeem-1", "player-1", "code-1", "present-1", "2026-06-07T10:06:00.000Z"],
     );
     db.run(
-      "INSERT INTO device_commands (id, type, device_id, target_kind, executor_kind, player_id, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      ["command-1", "coin", "machine-1", "game_machine", "machine_ws", "player-1", "pending", "2026-06-07T10:07:00.000Z"],
-    );
-    db.run(
-      "INSERT INTO device_states (device_id, type, target_kind, executor_kind, label, status, state, metadata_json, reported_at, reported_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        "machine-1",
-        "power.on",
-        "facility",
-        "home_assistant",
-        "Cabinet 1",
-        "online",
-        "on",
-        JSON.stringify({ voltage: 220 }),
-        "2026-06-07T10:07:30.000Z",
-        "agent-1",
-      ],
-    );
-    db.run(
       "INSERT INTO settlements (id, session_id, subtotal, total, status, settled_at) VALUES (?, ?, ?, ?, ?, ?)",
       ["settlement-1", "session-1", 20, 20, "settled", "2026-06-07T10:08:00.000Z"],
     );
@@ -396,8 +364,6 @@ describe("sqliteSchema", () => {
     expect(db.query("SELECT COUNT(*) AS count FROM api_tokens WHERE role = 'integration'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM app_settings WHERE key = 'store.profile'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM player_identities WHERE provider = 'qq'").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM device_commands").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM device_states WHERE status = 'online'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM settlements").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM settlement_charge_items").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM settlement_adjustments").get()).toEqual({ count: 1 });

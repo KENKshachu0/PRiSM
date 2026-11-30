@@ -1725,7 +1725,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     checkout("archived", "mine", "2026-06-01T10:00:00.000Z", 500);
     checkout("theirs", "other", "2026-10-02T10:00:00.000Z", 999);
     sqlite.run(
-      "INSERT INTO checkout_report_states(shop_id,checkout_id,archived,updated_at,updated_by) VALUES (?,'archived',1,CURRENT_TIMESTAMP,'staff')",
+      "INSERT INTO shop_events(shop_id,id,capability,kind,name,origin,player_id,staff_id,payload_json,occurred_at) VALUES (?,'ev_arch_1','shop','signal','checkout.archived','staff','mine','staff','{\"checkoutId\":\"archived\"}',CURRENT_TIMESTAMP)",
       [shopId],
     );
     const headers = { Authorization: `Bearer ${staffSessionToken}` };
@@ -1853,18 +1853,18 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     addCheckout("co_today_1", "p_a", "s_1", 2500, todayEarlyUtc);
     addCheckout("co_today_2", "p_b", "s_today_2", 1500, todayNoonUtc);
     sqlite.run(
-      "INSERT INTO cashier_payments(shop_id,checkout_id,staff_id,method,collected_at) VALUES (?,'co_today_2','staff_1','wechat',?)",
-      [shopId, todayNoonUtc],
+      "UPDATE player_checkouts SET cashier_staff_id='staff_1',cashier_method='wechat',cashier_collected_at=? WHERE shop_id=? AND id='co_today_2'",
+      [todayNoonUtc, shopId],
     );
     addCheckout("co_archived", "p_a", "s_archived", 9900, todayNoonUtc);
     sqlite.run(
-      "INSERT INTO checkout_report_states(shop_id,checkout_id,archived,updated_at,updated_by) VALUES (?,'co_archived',1,CURRENT_TIMESTAMP,'staff_1')",
+      "INSERT INTO shop_events(shop_id,id,capability,kind,name,origin,player_id,staff_id,payload_json,occurred_at) VALUES (?,'ev_arch_2','shop','signal','checkout.archived','staff','p_a','staff_1','{\"checkoutId\":\"co_archived\"}',CURRENT_TIMESTAMP)",
       [shopId],
     );
     addCheckout("co_yesterday", "p_b", "s_2", 1000, yesterdayAfternoonUtc);
     sqlite.run(
-      "INSERT INTO cashier_payments(shop_id,checkout_id,staff_id,method,collected_at) VALUES (?,'co_yesterday','staff_1','cash',?)",
-      [shopId, yesterdayAfternoonUtc],
+      "UPDATE player_checkouts SET cashier_staff_id='staff_1',cashier_method='cash',cashier_collected_at=? WHERE shop_id=? AND id='co_yesterday'",
+      [yesterdayAfternoonUtc, shopId],
     );
     addCheckout("co_prev", "p_b", "s_prev", 4000, prevPeriodNoonUtc);
 

@@ -909,18 +909,22 @@ merchantResourceRouter.get("/login-events", async (c) => {
   }
   if (shopId) { where.push("shops.id=?"); bindings.push(shopId); }
   if (machineId) { where.push("machines.id=?"); bindings.push(machineId); }
-  const sql = `SELECT e.id, e.created_at AS createdAt, e.result, e.risk_result AS riskResult,
-    e.response_code AS responseCode, e.error_message AS errorMessage,
-    e.distance_meters AS distanceMeters, machines.name AS machineName,
+  const sql = `SELECT e.id, e.occurred_at AS createdAt,
+    json_extract(e.payload_json, '$.result') AS result,
+    json_extract(e.payload_json, '$.riskResult') AS riskResult,
+    json_extract(e.payload_json, '$.responseCode') AS responseCode,
+    json_extract(e.payload_json, '$.errorMessage') AS errorMessage,
+    json_extract(e.payload_json, '$.distanceMeters') AS distanceMeters,
+    machines.name AS machineName,
     shops.name AS shopName, i.display_name AS userName, cards.label AS cardLabel
-    FROM machine_login_events e
-    LEFT JOIN machines ON machines.id=e.machine_id
-    LEFT JOIN shops ON shops.id=machines.shop_id
-    LEFT JOIN users ON users.id=e.user_id
+    FROM shop_events e
+    LEFT JOIN machines ON machines.id=e.device_id
+    LEFT JOIN shops ON shops.id=e.shop_id
+    LEFT JOIN users ON users.id=json_extract(e.payload_json, '$.userId')
     LEFT JOIN auth_identities i ON i.id=(SELECT id FROM auth_identities WHERE user_id=users.id AND provider='munet' ORDER BY created_at LIMIT 1)
-    LEFT JOIN cards ON cards.id=e.card_id
-    ${where.length ? "WHERE " + where.join(" AND ") : ""}
-    ORDER BY e.created_at DESC LIMIT ?`;
+    LEFT JOIN cards ON cards.id=json_extract(e.payload_json, '$.cardId')
+    WHERE e.name='machine.login' ${where.length ? "AND " + where.join(" AND ") : ""}
+    ORDER BY e.occurred_at DESC, e.id DESC LIMIT ?`;
   const result = await c.env.DB.prepare(sql).bind(...bindings, limit).all();
   return c.json({ events: result.results });
 });
@@ -1755,12 +1759,12 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
   if (!await canConfigureResource(c, user, machine.shop_id))
     jsonError(403, "只读账号不能配置资源", "FORBIDDEN");
   const used = await c.env.DB.prepare(
-    `SELECT 1 FROM machine_login_events WHERE machine_id=?
+    `SELECT 1 FROM shop_events WHERE shop_id=? AND device_id=? AND name='machine.login'
      UNION ALL SELECT 1 FROM player_operations WHERE device_id=?
      UNION ALL SELECT 1 FROM device_operations WHERE shop_id=? AND device_id=?
      UNION ALL SELECT 1 FROM resource_occupancies WHERE shop_id=? AND resource_id=?
      UNION ALL SELECT 1 FROM (${liveSeatsSql}) ts WHERE ts.shop_id=? AND ts.machine_id=? LIMIT 1`,
-  ).bind(id, id, machine.shop_id, id, machine.shop_id, id, machine.shop_id, id).first();
+  ).bind(machine.shop_id, id, id, machine.shop_id, id, machine.shop_id, id, machine.shop_id, id).first();
   if (used) jsonError(409, "资源已有使用记录，请改为停用", "MACHINE_HAS_HISTORY");
   const priorCaps = await storedCapabilities(c.env.DB, machine.shop_id, id);
 

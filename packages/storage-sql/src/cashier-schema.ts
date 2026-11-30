@@ -9,15 +9,6 @@ export const cashierSchema = [
   UNIQUE (shop_id, card_kind, card_uid),
   FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id)
 )`,
-  `CREATE TABLE IF NOT EXISTS cashier_payments (
-  shop_id TEXT NOT NULL DEFAULT 'legacy',
-  checkout_id TEXT NOT NULL,
-  staff_id TEXT NOT NULL,
-  method TEXT NOT NULL CHECK (method IN ('wechat','alipay','cash','other')),
-  collected_at TEXT NOT NULL,
-  PRIMARY KEY (shop_id, checkout_id),
-  FOREIGN KEY (shop_id, checkout_id) REFERENCES player_checkouts(shop_id, id)
-)`,
   `CREATE TRIGGER IF NOT EXISTS cashier_no_asset_holdings_insert
 BEFORE INSERT ON asset_holdings
 WHEN EXISTS (SELECT 1 FROM cashier_profiles WHERE shop_id=NEW.shop_id AND player_id=NEW.player_id)

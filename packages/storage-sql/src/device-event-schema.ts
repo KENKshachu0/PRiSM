@@ -133,6 +133,8 @@ export const deviceEventSchema = [
   `CREATE INDEX IF NOT EXISTS shop_events_operation ON shop_events(shop_id, operation_id)`,
   // Reading what changed (a player's asset history, grants in a period) looks only at events with asset effects.
   `CREATE INDEX IF NOT EXISTS shop_events_order_marks ON shop_events(shop_id, json_extract(payload_json, '$.orderEventId'), occurred_at) WHERE name IN ('order.voided', 'order.restored')`,
+  `CREATE INDEX IF NOT EXISTS shop_events_checkout_marks ON shop_events(shop_id, json_extract(payload_json, '$.checkoutId'), occurred_at DESC, id DESC) WHERE name IN ('checkout.archived', 'checkout.restored')`,
+  `CREATE INDEX IF NOT EXISTS shop_events_machine_logins ON shop_events(occurred_at DESC, id DESC) WHERE name = 'machine.login'`,
   `CREATE INDEX IF NOT EXISTS shop_events_asset_effects ON shop_events(shop_id, occurred_at, id) WHERE ${ASSET_EFFECTS_CONDITION}`,
   `CREATE INDEX IF NOT EXISTS shop_events_player_asset_effects ON shop_events(shop_id, player_id, occurred_at, id) WHERE ${ASSET_EFFECTS_CONDITION}`,
   `CREATE INDEX IF NOT EXISTS shop_events_via ON shop_events(shop_id, via_resource_id, occurred_at) WHERE via_resource_id IS NOT NULL`,

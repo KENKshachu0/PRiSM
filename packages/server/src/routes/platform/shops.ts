@@ -520,7 +520,7 @@ shopsRouter.delete("/:id", async (c) => {
   }
 
   const used = await c.env.DB.prepare(
-    "SELECT 1 FROM players WHERE shop_id=? UNION ALL SELECT 1 FROM player_operations WHERE shop_id=? UNION ALL SELECT 1 FROM machine_login_events e JOIN machines m ON m.id=e.machine_id WHERE m.shop_id=? LIMIT 1",
+    "SELECT 1 FROM players WHERE shop_id=? UNION ALL SELECT 1 FROM player_operations WHERE shop_id=? UNION ALL SELECT 1 FROM shop_events WHERE shop_id=? LIMIT 1",
   )
     .bind(shopId, shopId, shopId)
     .first();

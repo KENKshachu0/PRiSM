@@ -39,6 +39,43 @@ export const extraSchema = [
  FOREIGN KEY(shop_id,staff_id) REFERENCES staff_users(shop_id,id))`,
 ] as const;
 
+/**
+ * v1 to v11 files stored cashier payments and checkout report archive flags in
+ * separate tables; v12 folds cashier payments onto `player_checkouts` and turns
+ * checkout archive flags into `shop_events`.
+ */
+const v11LegacySchema = [
+  `CREATE TABLE IF NOT EXISTS player_checkouts (
+    shop_id TEXT NOT NULL DEFAULT 'legacy',
+    id TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    subtotal INTEGER NOT NULL CHECK (typeof(subtotal) = 'integer'),
+    total INTEGER NOT NULL CHECK (typeof(total) = 'integer'),
+    status TEXT NOT NULL CHECK (status IN ('settled')),
+    settled_at TEXT NOT NULL,
+    FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
+    PRIMARY KEY (shop_id, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS cashier_payments (
+    shop_id TEXT NOT NULL DEFAULT 'legacy',
+    checkout_id TEXT NOT NULL,
+    staff_id TEXT NOT NULL,
+    method TEXT NOT NULL CHECK (method IN ('wechat','alipay','cash','other')),
+    collected_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, checkout_id),
+    FOREIGN KEY (shop_id, checkout_id) REFERENCES player_checkouts(shop_id, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS checkout_report_states (
+    shop_id TEXT NOT NULL DEFAULT 'legacy',
+    checkout_id TEXT NOT NULL,
+    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    PRIMARY KEY (shop_id, checkout_id),
+    FOREIGN KEY (shop_id, checkout_id) REFERENCES player_checkouts(shop_id, id)
+  )`,
+] as const;
+
 /** v7 files do not say whether a seat opened its entry session (`entry_owned`, added in v8). */
 const v7SeatSchema = [
   `CREATE TABLE IF NOT EXISTS table_seats (
@@ -233,7 +270,6 @@ export const fullBusinessTables = [
   "shop_events",
   "device_state",
   "account_links",
-  "checkout_report_states",
   "identity_groups",
   "shop_nodes",
   "self_service_gift_offers",
@@ -271,8 +307,8 @@ const v2BusinessTables = [
   "account_links",
   "checkout_report_states",
 ] as const;
-export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable;
-/** The tables the current format (v10) carries; export writes exactly these. */
+export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable | "cashier_payments";
+/** The tables the current format (v12) carries; export writes exactly these. */
 export const currentTablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? fullBusinessTables : fullConfigurationTables;
 const v7TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
@@ -328,7 +364,7 @@ function buildSchemas(tables: readonly FullTable[], ddl: readonly string[]) {
   return result;
 }
 
-/** The current (v11) table shapes. */
+/** The current (v12) table shapes. */
 export const schemas = buildSchemas(fullBusinessTables, [...sqliteSchema, ...extraSchema]);
 // Backups up to v10 name the event log `device_events`; v9/v10 share the current columns.
 schemas.device_events = schemas.shop_events;
@@ -345,26 +381,37 @@ for (const table of ["device_capabilities", "device_state"] as const)
     ...schemas[table],
     foreignKeys: [...schemas[table].foreignKeys, { table: "machines", columns: ["device_id"], referenced: ["id"] }],
   };
+const v11PlayerCheckouts: TableSchema = {
+  ...schemas.player_checkouts,
+  columns: schemas.player_checkouts.columns.filter((c) => !c.name.startsWith("cashier_")),
+  enums: schemas.player_checkouts.enums.filter((e) => !e.column.startsWith("cashier_")),
+};
+const v11Legacy = buildSchemas(["cashier_payments", "checkout_report_states"], v11LegacySchema);
+const v11Schemas = { ...schemas, cashier_payments: v11Legacy.cashier_payments, checkout_report_states: v11Legacy.checkout_report_states, player_checkouts: v11PlayerCheckouts };
 const v4Operations = buildSchemas(["device_operations"], v4OperationSchema).device_operations;
 const v5Events = buildSchemas(["device_events"], v5EventSchema).device_events;
 const v6Seat = buildSchemas(["mahjong_seats"], v6SeatSchema).mahjong_seats;
 /** v8 events did not say what they changed; its two asset tables did. */
-const v8Schemas = { ...schemas, device_events: { ...schemas.shop_events,
+const v8Schemas = { ...v11Schemas, device_events: { ...schemas.shop_events,
   columns: schemas.shop_events.columns.filter((column) => column.name !== "effects_json") } };
 const v7Schemas = { ...v8Schemas, table_seats: buildSchemas(["table_seats"], v7SeatSchema).table_seats };
 const v6Schemas = { ...v7Schemas, mahjong_seats: v6Seat };
 const v5Schemas = { ...v6Schemas, device_events: v5Events };
 const v4Schemas = { ...v5Schemas, device_operations: v4Operations };
-const v3Schemas = buildSchemas(v3BusinessTables, [...v3MachineSchema, ...sqliteSchema, ...extraSchema, ...v6SeatSchema, ...v5EventSchema]);
+const v3Schemas = buildSchemas([...v3BusinessTables, "cashier_payments"], [...v3MachineSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema, ...v5EventSchema]);
 for (const table of ["device_capabilities", "device_state"] as const) v3Schemas[table] = schemas[table];
+v3Schemas.player_checkouts = v11PlayerCheckouts;
 v3Schemas.device_operations = v4Operations;
 v3Schemas.device_events = v5Events;
-const v2Schemas = buildSchemas(v2BusinessTables, [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v6SeatSchema]);
+const v2Schemas = buildSchemas([...v2BusinessTables, "cashier_payments"], [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema]);
+v2Schemas.player_checkouts = v11PlayerCheckouts;
 
-export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 export function schemasFor(version: FormatVersion): Record<FullTable, TableSchema> {
-  return version >= 9
+  return version >= 12
     ? schemas
+    : version >= 9
+    ? v11Schemas
     : version === 8
     ? v8Schemas
     : version === 7
@@ -404,7 +451,7 @@ export function importColumns(table: FullTable, version: FormatVersion): string[
 export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12)]),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -437,16 +484,21 @@ function baseTables(header: FullHeader): readonly FullTable[] {
 }
 /** The tables a file of this header carries. */
 export function fullTables(header: FullHeader): readonly FullTable[] {
-  const tables = baseTables(header).map((table) =>
+  const tables: FullTable[] = baseTables(header).map((table) =>
     header.version < 10 && table === "present_claims"
       ? redeemRecordsTable
       : header.version < 11 && table === "shop_events"
         ? "device_events"
         : table,
   );
-  return header.version < 9 && header.scope === "business" ? [...tables, ...assetHistoryTables] : tables;
+  if (header.scope === "business") {
+    if (header.version < 12 && !tables.includes("cashier_payments")) tables.push("cashier_payments");
+    if (header.version >= 2 && header.version < 12 && !tables.includes("checkout_report_states")) tables.push("checkout_report_states");
+    if (header.version < 9) tables.push(...assetHistoryTables);
+  }
+  return tables;
 }
-export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 11): string[] {
+export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 12): string[] {
   const errors: string[] = [],
     schema = schemasFor(version)[table];
   const columns = schema.columns

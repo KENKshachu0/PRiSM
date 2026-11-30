@@ -100,18 +100,30 @@ export function createSqlRepositories(
       async setArchived(command) {
         const executor = input.executor;
         const shop = sqlShop(executor);
-        const checkout = await executor.first(
-          `SELECT 1 FROM player_checkouts WHERE shop_id=${shop} AND id=?`,
+        const checkout = await executor.first<{ player_id: string }>(
+          `SELECT player_id FROM player_checkouts WHERE shop_id=${shop} AND id=?`,
           [command.checkoutId],
         );
         if (!checkout) return false;
+        const latest = await executor.first<{ name: string }>(
+          `SELECT name FROM shop_events
+           WHERE shop_id=${shop} AND name IN ('checkout.archived','checkout.restored')
+             AND json_extract(payload_json, '$.checkoutId') = ?
+           ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+          [command.checkoutId],
+        );
+        if ((latest?.name === "checkout.archived") === command.archived) return true;
         await executor.run(
-          `INSERT INTO checkout_report_states(shop_id,checkout_id,archived,updated_at,updated_by)
-           SELECT shop_id,id,?,?,? FROM player_checkouts WHERE shop_id=${shop} AND id=?
-           ON CONFLICT(shop_id,checkout_id) DO UPDATE SET
-             archived=excluded.archived,updated_at=excluded.updated_at,updated_by=excluded.updated_by
-           WHERE checkout_report_states.archived!=excluded.archived`,
-          [+command.archived, command.at.toISOString(), command.staffId, command.checkoutId],
+          `INSERT INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at)
+           VALUES (${shop}, ?, NULL, 'shop', 'signal', ?, 'staff', ?, ?, ?, ?)`,
+          [
+            input.id(),
+            command.archived ? "checkout.archived" : "checkout.restored",
+            checkout.player_id,
+            command.staffId,
+            JSON.stringify({ checkoutId: command.checkoutId }),
+            command.at.toISOString(),
+          ],
         );
         return true;
       },
