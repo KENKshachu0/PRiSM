@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   Folder,
+  FolderInput,
   FolderPlus,
   Gamepad2,
   Keyboard,
@@ -21,6 +22,7 @@ import {
   Save,
   Send,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -180,6 +182,7 @@ export function HostControls({
   const [fsTruncated, setFsTruncated] = useState(false);
   const [newDirName, setNewDirName] = useState("");
   const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null);
+  const [moving, setMoving] = useState<{ entry: HostFsEntry; destDir: string; overwrite: boolean } | null>(null);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<{ path: string; content: string; dirty: boolean } | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -201,14 +204,21 @@ export function HostControls({
   const [dlTask, setDlTask] = useState<HostDownloadTask | null>(null);
   const [dlCaptchaLoading, setDlCaptchaLoading] = useState(false);
 
-  // Archive / .opt / .app / .zip / .7z extraction state
+  // Archive / .opt / .app / .zip / .7z extraction state (normal + smart unpack)
   const [arcForm, setArcForm] = useState<{
     path: string;
     destDir: string;
     conflict: "skip" | "overwrite";
     password: string;
+    smart: boolean;
+    autoPlace: boolean;
   } | null>(null);
   const [arcTask, setArcTask] = useState<HostArchiveTask | null>(null);
+  const [smartDrafts, setSmartDrafts] = useState<
+    Array<{ packageId: string; selected: boolean; folderName: string; destDir: string }>
+  >([]);
+  const [smartConflict, setSmartConflict] = useState<"skip" | "overwrite">("skip");
+  const [smartDraftTaskId, setSmartDraftTaskId] = useState<string | null>(null);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -238,6 +248,13 @@ export function HostControls({
   }, [loadStatus]);
 
   const programs = status?.config?.programs ?? device.host?.programs ?? [];
+  const gameDataDirOptions = programs.flatMap((prog) =>
+    (prog.dataDirs ?? []).map((dir) => ({
+      gameName: prog.title?.trim() || prog.name,
+      programName: prog.name,
+      dir,
+    })),
+  );
   const runningName = status?.program ? programs.find((prog) => prog.name === status.program)?.title || status.program : null;
   const online = status?.online;
   const offline = online === false;
@@ -309,6 +326,7 @@ export function HostControls({
     setFsTruncated(result.truncated === true);
     setConfirmDeletePath(null);
     setRenaming(null);
+    setMoving(null);
   }
 
   async function openTextFile(targetPath: string) {
@@ -406,6 +424,23 @@ export function HostControls({
     }
   }
 
+  async function confirmMove() {
+    if (!moving || !moving.destDir.trim()) return;
+    const targetPath = joinChildPath(moving.destDir, moving.entry.name);
+    const res = await run("fs.move", {
+      action: "fs.rename",
+      from: moving.entry.path,
+      to: targetPath,
+      overwrite: moving.overwrite,
+    });
+    if (res) {
+      if (openFile?.path === moving.entry.path) setOpenFile(null);
+      setMoving(null);
+      setMessage(t("已移动"));
+      if (fsPath.trim()) await listDirectory(fsPath);
+    }
+  }
+
   async function deleteEntry(entry: HostFsEntry) {
     const res = await run("fs.delete", {
       action: "fs.delete",
@@ -444,7 +479,24 @@ export function HostControls({
   }
 
   const dlActive = dlTask?.status === "downloading" || dlTask?.status === "captcha_required";
-  const arcActive = arcTask?.status === "extracting";
+  const arcActive = arcTask?.status === "extracting" || arcTask?.status === "placing";
+  const arcAwaitingConfirm = arcTask?.status === "awaiting_confirm";
+
+  useEffect(() => {
+    if (arcTask?.status !== "awaiting_confirm" || !arcTask.taskId) return;
+    if (smartDraftTaskId === arcTask.taskId) return;
+    const defaultDir = arcTask.destDir || gameDataDirOptions[0]?.dir || defaultRoot;
+    setSmartDrafts(
+      (arcTask.packages ?? []).map((pkg) => ({
+        packageId: pkg.id,
+        selected: true,
+        folderName: pkg.name,
+        destDir: defaultDir,
+      })),
+    );
+    setSmartConflict(arcTask.conflict ?? "skip");
+    setSmartDraftTaskId(arcTask.taskId);
+  }, [arcTask, defaultRoot, gameDataDirOptions, smartDraftTaskId]);
 
   useEffect(() => {
     if (!arcActive || !arcTask?.taskId || offline) return;
@@ -468,11 +520,15 @@ export function HostControls({
   }, [arcActive, arcTask?.taskId, device.id, fsLoaded, fsPath, offline]);
 
   function openArchiveExtract(filePath: string) {
+    const hasDataDirs = gameDataDirOptions.length > 0;
+    setMoving(null);
     setArcForm({
       path: filePath,
-      destDir: defaultExtractDir(filePath),
+      destDir: hasDataDirs ? gameDataDirOptions[0].dir : defaultExtractDir(filePath),
       conflict: "skip",
       password: "",
+      smart: true,
+      autoPlace: false,
     });
     setTab("files");
   }
@@ -482,7 +538,15 @@ export function HostControls({
     const result = await run("archive.extract", {
       action: "archive.extract",
       path: arcForm.path.trim(),
-      ...(arcForm.destDir.trim() ? { destDir: arcForm.destDir.trim() } : {}),
+      ...(arcForm.smart
+        ? {
+            smart: true,
+            autoPlace: arcForm.autoPlace,
+            ...(arcForm.autoPlace && arcForm.destDir.trim() ? { destDir: arcForm.destDir.trim() } : {}),
+          }
+        : arcForm.destDir.trim()
+          ? { destDir: arcForm.destDir.trim() }
+          : {}),
       conflict: arcForm.conflict,
       ...(arcForm.password ? { password: arcForm.password } : {}),
     });
@@ -490,8 +554,50 @@ export function HostControls({
     const task = (result.task ?? null) as HostArchiveTask | null;
     if (task) {
       setArcTask(task);
+      setSmartDraftTaskId(null);
       setArcForm(null);
-      setMessage(t("解包任务已启动"));
+      setMessage(t(arcForm.smart ? "智能解包任务已启动" : "解包任务已启动"));
+    }
+  }
+
+  async function applySmartUnpack() {
+    if (!arcTask || arcTask.status !== "awaiting_confirm") return;
+    const chosen = smartDrafts
+      .filter((d) => d.selected && d.destDir.trim())
+      .map((d) => ({
+        packageId: d.packageId,
+        destDir: d.destDir.trim(),
+        ...(d.folderName.trim() ? { folderName: d.folderName.trim() } : {}),
+      }));
+    if (chosen.length === 0) {
+      setError(t("请至少选择一个游戏数据包并指定目标目录"));
+      return;
+    }
+    const result = await run("archive.smartApply", {
+      action: "archive.smartApply",
+      taskId: arcTask.taskId,
+      placements: chosen,
+      conflict: smartConflict,
+      cleanup: true,
+    });
+    if (!result) return;
+    const task = (result.task ?? null) as HostArchiveTask | null;
+    if (task) {
+      setArcTask(task);
+      setMessage(t("正在放置选中的游戏数据包"));
+    }
+  }
+
+  async function discardSmartUnpack() {
+    if (!arcTask) return;
+    const result = await run("archive.smartDiscard", {
+      action: "archive.smartDiscard",
+      taskId: arcTask.taskId,
+    });
+    if (result) {
+      setArcTask((result.task ?? null) as HostArchiveTask | null);
+      setSmartDraftTaskId(null);
+      setMessage(t("已放弃并清理临时解包目录"));
     }
   }
 
@@ -503,6 +609,7 @@ export function HostControls({
     });
     if (result) {
       setArcTask((result.task ?? null) as HostArchiveTask | null);
+      setSmartDraftTaskId(null);
       setMessage(t("解包任务已取消"));
     }
   }
@@ -718,10 +825,12 @@ export function HostControls({
           >
             <Folder size={14} aria-hidden="true" />
             {t("文件管理")}
-            {(openFile?.dirty || arcActive) && (
+            {(openFile?.dirty || arcActive || arcAwaitingConfirm) && (
               <span
-                className={`size-1.5 rounded-full ${arcActive ? "animate-pulse bg-sky-500" : "bg-amber-500"}`}
-                aria-label={t(arcActive ? "解包中" : "未保存")}
+                className={`size-1.5 rounded-full ${
+                  arcAwaitingConfirm ? "animate-pulse bg-amber-500" : arcActive ? "animate-pulse bg-sky-500" : "bg-amber-500"
+                }`}
+                aria-label={t(arcAwaitingConfirm ? "待确认放置" : arcActive ? "解包中" : "未保存")}
               />
             )}
           </button>
@@ -785,7 +894,8 @@ export function HostControls({
       </div>
 
       <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} embedded={embedded} machineId={device.id} visible={tab === "tasks"} disabled={disabled || offline}
-        onDownload={() => { setTab("downloads"); void loadStatus(); }} />
+        onDownload={() => { setTab("downloads"); void loadStatus(); }}
+        onArchive={() => { setTab("files"); void loadStatus(); }} />
 
       {/* Persistent feedback strip */}
       {(error || message) && (
@@ -1117,11 +1227,41 @@ export function HostControls({
 
           {arcForm && (
             <div className="grid gap-2.5 rounded-xl border border-mint/30 bg-mint/[0.04] p-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-                  <PackageOpen size={14} className="text-mint" aria-hidden="true" />
-                  {t("解包文件")}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1 rounded-lg border border-ink/10 bg-panel p-0.5">
+                  <button
+                    type="button"
+                    className={`focus-ring inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors ${
+                      arcForm.smart ? "bg-mint/15 font-medium text-ink" : "text-ink/60 hover:text-ink"
+                    }`}
+                    onClick={() =>
+                      setArcForm({
+                        ...arcForm,
+                        smart: true,
+                        destDir: gameDataDirOptions[0]?.dir ?? arcForm.destDir,
+                      })
+                    }
+                  >
+                    <Sparkles size={12} className="text-mint" aria-hidden="true" />
+                    {t("智能解包")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`focus-ring inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors ${
+                      !arcForm.smart ? "bg-ink/[0.07] font-medium text-ink" : "text-ink/60 hover:text-ink"
+                    }`}
+                    onClick={() =>
+                      setArcForm({
+                        ...arcForm,
+                        smart: false,
+                        destDir: defaultExtractDir(arcForm.path),
+                      })
+                    }
+                  >
+                    <PackageOpen size={12} aria-hidden="true" />
+                    {t("普通解包")}
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="rounded p-1 text-ink/55 hover:text-ink"
@@ -1131,15 +1271,86 @@ export function HostControls({
                 </button>
               </div>
               <p className="truncate font-mono text-[11px] text-ink/65">{arcForm.path}</p>
-              <label className="grid gap-1">
-                <span className="text-[11px] text-ink/60">{t("解包输出目录")}</span>
-                <input
-                  className={`${input} min-h-8 font-mono text-xs`}
-                  value={arcForm.destDir}
-                  disabled={disabled || offline || arcActive}
-                  onChange={(e) => setArcForm({ ...arcForm, destDir: e.target.value })}
-                />
-              </label>
+
+              {arcForm.smart ? (
+                <div className="grid gap-2">
+                  <p className="text-[11px] leading-relaxed text-ink/60">
+                    {t("先解压到临时目录并递归扫描所有子文件夹，自动识别包含 DataConfig.xml 或 data.conf 的游戏数据包。")}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name={`arc-smart-mode-${device.id}`}
+                        checked={!arcForm.autoPlace}
+                        onChange={() => setArcForm({ ...arcForm, autoPlace: false })}
+                      />
+                      <span>{t("扫描后询问放置位置")}</span>
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name={`arc-smart-mode-${device.id}`}
+                        checked={arcForm.autoPlace}
+                        onChange={() =>
+                          setArcForm({
+                            ...arcForm,
+                            autoPlace: true,
+                            destDir: gameDataDirOptions[0]?.dir ?? arcForm.destDir,
+                          })
+                        }
+                      />
+                      <span>{t("自动放置到指定游戏目录")}</span>
+                    </label>
+                  </div>
+                  {arcForm.autoPlace && (
+                    <div className="grid gap-1.5">
+                      {gameDataDirOptions.length > 0 && (
+                        <select
+                          className={`${input} min-h-8 text-xs`}
+                          value={gameDataDirOptions.some((o) => o.dir === arcForm.destDir) ? arcForm.destDir : "__custom__"}
+                          disabled={disabled || offline || arcActive}
+                          onChange={(e) => {
+                            if (e.target.value !== "__custom__") {
+                              setArcForm({ ...arcForm, destDir: e.target.value });
+                            }
+                          }}
+                        >
+                          {gameDataDirOptions.map((opt) => (
+                            <option key={`${opt.programName}-${opt.dir}`} value={opt.dir}>
+                              {`${opt.gameName} · ${opt.dir}`}
+                            </option>
+                          ))}
+                          <option value="__custom__">{t("手动输入目录…")}</option>
+                        </select>
+                      )}
+                      <input
+                        className={`${input} min-h-8 font-mono text-xs`}
+                        placeholder="D:\Games\maimai\option"
+                        value={arcForm.destDir}
+                        disabled={disabled || offline || arcActive}
+                        onChange={(e) => setArcForm({ ...arcForm, destDir: e.target.value })}
+                      />
+                    </div>
+                  )}
+                  {gameDataDirOptions.length === 0 && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      {t("尚未在资源设置中为游戏配置数据包目录，可在确认时手动填写目标目录。")}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <label className="grid gap-1">
+                  <span className="text-[11px] text-ink/60">{t("解包输出目录")}</span>
+                  <input
+                    className={`${input} min-h-8 font-mono text-xs`}
+                    value={arcForm.destDir}
+                    disabled={disabled || offline || arcActive}
+                    onChange={(e) => setArcForm({ ...arcForm, destDir: e.target.value })}
+                  />
+                </label>
+              )}
+
               {needsArchivePasswordField(arcForm.path) && (
                 <label className="grid gap-1">
                   <span className="text-[11px] text-ink/60">{t("解压密码（无密码留空）")}</span>
@@ -1162,7 +1373,7 @@ export function HostControls({
                       checked={arcForm.conflict === "skip"}
                       onChange={() => setArcForm({ ...arcForm, conflict: "skip" })}
                     />
-                    <span>{t("跳过同名文件")}</span>
+                    <span>{t(arcForm.smart ? "跳过同名数据包" : "跳过同名文件")}</span>
                   </label>
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
                     <input
@@ -1171,7 +1382,7 @@ export function HostControls({
                       checked={arcForm.conflict === "overwrite"}
                       onChange={() => setArcForm({ ...arcForm, conflict: "overwrite" })}
                     />
-                    <span>{t("覆盖同名文件")}</span>
+                    <span>{t(arcForm.smart ? "覆盖同名数据包" : "覆盖同名文件")}</span>
                   </label>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1185,11 +1396,20 @@ export function HostControls({
                   <button
                     type="button"
                     className={`${primary} min-h-8 px-3 text-xs`}
-                    disabled={disabled || offline || !!busy || arcActive || !arcForm.destDir.trim()}
+                    disabled={
+                      disabled ||
+                      offline ||
+                      !!busy ||
+                      arcActive ||
+                      arcAwaitingConfirm ||
+                      ((!arcForm.smart || arcForm.autoPlace) && !arcForm.destDir.trim())
+                    }
                     onClick={() => void startArchiveExtract()}
                   >
-                    <PackageOpen size={13} aria-hidden="true" />
-                    {busy === "archive.extract" ? t("启动中…") : t("开始解包")}
+                    {arcForm.smart ? <Sparkles size={13} aria-hidden="true" /> : <PackageOpen size={13} aria-hidden="true" />}
+                    {busy === "archive.extract"
+                      ? t("启动中…")
+                      : t(arcForm.smart ? "开始智能解包" : "开始解包")}
                   </button>
                 </div>
               </div>
@@ -1199,27 +1419,39 @@ export function HostControls({
           {arcTask && (
             <div className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span
                     className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                       arcTask.status === "completed"
                         ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : arcTask.status === "failed" || arcTask.status === "cancelled"
-                          ? "bg-coral/10 text-coral"
-                          : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                        : arcTask.status === "awaiting_confirm"
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                          : arcTask.status === "failed" || arcTask.status === "cancelled"
+                            ? "bg-coral/10 text-coral"
+                            : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
                     }`}
                   >
                     {t(
                       arcTask.status === "extracting"
                         ? "解包中"
-                        : arcTask.status === "completed"
-                          ? "已完成"
-                          : arcTask.status === "cancelled"
-                            ? "已取消"
-                            : "已失败",
+                        : arcTask.status === "awaiting_confirm"
+                          ? "待确认放置"
+                          : arcTask.status === "placing"
+                            ? "正在放置"
+                            : arcTask.status === "completed"
+                              ? "已完成"
+                              : arcTask.status === "cancelled"
+                                ? "已取消"
+                                : "已失败",
                     )}
                   </span>
-                  <span className="font-mono font-medium text-ink">{arcTask.name}</span>
+                  {arcTask.smart && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-mint/10 px-2 py-0.5 text-[11px] font-medium text-mint">
+                      <Sparkles size={10} aria-hidden="true" />
+                      {t("智能解包")}
+                    </span>
+                  )}
+                  <span className="truncate font-mono font-medium text-ink">{arcTask.name}</span>
                 </div>
                 {arcActive ? (
                   <button
@@ -1229,6 +1461,15 @@ export function HostControls({
                     onClick={() => void cancelArchiveExtract()}
                   >
                     {t("取消解包")}
+                  </button>
+                ) : arcAwaitingConfirm ? (
+                  <button
+                    type="button"
+                    className={`${buttonQuiet} min-h-7 px-2 text-[11px] text-coral`}
+                    disabled={disabled || offline || !!busy}
+                    onClick={() => void discardSmartUnpack()}
+                  >
+                    {t("放弃并清理")}
                   </button>
                 ) : (
                   <button
@@ -1240,39 +1481,315 @@ export function HostControls({
                   </button>
                 )}
               </div>
-              <div className="grid gap-1">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
-                  <div
-                    className={`h-full transition-all ${
-                      arcTask.status === "failed" ? "bg-coral" : "bg-emerald-500"
-                    }`}
-                    style={{ width: `${arcPercent}%` }}
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink/55 tabular-nums">
-                  <span>
-                    {t("已解压 {done} 个文件 · 跳过 {skipped} 个", {
-                      done: arcTask.extractedFiles,
-                      skipped: arcTask.skippedFiles,
+
+              {arcAwaitingConfirm ? (
+                <div className="grid gap-2.5 border-t border-ink/[0.08] pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-ink">
+                      {t("识别到 {count} 个游戏数据包，请选择放置目录：", { count: (arcTask.packages ?? []).length })}
+                    </span>
+                    {gameDataDirOptions.length > 0 && (
+                      <select
+                        className={`${input} min-h-7 max-w-full text-[11px]`}
+                        defaultValue=""
+                        onChange={(e) => {
+                          const chosenDir = e.target.value;
+                          if (!chosenDir) return;
+                          setSmartDrafts((prev) => prev.map((d) => ({ ...d, destDir: chosenDir })));
+                        }}
+                      >
+                        <option value="">{t("一键应用目标目录到全部…")}</option>
+                        {gameDataDirOptions.map((opt) => (
+                          <option key={`bulk-${opt.programName}-${opt.dir}`} value={opt.dir}>
+                            {`${opt.gameName} · ${opt.dir}`}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="grid max-h-64 gap-2 overflow-y-auto pr-0.5">
+                    {(arcTask.packages ?? []).map((pkg) => {
+                      const draft = smartDrafts.find((d) => d.packageId === pkg.id);
+                      if (!draft) return null;
+                      return (
+                        <div
+                          key={pkg.id}
+                          className={`grid gap-2 rounded-lg border p-2.5 ${
+                            draft.selected ? "border-mint/30 bg-mint/[0.03]" : "border-ink/10 bg-ink/[0.015] opacity-65"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="inline-flex min-w-0 cursor-pointer items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={draft.selected}
+                                onChange={(e) =>
+                                  setSmartDrafts((prev) =>
+                                    prev.map((d) => (d.packageId === pkg.id ? { ...d, selected: e.target.checked } : d)),
+                                  )
+                                }
+                              />
+                              <span className="truncate font-mono font-medium text-ink">{pkg.name}</span>
+                            </label>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink/55">
+                              <span className="rounded bg-ink/[0.06] px-1.5 py-0.5 font-mono text-[10px]">{pkg.marker}</span>
+                              <span className="tabular-nums">{t("{count} 文件", { count: pkg.fileCount })}</span>
+                              <span className="tabular-nums">{formatBytes(pkg.totalBytes)}</span>
+                            </div>
+                          </div>
+                          {pkg.relPath !== "." && (
+                            <p className="truncate font-mono text-[11px] text-ink/45">
+                              {t("压缩包内路径：{path}", { path: pkg.relPath })}
+                            </p>
+                          )}
+                          {draft.selected && (
+                            <div className="grid gap-1.5 sm:grid-cols-[minmax(0,0.45fr)_minmax(0,1fr)]">
+                              <input
+                                className={`${input} min-h-7 font-mono text-[11px]`}
+                                aria-label={t("目标文件夹名称")}
+                                placeholder={pkg.name}
+                                value={draft.folderName}
+                                onChange={(e) =>
+                                  setSmartDrafts((prev) =>
+                                    prev.map((d) => (d.packageId === pkg.id ? { ...d, folderName: e.target.value } : d)),
+                                  )
+                                }
+                              />
+                              <div className="grid gap-1">
+                                {gameDataDirOptions.length > 0 && (
+                                  <select
+                                    className={`${input} min-h-7 text-[11px]`}
+                                    value={gameDataDirOptions.some((o) => o.dir === draft.destDir) ? draft.destDir : "__custom__"}
+                                    onChange={(e) => {
+                                      setSmartDrafts((prev) =>
+                                        prev.map((d) =>
+                                          d.packageId === pkg.id
+                                            ? { ...d, destDir: e.target.value === "__custom__" ? "" : e.target.value }
+                                            : d,
+                                        ),
+                                      );
+                                    }}
+                                  >
+                                    {gameDataDirOptions.map((opt) => (
+                                      <option key={`${pkg.id}-${opt.programName}-${opt.dir}`} value={opt.dir}>
+                                        {`${opt.gameName} · ${opt.dir}`}
+                                      </option>
+                                    ))}
+                                    <option value="__custom__">{t("手动输入目录…")}</option>
+                                  </select>
+                                )}
+                                {(!gameDataDirOptions.length || !gameDataDirOptions.some((o) => o.dir === draft.destDir)) && (
+                                  <input
+                                    className={`${input} min-h-7 font-mono text-[11px]`}
+                                    placeholder="D:\Games\maimai\option"
+                                    value={draft.destDir}
+                                    onChange={(e) =>
+                                      setSmartDrafts((prev) =>
+                                        prev.map((d) => (d.packageId === pkg.id ? { ...d, destDir: e.target.value } : d)),
+                                      )
+                                    }
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
                     })}
-                  </span>
-                  <span>
-                    {`${formatBytes(arcTask.extractedBytes)}${
-                      arcTask.totalBytes > 0 ? ` / ${formatBytes(arcTask.totalBytes)}` : ""
-                    }`}
-                  </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name={`arc-smart-conflict-${device.id}`}
+                          checked={smartConflict === "skip"}
+                          onChange={() => setSmartConflict("skip")}
+                        />
+                        <span>{t("跳过同名数据包")}</span>
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="radio"
+                          name={`arc-smart-conflict-${device.id}`}
+                          checked={smartConflict === "overwrite"}
+                          onChange={() => setSmartConflict("overwrite")}
+                        />
+                        <span>{t("覆盖同名数据包")}</span>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      className={`${primary} min-h-8 px-3 text-xs`}
+                      disabled={
+                        disabled ||
+                        offline ||
+                        !!busy ||
+                        smartDrafts.filter((d) => d.selected && d.destDir.trim()).length === 0
+                      }
+                      onClick={() => void applySmartUnpack()}
+                    >
+                      <Sparkles size={13} aria-hidden="true" />
+                      {busy === "archive.smartApply" ? t("放置中…") : t("确认放置")}
+                    </button>
+                  </div>
                 </div>
-                {arcTask.currentFile && arcTask.status === "extracting" && (
-                  <p className="truncate font-mono text-[11px] text-ink/65">
-                    {t("正在解包：{name}", { name: arcTask.currentFile })}
+              ) : (
+                <div className="grid gap-1">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
+                    <div
+                      className={`h-full transition-all ${
+                        arcTask.status === "failed" ? "bg-coral" : "bg-emerald-500"
+                      }`}
+                      style={{ width: `${arcPercent}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink/55 tabular-nums">
+                    <span>
+                      {arcTask.smart && arcTask.status === "completed"
+                        ? t("已放置 {placed} 个数据包 · 跳过 {skipped} 个", {
+                            placed: arcTask.placedCount ?? 0,
+                            skipped: arcTask.skippedPackages ?? 0,
+                          })
+                        : t("已解压 {done} 个文件 · 跳过 {skipped} 个", {
+                            done: arcTask.extractedFiles,
+                            skipped: arcTask.skippedFiles,
+                          })}
+                    </span>
+                    <span>
+                      {`${formatBytes(arcTask.extractedBytes)}${
+                        arcTask.totalBytes > 0 ? ` / ${formatBytes(arcTask.totalBytes)}` : ""
+                      }`}
+                    </span>
+                  </div>
+                  {arcTask.currentFile && (arcTask.status === "extracting" || arcTask.status === "placing") && (
+                    <p className="truncate font-mono text-[11px] text-ink/65">
+                      {t(arcTask.status === "placing" ? "正在放置：{name}" : "正在解包：{name}", {
+                        name: arcTask.currentFile,
+                      })}
+                    </p>
+                  )}
+                  {arcTask.status === "completed" && arcTask.smart && (arcTask.placedPackages?.length ?? 0) > 0 ? (
+                    <div className="mt-1 grid gap-1 border-t border-ink/[0.06] pt-1.5">
+                      {arcTask.placedPackages!.map((placed) => (
+                        <p key={`${placed.packageId}-${placed.destPath}`} className="truncate font-mono text-[11px] text-ink/65">
+                          <span className={placed.status === "skipped" ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}>
+                            {placed.status === "skipped" ? t("[跳过] ") : t("[已放置] ")}
+                          </span>
+                          {placed.destPath}
+                        </p>
+                      ))}
+                    </div>
+                  ) : (
+                    arcTask.status === "completed" && (
+                      <p className="truncate font-mono text-[11px] text-ink/60">
+                        {t("输出目录：{path}", { path: arcTask.destDir })}
+                      </p>
+                    )
+                  )}
+                  {arcTask.error && <p className="text-[11px] text-coral">{arcTask.error}</p>}
+                </div>
+              )}
+            </div>
+          )}
+
+          {moving && (
+            <div className="grid gap-2.5 rounded-xl border border-ink/15 bg-ink/[0.025] p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                  <FolderInput size={14} className="text-mint" aria-hidden="true" />
+                  {t(moving.entry.isDir ? "移动文件夹" : "移动文件")}
+                </span>
+                <button
+                  type="button"
+                  className="rounded p-1 text-ink/55 hover:text-ink"
+                  onClick={() => setMoving(null)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+              <p className="truncate font-mono text-[11px] text-ink/65">{moving.entry.path}</p>
+              <div className="grid gap-1.5">
+                <span className="text-[11px] text-ink/60">{t("目标目录")}</span>
+                {(gameDataDirOptions.length > 0 || allowedRoots.length > 0) && (
+                  <select
+                    className={`${input} min-h-8 text-xs`}
+                    value={
+                      gameDataDirOptions.some((o) => o.dir === moving.destDir) || allowedRoots.includes(moving.destDir)
+                        ? moving.destDir
+                        : "__custom__"
+                    }
+                    disabled={disabled || offline || !!busy}
+                    onChange={(e) => {
+                      setMoving({
+                        ...moving,
+                        destDir: e.target.value === "__custom__" ? "" : e.target.value,
+                      });
+                    }}
+                  >
+                    {gameDataDirOptions.map((opt) => (
+                      <option key={`mv-game-${opt.programName}-${opt.dir}`} value={opt.dir}>
+                        {`${opt.gameName} · ${opt.dir}`}
+                      </option>
+                    ))}
+                    {allowedRoots
+                      .filter((root) => !gameDataDirOptions.some((o) => o.dir === root))
+                      .map((root) => (
+                        <option key={`mv-root-${root}`} value={root}>
+                          {root}
+                        </option>
+                      ))}
+                    <option value="__custom__">{t("手动输入目录…")}</option>
+                  </select>
+                )}
+                <input
+                  className={`${input} min-h-8 font-mono text-xs`}
+                  placeholder="D:\Games\maimai\option"
+                  value={moving.destDir}
+                  disabled={disabled || offline || !!busy}
+                  onChange={(e) => setMoving({ ...moving, destDir: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && moving.destDir.trim()) {
+                      e.preventDefault();
+                      void confirmMove();
+                    }
+                  }}
+                />
+                {moving.destDir.trim() && (
+                  <p className="truncate font-mono text-[11px] text-ink/50">
+                    {t("目标路径：{path}", { path: joinChildPath(moving.destDir, moving.entry.name) })}
                   </p>
                 )}
-                {arcTask.status === "completed" && (
-                  <p className="truncate font-mono text-[11px] text-ink/60">
-                    {t("输出目录：{path}", { path: arcTask.destDir })}
-                  </p>
-                )}
-                {arcTask.error && <p className="text-[11px] text-coral">{arcTask.error}</p>}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={moving.overwrite}
+                    onChange={(e) => setMoving({ ...moving, overwrite: e.target.checked })}
+                  />
+                  <span>{t("覆盖同名文件或目录")}</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className={`${buttonQuiet} min-h-8 px-2.5 text-xs`}
+                    onClick={() => setMoving(null)}
+                  >
+                    {t("取消")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`${primary} min-h-8 px-3 text-xs`}
+                    disabled={disabled || offline || !!busy || !moving.destDir.trim()}
+                    onClick={() => void confirmMove()}
+                  >
+                    <FolderInput size={13} aria-hidden="true" />
+                    {busy === "fs.move" ? t("移动中…") : t("确认移动")}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1355,9 +1872,30 @@ export function HostControls({
                             <button
                               type="button"
                               className="rounded p-1 hover:bg-ink/5 hover:text-ink"
+                              title={t("移动")}
+                              disabled={disabled || offline || !!busy}
+                              onClick={() => {
+                                setRenaming(null);
+                                setConfirmDeletePath(null);
+                                setArcForm(null);
+                                setMoving({
+                                  entry,
+                                  destDir: gameDataDirOptions[0]?.dir || parentDir || fsPath || defaultRoot,
+                                  overwrite: false,
+                                });
+                              }}
+                            >
+                              <FolderInput size={12} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded p-1 hover:bg-ink/5 hover:text-ink"
                               title={t("重命名")}
                               disabled={disabled || offline || !!busy}
-                              onClick={() => setRenaming({ from: entry.path, to: entry.path })}
+                              onClick={() => {
+                                setMoving(null);
+                                setRenaming({ from: entry.path, to: entry.path });
+                              }}
                             >
                               <Pencil size={12} aria-hidden="true" />
                             </button>

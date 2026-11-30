@@ -556,17 +556,67 @@ pub fn fs_rename(
         if from.is_dir() != to.is_dir() {
             return Err("源路径与目标路径类型不一致，无法覆盖".to_string());
         }
-        if to.is_dir() {
-            // Only replace an empty destination directory to avoid accidental tree loss.
-            fs::remove_dir(&to).map_err(|e| format!("无法覆盖目标目录: {e}"))?;
+        let bak = to
+            .parent()
+            .ok_or_else(|| "目标路径缺少父目录".to_string())?
+            .join(format!(
+                ".prism-mv-bak-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+        fs::rename(&to, &bak).map_err(|e| format!("无法覆盖目标路径（可能正在被占用）: {e}"))?;
+        if let Err(err) = move_path_with_fallback(&from, &to) {
+            let _ = fs::rename(&bak, &to);
+            return Err(format!("重命名/移动失败: {err}"));
         }
+        if bak.is_dir() {
+            let _ = fs::remove_dir_all(&bak);
+        } else {
+            let _ = fs::remove_file(&bak);
+        }
+    } else {
+        move_path_with_fallback(&from, &to).map_err(|e| format!("重命名/移动失败: {e}"))?;
     }
 
-    fs::rename(&from, &to).map_err(|e| format!("重命名/移动失败: {e}"))?;
     Ok(json!({
         "from": from.to_string_lossy(),
         "to": to.to_string_lossy(),
     }))
+}
+
+fn move_path_with_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_dir() {
+        copy_dir_recursive_for_move(from, to)?;
+        fs::remove_dir_all(from)?;
+    } else {
+        fs::copy(from, to)?;
+        fs::remove_file(from)?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive_for_move(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copy_dir_recursive_for_move(&entry.path(), &target)?;
+        } else if ft.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn fs_delete(

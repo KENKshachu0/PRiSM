@@ -158,7 +158,9 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.download.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | Launcher | `host.download.captcha` | `{ "taskId": "...", "ticket": "...", "randstr": "...", "expires_at": ... }` | `{ "task": { ... } }` |
 | Launcher | `host.download.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
-| Launcher | `host.archive.extract` | `{ "path": "...", "destDir"?: "...", "conflict": "skip" \| "overwrite", "password"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "extracting", ... } }` |
+| Launcher | `host.archive.extract` | `{ "path": "...", "destDir"?: "...", "conflict": "skip" \| "overwrite", "password"?: "...", "smart"?: true, "autoPlace"?: false, "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "extracting" \| "awaiting_confirm" \| "placing", "packages"?: [...], ... } }` |
+| Launcher | `host.archive.smartApply` | `{ "taskId": "...", "placements": [{ "packageId": "pkg_0", "destDir": "...", "folderName"?: "..." }], "conflict": "skip" \| "overwrite", "cleanup"?: true, "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "placing", ... } }` |
+| Launcher | `host.archive.smartDiscard` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "cancelled", ... } \| null }` |
 | Launcher | `host.archive.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | Launcher | `host.archive.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | IoT | `gpio.pulse` | `{ "pin": 12, "duration_ms": 80, "count": 1, "active_low": true, "expires_at": ... }` | `{}` |

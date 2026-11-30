@@ -277,6 +277,8 @@ type HostRpcMethod =
   | "host.download.captcha"
   | "host.download.cancel"
   | "host.archive.extract"
+  | "host.archive.smartApply"
+  | "host.archive.smartDiscard"
   | "host.archive.status"
   | "host.archive.cancel";
 
@@ -573,9 +575,31 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
               ...(typeof p.destDir === "string" && p.destDir ? { destDir: p.destDir } : {}),
               conflict: p.conflict === "overwrite" ? "overwrite" : "skip",
               ...(typeof p.password === "string" && p.password ? { password: p.password } : {}),
+              ...(p.smart === true ? { smart: true } : {}),
+              ...(p.autoPlace === true ? { autoPlace: true } : {}),
             }
           : null,
       () => 30_000,
+    ),
+    "host.archive.smartApply": hostRunner(
+      runtime,
+      "host.archive.smartApply",
+      (p) =>
+        typeof p.taskId === "string" && p.taskId && Array.isArray(p.placements) && p.placements.length > 0
+          ? {
+              taskId: p.taskId,
+              placements: p.placements,
+              conflict: p.conflict === "overwrite" ? "overwrite" : "skip",
+              cleanup: p.cleanup !== false,
+            }
+          : null,
+      () => 30_000,
+    ),
+    "host.archive.smartDiscard": hostRunner(
+      runtime,
+      "host.archive.smartDiscard",
+      (p) => (typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
+      () => 20_000,
     ),
     "host.archive.status": hostRunner(
       runtime,

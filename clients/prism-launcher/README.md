@@ -37,9 +37,11 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
     - 取消下载：`{"action":"download.cancel","taskId":"..."}`
     - 终态主动上报：下载完成、下载失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 `event.download`（离线时缓存至多 16 条，重连后补发）；游戏崩溃自动拉起时同样主动上报 `event.gameRestarted`，平台自动记录到操作历史并支持 Bot 播报订阅。
   - 压缩包与容器解包（纯 Rust 内置，无需外置 `7z.exe` 或管理员权限，支持 `.opt` / `.app`（内置 0BSD `fsdecrypt`，含增量 `.app` VHD 链自动合并与同目录/启动器目录 `{GAME_ID}.bin` 外置密钥）、`.zip`、`.7z`，目标与每个解压条目严格受 `allowed_roots` 路径沙箱约束，防 Zip-Slip 与符号链接越界）：
-    - 启动异步解包：`{"action":"archive.extract","path":"D:\\Games\\pack.opt","destDir":"D:\\Games\\pack","conflict":"skip","password":""}`（`conflict` 支持 `"skip"` / `"overwrite"`；`.zip`/`.7z` 支持可选 `password`）
+    - 启动异步解包：`{"action":"archive.extract","path":"D:\\Games\\pack.opt","destDir":"D:\\Games\\pack","conflict":"skip","password":"","smart":false,"autoPlace":false}`（`conflict` 支持 `"skip"` / `"overwrite"`；`.zip`/`.7z` 支持可选 `password`；`smart: true` 开启智能解包：先解压至同父目录临时文件夹 `.prism-smart-unpack-<taskId>`，递归扫描全部子文件夹中直接包含 `DataConfig.xml` 或 `data.conf`（不区分大小写）的游戏数据包文件夹。`autoPlace: true` 时自动按冲突策略移入 `destDir` 并清理临时目录；`autoPlace: false` 时暂停在 `awaiting_confirm` 状态并返回识别到的 `packages` 列表等待商户确认）
+    - 确认放置智能解包：`{"action":"archive.smartApply","taskId":"...","placements":[{"packageId":"pkg_0","destDir":"D:\\Games\\maimai\\option","folderName":"A001"}],"conflict":"skip","cleanup":true}`（将选中的数据包目录移入对应游戏的数据包目录，跨盘自动回退复制并清理，完成后清理临时目录）
+    - 放弃智能解包：`{"action":"archive.smartDiscard","taskId":"..."}`（取消待确认任务并删除临时目录）
     - 查询解包进度：`GET /api/v1/merchant/machines/{机台ID}/host/archive`（或 `{"action":"archive.status"}`）
-    - 取消解包：`{"action":"archive.cancel","taskId":"..."}`
+    - 取消解包：`{"action":"archive.cancel","taskId":"..."}`（对 `awaiting_confirm` 状态同样会清理临时目录）
     - 终态主动上报：解包完成或失败时主动上报 `event.archive`，持久化至操作历史并支持 Bot 播报订阅。
 
 ## 运行特性
