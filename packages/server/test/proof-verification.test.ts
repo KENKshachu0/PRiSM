@@ -5,7 +5,7 @@ import {
   shopModelSchema,
 } from "../src/resources/shop-model.js";
 import { expect, test } from "bun:test";
-import { validateReceipt } from "../src/resources/proof-verification.js";
+import { extractOrderNumberDate, validateReceipt } from "../src/resources/proof-verification.js";
 const receipt = { status: "ok" as const, amountCents: 1000, platform: "wechat" as const, orderNumber: "12345678901234567890", paymentTime: "2026-11-28T23:55:00", tampering: "none" as const, orderNumberTime: "match" as const, synthid: "unavailable" as const };
 const now = new Date("2026-11-28T15:20:00Z"); // Tokyo November 29, 00:20
 
@@ -70,4 +70,75 @@ test("an order number must agree with the payment time, and SynthID counts only 
   for (const synthid of ["not_detected", "unavailable", undefined, null, "no tool"]) {
     expect(() => validateReceipt({ ...receipt, synthid }, "Asia/Tokyo", now)).not.toThrow();
   }
+});
+
+test("extracts Beijing-time order dates per platform and rejects invalid or unrecognized formats cleanly", () => {
+  expect(extractOrderNumberDate("wechat", "18000090882026112930012798013223")).toBe("2026-11-29");
+  expect(extractOrderNumberDate("wechat", "4200002456202611301234567890")).toBe("2026-11-30");
+  expect(extractOrderNumberDate("alipay", "20261128200040011100670077098314")).toBe("2026-11-28");
+  expect(extractOrderNumberDate("wechat", "12345678901234567890")).toBeNull();
+  expect(extractOrderNumberDate("alipay", "12345678901234567890")).toBeNull();
+  expect(extractOrderNumberDate("alipay", "20260230200040011100670077098314")).toBeNull();
+});
+
+test("enforces Beijing-time order number date against shop-timezone paymentTime even when the model marks match", () => {
+  // Tampered WeChat receipt: order number embeds 2026-11-29 (CST), payment time is 2026-11-30 17:09:03 JST (16:09 CST).
+  expect(() => validateReceipt({
+    ...receipt,
+    platform: "wechat",
+    orderNumber: "18000090882026112930012798013223",
+    paymentTime: "2026-11-30T17:09:03",
+    orderNumberTime: "match",
+  }, "Asia/Tokyo", new Date("2026-11-30T08:15:00Z"))).toThrow("staff");
+
+  // Real Alipay receipt: order number embeds 2026-11-28 (CST), payment time is 2026-11-28 21:04:54 JST (20:04 CST).
+  expect(() => validateReceipt({
+    ...receipt,
+    platform: "alipay",
+    orderNumber: "20261128200040011100670077098314",
+    paymentTime: "2026-11-28T21:04:54",
+    orderNumberTime: "match",
+  }, "Asia/Tokyo", new Date("2026-11-28T12:10:00Z"))).not.toThrow();
+
+  // Tokyo midnight boundary: 2026-11-30 00:15 JST is still 2026-11-29 23:15 CST -> matches 20261129.
+  const tokyoMidnightNow = new Date("2026-11-29T15:20:00Z"); // 2026-11-30 00:20 JST / 2026-11-29 23:20 CST
+  for (const [platform, orderNumber] of [
+    ["wechat", "18000090882026112930012798013223"],
+    ["alipay", "20261129200040011100670077098314"],
+  ] as const) {
+    expect(() => validateReceipt({
+      ...receipt,
+      platform,
+      orderNumber,
+      paymentTime: "2026-11-30T00:15:00",
+      orderNumberTime: "match",
+    }, "Asia/Tokyo", tokyoMidnightNow)).not.toThrow();
+  }
+
+  // Beijing midnight-crossing grace window: 2026-11-30 01:15 JST is 2026-11-30 00:15 CST -> allows 20261129.
+  expect(() => validateReceipt({
+    ...receipt,
+    platform: "wechat",
+    orderNumber: "18000090882026112930012798013223",
+    paymentTime: "2026-11-30T01:15:00",
+    orderNumberTime: "match",
+  }, "Asia/Tokyo", new Date("2026-11-29T16:20:00Z"))).not.toThrow();
+
+  // Past Beijing midnight grace window: 2026-11-30 02:05 JST is 2026-11-30 01:05 CST -> rejects 20261129.
+  expect(() => validateReceipt({
+    ...receipt,
+    platform: "alipay",
+    orderNumber: "20261129200040011100670077098314",
+    paymentTime: "2026-11-30T02:05:00",
+    orderNumberTime: "match",
+  }, "Asia/Tokyo", new Date("2026-11-29T17:10:00Z"))).toThrow("staff");
+
+  // Order number date later than Beijing payment date -> rejects.
+  expect(() => validateReceipt({
+    ...receipt,
+    platform: "alipay",
+    orderNumber: "20261130200040011100670077098314",
+    paymentTime: "2026-11-29T23:55:00",
+    orderNumberTime: "match",
+  }, "Asia/Tokyo", new Date("2026-11-29T15:00:00Z"))).toThrow("staff");
 });
