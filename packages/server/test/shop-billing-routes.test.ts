@@ -827,14 +827,14 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const { publicId, shopId, staffSessionToken } = await setupShopFixture(db, sqlite);
     const app = createTestApp();
     const exportUrl=`https://prism.test/api/v1/shops/${publicId}/data/export`;
-    const previewUrl=`https://prism.test/api/v1/shops/${publicId}/data/import/preview`;
+    const importUrl=`https://prism.test/api/v1/shops/${publicId}/data/imports`;
 
     const anonymous=await app.fetch(new Request(exportUrl),env);
     expect(anonymous.status).toBe(401);
-    const anonymousPreview=await app.fetch(new Request(previewUrl,{
+    const anonymousImport=await app.fetch(new Request(importUrl,{
       method:"POST",headers:{"content-type":"application/json"},body:"{}",
     }),env);
-    expect(anonymousPreview.status).toBe(401);
+    expect(anonymousImport.status).toBe(401);
 
     const strangerToken="stranger-transfer-session";
     const strangerId="user_data_stranger";
@@ -1881,7 +1881,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       [shopId, yesterdayAfternoonUtc],
     );
     sqlite.run(
-      "INSERT INTO asset_ledger_entries(shop_id,id,player_id,asset_type,asset_code,delta,reason,ref_id,created_at) VALUES (?,'ale_1','p_a','currency','paid',5000,'topup','ref1',?)",
+      `INSERT INTO device_events(shop_id,id,capability,kind,name,origin,player_id,payload_json,occurred_at,effects_json) VALUES (?,'ale_1','shop','signal','wallet.adjusted','platform','p_a','{}',?,'[{"kind":"asset","assetType":"currency","assetCode":"paid","delta":5000,"reason":"topup"}]')`,
       [shopId, todayEarlyUtc],
     );
 

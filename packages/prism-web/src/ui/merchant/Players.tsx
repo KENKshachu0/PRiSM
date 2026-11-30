@@ -29,6 +29,7 @@ import {
 
 import { LivePlayers } from "./LivePlayers";
 import { Cashier } from "./Cashier";
+import { ledgerWhy, type LedgerWhy } from "./ledger-reason";
 
 type Holdings = {
   holdings: {
@@ -43,6 +44,7 @@ type Holdings = {
     delta: number;
     reason: string;
     createdAt: string;
+    event: LedgerWhy["event"];
   }[];
 };
 type History = {
@@ -563,7 +565,7 @@ function PlayerDetail({
               className="grid grid-cols-[1fr_auto] gap-1 border-b border-ink/10 py-3 text-sm"
             >
               <span>
-                {e.assetName} · {e.reason}
+                {e.assetName} · {ledgerWhy(e, t).join(" · ")}
               </span>
               <span>
                 {e.delta > 0 ? "+" : ""}

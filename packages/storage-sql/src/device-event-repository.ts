@@ -25,10 +25,11 @@ type EventRow = {
   occurred_at: string;
   via: string | null;
   via_resource_id: string | null;
+  effects_json: string | null;
 };
 
 const eventColumns =
-  "id, device_id, capability, kind, name, operation_id, parent_operation_id, origin, player_id, staff_id, payload_json, occurred_at, via, via_resource_id";
+  "id, device_id, capability, kind, name, operation_id, parent_operation_id, origin, player_id, staff_id, payload_json, occurred_at, via, via_resource_id, effects_json";
 
 type OperationRow = {
   id: string;
@@ -94,6 +95,7 @@ function toEvent(row: EventRow): DeviceEvent {
     payload: parseObject(row.payload_json),
     occurredAt: new Date(row.occurred_at),
     via: row.via ? { channel: row.via as DeviceEventChannel, resourceId: row.via_resource_id } : null,
+    ...(row.effects_json ? { effects: JSON.parse(row.effects_json) as DeviceEvent["effects"] } : {}),
   };
 }
 
@@ -113,6 +115,7 @@ function eventParams(event: DeviceEvent) {
     event.occurredAt.toISOString(),
     event.via?.channel ?? null,
     event.via?.resourceId ?? null,
+    event.effects?.length ? JSON.stringify(event.effects) : null,
   ];
 }
 
@@ -147,10 +150,10 @@ function toState(row: StateRow): DeviceStateValue {
   };
 }
 
-function insertEvent(shop: string, event: DeviceEvent): SqlStatement {
+export function insertEvent(shop: string, event: DeviceEvent): SqlStatement {
   return {
     sql: `INSERT INTO device_events (shop_id, ${eventColumns})
-          VALUES (${shop}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          VALUES (${shop}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     params: eventParams(event),
   };
 }
@@ -168,7 +171,7 @@ function insertChangeIfDifferent(
 ): SqlStatement {
   return {
     sql: `INSERT INTO device_events (shop_id, ${eventColumns})
-          SELECT ${shop}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          SELECT ${shop}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (SELECT 1 FROM device_state WHERE shop_id = ${shop}
             AND device_id = ? AND capability = ? AND key = ? AND value_json = ?)`,
     params: [...eventParams(event), write.deviceId, write.capability, write.key, write.value],
@@ -301,6 +304,10 @@ export function createDeviceEventRepository(executor: SqlExecutor): DeviceEventR
       if (input.excludeCapabilities?.length) {
         conditions.push(`capability NOT IN (${input.excludeCapabilities.map(() => "?").join(", ")})`);
         params.push(...input.excludeCapabilities);
+      }
+      if (input.excludeNames?.length) {
+        conditions.push(`name NOT IN (${input.excludeNames.map(() => "?").join(", ")})`);
+        params.push(...input.excludeNames);
       }
       if (input.names?.length) {
         conditions.push(`name IN (${input.names.map(() => "?").join(", ")})`);

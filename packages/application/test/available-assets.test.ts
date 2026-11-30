@@ -6,7 +6,6 @@ import {
   AssetHolding,
   AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   centsOf,
   yuanOf,
 } from "@prism/core";
@@ -19,9 +18,6 @@ class MemoryAssetRepository implements AssetRepository {
     return this.holdings.map((holding) => ({ ...holding }));
   }
 
-  async commitAssetTransaction(): Promise<void> {}
-  async listLedgerEntriesByPlayerId(): Promise<AssetLedgerEntry[]> { return []; }
-  async listTransactionsByPlayerId(): Promise<AssetTransaction[]> { return []; }
 }
 
 class MemoryAssetDefinitionRepository implements AssetDefinitionRepository {

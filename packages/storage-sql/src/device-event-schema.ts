@@ -51,6 +51,7 @@ export const deviceEventSchema = [
     occurred_at TEXT NOT NULL,
     via TEXT,
     via_resource_id TEXT,
+    effects_json TEXT,
     PRIMARY KEY (shop_id, id)
   )`,
   `CREATE TABLE IF NOT EXISTS device_operations (
@@ -122,6 +123,9 @@ export const deviceEventSchema = [
   `CREATE INDEX IF NOT EXISTS device_events_device ON device_events(shop_id, device_id, occurred_at)`,
   `CREATE INDEX IF NOT EXISTS device_events_shop_occurred ON device_events(shop_id, occurred_at, id)`,
   `CREATE INDEX IF NOT EXISTS device_events_operation ON device_events(shop_id, operation_id)`,
+  // Reading what changed (a player's asset history, grants in a period) looks only at events with effects.
+  `CREATE INDEX IF NOT EXISTS device_events_effects ON device_events(shop_id, occurred_at, id) WHERE effects_json IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS device_events_player_effects ON device_events(shop_id, player_id, occurred_at, id) WHERE effects_json IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS device_events_via ON device_events(shop_id, via_resource_id, occurred_at) WHERE via_resource_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS device_operations_player ON device_operations(shop_id, player_id, requested_at)`,
   `CREATE INDEX IF NOT EXISTS device_operations_device ON device_operations(shop_id, device_id, requested_at)`,

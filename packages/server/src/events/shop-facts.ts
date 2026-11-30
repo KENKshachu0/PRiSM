@@ -26,6 +26,7 @@ import { PrismDomainError } from "@prism/core";
 import type { Env, PrismAppDependencies } from "../bindings.js";
 import type { HubCalls } from "../durable-objects/shop-hub-client.js";
 import { createEventDispatcher } from "./dispatcher.js";
+import { eventScope } from "./event-scope.js";
 import { eventSubscribers } from "./subscribers.js";
 import { logger } from "../log.js";
 
@@ -52,7 +53,10 @@ export const SHOP_FACTS = [
   "assets.adjusted",
   "gift.redeemed",
   "gift.purchased",
-  "gift.granted",
+  /** A player spent what they hold at a kiosk, for the goods in its payload. */
+  "kiosk.exchanged",
+  /** What a new player started with. */
+  "signup.granted",
   /** A player's standing at the shop changed: created, enabled or disabled, an identity bound or removed. */
   "player.changed",
   /**
@@ -90,13 +94,54 @@ export type FactOrigin = {
 
 export type FactRuntime = { db: D1DatabaseLike; env: Env; shopId: string; hub?: HubCalls };
 
-/** Write facts and tell whoever listens. Never throws. */
+/** Tell whoever listens about events already written. Never throws. */
+async function tellShopEvents(runtime: FactRuntime, origin: FactOrigin, events: readonly DeviceEvent[]): Promise<void> {
+  try {
+    await createEventDispatcher({
+      subscribers: eventSubscribers,
+      context: {
+        db: runtime.db, env: runtime.env, shopId: runtime.shopId, initiatorClientId: origin.clientId ?? null,
+        ...(runtime.hub ? { hub: runtime.hub } : {}),
+        ...(origin.botChannel ? { botChannel: origin.botChannel } : {}),
+        ...(origin.defer ? { later: origin.defer } : {}),
+      },
+      ...(origin.defer ? { defer: origin.defer } : {}),
+    })(events);
+  } catch (error) {
+    log.error(`telling of ${events.map((event) => event.name).join(", ")} failed`, {
+      event: "shop_event_dispatch_failed",
+      shopId: runtime.shopId,
+      via: origin.via?.channel ?? null,
+      events: events.map((event) => event.name),
+      error,
+    });
+  }
+}
+
+/**
+ * Runs a call that may commit events (`event-scope.ts`): each is stamped with
+ * where the call came from, and heard once the call is over, also when it
+ * failed after committing. Inside another such call, that one tells them.
+ */
+export async function withEventsHeard<Result>(runtime: FactRuntime, origin: FactOrigin, work: () => Promise<Result>, staffId: string | null = null): Promise<Result> {
+  if (eventScope.getStore()) return work();
+  const scope = { via: origin.via, staffId, committed: [] as DeviceEvent[] };
+  try {
+    return await eventScope.run(scope, work);
+  } finally {
+    if (scope.committed.length) await tellShopEvents(runtime, origin, scope.committed);
+  }
+}
+
+/**
+ * Write facts that change nothing the shop keeps, and tell whoever listens.
+ * What does change it is committed with its effects instead (`ShopEventStore`).
+ * Never throws.
+ */
 export async function publishShopFacts(runtime: FactRuntime, origin: FactOrigin, facts: readonly ShopFact[]): Promise<void> {
   if (!facts.length) return;
   const at = new Date();
-  const expanded: ShopFact[] = facts.flatMap(fact => fact.name === "gift.redeemed" || fact.name === "gift.purchased"
-    ? [fact, { ...fact, name: "gift.granted" as const, payload: fact.payload }] : [fact]);
-  const events: DeviceEvent[] = expanded.map((fact) => ({
+  const events: DeviceEvent[] = facts.map((fact) => ({
     id: crypto.randomUUID(),
     deviceId: fact.resourceId ?? null,
     capability: "shop",
@@ -111,18 +156,9 @@ export async function publishShopFacts(runtime: FactRuntime, origin: FactOrigin,
     occurredAt: at,
     via: origin.via,
   }));
+  let written: readonly DeviceEvent[];
   try {
-    const written = await createDeviceEventRepository(createD1Executor(runtime.db, runtime.shopId)).record({ events });
-    await createEventDispatcher({
-      subscribers: eventSubscribers,
-      context: {
-        db: runtime.db, env: runtime.env, shopId: runtime.shopId, initiatorClientId: origin.clientId ?? null,
-        ...(runtime.hub ? { hub: runtime.hub } : {}),
-        ...(origin.botChannel ? { botChannel: origin.botChannel } : {}),
-        ...(origin.defer ? { later: origin.defer } : {}),
-      },
-      ...(origin.defer ? { defer: origin.defer } : {}),
-    })(written);
+    written = await createDeviceEventRepository(createD1Executor(runtime.db, runtime.shopId)).record({ events });
   } catch (error) {
     log.error(`publishing ${facts.map((fact) => fact.name).join(", ")} failed`, {
       event: "shop_fact_publish_failed",
@@ -131,7 +167,9 @@ export async function publishShopFacts(runtime: FactRuntime, origin: FactOrigin,
       facts: facts.map((fact) => fact.name),
       error,
     });
+    return;
   }
+  await tellShopEvents(runtime, origin, written);
 }
 
 /** Write a refused HTTP-layer attempt fact (e.g. geo or precondition check) without failing the caller. */
@@ -156,17 +194,8 @@ export async function publishShopErrorFact(
   }]);
 }
 
-const settled = (result: SettlePlayerCheckoutResult, staffId?: string | null): ShopFact => ({
-  name: "checkout.settled",
-  playerId: result.playerSettlement.playerId,
-  ...(staffId ? { staffId } : {}),
-  payload: {
-    sessionIds: result.playerSettlement.sessionIds,
-    subtotal: result.playerSettlement.subtotal,
-    total: result.playerSettlement.total,
-    ...billOf(result),
-  },
-});
+/** What a checkout's event says of its bill, beyond the figures the service knows. */
+export const settledBill = (result: SettlePlayerCheckoutResult) => billOf(result);
 
 /**
  * The bill as it was charged, in the shape a receipt is worded from: the
@@ -268,10 +297,10 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     const whose = (input: { playerId: string }) => input.playerId;
     return {
     ...service,
-    checkout: checkingOut(after(service.checkout.bind(service), (result, input) => [settled(result, staffOf(input))]), whose, preview),
-    checkoutExternal: checkingOut(after(service.checkoutExternal.bind(service), (result, input) => [settled(result, staffOf(input))]), whose, preview),
-    checkoutWithOverride: checkingOut(after(service.checkoutWithOverride.bind(service), (result, input) => [settled(result, staffOf(input))]), whose, preview),
-    checkoutWithRecharge: checkingOut(after(service.checkoutWithRecharge.bind(service), (result, input) => [settled(result, staffOf(input))]), whose, preview),
+    checkout: checkingOut(service.checkout.bind(service), whose, preview),
+    checkoutExternal: checkingOut(service.checkoutExternal.bind(service), whose, preview),
+    checkoutWithOverride: checkingOut(service.checkoutWithOverride.bind(service), whose, preview),
+    checkoutWithRecharge: checkingOut(service.checkoutWithRecharge.bind(service), whose, preview),
     stopSession: after(service.stopSession.bind(service), (session, input) => [
       {
         name: "session.stopped",
@@ -282,13 +311,13 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     ]),
     };
   };
-  const { integrationCommands: integration, staffAssetCommands: assets, playerRedeemCommands: redeem, resourceBilling, staffOperations } = deps;
+  const { integrationCommands: integration, staffAssetCommands: assets, playerRedeemCommands: redeem, resourceBilling } = deps;
   const { staffPlayerCommands: players } = deps;
   const { staffAssetDefinitionCommands: definitions, staffPricingEffectCommands: effects, staffPricingCommands: pricing } = deps;
   /** The shop's rules changed, as every page shows them and every running bill is priced by them. */
   const shopChanged = (what: string): ShopFact[] => [{ name: "shop.changed", payload: { what } }];
 
-  return {
+  const wrapped: PrismAppDependencies = {
     ...deps,
     resourceBilling: {
       ...resourceBilling,
@@ -304,30 +333,13 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     },
     playerCheckoutCommands: checkouts(deps.playerCheckoutCommands),
     staffCheckoutCommands: checkouts(deps.staffCheckoutCommands),
-    staffOperations: {
-      ...staffOperations,
-      checkoutAllActivePlayers: after(staffOperations.checkoutAllActivePlayers.bind(staffOperations), (results) =>
-        results.map((result) => settled(result))),
-    },
     staffAssetCommands: {
       ...assets,
-      adjustWallet: attempting("wallet.adjust", after(assets.adjustWallet.bind(assets), (result, input) => [{
-        name: "wallet.adjusted", playerId: input.playerId, staffId: input.staffId,
-        payload: { amount: input.amount, reason: input.reason, balanceBefore: result.balanceBefore, balanceAfter: result.balanceAfter },
-      }]), (input) => input.playerId),
-      adjustAssets: after(assets.adjustAssets.bind(assets), (_result, input) => [
-        { name: "assets.adjusted", playerId: input.playerId, staffId: input.staffId },
-      ]),
-      grantAssets: after(assets.grantAssets.bind(assets), (_result, input) => [
-        { name: "assets.adjusted", playerId: input.playerId, staffId: input.staffId, ...(input.reason ? { payload: { reason: input.reason } } : {}) },
-      ]),
+      adjustWallet: attempting("wallet.adjust", assets.adjustWallet.bind(assets), (input) => input.playerId),
     },
     playerRedeemCommands: {
       ...redeem,
-      redeemCode: attempting("redeem", after(redeem.redeemCode.bind(redeem), (result, input) => [{
-        name: "gift.redeemed", playerId: input.playerId,
-        payload: { granted: result.grantedAssets.map((asset) => ({ name: asset.assetName, quantity: asset.quantity })) },
-      }]), (input) => input.playerId),
+      redeemCode: attempting("redeem", redeem.redeemCode.bind(redeem), (input) => input.playerId),
     },
     staffPlayerCommands: {
       ...players,
@@ -361,29 +373,38 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     integrationCommands: {
       ...integration,
       confirmCheckoutByIdentity: checkingOut(
-        after(integration.confirmCheckoutByIdentity.bind(integration), (result) => [settled(result)]),
+        integration.confirmCheckoutByIdentity.bind(integration),
         async (input) => (await integration.resolvePlayerByIdentity(input)).id,
         (playerId) => deps.playerCheckoutCommands.previewCheckout({ playerId }),
       ),
       checkoutWithOverrideByIdentity: checkingOut(
-        after(integration.checkoutWithOverrideByIdentity.bind(integration), (result) => [settled(result)]),
+        integration.checkoutWithOverrideByIdentity.bind(integration),
         async (input) => (await integration.resolvePlayerByIdentity(input)).id,
         (playerId) => deps.playerCheckoutCommands.previewCheckout({ playerId }),
       ),
       stopSessionByIdentity: after(integration.stopSessionByIdentity.bind(integration), (session) => [
         { name: "session.stopped", playerId: session.playerId, payload: { sessionId: session.id } },
       ]),
-      adjustWalletByIdentity: attempting("wallet.adjust", after(integration.adjustWalletByIdentity.bind(integration), async (result, input) => [{
-        name: "wallet.adjusted", playerId: (await integration.resolvePlayerByIdentity(input)).id,
-        payload: { amount: input.amount, reason: input.reason, balanceBefore: result.balanceBefore, balanceAfter: result.balanceAfter },
-      }]), async (input) => (await integration.resolvePlayerByIdentity(input)).id),
-      adjustAssetsByIdentity: after(integration.adjustAssetsByIdentity.bind(integration), async (_result, input) => [
-        { name: "assets.adjusted", playerId: (await integration.resolvePlayerByIdentity(input)).id },
-      ]),
-      redeemByIdentity: attempting("redeem", after(integration.redeemByIdentity.bind(integration), async (result, input) => [{
-        name: "gift.redeemed", playerId: (await integration.resolvePlayerByIdentity(input)).id,
-        payload: { granted: result.grantedAssets.map((asset) => ({ name: asset.assetName, quantity: asset.quantity })) },
-      }]), async (input) => (await integration.resolvePlayerByIdentity(input)).id),
+      adjustWalletByIdentity: attempting("wallet.adjust", integration.adjustWalletByIdentity.bind(integration),
+        async (input) => (await integration.resolvePlayerByIdentity(input)).id),
+      redeemByIdentity: attempting("redeem", integration.redeemByIdentity.bind(integration),
+        async (input) => (await integration.resolvePlayerByIdentity(input)).id),
     },
+  };
+  /** Each of a service's calls as one whose commits are heard from where this caller stands. */
+  const hearing = <Service extends object>(service: Service): Service => Object.fromEntries(
+    Object.entries(service).map(([name, call]) => [name, typeof call === "function"
+      ? (...args: unknown[]) => withEventsHeard(runtime, origin, async () => await call.apply(service, args), staffOf(args[0]))
+      : call]),
+  ) as Service;
+  return {
+    ...wrapped,
+    playerCheckoutCommands: hearing(wrapped.playerCheckoutCommands),
+    staffCheckoutCommands: hearing(wrapped.staffCheckoutCommands),
+    staffOperations: hearing(wrapped.staffOperations),
+    staffAssetCommands: hearing(wrapped.staffAssetCommands),
+    playerRedeemCommands: hearing(wrapped.playerRedeemCommands),
+    staffPlayerCommands: hearing(wrapped.staffPlayerCommands),
+    integrationCommands: hearing(wrapped.integrationCommands),
   };
 }

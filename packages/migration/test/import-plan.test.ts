@@ -266,7 +266,7 @@ describe("importPrismNeoMigrationPlan", () => {
         repositories.players.findById("legacy:user:7"),
         repositories.playerIdentities.findPlayerByIdentity("qq", "123456"),
         repositories.assets.listAssetHoldings("legacy:user:7"),
-        repositories.assets.listLedgerEntriesByPlayerId("legacy:user:7"),
+        repositories.deviceEvents.listShopEvents!({ playerId: "legacy:user:7", names: ["assets.recorded"], limit: 20 }),
         repositories.sessions.findById("legacy:session:51"),
         repositories.settlements.findSettlementBySessionId("legacy:session:51"),
         repositories.pricingConfigs.listAll(),
@@ -288,15 +288,11 @@ describe("importPrismNeoMigrationPlan", () => {
         expiresAt: null,
       },
     ]);
-    expect(ledger).toEqual([
-      {
-        assetType: "currency",
-        assetCode: "paid",
-        delta: centsOf(500),
-        reason: "legacy.ADMIN_GRANT",
-        refId: "legacy:user-asset:101",
-      },
-    ]);
+    expect(ledger.map(({ name, payload, effects }) => ({ name, payload, effects }))).toEqual([{
+      name: "assets.recorded",
+      payload: { kind: "legacy.ADMIN_GRANT", refId: "legacy:user-asset:101" },
+      effects: [{ kind: "asset", assetType: "currency", assetCode: "paid", delta: centsOf(500), reason: "legacy.ADMIN_GRANT" }],
+    }]);
     expect(session?.paymentStatus).toBe("paid");
     expect(yuanOf(settlement!.settlement.total)).toBe(90);
     expect(settlement?.chargeItems).toHaveLength(1);

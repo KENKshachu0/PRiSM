@@ -1,6 +1,6 @@
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import type { DeviceEvent, DeviceEventScope } from "@prism/core";
-import { createDeviceEventRepository } from "@prism/storage-sql";
+import { createDeviceEventRepository, RECORDED_HISTORY_EVENT } from "@prism/storage-sql";
 import { jsonError } from "../http.js";
 
 export type OperationHistoryCategory = "all" | "checkout" | "session" | "wallet" | "redeem" | "device" | "shop";
@@ -8,8 +8,8 @@ export type OperationHistoryCategory = "all" | "checkout" | "session" | "wallet"
 const CATEGORY_NAMES: Record<Exclude<OperationHistoryCategory, "all" | "device">, readonly string[]> = {
   checkout: ["checkout.settled", "checkout.refused"],
   session: ["session.started", "session.stopped", "entry.refused", "seat.changed", "occupancy.started"],
-  wallet: ["wallet.adjusted", "wallet.adjust.refused", "assets.adjusted"],
-  redeem: ["gift.purchased", "gift.granted", "gift.redeemed", "redeem.refused", "gift.purchase.refused"],
+  wallet: ["wallet.adjusted", "wallet.adjust.refused", "assets.adjusted", "signup.granted"],
+  redeem: ["gift.purchased", "gift.redeemed", "kiosk.exchanged", "redeem.refused", "gift.purchase.refused"],
   shop: ["player.changed", "shop.changed", "idle.settings.changed"],
 };
 
@@ -63,6 +63,7 @@ export async function listShopOperationEvents(
     ...(resourceId ? { deviceId: resourceId } : {}),
     ...(capability ? { capability } : {}),
     ...(playerId ? { playerId } : {}),
+    excludeNames: [RECORDED_HISTORY_EVENT],
     ...(category === "device"
       ? { excludeCapabilities: ["shop", "occupancy"] }
       : category !== "all"

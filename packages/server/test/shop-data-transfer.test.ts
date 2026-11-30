@@ -14,9 +14,15 @@ const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
 const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_orders","self_service_gift_order_proofs","pricing_changes"];
+/** The tables of a v8 export of the same shop: the asset history in two tables of its own, and events that did not say what changed. */
+function v8Tables(current:Tables):Tables{
+  return {...current,
+    ...(current.players?{asset_transactions:[],asset_ledger_entries:[]}:{}),
+    ...(current.device_events?{device_events:current.device_events.map(({effects_json:_effects,...row})=>row)}:{})};
+}
 /** The tables of a v7 export of the same shop: v8 added some, and one column to seats. */
 function v7Tables(current:Tables):Tables{
-  const tables=Object.fromEntries(Object.entries(current).filter(([table])=>!newInV8.includes(table)));
+  const tables=Object.fromEntries(Object.entries(v8Tables(current)).filter(([table])=>!newInV8.includes(table)));
   if(tables.table_seats)tables.table_seats=tables.table_seats.map(({entry_owned:_owned,...row})=>row);
   return tables;
 }
@@ -62,37 +68,6 @@ async function transferFixture() {
 }
 
 describe("pre-fork shop data restore on migrated D1 schema",()=>{
-  it("exports a real v1 configuration backup and imports it into an empty shop",async()=>{
-    const {sqlite,env,app,headers}=await transferFixture();
-    const url="https://prism.test/api/v1/shops";
-    const exported=await app.fetch(new Request(`${url}/source/data/export?version=1&scope=configuration`,{headers}),env);
-    expect(exported.status).toBe(200);
-    expect(exported.headers.get("content-disposition")).toContain("attachment;");
-    const backup=await exported.json() as Record<string,unknown>;
-    expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(1);
-    expect(backup.scope).toBe("configuration");
-    const previewed=await app.fetch(new Request(`${url}/destination/data/import/preview`,{
-      method:"POST",
-      headers:{...headers,"content-type":"application/json"},
-      body:JSON.stringify({backup}),
-    }),env);
-    expect(previewed.status).toBe(200);
-    const preview=(await previewed.json() as {data:{canImport:boolean;fingerprint:string}}).data;
-    expect(preview.canImport).toBe(true);
-    const applied=await app.fetch(new Request(`${url}/destination/data/import/apply`,{
-      method:"POST",
-      headers:{...headers,"content-type":"application/json"},
-      body:JSON.stringify({backup,fingerprint:preview.fingerprint,operationId:crypto.randomUUID()}),
-    }),env);
-    expect(applied.status).toBe(200);
-    const settings=sqlite.query(
-      "SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='venue.operations'",
-    ).get() as {value_json:string}|null;
-    expect(JSON.parse(settings?.value_json??"{}").coinCooldownMs).toBe(42_000);
-    sqlite.close();
-  });
-
   it("imports a v6 backup with mahjong_seats and mahjong capability/session metadata into table schema",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now="2026-01-01T00:00:00.000Z";
@@ -130,7 +105,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(8);
+    expect(current.version).toBe(9);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -198,7 +173,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(8);
+    expect(backup.version).toBe(9);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -235,7 +210,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(8);
+    expect(backup.version).toBe(9);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -401,7 +376,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(8);
+    expect(backup.version).toBe(9);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -577,7 +552,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(8);
+    expect(backup.version).toBe(9);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -851,6 +826,31 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
     const backup=await exported.json() as {tables:Tables;[key:string]:unknown};
     await expect(restore(app,env,headers,"destination",backup)).rejects.toThrow("resource_groups");
+    sqlite.close();
+  });
+
+  it("turns the asset history of a v8 file into events, which still explain its checkouts",async()=>{
+    const {sqlite,env,app,headers}=await transferFixture();
+    const now="2026-11-01T10:00:00.000Z";
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','Alice','active',?)",[now]);
+    sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable) VALUES ('source','currency','paid','余额',1)");
+    const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
+    const current=await exported.json() as {tables:Tables;[key:string]:unknown};
+    const line=(id:string,transaction:string|null,delta:number)=>({id,player_id:"p1",transaction_id:transaction,asset_type:"currency",asset_code:"paid",delta,reason:"session.settlement",ref_id:"s1",created_at:now});
+    const v8={...current,version:8,tables:{...v8Tables(current.tables),
+      asset_transactions:[{id:"asset-tx:session.settlement:s1",player_id:"p1",kind:"session.settlement",ref_id:"s1",created_at:now,metadata_json:'{"walletBalanceAfter":500}'}],
+      asset_ledger_entries:[line("l1","asset-tx:session.settlement:s1",-1500),line("l2",null,300)],
+    }};
+
+    await restore(app,env,headers,"destination",v8);
+
+    expect((sqlite.query("SELECT id,name,player_id,payload_json,effects_json FROM device_events WHERE shop_id='destination' ORDER BY id").all() as Array<Record<string,string>>)
+      .map(({payload_json,effects_json,...row})=>({...row,payload:JSON.parse(payload_json!),effects:JSON.parse(effects_json!)}) as Record<string,unknown>)).toEqual([
+      {id:"asset-tx:session.settlement:s1",name:"assets.recorded",player_id:"p1",payload:{walletBalanceAfter:500,kind:"session.settlement",refId:"s1"},
+        effects:[{kind:"asset",assetType:"currency",assetCode:"paid",delta:-1500,reason:"session.settlement"}]},
+      {id:"ledger:l2",name:"assets.recorded",player_id:"p1",payload:{kind:"session.settlement",refId:"s1"},
+        effects:[{kind:"asset",assetType:"currency",assetCode:"paid",delta:300,reason:"session.settlement"}]},
+    ]);
     sqlite.close();
   });
 

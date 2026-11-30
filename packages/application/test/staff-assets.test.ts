@@ -6,46 +6,11 @@ import {
   AssetHolding,
   AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   centsOf,
   yuanOf,
 } from "@prism/core";
 import { createAvailableAssetReader, createStaffAssetService } from "../src/index";
-
-class MemoryAssetRepository implements AssetRepository {
-  savedHoldings: AssetHolding[][] = [];
-  ledgerEntries: AssetLedgerEntry[] = [];
-  assetTransactions: AssetTransaction[] = [];
-
-  constructor(private readonly holdings: AssetHolding[]) {}
-
-  async listAssetHoldings(): Promise<AssetHolding[]> {
-    return this.holdings.map((holding) => ({ ...holding }));
-  }
-
-  async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }: Parameters<AssetRepository["commitAssetTransaction"]>[0]): Promise<void> {
-    const next = this.holdings
-      .filter((holding) => !holding.id || !holdingChanges.deleteIds.includes(holding.id))
-      .map((holding) => ({ ...holding }));
-    for (const holding of holdingChanges.upserts) {
-      const index = next.findIndex((existing) => existing.id === holding.id);
-      if (index >= 0) next[index] = { ...holding };
-      else next.push({ ...holding });
-    }
-    this.holdings.splice(0, this.holdings.length, ...next);
-    this.savedHoldings.push(next.map((holding) => ({ ...holding })));
-    this.assetTransactions.push({ ...transaction });
-    this.ledgerEntries.push(...assetLedgerEntries.map((entry) => ({ ...entry, transactionId: transaction.id })));
-  }
-
-  async listLedgerEntriesByPlayerId(): Promise<AssetLedgerEntry[]> {
-    return this.ledgerEntries.map((entry) => ({ ...entry }));
-  }
-
-  async listTransactionsByPlayerId(): Promise<AssetTransaction[]> {
-    return [];
-  }
-}
+import { MemoryAssetRepository } from "./memory-assets";
 
 class MemoryAssetDefinitionRepository implements AssetDefinitionRepository {
   constructor(private readonly definitions: AssetDefinition[]) {}
@@ -112,6 +77,7 @@ describe("createStaffAssetService", () => {
       },
     ]);
     const service = createStaffAssetService({
+      events: assets,
       assets,
       availableAssets: testAvailableAssets(assets, () => new Date("2026-06-07T10:00:00.000Z")),
       id: () => "holding-new",
@@ -145,17 +111,14 @@ describe("createStaffAssetService", () => {
       },
     ]);
     expect(assets.savedHoldings).toEqual([result.holdings]);
-    expect(assets.assetTransactions).toEqual([
+    expect(assets.events).toEqual([
       {
         id: "asset-tx:staff.asset.grant:staff-1:player-1:2026-06-07T10:00:00.000Z:holding-new",
+        name: "assets.adjusted",
         playerId: "player-1",
-        kind: "staff.asset.grant",
-        refId: "staff-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
-          staffId: "staff-1",
-          grantCount: 1,
-        },
+        staffId: "staff-1",
+        occurredAt: new Date("2026-06-07T10:00:00.000Z"),
+        payload: { kind: "grant", reason: "现场赠送" },
       },
     ]);
     expect(assets.ledgerEntries).toEqual([
@@ -165,7 +128,6 @@ describe("createStaffAssetService", () => {
         delta: centsOf(50),
         reason: "现场赠送",
         refId: "staff-1",
-        transactionId: "asset-tx:staff.asset.grant:staff-1:player-1:2026-06-07T10:00:00.000Z:holding-new",
       },
     ]);
   });
@@ -190,6 +152,7 @@ describe("createStaffAssetService", () => {
       },
     ]);
     const service = createStaffAssetService({
+      events: assets,
       assets,
       availableAssets: testAvailableAssets(assets, () => new Date("2026-06-07T10:00:00.000Z")),
       id: () => "unused",
@@ -238,17 +201,14 @@ describe("createStaffAssetService", () => {
       },
     ]);
     expect(assets.savedHoldings).toEqual([result.holdings]);
-    expect(assets.assetTransactions).toEqual([
+    expect(assets.events).toEqual([
       {
         id: "asset-tx:staff.asset.adjust:staff-1:player-1:2026-06-07T10:00:00.000Z:unused",
+        name: "assets.adjusted",
         playerId: "player-1",
-        kind: "staff.asset.adjust",
-        refId: "staff-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
-          staffId: "staff-1",
-          adjustmentCount: 2,
-        },
+        staffId: "staff-1",
+        occurredAt: new Date("2026-06-07T10:00:00.000Z"),
+        payload: { kind: "adjust" },
       },
     ]);
     expect(assets.ledgerEntries).toEqual([
@@ -258,7 +218,6 @@ describe("createStaffAssetService", () => {
         delta: centsOf(-30),
         reason: "staff.asset.deduct",
         refId: "staff-1",
-        transactionId: "asset-tx:staff.asset.adjust:staff-1:player-1:2026-06-07T10:00:00.000Z:unused",
       },
       {
         assetType: "pass",
@@ -266,7 +225,6 @@ describe("createStaffAssetService", () => {
         delta: integerFixture(0),
         reason: "staff.asset.expire",
         refId: "staff-1",
-        transactionId: "asset-tx:staff.asset.adjust:staff-1:player-1:2026-06-07T10:00:00.000Z:unused",
       },
     ]);
   });
@@ -291,6 +249,7 @@ describe("createStaffAssetService", () => {
       },
     ]);
     const service = createStaffAssetService({
+      events: assets,
       assets,
       availableAssets: testAvailableAssets(assets, () => new Date("2026-06-07T10:00:00.000Z")),
       id: () => "unused",
@@ -322,17 +281,14 @@ describe("createStaffAssetService", () => {
       },
     ]);
     expect(assets.savedHoldings).toEqual([result.holdings]);
-    expect(assets.assetTransactions).toEqual([
+    expect(assets.events).toEqual([
       {
         id: "asset-tx:staff.asset.adjust:staff-1:player-1:2026-06-07T10:00:00.000Z:unused",
+        name: "assets.adjusted",
         playerId: "player-1",
-        kind: "staff.asset.adjust",
-        refId: "staff-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
-          staffId: "staff-1",
-          adjustmentCount: 1,
-        },
+        staffId: "staff-1",
+        occurredAt: new Date("2026-06-07T10:00:00.000Z"),
+        payload: { kind: "adjust" },
       },
     ]);
     expect(assets.ledgerEntries).toEqual([
@@ -342,7 +298,6 @@ describe("createStaffAssetService", () => {
         delta: integerFixture(-1),
         reason: "staff.asset.revoke",
         refId: "staff-1",
-        transactionId: "asset-tx:staff.asset.adjust:staff-1:player-1:2026-06-07T10:00:00.000Z:unused",
       },
     ]);
   });
@@ -350,6 +305,7 @@ describe("createStaffAssetService", () => {
   it("does not grant archived asset definitions to players", async () => {
     const assets = new MemoryAssetRepository([]);
     const service = createStaffAssetService({
+      events: assets,
       assets,
       availableAssets: testAvailableAssets(assets, () => new Date("2026-06-07T10:00:00.000Z")),
       assetDefinitions: new MemoryAssetDefinitionRepository([
@@ -385,7 +341,7 @@ describe("createStaffAssetService", () => {
       code: "ASSET_DEFINITION_ARCHIVED",
     });
     expect(assets.savedHoldings).toEqual([]);
-    expect(assets.assetTransactions).toEqual([]);
+    expect(assets.events).toEqual([]);
   });
 
   it("adjusts aggregate wallet balances using free before paid", async () => {
@@ -394,6 +350,7 @@ describe("createStaffAssetService", () => {
       { id: "paid", assetType: "currency", assetCode: "paid", quantity: centsOf(40), activeAt: null, expiresAt: null },
     ]);
     const service = createStaffAssetService({
+      events: assets,
       assets,
       availableAssets: testAvailableAssets(assets, () => new Date("2026-07-10T00:00:00.000Z")),
       id: () => "new-free",
@@ -413,6 +370,7 @@ describe("createStaffAssetService", () => {
     const ids = ["holding-1", "transaction-1", "holding-2", "transaction-2"];
     const now = () => new Date("2026-07-10T00:00:00.000Z");
     const service = createStaffAssetService({
+      events: assets,
       assets,
       availableAssets: testAvailableAssets(assets, now),
       id: () => ids.shift()!,
@@ -444,7 +402,7 @@ describe("createStaffAssetService", () => {
       }],
     });
 
-    expect(assets.assetTransactions.map((transaction) => transaction.id)).toEqual([
+    expect(assets.events.map((event) => event.id)).toEqual([
       "asset-tx:staff.asset.grant:staff-1:player-1:2026-07-10T00:00:00.000Z:transaction-1",
       "asset-tx:staff.asset.grant:staff-1:player-1:2026-07-10T00:00:00.000Z:transaction-2",
     ]);
@@ -454,6 +412,7 @@ describe("createStaffAssetService", () => {
     const assets = new MemoryAssetRepository([]);
     let seq = 0;
     const service = createStaffAssetService({
+      events: assets,
       assets,
       availableAssets: testAvailableAssets(assets, () => new Date("2026-07-10T00:00:00.000Z")),
       assetDefinitions: new MemoryAssetDefinitionRepository([

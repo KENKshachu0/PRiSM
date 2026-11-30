@@ -9,8 +9,9 @@ import type {
   PlayerRepository,
   PlayerStatus,
   RedeemRepository,
+  ShopEventStore,
 } from "@prism/core";
-import { diffAssetHoldings, grantAssets, isActiveInWindow, normalizeExternalIdentity, PrismDomainError } from "@prism/core";
+import { assetEffect, diffAssetHoldings, grantAssets, isActiveInWindow, normalizeExternalIdentity, PrismDomainError } from "@prism/core";
 import { assertPresentGrantAssetDefinitionsActive } from "./redeem-service";
 
 export type StaffCreatePlayerInput = {
@@ -52,6 +53,7 @@ export type ResolvePlayerIdentityInput = {
 export type StaffPlayerServiceDependencies = {
   players: PlayerRepository;
   assets?: AssetRepository;
+  events?: ShopEventStore;
   assetDefinitions?: AssetDefinitionRepository;
   redeems?: Pick<RedeemRepository, "findPresentById">;
   playerIdentities?: PlayerIdentityRepository;
@@ -91,35 +93,34 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
             metadata: { grantCount: input.initialGrants.length },
           };
 
-      await dependencies.players.save(player);
-
-      if (grantPlan.grants.length > 0) {
-        if (!dependencies.assets) {
-          throw new PrismDomainError("Asset repository is required for register-time grants.", "REGISTER_GRANTS_NOT_CONFIGURED");
-        }
-
-        const existingHoldings = await dependencies.assets.listAssetHoldings(player.id);
-        const result = grantAssets({
-          playerId: player.id,
-          existingHoldings,
-          grants: grantPlan.grants,
-          idFactory: dependencies.id,
-          now,
-        });
-
-        await dependencies.assets.commitAssetTransaction({
-          transaction: {
-            id: `asset-tx:${grantPlan.transactionKind}:${player.id}`,
-            playerId: player.id,
-            kind: grantPlan.transactionKind,
-            refId: grantPlan.transactionRefId,
-            createdAt: player.createdAt,
-            metadata: grantPlan.metadata,
-          },
-          holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-          assetLedgerEntries: result.assetLedgerEntries,
-        });
+      if (!grantPlan.grants.length) {
+        await dependencies.players.save(player);
+        return player;
       }
+      if (!dependencies.assets || !dependencies.events) {
+        throw new PrismDomainError("Asset repository is required for register-time grants.", "REGISTER_GRANTS_NOT_CONFIGURED");
+      }
+
+      const existingHoldings = await dependencies.assets.listAssetHoldings(player.id);
+      const result = grantAssets({
+        playerId: player.id,
+        existingHoldings,
+        grants: grantPlan.grants,
+        idFactory: dependencies.id,
+        now,
+      });
+
+      // The player and what they start with: both or neither.
+      await dependencies.events.commit({
+        id: `asset-tx:${grantPlan.transactionKind}:${player.id}`,
+        name: "signup.granted",
+        playerId: player.id,
+        occurredAt: player.createdAt,
+        payload: { ...grantPlan.metadata, source: grantPlan.transactionKind },
+      }, [
+        { kind: "player", player },
+        assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries),
+      ]);
 
       return player;
     },

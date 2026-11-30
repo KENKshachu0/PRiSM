@@ -271,7 +271,6 @@ describe("pricing effects edge cases", () => {
       async listAssetHoldings() {
         return assetHoldings;
       },
-      async commitAssetTransaction() {},
     } as any;
 
     const sessionRepo: SessionRepository = {

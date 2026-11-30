@@ -2,10 +2,11 @@ import { readShopModel } from "./shop-model.js";
 import { proofVerificationEnabled, reviewPaymentProofs, invalidProof, incompleteProof, mismatchedProofs, PROOF_MODEL_TIMEOUT_MS } from "./proof-verification.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createSqlRepositories, type SqlStatement } from "@prism/storage-sql";
-import { assetQuantityToNatural, diffAssetHoldings, redeemGift, PrismDomainError, type AssetHolding, type AssetLedgerEntry } from "@prism/core";
+import { assetEffect, assetQuantityToNatural, diffAssetHoldings, redeemGift, PrismDomainError, type AssetHolding, type AssetLedgerEntry, type EventEffect } from "@prism/core";
 import { assertPresentGrantAssetDefinitionsActive, withOperationLease } from "@prism/application";
 import { sha256 } from "../crypto.js";
 import type { RechargeGrant } from "./recharge-receipt.js";
+import { journaled } from "../events/event-scope.js";
 import { logger } from "../log.js";
 
 const log = logger("self-service-gifts");
@@ -160,6 +161,7 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
     const existingHoldings = await repos.assets.listAssetHoldings(playerId);
     let holdings: AssetHolding[] = [...existingHoldings];
     const ledger: AssetLedgerEntry[] = [];
+    const redemptions: EventEffect[] = [];
     const statements: SqlStatement[] = [];
     const staged = createSqlRepositories({ executor: { ...executor,
       run: async (sql, params) => { statements.push({ sql, params }); },
@@ -187,28 +189,29 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
         holdings = [...result.holdings];
         ledger.push(...result.assetLedgerEntries);
         await staged.redeems.saveRedeemCode(code);
-        await staged.redeems.saveRedeemRecord(result.redeemRecord);
+        redemptions.push({ kind: "redemption", record: result.redeemRecord });
       }
     }
     const { items, presentName } = orderSummary(lines);
-    await staged.assets.commitAssetTransaction({ transaction: { id: `self:${input.operationId}`, playerId, kind: "gift.purchase",
-      refId: input.operationId, createdAt: now, metadata: { items, presentName, price: total } },
-      holdingChanges: diffAssetHoldings(existingHoldings, holdings), assetLedgerEntries: ledger });
     statements.push({ sql: "INSERT INTO self_service_gift_orders(shop_id,id,player_id,items_json,price,created_at) VALUES (?,?,?,?,?,?)",
       params: [shopId, input.operationId, playerId, JSON.stringify(items), total, now.toISOString()] });
     statements.push(...proofStatements(shopId, input.operationId, input.proofs));
     for (const receipt of review?.passed ? review.receipts : []) statements.unshift({ sql: `INSERT INTO verified_payment_receipts
       (shop_id,platform,order_number,purchase_id,amount_cents,payment_time,time_zone,created_at) VALUES (?,?,?,?,?,?,?,?)`,
       params: [shopId, receipt.platform, receipt.orderNumber, input.operationId, receipt.amountCents, receipt.paymentTime, shop.time_zone, now.toISOString()] });
-    try { await executor.batch(statements); } catch (error) {
-      if (review && String(error).includes("verified_payment_receipts")) throw invalidProof("该平台订单号已用于领取商品");
-      throw error;
-    }
-    return {
-      orderId: input.operationId, presentName, price: total, items, status: "granted" as const,
+    const order: SelfServiceGiftOrder = {
+      orderId: input.operationId, presentName, price: total, items, status: "granted",
       grants: ledger.filter((entry) => entry.delta > 0).map(({ assetType, assetCode, delta }) =>
         ({ assetType, assetCode, quantity: assetQuantityToNatural(assetType, delta) })),
     };
+    try {
+      await journaled(repos.events).commit({ id: `self:${input.operationId}`, name: "gift.purchased", playerId, occurredAt: now, payload: { ...order } },
+        [assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...redemptions], statements);
+    } catch (error) {
+      if (review && String(error).includes("verified_payment_receipts")) throw invalidProof("该平台订单号已用于领取商品");
+      throw error;
+    }
+    return order;
   });
 }
 

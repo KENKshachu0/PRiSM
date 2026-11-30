@@ -60,7 +60,7 @@ UID 可以被复制，仅用于店员监督下的店内计时档案。卡片档�
 - `POST /profiles/:playerId/checkout/preview`：返回既有账单格式，包含 `settlementPreview.previewedAt`、`sessionIds` 和以元表示的 `total`。
 - `POST /profiles/:playerId/checkout/confirm`：`{operationId,collected:true,method:"wechat"|"alipay"|"cash"|"other",expectedTotal,previewedAt,sessionIds}`。只有前台卡片档案可用，按预览截止时刻计算并核对金额与计时。`operationId` 必须为 UUID，网络重试使用原编号，以免重复处理。
 
-新表 `cashier_profiles` 保存卡片绑定，`cashier_payments` 关联已有 `player_checkouts`，记录收银员、方式和时间。结账、会话关闭、价格历史与收款记录在同一数据库事务内提交；不创建资产交易或扣款流水。
+新表 `cashier_profiles` 保存卡片绑定，`cashier_payments` 关联已有 `player_checkouts`，记录收银员、方式和时间。结账、会话关闭、价格历史与收款记录在同一数据库事务内提交；结账事件没有资产副作用，不扣款。
 
 Cloudflare D1 部署须应用 `migrations/0029_cashier.sql`（正常 `deploy:worker` 流程会执行未应用迁移）；支持前台档案的平台身份和账号关联还须应用 `migrations/0033_cashier_player_identities.sql`；它只移除身份/登录限制并更新空资产检查触发器，可重复应用，不更改玩家、卡片、资产、计时或收款数据。本地 SQLite 运行时会通过既有 schema 初始化自动添加表、升级旧触发器，并保留资产保护。无须更改现有玩家数据或配置支付密钥。
 

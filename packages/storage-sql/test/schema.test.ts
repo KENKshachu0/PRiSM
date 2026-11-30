@@ -40,8 +40,6 @@ describe("sqliteSchema", () => {
       "app_settings",
       "asset_definitions",
       "asset_holdings",
-      "asset_ledger_entries",
-      "asset_transactions",
       "cashier_payments",
       "cashier_profiles",
       "checkout_report_states",
@@ -246,7 +244,6 @@ describe("sqliteSchema", () => {
         .get(tableName, columnName)?.type;
 
     expect(columnType("asset_holdings", "quantity")).toBe("INTEGER");
-    expect(columnType("asset_ledger_entries", "delta")).toBe("INTEGER");
     expect(columnType("pricing_effects", "value")).toBe("INTEGER");
     expect(columnType("settlements", "subtotal")).toBe("INTEGER");
     expect(columnType("settlements", "total")).toBe("INTEGER");
@@ -255,7 +252,7 @@ describe("sqliteSchema", () => {
     expect(columnType("pricing_history_entries", "amount")).toBe("INTEGER");
   });
 
-  it("persists sessions, asset holdings, ledger entries, redeem records, and device commands", () => {
+  it("persists sessions, asset holdings, redeem records, and device commands", () => {
     const db = new Database(":memory:");
     db.run("PRAGMA foreign_keys = ON");
     for (const statement of sqliteSchema) {
@@ -281,14 +278,6 @@ describe("sqliteSchema", () => {
     db.run(
       "INSERT INTO asset_holdings (id, player_id, asset_type, asset_code, quantity) VALUES (?, ?, ?, ?, ?)",
       ["holding-1", "player-1", "currency", "paid", 100],
-    );
-    db.run(
-      "INSERT INTO asset_transactions (id, player_id, kind, ref_id, created_at, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
-      ["asset-tx-1", "player-1", "gift.redeem", "code-1", "2026-06-07T10:05:00.000Z", JSON.stringify({ source: "test" })],
-    );
-    db.run(
-      "INSERT INTO asset_ledger_entries (id, player_id, transaction_id, asset_type, asset_code, delta, reason, ref_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ["ledger-1", "player-1", "asset-tx-1", "currency", "paid", 100, "gift.redeem", "code-1", "2026-06-07T10:05:00.000Z"],
     );
     db.run(
       "INSERT INTO redeem_codes (id, code, present_id, max_use_count) VALUES (?, ?, ?, ?)",
@@ -403,12 +392,10 @@ describe("sqliteSchema", () => {
       ["store.profile", JSON.stringify({ name: "PRiSM Test", timeZone: "Asia/Tokyo" }), "2026-06-07T10:00:00.000Z"],
     );
 
-    expect(db.query("SELECT COUNT(*) AS count FROM asset_ledger_entries").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM staff_users WHERE role = 'owner'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM admin_sessions").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM api_tokens WHERE role = 'integration'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM app_settings WHERE key = 'store.profile'").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM asset_transactions").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM player_identities WHERE provider = 'qq'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM device_commands").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM device_states WHERE status = 'online'").get()).toEqual({ count: 1 });

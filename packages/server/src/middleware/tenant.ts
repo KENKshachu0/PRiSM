@@ -36,7 +36,8 @@ import {
 } from "@prism/application";
 import { createResourceBilling } from "../resources/activation.js";
 import { applyDuePricingChanges, forgetPricingChangeSchedule, pendingPlanUsers } from "../pricing-changes.js";
-import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
+import { settledBill, withOrigin, type FactOrigin } from "../events/shop-facts.js";
+import { journaledRepositories } from "../events/event-scope.js";
 import { createOccupancy } from "../resources/occupancy/service.js";
 import { createRoster } from "../resources/roster.js";
 import { resourcePlanUsers } from "../resources/repository.js";
@@ -157,12 +158,13 @@ export function createShopDependencies(input: {
   const id = input.id ?? (() => crypto.randomUUID());
   const shopId = input.shop.id;
 
-  const repos = createD1Repositories({
+  // Every event a service commits is stamped and heard (`events/event-scope.ts`).
+  const repos = journaledRepositories(createD1Repositories({
     db: input.db,
     shopId,
     id,
     now,
-  });
+  }));
 
   const queries = createSqlReadModels({
     executor: createD1Executor(input.db, shopId),
@@ -331,6 +333,7 @@ export function createShopDependencies(input: {
 
   const staffAssetCommands = createStaffAssetService({
     assets: repos.assets,
+    events: repos.events,
     availableAssets,
     assetDefinitions: repos.assetDefinitions,
     operationLocks: repos.operationLocks,
@@ -341,6 +344,7 @@ export function createShopDependencies(input: {
   const staffPlayerCommands = createStaffPlayerService({
     players: repos.players,
     assets: repos.assets,
+    events: repos.events,
     assetDefinitions: repos.assetDefinitions,
     redeems: repos.redeems,
     playerIdentities: repos.playerIdentities,
@@ -418,6 +422,7 @@ export function createShopDependencies(input: {
   let playerCheckoutCommands = createSettlementService({
     players: repos.players,
     commitCheckout: repos.commitCheckout,
+    describeCheckout: settledBill,
     sessions: repos.sessions,
     operationLocks: repos.operationLocks,
     assets: repos.assets,
@@ -463,6 +468,7 @@ export function createShopDependencies(input: {
 
   const playerRedeemCommands = createRedeemService({
     assets: repos.assets,
+    events: repos.events,
     assetDefinitions: repos.assetDefinitions,
     availableAssets,
     redeems: repos.redeems,

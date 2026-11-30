@@ -178,16 +178,6 @@ export type AssetLedgerEntry = {
   delta: number;
   reason: string;
   refId: string;
-  transactionId?: string;
-};
-
-export type AssetTransaction = {
-  id: string;
-  playerId: string;
-  kind: string;
-  refId: string;
-  createdAt: Date;
-  metadata: Record<string, unknown> | null;
 };
 
 export type AssetMergeStrategy = "stack" | "extend-time" | "replace";

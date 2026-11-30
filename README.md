@@ -9,7 +9,7 @@ The default operating model is one deployment per store. A store can deploy the 
 The current implementation covers the planned replacement scope:
 
 - Player identity, multiple flat active billing sessions per player, player-level checkout preview/confirm, explicit session stop, and staff checkout override.
-- Asset catalog, holdings, transactions, immutable ledger entries, paid/free currency priority, active/expiry windows, grants, adjustments, revocation, hidden player assets, and archive semantics for referenced definitions.
+- Asset catalog and holdings, changed only as the effects of events in an append-only log, paid/free currency priority, active/expiry windows, grants, adjustments, revocation, hidden player assets, and archive semantics for referenced definitions.
 - CDK/present redemption with active/expiry windows, max use count, and once-per-player behavior.
 - Priority time pricing with weekdays, specific dates, absolute ranges, cross-day ranges matched by rule start day, rounding grace, caps, paid-history cap behavior, and a Staff Web visual day timeline plus rule-impact summary.
 - Persisted fixed-charge pricing, plus runtime plugin registration for more complex pricing and asset-effect products.

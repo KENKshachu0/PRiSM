@@ -14,6 +14,7 @@
  * by SQL CHECK constraints, so adding a capability never rebuilds a table.
  */
 import { PrismDomainError } from "./errors";
+import type { EventEffectRecord } from "./shop-events";
 
 export type DeviceEventKind = "request" | "result" | "signal" | "change";
 export type DeviceEventOrigin = "platform" | "device" | "observer";
@@ -55,6 +56,8 @@ export type DeviceEvent = {
   occurredAt: Date;
   /** Null or absent for an event recorded before events said where they came from. */
   via?: DeviceEventVia | null;
+  /** What it changed, when it changed what the shop keeps (`ShopEventStore`). */
+  effects?: readonly EventEffectRecord[];
 };
 
 /**

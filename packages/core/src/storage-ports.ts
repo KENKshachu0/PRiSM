@@ -1,4 +1,4 @@
-import type { AssetDefinition, AssetHolding, AssetHoldingChanges, AssetLedgerEntry, AssetTransaction, PricingEffect } from "./assets";
+import type { AssetDefinition, AssetHolding, PricingEffect } from "./assets";
 import type {
   DeviceEvent,
   DeviceOperation,
@@ -11,9 +11,12 @@ import type { Present, RedeemCode, RedeemRecord } from "./redeem";
 import type { Session } from "./session";
 import type { PastAppliedAdjustment, PlayerCheckout, SettlementRecord } from "./settlement";
 import type { Cents } from "./money";
+import type { EventEffect, ShopEvent } from "./shop-events";
 
 export type CheckoutCommit = {
-  assets: Parameters<AssetRepository["commitAssetTransaction"]>[0] | null;
+  /** The checkout as it happened; what it takes from the player is among its effects. */
+  event: ShopEvent;
+  effects: readonly EventEffect[];
   checkout: PlayerCheckout;
   settlements: readonly SettlementRecord[];
   sessions: readonly Session[];
@@ -204,15 +207,9 @@ export type OperationLockRepository = {
   release(scope: string, resourceId: string, lockId: string): Promise<void>;
 };
 
+/** What players hold now. It moves only as the effect of an event (`ShopEventStore`). */
 export type AssetRepository = {
   listAssetHoldings(playerId: string): Promise<AssetHolding[]>;
-  commitAssetTransaction(input: {
-    transaction: AssetTransaction;
-    holdingChanges: AssetHoldingChanges;
-    assetLedgerEntries: readonly AssetLedgerEntry[];
-  }): Promise<void>;
-  listLedgerEntriesByPlayerId(playerId: string): Promise<AssetLedgerEntry[]>;
-  listTransactionsByPlayerId(playerId: string): Promise<AssetTransaction[]>;
 };
 
 export type AssetDefinitionRepository = {
@@ -241,7 +238,6 @@ export type RedeemRepository = {
   getRedemptionCounts(codeId: string, playerId: string, presentId: string): Promise<{ codeUses: number; playerPresentUses: number }>;
   countRedeemCodeUses(codeId: string): Promise<number>;
   hasPlayerRedeemedPresent(playerId: string, presentId: string): Promise<boolean>;
-  saveRedeemRecord(record: RedeemRecord): Promise<void>;
 };
 
 /** A state value to write only if it differs from what is stored. */
@@ -285,6 +281,7 @@ export type ListShopEventsInput = {
   capability?: string;
   excludeCapabilities?: readonly string[];
   names?: readonly string[];
+  excludeNames?: readonly string[];
   playerId?: string;
   limit: number;
   before?: string;

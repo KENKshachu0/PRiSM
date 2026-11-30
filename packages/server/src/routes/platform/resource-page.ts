@@ -5,6 +5,8 @@ import { exchangeShopProduct, exchangeShopCart } from "../../resources/shop-exch
 import { getShopForMachine, requireShopPlayer } from "./machine-login.js";
 import { runPlayerOperation } from "../shops/player-operation.js";
 import { jsonError } from "../../http.js";
+import { requestOrigin } from "../../middleware/tenant.js";
+import { withEventsHeard } from "../../events/shop-facts.js";
 import type { ShopConfig } from "../../resources/capabilities/catalog.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -210,7 +212,9 @@ export function createResourcePageRouter(
       }
       return runPlayerOperation(c, shop.id, body.action, body, async () => {
         await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
-        await exchangeShopCart(c.env.DB, shop.id, player.id, body.operationId, machine.id, config, user.id, sent, z.string().parse(body.payload?.quote));
+        const quote = z.string().parse(body.payload?.quote);
+        await withEventsHeard({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
+          () => exchangeShopCart(c.env.DB, shop.id, player.id, body.operationId, machine.id, config, user.id, sent, quote));
         return c.json({ ok: true, page: await readPage(c, machine), notices: [] });
       });
     }
@@ -225,7 +229,8 @@ export function createResourcePageRouter(
       if (!product) jsonError(404, "商品不存在", "NOT_FOUND");
       return runPlayerOperation(c, shop.id, "shop.exchange", body, async () => {
         await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
-        await exchangeShopProduct(c.env.DB, shop.id, player.id, body.operationId, machine.id, product);
+        await withEventsHeard({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
+          () => exchangeShopProduct(c.env.DB, shop.id, player.id, body.operationId, machine.id, product));
         const page = await readPage(c, machine);
         page.blocks.unshift(pageUi.text("exchange-success", product.delivery.kind === "physical"
           ? `兑换成功，请自行取走「${product.name}」。${product.delivery.instructions}`

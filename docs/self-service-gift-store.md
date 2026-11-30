@@ -4,11 +4,11 @@
 
 玩家从账号菜单的「充值」进入，在两列卡片里直接加减数量（多于一个分区时可按分区筛选，合计跨分区计算），点底部的「去结算」查看清单、合计和收款码，按合计付款后上传转账凭证（最多 4 张；分几笔付款时每笔传一张，原图大小不限，大图由客户端在本机压缩后上传），支持预览、查看大图和移除。未开启凭证审核时提交后立即领取并显示发放结果；开启后只有审核通过才发放，规则与压缩方式见 [player-page.md](player-page.md)。平台不接支付网关、不验证到账、不提供担保，发放后不自动撤销资产。核账异常由店家自行联系玩家处理。
 
-一次购买是一个订单：`self_service_gift_orders` 保存各项目的名称、单价、数量与合计（`items_json`、`price`），凭证按上传顺序存在 `self_service_gift_order_proofs`，每张切成若干段、一段一行（D1 单行上限为 2 MB）。请求编号防止重复提交；资产锁与结账共用。订单、凭证、每一份的兑换记录、资产持有、资产流水和清空购物车以同一数据库 batch 提交，任一写入失败全部回滚。每一份按一次兑换计算，现有礼物有效期、归档、每人一次及单项限领规则继续生效。自助购买内部生成独立一次性兑换标识，不要求玩家输入兑换码。
+一次购买是一个订单：`self_service_gift_orders` 保存各项目的名称、单价、数量与合计（`items_json`、`price`），凭证按上传顺序存在 `self_service_gift_order_proofs`，每张切成若干段、一段一行（D1 单行上限为 2 MB）。请求编号防止重复提交；资产锁与结账共用。订单、凭证、付款订单号和 `gift.purchased` 事件（副作用是资产变化与每一份的兑换记录，见 [architecture.md](architecture.md)）以同一数据库 batch 提交，任一写入失败全部回滚。每一份按一次兑换计算，现有礼物有效期、归档、每人一次及单项限领规则继续生效。自助购买内部生成独立一次性兑换标识，不要求玩家输入兑换码。
 
 购物车由客户端保存（`stepper`），服务端不存：加减数量、切换页签和分区都不发请求，合计在本地算出。单个项目最多 99 份；每人限领一次的礼物最多 1 份，已领取过的显示「已领取过」且不能加购。点「去结算」时数量随读取发给服务端（`item=checkout&values=…`），服务端按当前在售状态和限量生成清单、合计与报价。结算页的提交按钮带着清单里的数量和报价（项目、数量与单价的摘要）：提交时价格或在售状态有变化就拒绝（`GIFT_CART_CHANGED`），玩家看到更新后的清单与合计后重新提交，已选的凭证保留。已下架或暂不可买的项目不会出现在清单里。关闭充值面板或刷新网页后购物车清空。迁移 `20261130000746_drop_gift_cart.sql` 删除了曾用过的 `self_service_gift_cart_items` 表。
 
-成功后发布 `gift.purchased`（订单号、项目清单、合计与发放内容，不含凭证图片），并记录 `gift.granted`。原兑换码兑换继续发布 `gift.redeemed`，同时记录发放事件。后台「记录 → 兑换与商品」可以查看这些记录；购买记录按订单号经 `GET /staff/gift-store/orders/:orderId/proofs` 读取并显示全部凭证。
+`gift.purchased` 事件记订单号、项目清单、合计与发放内容（不含凭证图片），提交成功后通知订阅者。兑换码兑换是 `gift.redeemed` 事件。后台「记录 → 兑换与商品」可以查看这些记录；购买记录按订单号经 `GET /staff/gift-store/orders/:orderId/proofs` 读取并显示全部凭证。
 
 提交被拒绝（凭证审核未通过、信息不完整、金额不符、同一笔付款重复使用、审核模型没有响应或未配置、项目当前不可买等）时发布 `gift.purchase.refused`：错误码 `code`、给店家看的具体原因 `message`（如「金额不符：识别到合计 ¥5.00，目标 ¥20.00」；玩家仍只看到原来的提示）、项目清单与合计，以及凭证的编号 `proofsId`。这次提交的凭证存进同一张凭证表，编号是服务端生成的 `refused:<uuid>`（不用玩家提交的请求编号）。后台记录显示为「自助购买被拒绝」，附原因和全部凭证，经上述凭证接口读取。被拒绝不产生订单，也不占用付款订单号。购物车为空、购物车或价格已变化（`GIFT_CART_CHANGED`）只是让玩家重看清单，不记；上一笔购买还在审核时的重复提交（`OPERATION_IN_PROGRESS`）、请求格式错误、超出限流和程序故障也不记。保存凭证或写记录失败只记日志，玩家收到的仍是原来的拒绝提示。被拒绝的凭证目前不会自动清理（删除店铺时一并删除，店铺数据导出也包含它们）。
 
@@ -18,7 +18,7 @@
 
 - 店员 `GET /staff/gift-store` 读取商店；`POST /staff/gift-store` 的各部分分别可选、只替换给出的部分：`offers`（最多 100 项，字段为 `presentId, enabled, price, section, sortOrder`）、`paymentQrLinks`（最多 4 个）、`purchaseChannels`、`proofVerificationEnabled`。`GET /staff/gift-store/orders/:orderId/proofs` 返回订单的凭证 `{ proofs }`（`orderId` 也可以是被拒绝记录的 `proofsId`）。
 - 玩家端没有单独的读取接口：两个页签、各分区的项目和兑换码购买链接由 `GET /player/page?view=redeem` 一次下发；结算步骤是 `view=redeem&item=checkout&values=<JSON，qty:<礼物编号> → 数量>`。提交走 `POST /player/action` 的 `gift.purchase`（`payload`：`quote`、`qty:<礼物编号>` 数量、`proofs` 图片 data URL 数组），转给 `POST /player/self-service-gifts`（`operationId`、`quote`、`items: [{ presentId, quantity }]`、`proofs`，1–4 张）。
-- 部署前应用迁移到 `20261129225711_gift_cart_multi_proofs.sql`：它改为全店收款码、多项目订单与逐张凭证表，并清空旧订单表（此前没有已部署的店铺，不迁移旧数据）。`0069_self_service_gifts.sql`，新增独立商店上架表、订单表，并将旧 `redeem_records` 和礼物资产流水补入统一操作记录。历史回填只写记录，不发 bot 通知、不重复发放；迁移可重复执行。
+- 部署前应用迁移到 `20261129225711_gift_cart_multi_proofs.sql`：它改为全店收款码、多项目订单与逐张凭证表，并清空旧订单表（此前没有已部署的店铺，不迁移旧数据）。`0069_self_service_gifts.sql`，新增独立商店上架表、订单表，并将旧 `redeem_records` 和礼物资产交易补入统一操作记录。历史回填只写记录，不发 bot 通知、不重复发放；迁移可重复执行。
 - 项目在玩家端的位置由分区与排序决定；未提供自由拖放坐标布局。
 
 ## 充值面板

@@ -1786,6 +1786,7 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
     ).bind(new Date().toISOString(), machine.shop_id, botToken.tokenId)] : []),
     c.env.DB.prepare("DELETE FROM machine_tickets WHERE machine_id=?").bind(id),
     c.env.DB.prepare("DELETE FROM device_capabilities WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
+    c.env.DB.prepare("UPDATE device_events SET device_id=NULL WHERE shop_id=? AND device_id=? AND effects_json IS NOT NULL").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM device_events WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM device_state WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM machines WHERE id=? AND shop_id=?").bind(id, machine.shop_id),

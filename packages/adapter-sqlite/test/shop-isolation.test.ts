@@ -1,4 +1,4 @@
-import { centsOf, centsOfInteger, yuanOf } from "@prism/core";
+import { centsOf, centsOfInteger, yuanOf, assetEffect } from "@prism/core";
 import { readdirSync, readFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -42,16 +42,8 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
       stackable: true,
       metadata: null,
     });
-    await r.assets.commitAssetTransaction({
-      transaction: {
-        id: "same-transaction",
-        playerId: "same-player",
-        kind: "adjustment",
-        refId: "seed",
-        metadata: null,
-        createdAt: now(),
-      },
-      holdingChanges: {
+    await r.events.commit({ id: "same-transaction", name: "adjustment", playerId: "same-player", occurredAt: now(), payload: {} },
+      [assetEffect({
         upserts: [
           {
             id: "same-holding",
@@ -61,9 +53,7 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
           },
         ],
         deleteIds: [],
-      },
-      assetLedgerEntries: [],
-    });
+      }, [])]);
     await r.system.setAppSetting("venue.name", name);
     expect(
       await r.operationLocks.acquire(

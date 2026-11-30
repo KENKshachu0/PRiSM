@@ -5,7 +5,6 @@ import {
   AssetHolding,
   AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   Present,
   RedeemCode,
   RedeemRecord,
@@ -14,43 +13,7 @@ import {
   yuanOf,
 } from "@prism/core";
 import { createAvailableAssetReader, createRedeemService } from "../src/index";
-
-class MemoryAssetRepository implements AssetRepository {
-  savedHoldings: AssetHolding[][] = [];
-  ledgerEntries: AssetLedgerEntry[] = [];
-  assetTransactions: AssetTransaction[] = [];
-
-  constructor(private readonly holdings: AssetHolding[]) {}
-
-  async listAssetHoldings(): Promise<AssetHolding[]> {
-    return this.holdings.map((holding) => ({ ...holding }));
-  }
-
-  async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }: Parameters<AssetRepository["commitAssetTransaction"]>[0]): Promise<void> {
-    const next = this.holdings
-      .filter((holding) => !holding.id || !holdingChanges.deleteIds.includes(holding.id))
-      .map((holding) => ({ ...holding }));
-    for (const holding of holdingChanges.upserts) {
-      const index = next.findIndex((existing) => existing.id === holding.id);
-      if (index >= 0) next[index] = { ...holding };
-      else next.push({ ...holding });
-    }
-    this.holdings.splice(0, this.holdings.length, ...next);
-    this.savedHoldings.push(next.map((holding) => ({ ...holding })));
-    this.assetTransactions.push({ ...transaction });
-    this.ledgerEntries.push(
-      ...assetLedgerEntries.map((entry) => ({ ...entry, transactionId: transaction.id })),
-    );
-  }
-
-  async listLedgerEntriesByPlayerId(): Promise<AssetLedgerEntry[]> {
-    return this.ledgerEntries.map((entry) => ({ ...entry }));
-  }
-
-  async listTransactionsByPlayerId(): Promise<AssetTransaction[]> {
-    return [];
-  }
-}
+import { MemoryAssetRepository } from "./memory-assets";
 
 class MemoryRedeemRepository implements RedeemRepository {
   savedRecords: RedeemRecord[] = [];
@@ -187,6 +150,7 @@ describe("createRedeemService", () => {
       },
     );
     const service = createRedeemService({
+      events: assets.alsoApplying({ redemption: (record) => redeems.saveRedeemRecord(record) }),
       assets,
       assetDefinitions,
       availableAssets: createAvailableAssetReader({
@@ -222,17 +186,18 @@ describe("createRedeemService", () => {
         },
       ],
     ]);
-    expect(assets.assetTransactions).toEqual([
+    expect(assets.events).toEqual([
       {
         id: "asset-tx:gift.redeem:code-1:player-1",
+        name: "gift.redeemed",
         playerId: "player-1",
-        kind: "gift.redeem",
-        refId: "code-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
+        occurredAt: new Date("2026-06-07T10:00:00.000Z"),
+        payload: {
           presentId: "present-1",
           presentName: "Top up gift",
-          grantCount: 1,
+          codeId: "code-1",
+          code: "PRISM-2026",
+          granted: [{ name: expect.any(String), quantity: 100 }],
         },
       },
     ]);
@@ -243,7 +208,6 @@ describe("createRedeemService", () => {
         delta: centsOf(100),
         reason: "gift.redeem",
         refId: "code-1",
-        transactionId: "asset-tx:gift.redeem:code-1:player-1",
       },
     ]);
     expect(result.grantedAssets).toEqual([
@@ -287,6 +251,7 @@ describe("createRedeemService", () => {
       },
     );
     const service = createRedeemService({
+      events: assets.alsoApplying({ redemption: (record) => redeems.saveRedeemRecord(record) }),
       assets,
       assetDefinitions,
       availableAssets: createAvailableAssetReader({
@@ -308,7 +273,7 @@ describe("createRedeemService", () => {
       code: "PRESENT_ARCHIVED",
     });
     expect(assets.savedHoldings).toEqual([]);
-    expect(assets.assetTransactions).toEqual([]);
+    expect(assets.events).toEqual([]);
     expect(redeems.savedRecords).toEqual([]);
   });
 
@@ -351,6 +316,7 @@ describe("createRedeemService", () => {
       },
     );
     const service = createRedeemService({
+      events: assets.alsoApplying({ redemption: (record) => redeems.saveRedeemRecord(record) }),
       assets,
       assetDefinitions,
       availableAssets: createAvailableAssetReader({
@@ -372,7 +338,7 @@ describe("createRedeemService", () => {
       code: "ASSET_DEFINITION_ARCHIVED",
     });
     expect(assets.savedHoldings).toEqual([]);
-    expect(assets.assetTransactions).toEqual([]);
+    expect(assets.events).toEqual([]);
     expect(redeems.savedRecords).toEqual([]);
   });
 });

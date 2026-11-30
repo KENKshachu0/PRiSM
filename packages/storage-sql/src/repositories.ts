@@ -1,4 +1,4 @@
-import type { LiveBillingSnapshot } from "@prism/core";
+import type { DeviceEvent, LiveBillingSnapshot } from "@prism/core";
 import {
   centsOf,
   assetQuantityOf,
@@ -12,14 +12,13 @@ import {
 } from "@prism/core";
 import { sqlShop, shopValues } from "./shop-scope";
 import { createDeviceEventRepository } from "./device-event-repository";
+import { createShopEventStore, type SqlShopEventStore } from "./shop-event-store";
 import type {
   CheckoutCommit,
   AssetHolding,
   AssetDefinition,
   AssetDefinitionRepository,
-  AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   AdminSession,
   ApiToken,
   OperationLockRepository,
@@ -73,7 +72,8 @@ export type SqlExecutor = {
 export type SqlRepositories = {
   reportArchives?: import("@prism/core").ReportArchiveRepository;
   readLiveBillingSnapshot?(playerIds: readonly string[], at: Date): Promise<LiveBillingSnapshot>;
-  commitCheckout(input: CheckoutCommit): Promise<void>;
+  commitCheckout(input: CheckoutCommit): Promise<DeviceEvent>;
+  events: SqlShopEventStore;
   system: SystemRepository;
   players: PlayerRepository;
   playerIdentities: PlayerIdentityRepository;
@@ -132,12 +132,11 @@ export function createSqlRepositories(
         async batch(batch) { statements.push(...batch); },
       };
       const repositories = createSqlRepositories({ ...input, executor: writer });
-      if (checkout.assets) await repositories.assets.commitAssetTransaction(checkout.assets);
       await repositories.settlements.saveCheckout!(checkout.checkout, checkout.settlements);
       await repositories.sessions.saveMany!(checkout.sessions);
       await repositories.pricingHistory.appendEntries(checkout.pricingHistory);
       await repositories.pricingCapHistory.appendEntries(checkout.pricingCapHistory);
-      await input.executor.batch(statements);
+      return createShopEventStore(input).commit(checkout.event, checkout.effects, statements);
     },
     system: createSystemRepository(input),
     players: createPlayerRepository(input.executor),
@@ -148,6 +147,7 @@ export function createSqlRepositories(
     sessions: createSessionRepository(input.executor),
     operationLocks: createOperationLockRepository(input.executor),
     assets: createAssetRepository(input),
+    events: createShopEventStore(input),
     deviceEvents: createDeviceEventRepository(input.executor),
     redeems: createRedeemRepository(input),
     settlements: createSettlementRepository(input),
@@ -798,116 +798,10 @@ function createAssetRepository(
       );
       return rows.map(toAssetHolding);
     },
-
-    async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }) {
-      const playerId = transaction.playerId;
-      const statements: SqlStatement[] = [
-        {
-          sql: `INSERT INTO asset_transactions (shop_id, id, player_id, kind, ref_id, created_at, metadata_json)
-                VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?, ?)`,
-          params: [
-            transaction.id,
-            playerId,
-            transaction.kind,
-            transaction.refId,
-            transaction.createdAt.toISOString(),
-            transaction.metadata ? JSON.stringify(transaction.metadata) : null,
-          ],
-        },
-        ...assetHoldingUpsertStatements(input, playerId, holdingChanges.upserts),
-        ...assetHoldingDeleteStatements(input.executor, playerId, holdingChanges.deleteIds),
-        ...assetLedgerInsertStatements(input, transaction, assetLedgerEntries),
-      ];
-
-      await input.executor.batch(statements);
-    },
-
-    async listLedgerEntriesByPlayerId(playerId) {
-      const rows = await input.executor.all<AssetLedgerEntryRow>(
-        `SELECT transaction_id, asset_type, asset_code, delta, reason, ref_id FROM (SELECT * FROM asset_ledger_entries WHERE shop_id = ${sqlShop(input.executor)}) WHERE player_id = ? ORDER BY created_at, id`,
-        [playerId],
-      );
-      return rows.map(toAssetLedgerEntry);
-    },
-
-    async listTransactionsByPlayerId(playerId) {
-      const rows = await input.executor.all<AssetTransactionRow>(
-        `SELECT id, player_id, kind, ref_id, created_at, metadata_json
-         FROM (SELECT * FROM asset_transactions WHERE shop_id = ${sqlShop(input.executor)})
-         WHERE player_id = ?
-         ORDER BY created_at, id`,
-        [playerId],
-      );
-      return rows.map(toAssetTransaction);
-    },
   };
 }
 
-function assetHoldingUpsertStatements(
-  input: CreateSqlRepositoriesInput,
-  playerId: string,
-  holdings: readonly AssetHolding[],
-): SqlStatement[] {
-  return insertStatements(
-    holdings.map((holding) => [
-      holding.id ?? input.id(),
-      playerId,
-      holding.assetType,
-      holding.assetCode,
-      holding.quantity,
-      holding.activeAt?.toISOString() ?? null,
-      holding.expiresAt?.toISOString() ?? null,
-    ]),
-    (values) => `INSERT INTO asset_holdings (shop_id, id, player_id, asset_type, asset_code, quantity, active_at, expires_at)
-                 VALUES ${shopValues(input.executor, values)}
-                 ON CONFLICT(shop_id, id) DO UPDATE SET
-                   asset_type = excluded.asset_type,
-                   asset_code = excluded.asset_code,
-                   quantity = excluded.quantity,
-                   active_at = excluded.active_at,
-                   expires_at = excluded.expires_at
-                 WHERE asset_holdings.player_id = excluded.player_id`,
-  );
-}
-
-function assetHoldingDeleteStatements(executor: SqlExecutor, playerId: string, deleteIds: readonly string[]): SqlStatement[] {
-  const ids = [...new Set(deleteIds)];
-  const statements: SqlStatement[] = [];
-  for (let offset = 0; offset < ids.length; offset += maxSqlParametersPerStatement - 1) {
-    const chunk = ids.slice(offset, offset + maxSqlParametersPerStatement - 1);
-    statements.push({
-      sql: `DELETE FROM asset_holdings
-            WHERE shop_id = ${sqlShop(executor)} AND player_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
-      params: [playerId, ...chunk],
-    });
-  }
-  return statements;
-}
-
-function assetLedgerInsertStatements(
-  input: CreateSqlRepositoriesInput,
-  transaction: AssetTransaction,
-  entries: readonly AssetLedgerEntry[],
-): SqlStatement[] {
-  const createdAt = input.now().toISOString();
-  return insertStatements(
-    entries.map((entry) => [
-      input.id(),
-      transaction.playerId,
-      entry.transactionId ?? transaction.id,
-      entry.assetType,
-      entry.assetCode,
-      entry.delta,
-      entry.reason,
-      entry.refId,
-      createdAt,
-    ]),
-    (values) => `INSERT INTO asset_ledger_entries (shop_id, id, player_id, transaction_id, asset_type, asset_code, delta, reason, ref_id, created_at)
-                 VALUES ${shopValues(input.executor, values)}`,
-  );
-}
-
-function insertStatements(
+export function insertStatements(
   rows: readonly (readonly SqlValue[])[],
   createSql: (valueGroups: string) => string,
 ): SqlStatement[] {
@@ -1067,19 +961,6 @@ function createRedeemRepository(
         [playerId, presentId],
       );
       return (row?.count ?? 0) > 0;
-    },
-
-    async saveRedeemRecord(record) {
-      await input.executor.run(
-        `INSERT INTO redeem_records (shop_id, id, player_id, code_id, present_id, redeemed_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?)`,
-        [
-          input.id(),
-          record.playerId,
-          record.codeId,
-          record.presentId,
-          record.redeemedAt.toISOString(),
-        ],
-      );
     },
   };
 }
@@ -1534,24 +1415,6 @@ type PricingEffectRow = {
   config_json: string | null;
 };
 
-type AssetLedgerEntryRow = {
-  transaction_id: string | null;
-  asset_type: string;
-  asset_code: string;
-  delta: number;
-  reason: string;
-  ref_id: string;
-};
-
-type AssetTransactionRow = {
-  id: string;
-  player_id: string;
-  kind: string;
-  ref_id: string;
-  created_at: string;
-  metadata_json: string | null;
-};
-
 type RedeemCodeRow = {
   id: string;
   code: string;
@@ -1795,30 +1658,6 @@ function assetDefinitionSelectSql(executor: SqlExecutor): string {
       pe.config_json AS effect_config_json
     FROM (SELECT * FROM asset_definitions WHERE shop_id = ${sqlShop(executor)}) ad
     LEFT JOIN (SELECT * FROM pricing_effects WHERE shop_id = ${sqlShop(executor)}) pe ON pe.id = ad.pricing_effect_id`;
-}
-
-function toAssetLedgerEntry(row: AssetLedgerEntryRow): AssetLedgerEntry {
-  return {
-    assetType: row.asset_type,
-    assetCode: row.asset_code,
-    delta: assetQuantityFromStored(row.asset_type, row.delta),
-    reason: row.reason,
-    refId: row.ref_id,
-    ...(row.transaction_id ? { transactionId: row.transaction_id } : {}),
-  };
-}
-
-function toAssetTransaction(row: AssetTransactionRow): AssetTransaction {
-  return {
-    id: row.id,
-    playerId: row.player_id,
-    kind: row.kind,
-    refId: row.ref_id,
-    createdAt: new Date(row.created_at),
-    metadata: row.metadata_json
-      ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
-      : null,
-  };
 }
 
 function toRedeemCode(row: RedeemCodeRow): RedeemCode {

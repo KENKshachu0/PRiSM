@@ -2,8 +2,9 @@ import { shopCartQuote, shopReceiptStatement, type ShopCartItem } from "./shop-c
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createSqlRepositories, type SqlStatement } from "@prism/storage-sql";
 import { createAvailableAssetReader, withOperationLease, PLAYER_BILLING_LOCK_SCOPE } from "@prism/application";
-import { assetQuantityOf, assetQuantityToNatural, diffAssetHoldings, evaluateAssetHoldingAvailability, grantAssets, PrismDomainError, type AssetLedgerEntry } from "@prism/core";
+import { assetEffect, assetQuantityOf, assetQuantityToNatural, diffAssetHoldings, evaluateAssetHoldingAvailability, grantAssets, PrismDomainError, type AssetLedgerEntry } from "@prism/core";
 import type { ShopConfig } from "./capabilities/catalog.js";
+import { journaled } from "../events/event-scope.js";
 
 /** Debit and delivery share one atomic asset transaction, including physical pickup receipts. */
 export function exchangeShopProduct(db: D1DatabaseLike, shopId: string, playerId: string,
@@ -60,15 +61,19 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
       entries.push(...result.assetLedgerEntries);
     }
     const statements: SqlStatement[] = [];
-    const executor = createD1Executor(db, shopId);
-    const staged = createSqlRepositories({ executor: { ...executor,
-      run: async (sql, params) => { statements.push({ sql, params }); },
-      batch: async (batch) => { statements.push(...batch); } }, id: () => crypto.randomUUID(), now: () => now });
-    await staged.assets.commitAssetTransaction({ transaction: { id: `shop:${operationId}`, playerId, kind: "shop.exchange", refId: operationId,
-      createdAt: now, metadata: { resourceId, products } }, holdingChanges: diffAssetHoldings(before, holdings), assetLedgerEntries: entries });
     if ("config" in input) statements.push({ sql: "DELETE FROM resource_shop_cart_items WHERE shop_id=? AND resource_id=? AND user_id=?", params: [shopId, resourceId, input.userId] });
     if ("config" in input) statements.push(shopReceiptStatement(shopId, resourceId, input.userId, products, now));
-    await executor.batch(statements);
+    const resource = await db.prepare("SELECT name FROM machines WHERE shop_id=? AND id=?").bind(shopId, resourceId).first<{ name: string }>();
+    await journaled(repos.events).commit({
+      id: `shop:${operationId}`, name: "kiosk.exchanged", playerId, resourceId, occurredAt: now,
+      payload: {
+        orderId: operationId,
+        // Kept in the event, which outlives the kiosk it happened at.
+        resourceName: resource?.name ?? "",
+        summary: products.map(({ product, quantity }) => quantity > 1 ? `${product.name} ×${quantity}` : product.name).join("、"),
+        items: products.map(({ product, quantity }) => ({ productId: product.id, name: product.name, quantity, costs: product.costs, delivery: product.delivery.kind })),
+      },
+    }, [assetEffect(diffAssetHoldings(before, holdings), entries)], statements);
     return products;
   });
 }

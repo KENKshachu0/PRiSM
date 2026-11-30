@@ -331,28 +331,27 @@ export async function importPrismNeoMigrationPlan(input: ImportPrismNeoMigration
          expires_at = excluded.expires_at`,
   );
 
+  // Each old log line becomes an event of its own, as the platform's own migration makes of a line without a transaction.
   await runSqlValuesInBatches(
     executor,
     plan.assetLedgerEntries.map((entry) => [
-      entry.id,
+      `ledger:${entry.id}`,
+      "shop",
+      "signal",
+      "assets.recorded",
+      "platform",
       entry.playerId,
-      entry.assetType,
-      entry.assetCode,
-      entry.delta,
-      entry.reason,
-      entry.refId,
+      JSON.stringify({ kind: entry.reason, refId: entry.refId }),
       entry.createdAt.toISOString(),
+      JSON.stringify([{ kind: "asset", assetType: entry.assetType, assetCode: entry.assetCode, delta: entry.delta, reason: entry.reason }]),
     ]),
-    (values) => `INSERT INTO asset_ledger_entries (shop_id, id, player_id, asset_type, asset_code, delta, reason, ref_id, created_at)
+    (values) => `INSERT INTO device_events (shop_id, id, capability, kind, name, origin, player_id, payload_json, occurred_at, effects_json)
        VALUES ${shopValues(executor, values)}
        ON CONFLICT(shop_id, id) DO UPDATE SET
          player_id = excluded.player_id,
-         asset_type = excluded.asset_type,
-         asset_code = excluded.asset_code,
-         delta = excluded.delta,
-         reason = excluded.reason,
-         ref_id = excluded.ref_id,
-         created_at = excluded.created_at`,
+         payload_json = excluded.payload_json,
+         occurred_at = excluded.occurred_at,
+         effects_json = excluded.effects_json`,
   );
 
   await runSqlValuesInBatches(

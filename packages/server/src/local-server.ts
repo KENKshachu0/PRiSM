@@ -366,6 +366,12 @@ export function initializeLocalDatabase(
 ): void {
   db.run("PRAGMA foreign_keys = OFF;");
 
+  // Events say what they changed (migration 20261130041402). A local database from before
+  // needs the column before the schema indexes it, and keeps old asset tables nothing reads.
+  const eventColumns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('device_events')").all();
+  if (eventColumns.length && !eventColumns.some((column) => column.name === "effects_json"))
+    db.run("ALTER TABLE device_events ADD COLUMN effects_json TEXT");
+
   for (const statement of sqliteSchema) {
     db.run(statement);
   }

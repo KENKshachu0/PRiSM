@@ -19,6 +19,7 @@ export * from "./session";
 export * from "./session-transition";
 export * from "./shop-announcements";
 export * from "./settlement";
+export * from "./shop-events";
 export * from "./storage-ports";
 
 export * from "./utc-pricing-migration";

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { centsOf } from "@prism/core";
+import { centsOf, assetEffect } from "@prism/core";
 import { createSqlReadModels, sqliteSchema } from "@prism/storage-sql";
 import { createBunSqliteExecutor, createSqliteRepositories } from "../src";
 
@@ -24,7 +24,8 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   }
   const timeline = { tracks: sessions.map((session, lane) => ({ id: session.id, name: `Plan ${lane}`, lane, color: lane, startedAt: session.startedAt.toISOString(), endedAt: session.endedAt.toISOString() })), events: [], totals: [{ name: "Plan 0", amount: 12 }, { name: "Plan 1", amount: 12 }] };
   await repo.settlements.saveCheckout!({ id: "player-checkout:entry", playerId: "player", subtotal: centsOf(24), total: centsOf(24), status: "settled", settledAt: now(), timeline }, records);
-  await repo.assets.commitAssetTransaction({ transaction: { id: "asset-tx:session.settlement:entry", playerId: "player", kind: "session.settlement", refId: "entry", createdAt: now(), metadata: { walletBalanceAfter: centsOf(76) } }, holdingChanges: { upserts: [], deleteIds: [] }, assetLedgerEntries: [] });
+  await repo.events.commit({ id: "asset-tx:session.settlement:entry", name: "checkout.settled", playerId: "player", occurredAt: now(), payload: { walletBalanceAfter: centsOf(76) } },
+      [assetEffect({ upserts: [], deleteIds: [] }, [])]);
   const latest = await queries("shop").getLatestPlayerCheckout!("player");
   expect(latest?.playerSettlement.total).toBe(24);
   expect(latest?.settlements).toEqual(["entry", "table"].map(sessionId => ({ settlement: {
@@ -44,7 +45,7 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   expect(await queries("other").getLatestPlayerCheckout!("player")).toBeNull();
   expect(await queries("shop").getLatestPlayerCheckout!("other")).toBeNull();
   db.run("DELETE FROM checkout_timelines");
-  db.run("DELETE FROM asset_transactions");
+  db.run("DELETE FROM device_events");
   for (const [shop, name] of [["shop", "入场方案"], ["other", "其他店方案"]]) {
     db.run("INSERT INTO pricing_configs (shop_id, id, kind, name, enabled, status, provider_json, created_at, updated_at) VALUES (?, 'plan-entry', 'time.priority', ?, 0, 'archived', '{}', ?, ?)", [shop!, name!, now().toISOString(), now().toISOString()]);
   }

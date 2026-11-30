@@ -77,9 +77,6 @@ export function createLiveBillingCalculator(
   };
   const assets: AssetRepository = {
     listAssetHoldings: async (id) => state(id).holdings,
-    commitAssetTransaction: readOnly,
-    listLedgerEntriesByPlayerId: readOnly,
-    listTransactionsByPlayerId: readOnly,
   };
   const sessions: SessionRepository = {
     findActiveByPlayerId: async (id) =>

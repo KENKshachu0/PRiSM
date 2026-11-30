@@ -128,7 +128,7 @@ describe("bot connection", () => {
       const repeat = JSON.parse(ws.sent.at(-1)!);
       expect(repeat.body.error.code).toBe(limit === 5 ? "REDEEM_CODE_MAX_USE_REACHED" : "PRESENT_ONCE_PER_PLAYER_REDEEMED");
       expect((sqlite.query("SELECT COUNT(*) AS n FROM redeem_records").get() as { n: number }).n).toBe(Math.min(limit, 20));
-      expect((sqlite.query("SELECT COUNT(*) AS n FROM asset_transactions").get() as { n: number }).n).toBe(Math.min(limit, 20));
+      expect((sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE effects_json IS NOT NULL").get() as { n: number }).n).toBe(Math.min(limit, 20));
       expect((sqlite.query("SELECT COUNT(*) AS n FROM operation_locks").get() as { n: number }).n).toBe(0);
     } finally { sqlite.close(); }
   });

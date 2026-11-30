@@ -44,10 +44,11 @@ export type PlayerAssetLedgerListItem = {
   assetCode: string;
   assetName: string;
   delta: number;
+  /** Tells the changes of one event apart, such as a coupon from the payment. */
   reason: string;
-  refId: string;
-  transactionId: string | null;
   createdAt: Date;
+  /** The event that changed it, which is why it changed: what it was about, and what staff wrote. */
+  event: { id: string; name: string; summary: string | null; note: string | null };
 };
 
 export type PlayerAssets = {

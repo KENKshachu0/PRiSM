@@ -299,9 +299,9 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 
 时间计费规则中的 `roundGraceMinutes`（宽限分钟）具有设备操作联动机制：如果玩家入场后未进行任何设备操作并于宽限期内退场，系统视为进店后未游玩离场，计费金额为 `0`；若玩家在场次期间发起并成功执行了除 `door.open` 门禁外的有效设备操作（包括 `coin` 投币、`aime.scan` 刷卡、`power.on` / `power.off` 开关电源、空调调温等），场次元数据会被自动打上 `deviceOperated: true`（或在结算时通过命令流水回溯补齐），使场次的首次进店免单宽限立即失效，强制收取至少 1 个计费单位的基础费用（即使时长不足 1 分钟或立即登出）；后续尾数取整宽限（例如 30 分钟单位计费时游玩 32 分钟仍按 1 单位计费）继续正常生效。
 
-员工发放资产时，`mergeStrategy` 可为 `stack`、`extend-time` 或 `replace`；普通余额、券和道具发放默认使用 `stack`。为了兼容旧客户端和简单发放入口，`/api/v1/shops/:shopCode/staff/players/:playerId/assets/grants` 在请求体没有传 `mergeStrategy` 时会按 `stack` 处理。`extend-time` 必须提供正数 `durationMs`，用于从当前到期时间或当前时间继续延长；顶层可选 `reason` 会进入资产流水，空值才回退为 `staff.asset.grant`。
+员工发放资产时，`mergeStrategy` 可为 `stack`、`extend-time` 或 `replace`；普通余额、券和道具发放默认使用 `stack`。为了兼容旧客户端和简单发放入口，`/api/v1/shops/:shopCode/staff/players/:playerId/assets/grants` 在请求体没有传 `mergeStrategy` 时会按 `stack` 处理。`extend-time` 必须提供正数 `durationMs`，用于从当前到期时间或当前时间继续延长；顶层可选 `reason` 会记在事件上并显示在资产流水里，空值时每笔变化的 `reason` 回退为 `staff.asset.grant`。资产流水（玩家资产接口的 `ledgerEntries`）每一项是一笔资产变化：`id`、`assetType`、`assetCode`、`assetName`、`delta`、`reason`、`createdAt`，以及引起它的事件 `event: { id, name, summary, note }`；旧版的 `refId`、`transactionId` 字段已去掉。
 
-报表汇总字段 `assetGrantTotal` 为兼容旧响应名称而保留，但当前语义是所选时间段内正向资产流水的记录笔数，不是把余额、券和时长等不同单位的 `delta` 相加。Dashboard 因此显示为“资产入账笔数”。报表日期范围由店铺配置的 `store.timeZone` 解释后转换为 UTC；结账和玩家排行列表通过 `offset` 继续读取，不能把首屏条数当成完整结果。
+报表汇总字段 `assetGrantTotal` 为兼容旧响应名称而保留，但当前语义是所选时间段内正向资产变化的笔数，不是把余额、券和时长等不同单位的 `delta` 相加。Dashboard 因此显示为“资产入账笔数”。报表日期范围由店铺配置的 `store.timeZone` 解释后转换为 UTC；结账和玩家排行列表通过 `offset` 继续读取，不能把首屏条数当成完整结果。
 
 结账预览接口返回包裹结构，而不是裸结算对象。`/checkout/preview` 返回 `{ settlementPreview, sessionPreviews, chargeItems, adjustments, checkoutAdjustments, pricingCapAdjustments, wallet, globalCapWindows }`，其中 `settlementPreview.sessionIds` 是本次统一结算覆盖的所有未结 session。确认结账接口返回 `{ playerSettlement, settlements, chargeItems, adjustments, checkoutAdjustments, pricingCapAdjustments, globalCapWindows, assetLedgerEntries, wallet }`；每条确认结果的 `settlements[].settlement` 还包含 session 的 `label`、`startedAt`、`endedAt`。`wallet` 固定为 `{ balanceBefore, balanceAfter }`：预览中的 `balanceAfter` 是按本次账单推算的余额，确认结账中的 `balanceAfter` 是扣款后的实际余额；客户端必须直接使用这两个数显示余额，不能再从 holdings 推导，两个值即使为 `0` 也始终存在。玩家、员工和 integration 路由共用 application 的同一结果类型，以上数组字段始终存在，空结果使用 `[]`，并把时间序列化为 ISO 8601。`adjustments` 包含 session、整单与封顶调整的合集；客户端应使用 `sessionPreviews[].adjustments`（预览）或从 `settlements[].adjustments` 中排除新分组字段里的同 ID 项（确认结账）识别 session 调整，使用 `checkoutAdjustments` 展示整单优惠或人工调整，使用 `pricingCapAdjustments` 计算封顶后的计费总价。`globalCapWindows` 按全局封顶规则锚定窗口分组，每项包含 `key`、`capConfigId`、`capRuleId`、`ruleLabel`、完整窗口范围 `windowStartedAt` / `windowEndedAt`、封顶金额 `priceCap`、历史已计入金额 `paidBefore`、本次参与金额 `currentAmount`、本次最终计入金额 `amountApplied`、`priceCapReached` 以及 session/计费方案级 `contributions`；客户端用这些值说明剩余封顶额度，不能把封顶差额显示成折扣或归属到某个 session。方案内区间封顶已经反映在计费段与费用项金额中，同样不能由金额差倒推为优惠。客户端需要先读取这些包裹字段再渲染账单，不应把整段响应直接当作 `settlementPreview` 解析。确认结账会按可用赠送余额和充值余额扣款；余额不足时返回 JSON 错误 `{ code: "INSUFFICIENT_BALANCE" }`，不会关单也不会扣款。机器人或自助入口应提示玩家充值或找店员改单，不应直接展示英文领域错误。
 
@@ -504,7 +504,7 @@ React `/admin` 账号管理页提供删除入口。`DELETE /api/v1/admin/users/:
 
 ### 店铺 JSON 数据备份与迁移
 
-店主可以使用 `/api/v1/shops/:shopCode/data/export` 下载原始 JSON 文件，大文件通过 `data/exports` 任务分页下载，通过 `data/imports` 分片上传、检查并原子恢复到空店铺。新版后台导出 v3 文件，导入支持 v1／v2／v3，旧整文件接口仅为兼容保留。此附件保留数据库原始 UTC 时间、整数货币和历史计费版本，不进行展示时区转换。范围、权限、格式、限制及跨环境迁移注意事项见 [店铺数据导入导出](shop-data-transfer.md)。
+店主可以使用 `/api/v1/shops/:shopCode/data/export` 下载原始 JSON 文件，大文件通过 `data/exports` 任务分页下载，通过 `data/imports` 分片上传、检查并原子恢复。当前导出 v9 文件，导入支持 v1–v9。此附件保留数据库原始 UTC 时间、整数货币和历史计费版本，不进行展示时区转换。范围、权限、格式、限制及跨环境迁移注意事项见 [店铺数据导入导出](shop-data-transfer.md)。
 
 ### 店铺只读导出及月度额度
 

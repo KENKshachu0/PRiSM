@@ -165,33 +165,6 @@ export const sqliteSchema = [
   `CREATE TABLE IF NOT EXISTS self_service_gift_orders (shop_id TEXT NOT NULL, id TEXT NOT NULL, player_id TEXT NOT NULL, items_json TEXT NOT NULL, price INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(shop_id,id))`,
   `CREATE TABLE IF NOT EXISTS self_service_gift_order_proofs (shop_id TEXT NOT NULL, order_id TEXT NOT NULL, position INTEGER NOT NULL, part INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(shop_id,order_id,position,part))`,
   `CREATE TABLE IF NOT EXISTS identity_groups (shop_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, assets_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(shop_id,id), UNIQUE(shop_id,name))`,
-  `CREATE TABLE IF NOT EXISTS asset_transactions (
-    shop_id TEXT NOT NULL DEFAULT 'legacy',
-    id TEXT NOT NULL,
-    player_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    ref_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    metadata_json TEXT,
-    FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
-    PRIMARY KEY (shop_id, id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS asset_ledger_entries (
-    shop_id TEXT NOT NULL DEFAULT 'legacy',
-    id TEXT NOT NULL,
-    player_id TEXT NOT NULL,
-    transaction_id TEXT,
-    asset_type TEXT NOT NULL,
-    asset_code TEXT NOT NULL,
-    delta INTEGER NOT NULL CHECK (typeof(delta) = 'integer'),
-    reason TEXT NOT NULL,
-    ref_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
-    FOREIGN KEY (shop_id, transaction_id) REFERENCES asset_transactions(shop_id, id),
-    FOREIGN KEY (shop_id, asset_type, asset_code) REFERENCES asset_definitions(shop_id, type, code),
-    PRIMARY KEY (shop_id, id)
-  )`,
   `CREATE TABLE IF NOT EXISTS redeem_codes (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
     id TEXT NOT NULL,
@@ -388,8 +361,6 @@ export const sqliteSchema = [
   `CREATE INDEX IF NOT EXISTS idx_player_identities_player ON player_identities(shop_id, player_id)`,
   `CREATE INDEX IF NOT EXISTS idx_player_sessions_token ON player_sessions(shop_id, token_hash)`,
   `CREATE INDEX IF NOT EXISTS idx_asset_holdings_player ON asset_holdings(shop_id, player_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_asset_transactions_player_created ON asset_transactions(shop_id, player_id, created_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_asset_ledger_player_created ON asset_ledger_entries(shop_id, player_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_redeem_records_code ON redeem_records(shop_id, code_id)`,
   `CREATE INDEX IF NOT EXISTS idx_redeem_records_player_present ON redeem_records(shop_id, player_id, present_id)`,
   `CREATE INDEX IF NOT EXISTS idx_device_commands_status_requested ON device_commands(shop_id, status, requested_at)`,
@@ -422,6 +393,8 @@ export * from "./repositories";
 export * from "./read-models";
 
 export * from "./shop-scope";
+export * from "./shop-event-store";
+export * from "./asset-history-events";
 
 export * from "./utc-pricing-migration";
 export { splitD1MigrationStatements } from "./d1-migrations";

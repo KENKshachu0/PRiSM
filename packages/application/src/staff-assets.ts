@@ -6,10 +6,12 @@ import type {
   AssetRepository,
   OperationLockRepository,
   GrantAssetsResult,
+  ShopEventStore,
 } from "@prism/core";
 import {
   adjustAssets,
   addCents,
+  assetEffect,
   centsOf,
   deductCurrency,
   diffAssetHoldings,
@@ -42,6 +44,7 @@ export type StaffAssetGrantInput = {
 
 export type StaffAssetServiceDependencies = {
   assets: AssetRepository;
+  events: ShopEventStore;
   availableAssets: AvailableAssetReader;
   assetDefinitions?: AssetDefinitionRepository;
   operationLocks?: OperationLockRepository;
@@ -112,21 +115,14 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
         dependencies.id(),
       );
 
-      await dependencies.assets.commitAssetTransaction({
-        transaction: {
-          id: transactionId,
-          playerId: input.playerId,
-          kind: "staff.asset.grant",
-          refId: input.staffId,
-          createdAt: now,
-          metadata: {
-            staffId: input.staffId,
-            grantCount: input.grants.length,
-          },
-        },
-        holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-        assetLedgerEntries: result.assetLedgerEntries,
-      });
+      await dependencies.events.commit({
+        id: transactionId,
+        name: "assets.adjusted",
+        playerId: input.playerId,
+        staffId: input.staffId,
+        occurredAt: now,
+        payload: { kind: "grant", ...(input.reason ? { reason: input.reason } : {}) },
+      }, [assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries)]);
 
       return result;
       });
@@ -153,21 +149,14 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
         dependencies.id(),
       );
 
-      await dependencies.assets.commitAssetTransaction({
-        transaction: {
-          id: transactionId,
-          playerId: input.playerId,
-          kind: "staff.asset.adjust",
-          refId: input.staffId,
-          createdAt: now,
-          metadata: {
-            staffId: input.staffId,
-            adjustmentCount: input.adjustments.length,
-          },
-        },
-        holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-        assetLedgerEntries: result.assetLedgerEntries,
-      });
+      await dependencies.events.commit({
+        id: transactionId,
+        name: "assets.adjusted",
+        playerId: input.playerId,
+        staffId: input.staffId,
+        occurredAt: now,
+        payload: { kind: "adjust" },
+      }, [assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries)]);
 
       return result;
       });
@@ -227,24 +216,22 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
         now,
         dependencies.id(),
       );
-      await dependencies.assets.commitAssetTransaction({
-        transaction: {
-          id: transactionId,
-          playerId: input.playerId,
-          kind: "staff.wallet.adjust",
-          refId: input.staffId,
-          createdAt: now,
-          metadata: {
-            staffId: input.staffId,
-            amount,
-            ...(explicitGrants ? { breakdown: Object.fromEntries(explicitGrants.map((grant) => [grant.assetCode, centsOf(grant.amount)])) } : {}),
-            reason: input.reason,
-          },
+      const balanceAfter = addCents(balanceBefore, amount);
+      await dependencies.events.commit({
+        id: transactionId,
+        name: "wallet.adjusted",
+        playerId: input.playerId,
+        staffId: input.staffId,
+        occurredAt: now,
+        payload: {
+          amount: input.amount,
+          reason: input.reason,
+          balanceBefore,
+          balanceAfter,
+          ...(explicitGrants ? { breakdown: Object.fromEntries(explicitGrants.map((grant) => [grant.assetCode, centsOf(grant.amount)])) } : {}),
         },
-        holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-        assetLedgerEntries: result.assetLedgerEntries,
-      });
-      return { ...result, balanceBefore, balanceAfter: addCents(balanceBefore, amount) };
+      }, [assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries)]);
+      return { ...result, balanceBefore, balanceAfter };
       });
     },
   };

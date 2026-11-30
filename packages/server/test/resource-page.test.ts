@@ -1,3 +1,4 @@
+import { assetEffect } from "@prism/core";
 import { allPageBlocks, reconcileFieldValues, shownFooter, tallyOf } from "@prism/page-protocol";
 import { createD1Repositories } from "@prism/adapter-d1";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -735,7 +736,8 @@ it("scanned shop counts on the page and asks the server only to open the cart an
   const config = { products: [{ id: "water", name: "水", costs: [{ assetType: "currency", assetCode: "paid", quantity: 2 }], delivery: { kind: "physical", instructions: "冰箱自取" } }] };
   sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','cab','shop',?,'{}',?,?)", [JSON.stringify(config), NOW, NOW]);
   const repos = createD1Repositories({ db: env.DB, shopId: "shop", id: () => crypto.randomUUID(), now: () => new Date() });
-  await repos.assets.commitAssetTransaction({ transaction: { id: "seed-cart", playerId: "p1", kind: "test", refId: "seed", createdAt: new Date(), metadata: null }, holdingChanges: { upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, assetLedgerEntries: [] });
+  await repos.events.commit({ id: "seed-cart", name: "test", playerId: "p1", occurredAt: new Date(), payload: {} },
+      [assetEffect({ upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, [])]);
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
 
   const text = (shown: any, id: string, values: Record<string, number>) => {
@@ -804,7 +806,8 @@ it("scanned shop receipt lists in the shop's order, then goes away by itself", a
   ] };
   sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','cab','shop',?,'{}',?,?)", [JSON.stringify(config), NOW, NOW]);
   const repos = createD1Repositories({ db: env.DB, shopId: "shop", id: () => crypto.randomUUID(), now: () => new Date() });
-  await repos.assets.commitAssetTransaction({ transaction: { id: "seed-order", playerId: "p1", kind: "test", refId: "seed", createdAt: new Date(), metadata: null }, holdingChanges: { upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, assetLedgerEntries: [] });
+  await repos.events.commit({ id: "seed-order", name: "test", playerId: "p1", occurredAt: new Date(), payload: {} },
+      [assetEffect({ upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, [])]);
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
   const all = Object.fromEntries(["single", "chips", "bundle", "water"].map((id) => [`qty:${id}`, 1]));
   const cart = (await act("shop.cart", all)).data.page;

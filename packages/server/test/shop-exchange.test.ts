@@ -1,3 +1,4 @@
+import { assetEffect } from "@prism/core";
 import { readShopCart, saveShopCart, shopCartFrom, shopCartQuote } from "../src/resources/shop-cart.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -22,7 +23,8 @@ function fixture() {
 test("exchange atomically spends selected assets, grants delivery, and rejects duplicate and insufficient purchases", async () => {
   const { sqlite, db, repos } = fixture();
   for (const code of ["ticket", "gift"]) await repos.assetDefinitions.save({ type: "item", code, name: code, stackable: true, status: "active", metadata: {} });
-  await repos.assets.commitAssetTransaction({ transaction: { id: "seed", playerId: "p", kind: "test", refId: "seed", createdAt: new Date(), metadata: null }, holdingChanges: { upserts: [{ id: "h", assetType: "item", assetCode: "ticket", quantity: 5 }], deleteIds: [] }, assetLedgerEntries: [] });
+  await repos.events.commit({ id: "seed", name: "test", playerId: "p", occurredAt: new Date(), payload: {} },
+      [assetEffect({ upserts: [{ id: "h", assetType: "item", assetCode: "ticket", quantity: 5 }], deleteIds: [] }, [])]);
   const product = { id: "gift", name: "礼物", costs: [{ assetType: "item", assetCode: "ticket", quantity: 2 }], delivery: { kind: "virtual" as const, assets: [{ assetType: "item", assetCode: "gift", quantity: 1 }] } };
   await exchangeShopProduct(db, "shop", "p", "op", "resource", product);
   const balances = async () => Object.fromEntries((await repos.assets.listAssetHoldings("p")).map(h => [h.assetCode, h.quantity]));
@@ -43,7 +45,8 @@ test("exchange atomically spends selected assets, grants delivery, and rejects d
 test("cart checks out mixed goods atomically, keeps inventory and cart on failure, and rejects a stale quote", async () => {
   const { sqlite, db, repos } = fixture();
   for (const code of ["ticket", "gift"]) await repos.assetDefinitions.save({ type: "item", code, name: code, stackable: true, status: "active", metadata: {} });
-  await repos.assets.commitAssetTransaction({ transaction: { id: "seed", playerId: "p", kind: "test", refId: "seed", createdAt: new Date(), metadata: null }, holdingChanges: { upserts: [{ id: "h", assetType: "item", assetCode: "ticket", quantity: 10 }], deleteIds: [] }, assetLedgerEntries: [] });
+  await repos.events.commit({ id: "seed", name: "test", playerId: "p", occurredAt: new Date(), payload: {} },
+      [assetEffect({ upserts: [{ id: "h", assetType: "item", assetCode: "ticket", quantity: 10 }], deleteIds: [] }, [])]);
   const config = { products: [
     { id: "water", name: "水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 2 }], delivery: { kind: "physical" as const, instructions: "冰箱" } },
     { id: "gift", name: "券", costs: [{ assetType: "item", assetCode: "ticket", quantity: 3 }], delivery: { kind: "virtual" as const, assets: [{ assetType: "item", assetCode: "gift", quantity: 1 }] } },

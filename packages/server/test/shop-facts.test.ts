@@ -3,6 +3,8 @@ import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
+import { createD1Repositories } from "@prism/adapter-d1";
+import { journaled } from "../src/events/event-scope.js";
 import type { Env, PrismAppDependencies } from "../src/bindings.js";
 import { publishShopFacts, withOrigin, type FactOrigin } from "../src/events/shop-facts.js";
 import { announcementSubscriber, billingSubscriber, idleTimerSubscriber, shopChangedSubscriber } from "../src/events/subscribers.js";
@@ -32,15 +34,25 @@ function fixture() {
   const facts = () => sqlite.query(
     "SELECT device_id, capability, kind, name, origin, player_id, staff_id, via, via_resource_id, payload_json FROM device_events ORDER BY rowid",
   ).all() as Array<Record<string, string | null>>;
-  return { sqlite, runtime, origin, facts };
+  const store = journaled(createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() }).events);
+  /** Commits as the real services do, for the stubs that stand in for them. */
+  const commit: Commit = async (name, playerId, payload, staffId) => {
+    await store.commit({ id: crypto.randomUUID(), name, playerId, ...(staffId ? { staffId } : {}), occurredAt: new Date(), payload }, []);
+  };
+  return { sqlite, runtime, origin, facts, commit };
 }
 
-/** The services a caller reaches, answering as the real ones do. */
-function services(calls: string[]) {
-  const settlement = (playerId: string) => ({
-    playerSettlement: { playerId, sessionIds: ["s1", "s2"], subtotal: 3000, total: 2500, status: "settled", settledAt: new Date() },
-    settlements: [], sessionDetails: [],
-  });
+type Commit = (name: string, playerId: string, payload: Record<string, unknown>, staffId?: string) => Promise<void>;
+
+/** The services a caller reaches, answering as the real ones do: what moves a bill or a balance commits its event. */
+function services(calls: string[], commit: Commit = async () => {}) {
+  const settlement = async (playerId: string) => {
+    await commit("checkout.settled", playerId, { sessionIds: ["s1", "s2"], subtotal: 3000, total: 2500 });
+    return {
+      playerSettlement: { playerId, sessionIds: ["s1", "s2"], subtotal: 3000, total: 2500, status: "settled", settledAt: new Date() },
+      settlements: [], sessionDetails: [],
+    };
+  };
   const checkout = {
     async checkout(input: { playerId: string }) { calls.push("checkout"); return settlement(input.playerId); },
     async checkoutExternal(input: { playerId: string }) { return settlement(input.playerId); },
@@ -60,9 +72,12 @@ function services(calls: string[]) {
     },
     playerCheckoutCommands: checkout,
     staffCheckoutCommands: checkout,
-    staffOperations: { async checkoutAllActivePlayers() { return [settlement("p1"), settlement("p2")]; }, async listLivePlayers() { return []; } },
+    staffOperations: { async checkoutAllActivePlayers() { return [await settlement("p1"), await settlement("p2")]; }, async listLivePlayers() { return []; } },
     staffAssetCommands: {
-      async adjustWallet() { return { balanceBefore: 1000, balanceAfter: 1500 }; },
+      async adjustWallet(input: { staffId: string; playerId: string; amount: number; reason: string }) {
+        await commit("wallet.adjusted", input.playerId, { amount: input.amount, reason: input.reason, balanceBefore: 1000, balanceAfter: 1500 }, input.staffId);
+        return { balanceBefore: 1000, balanceAfter: 1500 };
+      },
       async adjustAssets() { return {}; },
       async grantAssets() { return {}; },
     },
@@ -94,16 +109,19 @@ function services(calls: string[]) {
       async stopSessionByIdentity() { return { id: "s9", playerId: "p-chat" }; },
       async adjustWalletByIdentity() { return { balanceBefore: 0, balanceAfter: 500 }; },
       async adjustAssetsByIdentity() { return {}; },
-      async redeemByIdentity() { return { grantedAssets: [] }; },
+      async redeemByIdentity() {
+        await commit("gift.redeemed", "p-chat", { granted: [] });
+        return { grantedAssets: [] };
+      },
     },
   } as unknown as PrismAppDependencies;
 }
 
 describe("shop facts", () => {
   it("publishes what a service did from where its caller stands, and answers as before", async () => {
-    const { sqlite, runtime, origin, facts } = fixture();
+    const { sqlite, runtime, origin, facts, commit } = fixture();
     const calls: string[] = [];
-    const base = services(calls);
+    const base = services(calls, commit);
     const bot = origin({ channel: "bot", resourceId: "bot-1" });
     const deps = withOrigin(base, runtime, bot);
 
@@ -118,7 +136,7 @@ describe("shop facts", () => {
     await deps.playerCheckoutCommands.previewCheckout({ playerId: "p1" });
     expect(calls).toEqual(["activate", "checkout", "preview"]);
 
-    expect(facts().filter(row => row.name !== "gift.granted").map(({ payload_json, ...row }) => [row, JSON.parse(payload_json!)])).toEqual([
+    expect(facts().map(({ payload_json, ...row }) => [row, JSON.parse(payload_json!)])).toEqual([
       [{ device_id: "bot-1", capability: "shop", kind: "signal", name: "session.started", origin: "platform", player_id: "p1", staff_id: null, via: "bot", via_resource_id: "bot-1" },
         { sessionId: "s1", pricingConfigId: "plan" }],
       [{ device_id: null, capability: "shop", kind: "signal", name: "checkout.settled", origin: "platform", player_id: "p1", staff_id: null, via: "bot", via_resource_id: "bot-1" },
@@ -135,9 +153,9 @@ describe("shop facts", () => {
   });
 
   it("says nothing when nothing happened, and one fact per player a sweep checked out", async () => {
-    const { sqlite, runtime, origin, facts } = fixture();
+    const { sqlite, runtime, origin, facts, commit } = fixture();
     const page = origin({ channel: "page", resourceId: null });
-    const deps = withOrigin(services([]), runtime, page);
+    const deps = withOrigin(services([], commit), runtime, page);
     // The plan was already running: no visit started.
     await deps.resourceBilling.activate({ resourceId: "door", playerId: "already-in" } as never);
     expect(facts()).toEqual([]);
@@ -172,8 +190,8 @@ describe("shop facts", () => {
     sqlite.close();
   });
 
-  it("never fails what was done when the fact cannot be written", async () => {
-    const { sqlite, runtime, origin } = fixture();
+  it("never fails what was done when a fact cannot be written, and does nothing whose own event cannot be", async () => {
+    const { sqlite, runtime, origin, commit } = fixture();
     sqlite.run("DROP TABLE device_events");
     const merchant = origin({ channel: "merchant", resourceId: null });
     const errors: unknown[] = [];
@@ -181,13 +199,13 @@ describe("shop facts", () => {
     console.error = (...args: unknown[]) => { errors.push(args); };
     try {
       await publishShopFacts(runtime, merchant, [{ name: "wallet.adjusted", playerId: "p1" }]);
-      expect((await withOrigin(services([]), runtime, merchant).playerCheckoutCommands.checkout({ playerId: "p1" })).playerSettlement.playerId)
-        .toBe("p1");
+      // A checkout is its event: nothing is settled without it.
+      await expect(withOrigin(services([], commit), runtime, merchant).playerCheckoutCommands.checkout({ playerId: "p1" })).rejects.toThrow();
     } finally {
       console.error = original;
     }
-    // Both facts were lost, and said so; neither call failed.
-    expect(errors.filter((args) => ((args as unknown[])[0] as { event?: string }).event === "shop_fact_publish_failed")).toHaveLength(2);
+    // The fact was lost, and said so.
+    expect(errors.filter((args) => ((args as unknown[])[0] as { event?: string }).event === "shop_fact_publish_failed")).toHaveLength(1);
     sqlite.close();
   });
 

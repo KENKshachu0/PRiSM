@@ -30,7 +30,8 @@ import {
 } from "./shop-data-v2-format.js";
 import type { DataRow } from "./shop-data-format.js";
 import { restoreTriggerNames, replaceBusinessStatements, configurationConflict } from "./shop-data-replace.js";
-import { retiredTables } from "./shop-data-format.js";
+import { assetHistoryTables, retiredTables } from "./shop-data-format.js";
+import { assetHistoryEventStatements } from "@prism/storage-sql";
 import type { AppBindings } from "./compat.js";
 
 type C = Context<AppBindings, any, any>;
@@ -578,6 +579,17 @@ function v2DeviceStatements(db: D1Database, shopId: string, jobId: string, merge
  * become free. The file's own plan, if it names one, bills the default group,
  * as the shop it came from billed every visit by it.
  */
+/** The asset history of a file written before v9, read from its staged rows, as events. */
+function assetHistoryStatements(db: D1Database, shopId: string, jobId: string) {
+  const rows = (table: string, columns: string[]) =>
+    `(SELECT ?1 AS shop_id,${columns.map((column) => `json_extract(payload_json,'$.${column}') AS ${column}`).join(",")}
+      FROM shop_data_rows WHERE job_id=?2 AND table_name='${table}')`;
+  return assetHistoryEventStatements(
+    rows("asset_transactions", ["id", "player_id", "kind", "ref_id", "created_at", "metadata_json"]),
+    rows("asset_ledger_entries", ["id", "player_id", "transaction_id", "asset_type", "asset_code", "delta", "reason", "ref_id", "created_at"]),
+  ).map((sql) => db.prepare(sql).bind(shopId, jobId));
+}
+
 function partialPricingStatements(db: D1Database, shopId: string, planId: string | null) {
   const gone = (column: string) =>
     `${column} IS NOT NULL AND ${column} NOT IN (SELECT id FROM pricing_configs WHERE shop_id=?)`;
@@ -694,6 +706,8 @@ async function applyJob(
   if (v2Devices) statements.push(...v2Devices.capabilities);
   for (const table of tables) {
     if (table === "machines" || table === "account_links" || !rowsCount[table]) continue;
+    // Not stored as they are: they become events below.
+    if ((assetHistoryTables as readonly string[]).includes(table)) continue;
     // v2 history tables are converted with the machines above; their devices must exist first.
     if (table === "device_commands" || table === "device_states" || table === "machine_connections") continue;
     const targetTable: FullTable = table === "mahjong_seats" ? "table_seats" : table;
@@ -887,6 +901,8 @@ async function applyJob(
   // older files kept as the shop's default plan.
   statements.push(ensureDefaultGroupStatement(db, shop.id, header.settings.entryPricingIds?.[0] ?? null));
   if (partial) statements.push(...partialPricingStatements(db, shop.id, header.settings.entryPricingIds?.[0] ?? null));
+  // After the file's own events, so that neither displaces the other.
+  if (assetHistoryTables.some((table) => rowsCount[table])) statements.push(...assetHistoryStatements(db, shop.id, job.id));
   statements.push(...missingFrontDeskStatements(db, shop.id));
   if (header.settings.billingEnabled === false) statements.push(...freeShopStatements(db, shop.id));
   if (rowsCount.account_links) {

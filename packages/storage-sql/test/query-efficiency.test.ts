@@ -1,4 +1,4 @@
-import { centsOf as moneyFixture, centsOfInteger as integerFixture } from "@prism/core";
+import { centsOf as moneyFixture, centsOfInteger as integerFixture, assetEffect } from "@prism/core";
 import { centsOf, yuanOf } from "@prism/core";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -24,28 +24,19 @@ test("SQL repositories batch repeated reads and writes", async () => {
   });
 
   statements.length = 0;
-  await repositories.assets.commitAssetTransaction({
-    transaction: {
-      id: "asset-tx-1",
-      playerId: "player-1",
-      kind: "test",
-      refId: "ref-1",
-      createdAt: now,
-      metadata: null,
-    },
-    holdingChanges: {
+  await repositories.events.commit({ id: "asset-tx-1", name: "test", playerId: "player-1", occurredAt: now, payload: {} },
+      [assetEffect({
       upserts: [
         { id: "holding-1", assetType: "currency", assetCode: "paid", quantity: centsOf(10) },
         { id: "holding-2", assetType: "currency", assetCode: "free", quantity: centsOf(5) },
       ],
       deleteIds: [],
-    },
-    assetLedgerEntries: [
+    }, [
       { assetType: "currency", assetCode: "paid", delta: centsOf(10), reason: "test", refId: "ref-1" },
       { assetType: "currency", assetCode: "free", delta: centsOf(5), reason: "test", refId: "ref-2" },
-    ],
-  });
-  expect(statements).toHaveLength(3);
+    ])]);
+  // The event and the holdings it moves; what changed travels inside the event.
+  expect(statements).toHaveLength(2);
   expect(statements.some((statement) => statement.includes("DELETE FROM asset_holdings WHERE player_id"))).toBe(false);
 
   statements.length = 0;

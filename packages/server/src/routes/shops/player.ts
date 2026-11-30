@@ -1,6 +1,6 @@
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { keepRefusedGiftPurchase, purchaseGiftCart, PROOF_MAX_FILES } from "../../resources/self-service-gifts.js";
-import { publishShopFacts, type ShopFact } from "../../events/shop-facts.js";
+import { publishShopFacts, withEventsHeard, type ShopFact } from "../../events/shop-facts.js";
 import { z } from "zod";
 import { activityBill, refreshActivityBill } from "../../durable-objects/live-activity-billing.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
@@ -672,7 +672,8 @@ playerRouter.post("/self-service-gifts", async (c) => {
   }).parse(await c.req.json());
   return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
     const publish = (fact: ShopFact) => publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"), [fact]);
-    const order = await purchaseGiftCart(c.env.DB, shop, player.id, body).catch(async (error: unknown) => {
+    const runtime = { db: c.env.DB, env: c.env, shopId: shop.id };
+    const order = await withEventsHeard(runtime, requestOrigin(c, "page"), () => purchaseGiftCart(c.env.DB, shop, player.id, body)).catch(async (error: unknown) => {
       // Recording the refusal must never replace what the player is told.
       const refused = await keepRefusedGiftPurchase(c.env.DB, shop.id, player.id, body, error).catch((failure: unknown) => {
         log.error("recording a refused purchase failed", { event: "refused_purchase_unrecorded", shopId: shop.id, playerId: player.id, error: failure });
@@ -681,7 +682,6 @@ playerRouter.post("/self-service-gifts", async (c) => {
       if (refused) await publish({ name: "gift.purchase.refused", playerId: player.id, payload: { ...refused } });
       throw error;
     });
-    await publish({ name: "gift.purchased", playerId: player.id, payload: { ...order } });
     return c.json({ order }, 201);
   });
 });

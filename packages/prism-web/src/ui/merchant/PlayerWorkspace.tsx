@@ -10,6 +10,7 @@ import { BillLegend, BillTimeline, BillTotal } from "../BillTimeline";
 import { planColor } from "../plan-colors";
 import { liveBilling, stayDuration } from "./live-billing";
 import { payment, ReportDetail } from "./Reports";
+import { ledgerWhy, type LedgerWhy } from "./ledger-reason";
 import {
   ActionForm,
   button,
@@ -76,6 +77,7 @@ type LedgerItem = {
   delta: number;
   reason: string;
   createdAt: string;
+  event: LedgerWhy["event"];
 };
 
 type Holdings = {
@@ -212,27 +214,6 @@ function formatLedgerDelta(entry: LedgerItem): string {
 }
 
 const HISTORY_PAGE_SIZE = 10;
-
-const LEDGER_REASON_KEYS: Record<string, string> = {
-  "session.settlement": "结账",
-  "session.settlement.coupon": "优惠券",
-  "staff.checkout.recharge": "充值结账",
-  "gift.redeem": "兑换码",
-  "staff.asset.grant": "发放资产",
-  "admin.grant": "发放资产",
-  "staff.asset.deduct": "扣款",
-  "staff.asset.expire": "已过期",
-  "staff.asset.revoke": "已撤销",
-  "legacy.ADD_WALLET": "充值",
-  "legacy.DEDUCT_WALLET": "扣款",
-};
-
-function formatLedgerReason(reason: string, delta: number, t: Translate): string {
-  const trimmed = reason.trim();
-  if (!trimmed) return t(delta >= 0 ? "充值" : "扣款");
-  const key = LEDGER_REASON_KEYS[trimmed];
-  return key ? t(key) : trimmed;
-}
 
 function checkoutTimeRange(record: StaffReportCheckout, timeZone?: string): string {
   const settledBt = billTime(record.settledAt, timeZone);
@@ -1939,7 +1920,7 @@ function PlayerPanel({
                                 </div>
                                 <div className="mt-0.5 pl-3.5 text-xs text-ink/55 tabular-nums">
                                   <time dateTime={e.createdAt}>{clock}</time>
-                                  {` · ${formatLedgerReason(e.reason, e.delta, t)}`}
+                                  {` · ${ledgerWhy(e, t).join(" · ")}`}
                                 </div>
                               </div>
                               <strong

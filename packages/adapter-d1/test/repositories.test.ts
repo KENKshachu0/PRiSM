@@ -1,4 +1,4 @@
-import { centsOf as moneyFixture, centsOfInteger as integerFixture } from "@prism/core";
+import { centsOf as moneyFixture, centsOfInteger as integerFixture, assetEffect } from "@prism/core";
 import { centsOf, yuanOf } from "@prism/core";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
@@ -429,25 +429,15 @@ describe("createD1Repositories", () => {
       pricingConfigIds: ["config-1"],
       paymentStatus: "unpaid",
     });
-    await repositories.assets.commitAssetTransaction({
-      transaction: {
-        id: "asset-tx-1",
-        playerId: "player-1",
-        kind: "test",
-        refId: "session-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: null,
-      },
-      holdingChanges: {
+    await repositories.events.commit({ id: "asset-tx-1", name: "test", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} },
+      [assetEffect({
         upserts: [{
           assetType: "currency",
           assetCode: "currency.paid",
           quantity: centsOf(100),
         }],
         deleteIds: [],
-      },
-      assetLedgerEntries: [],
-    });
+      }, [])]);
     const activeSessions =
       await repositories.sessions.findActiveByPlayerId("player-1");
     expect(activeSessions).toHaveLength(1);
@@ -606,12 +596,12 @@ describe("createD1Repositories", () => {
       oncePerPlayer: true,
     });
 
-    await repositories.redeems.saveRedeemRecord({
+    await repositories.events.commit({ id: "redeemed-1", name: "gift.redeemed", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} }, [{ kind: "redemption", record: {
       playerId: "player-1",
       codeId: "code-1",
       presentId: "present-1",
       redeemedAt: new Date("2026-06-07T10:00:00.000Z"),
-    });
+    } }]);
 
     await expect(
       repositories.redeems.countRedeemCodeUses("code-1"),
@@ -636,35 +626,29 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await expect(repositories.assets.commitAssetTransaction({
-      transaction: {
-        id: "asset-tx-invalid",
-        playerId: "player-1",
-        kind: "gift.redeem",
-        refId: "code-invalid",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: null,
-      },
-      holdingChanges: {
+    await expect(repositories.events.commit({ id: "asset-tx-invalid", name: "gift.redeem", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} },
+      [assetEffect({
         upserts: [{
           id: "holding-valid",
           assetType: "currency",
           assetCode: "currency.paid",
           quantity: centsOf(10),
+        }, {
+          id: "holding-missing",
+          assetType: "currency",
+          assetCode: "currency.missing",
+          quantity: centsOf(10),
         }],
         deleteIds: [],
-      },
-      assetLedgerEntries: [{
+      }, [{
         assetType: "currency",
         assetCode: "currency.missing",
         delta: centsOf(10),
         reason: "gift.redeem",
         refId: "code-invalid",
-      }],
-    })).rejects.toThrow();
+      }])])).rejects.toThrow();
 
     await expect(repositories.assets.listAssetHoldings("player-1")).resolves.toEqual([]);
-    await expect(repositories.assets.listTransactionsByPlayerId("player-1")).resolves.toEqual([]);
-    await expect(repositories.assets.listLedgerEntriesByPlayerId("player-1")).resolves.toEqual([]);
+    await expect(repositories.deviceEvents.listShopEvents!({ limit: 10 })).resolves.toEqual([]);
   });
 });

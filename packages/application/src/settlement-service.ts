@@ -3,6 +3,9 @@ import { settleSessionsWithCaps } from "./session-billing";
 import type {
   BillTimeline,
   CheckoutCommit,
+  ShopEventStore,
+  ShopEvent,
+  EventEffect,
   AssetDefinitionRepository,
   AssetDefinition,
   AssetEffectProvider,
@@ -49,6 +52,7 @@ import {
   subCents,
   deductCurrency,
   diffAssetHoldings,
+  assetEffect,
   grantAssets,
   isActiveInWindow,
   previewSessionSettlement,
@@ -70,7 +74,11 @@ import {
 
 export type SettlementServiceDependencies = {
   players?: PlayerRepository;
-  commitCheckout?: (input: CheckoutCommit) => Promise<void>;
+  commitCheckout?: (input: CheckoutCommit) => Promise<unknown>;
+  /** Writes the checkout where no `commitCheckout` is wired, as in quoting and tests. */
+  events?: ShopEventStore;
+  /** What the platform adds to a checkout's event, such as the bill as a receipt words it. */
+  describeCheckout?: (result: SettlePlayerCheckoutResult) => Record<string, unknown>;
   sessions: SessionRepository;
   operationLocks?: OperationLockRepository;
   assets: AssetRepository;
@@ -809,24 +817,6 @@ async function persistUnifiedPlayerCheckout(
   const walletBalanceAfter = details.resolvedAvailableAssets
     ? sumAvailableWalletBalance(details.resolvedAvailableAssets)
     : sumCurrencyHoldings(details.availableHoldings);
-  const assetCommit: CheckoutCommit["assets"] = {
-    transaction: {
-      id: `asset-tx:session.settlement:${anchorSession.id}`,
-      playerId,
-      kind: "session.settlement",
-      refId: anchorSession.id,
-      createdAt: now,
-      metadata: {
-        sessions: sessionIds,
-        total: finalTotal,
-        walletBalanceAfter,
-        ...(recharge ? { rechargeAmount: recharge.amount, rechargeStaffId: recharge.staffId } : {}),
-      },
-    },
-    holdingChanges: diffAssetHoldings(details.originalHoldings, nextHoldings),
-    assetLedgerEntries,
-  };
-
   const settlements: SettlementRecord[] = [];
   const checkout: PlayerCheckout = {
     ...(externalPayment ? { externalPayment } : {}),
@@ -881,17 +871,7 @@ async function persistUnifiedPlayerCheckout(
   });
   timeline.pricingReleaseIds = [...new Set(sessions.flatMap(session => session.pricingReleaseId ? [session.pricingReleaseId] : []))];
   checkout.timeline = timeline;
-  if (dependencies.commitCheckout) {
-    await dependencies.commitCheckout({ assets: externalPayment ? null : assetCommit, checkout, settlements, sessions, pricingHistory: pricingHistoryEntries, pricingCapHistory });
-  } else {
-    if (!externalPayment) await dependencies.assets.commitAssetTransaction(assetCommit);
-    await savePlayerCheckout(dependencies.settlements, checkout, settlements);
-    await saveSessions(dependencies.sessions, sessions);
-    await dependencies.pricingHistory?.appendEntries(pricingHistoryEntries);
-    await dependencies.pricingCapHistory?.appendEntries(pricingCapHistory);
-  }
-
-  return {
+  const result: SettlePlayerCheckoutResult = {
     playerSettlement: {
       playerId,
       sessionIds,
@@ -928,6 +908,36 @@ async function persistUnifiedPlayerCheckout(
     },
     globalCapWindows: details.globalCapWindows,
   };
+  const event: ShopEvent = {
+    id: `asset-tx:session.settlement:${anchorSession.id}`,
+    name: "checkout.settled",
+    playerId,
+    ...(recharge ? { staffId: recharge.staffId } : {}),
+    occurredAt: now,
+    payload: {
+      sessionIds,
+      subtotal: details.subtotal,
+      total: finalTotal,
+      ...(externalPayment ? { externalPayment } : { walletBalanceAfter }),
+      ...(recharge ? { rechargeAmount: recharge.amount } : {}),
+      ...dependencies.describeCheckout?.(result),
+    },
+  };
+  // Cash taken at the counter moves nothing the player holds.
+  const effects: EventEffect[] = externalPayment ? [] : [
+    assetEffect(diffAssetHoldings(details.originalHoldings, nextHoldings), assetLedgerEntries),
+  ];
+  if (dependencies.commitCheckout) {
+    await dependencies.commitCheckout({ event, effects, checkout, settlements, sessions, pricingHistory: pricingHistoryEntries, pricingCapHistory });
+  } else {
+    if (!dependencies.events) throw new PrismDomainError("Checkout has nowhere to be recorded.", "CHECKOUT_COMMIT_NOT_CONFIGURED");
+    await dependencies.events.commit(event, effects);
+    await savePlayerCheckout(dependencies.settlements, checkout, settlements);
+    await saveSessions(dependencies.sessions, sessions);
+    await dependencies.pricingHistory?.appendEntries(pricingHistoryEntries);
+    await dependencies.pricingCapHistory?.appendEntries(pricingCapHistory);
+  }
+  return result;
 }
 
 function toPricingCapHistoryEntries(

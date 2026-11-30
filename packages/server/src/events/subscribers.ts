@@ -300,7 +300,7 @@ export const billingSubscriber: AfterSubscriber<EventContext> = {
   name: "billing-pages",
   when: "after",
   wants: [
-    "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed", "gift.purchased",
+    "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed", "gift.purchased", "kiosk.exchanged", "signup.granted",
     "player.changed", "seat.changed", ...SENT,
   ],
   async run(context, heard) {

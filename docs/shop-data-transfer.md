@@ -1,6 +1,6 @@
 # 店铺 JSON 数据备份与迁移
 
-店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**，v8 格式还需要 **0072_shop_backup_v8_tables.sql**（新纳入备份的表在导出时加写锁、改动时让已检查的导入失效）。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
+店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**，v8 格式还需要 **0072_shop_backup_v8_tables.sql**，v9 还需要 **20261130041402_asset_changes_into_events.sql**（新纳入备份的表在导出时加写锁、改动时让已检查的导入失效）。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
 
 ## 备份范围
 
@@ -41,7 +41,7 @@ prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：�
 ```json
 {
   "format": "prism-shop-data",
-  "version": 8,
+  "version": 9,
   "scope": "business",
   "exportedAt": "2026-10-06T00:00:00.000Z",
   "source": {
@@ -63,9 +63,11 @@ prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：�
 
 上述是结构示意，不能直接导入。每行省略 `shop_id`，其余字段是数据库原始列和值；`device_capabilities.secret_json` 中的密钥以明文导出。
 
-旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；单文件的 v1 导入直接忽略。
+旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；
 
-当前导出 **v8**。与 v7 相比新增 `identity_groups`、`shop_nodes`、`self_service_gift_offers`、`self_service_gift_orders`、`self_service_gift_order_proofs`、`pricing_changes`（订单、订单凭证与调价记录只在业务备份里），`table_seats` 增加 `entry_owned` 列。导入 v1–v7 文件时座位的 `entry_owned` 记为 0；业务备份导入照旧清空目标店铺的调价记录（见[计费计划](pricing-changes.md#8-店铺数据导入)）。不进备份的店铺数据只有：登录会话与授权凭据（`admin_sessions`、`player_sessions`、`mcp_*`、实时活动 Token、绑定码）、请求去重与操作锁、当前占用与正在监听的 Home Assistant 连接、扫码页网络诊断（`page_reports`）、用平台密钥加密的玩家卡片、已退役的旧设备表，以及导入导出自身的记录；店员与账号关系经 `account_links` 携带。`shop-data-transfer.test.ts` 逐一核对数据库里带 `shop_id` 的表：新增的表必须进备份，或在测试里写明不进的原因。
+当前导出 **v9**。与 v8 相比去掉 `asset_transactions`、`asset_ledger_entries` 两张表，`device_events` 增加 `effects_json` 列：资产历史随事件日志一起备份。导入 v1–v8 的业务备份时，这两张表照常上传和校验，应用时按与迁移 `20261130041402_asset_changes_into_events.sql` 相同的语句转成 `assets.recorded` 事件（`assetHistoryEventStatements`），不再存成表。v8 的内容与格式见下一段。
+
+**v8**：与 v7 相比新增 `identity_groups`、`shop_nodes`、`self_service_gift_offers`、`self_service_gift_orders`、`self_service_gift_order_proofs`、`pricing_changes`（订单、订单凭证与调价记录只在业务备份里），`table_seats` 增加 `entry_owned` 列。导入 v1–v7 文件时座位的 `entry_owned` 记为 0；业务备份导入照旧清空目标店铺的调价记录（见[计费计划](pricing-changes.md#8-店铺数据导入)）。不进备份的店铺数据只有：登录会话与授权凭据（`admin_sessions`、`player_sessions`、`mcp_*`、实时活动 Token、绑定码）、请求去重与操作锁、当前占用与正在监听的 Home Assistant 连接、扫码页网络诊断（`page_reports`）、用平台密钥加密的玩家卡片、已退役的旧设备表，以及导入导出自身的记录；店员与账号关系经 `account_links` 携带。`shop-data-transfer.test.ts` 逐一核对数据库里带 `shop_id` 的表：新增的表必须进备份，或在测试里写明不进的原因。
 
 不进备份的店铺表另有理由，由测试逐一列明。其中自助商店的转账凭证查重表 `verified_payment_receipts` 不导出：凭证只在支付后 30 分钟内有效，旧凭证本就无法再用；小卖铺购物车 `resource_shop_cart_items` 和当前所在屏 `resource_shop_cart_views`（含保留 10 分钟的兑换结果）属于玩家临时状态，也不导出。
 
@@ -116,9 +118,9 @@ v7 与 v6 相比把座位表从 `mahjong_seats` 改为 `table_seats`，并把能
 - `DELETE .../data/imports/:jobId`：删除未完成的暂存任务，不能撤销已完成导入。
 - `GET .../data/export?scope=business|configuration`：v2 原始 JSON 附件，适合常规直接下载；超大导出请使用分页任务，以避免单请求的 Worker 子请求预算。
 
-旧版 `GET .../data/export?version=1`、`POST .../data/import/preview` 与 `POST .../data/import/apply` 保留兼容，仍有旧的 10 MiB／128 KiB 限制；旧整文件导入仍只允许空店铺；新版后台不使用这些整文件接口，v1 文件也走支持覆盖的分片任务。
+旧版单文件接口（`GET .../data/export?version=1`、`POST .../data/import/preview`、`POST .../data/import/apply`）已删除：v1 格式装不下事件日志，网页后台也不使用它们。v1 格式的文件仍通过分片任务导入。
 
-验证覆盖纯前台注册／入场／收款后的备份、独立 D1 与不同密钥恢复、设备 ID 冲突和关联更新、超过 10 MiB 的文件与大于 128 KiB 的单行、锁店只读分页一致性及月度额度、账号关联、完整分片校验、幂等重试、失败回滚、非空店铺覆盖、同数量并发变更、跨店隔离、仅配置保护历史、权限和 v1 兼容。
+验证覆盖纯前台注册／入场／收款后的备份、独立 D1 与不同密钥恢复、设备 ID 冲突和关联更新、超过 10 MiB 的文件与大于 128 KiB 的单行、锁店只读分页一致性及月度额度、账号关联、完整分片校验、幂等重试、失败回滚、非空店铺覆盖、同数量并发变更、跨店隔离、仅配置保护历史、权限和旧版本文件兼容。
 
 ## 月度额度与管理员授权
 

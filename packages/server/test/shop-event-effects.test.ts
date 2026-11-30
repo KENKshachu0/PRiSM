@@ -1,0 +1,103 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { splitD1MigrationStatements } from "@prism/storage-sql";
+import { createD1Repositories } from "@prism/adapter-d1";
+import { createApp } from "../src/app.js";
+import type { Env } from "../src/bindings.js";
+import { sha256 } from "../src/crypto.js";
+import { withOrigin } from "../src/events/shop-facts.js";
+import { getOrCreateShopDependencies, readTenantShop } from "../src/middleware/tenant.js";
+import { listShopOperationEvents } from "../src/events/operation-history.js";
+import { exchangeShopProduct } from "../src/resources/shop-exchange.js";
+import { createD1DatabaseFromSqlite } from "../src/local-server.js";
+
+const NOW = "2026-11-20T06:00:00.000Z";
+
+async function fixture() {
+  const sqlite = new Database(":memory:");
+  const dir = resolve(import.meta.dir, "../../../migrations");
+  for (const file of readdirSync(dir).filter((name) => name.endsWith(".sql")).sort())
+    for (const sql of splitD1MigrationStatements(readFileSync(resolve(dir, file), "utf8"))) sqlite.run(sql);
+  sqlite.run("PRAGMA foreign_keys=OFF");
+  const db = createD1DatabaseFromSqlite(sqlite);
+  /** What the shop's bots were told. */
+  const announced: Array<Record<string, any>> = [];
+  const hub = new Proxy({}, { get: (_target, name) => name === "then" ? undefined
+    : async (event: Record<string, any>) => { if (name === "shopEvent") announced.push(event); } });
+  const env = { DB: db, SESSION_SECRET: "test-session-secret", URL_ENCRYPTION_KEY: "test-encryption-key", APP_ORIGIN: "https://prism.test",
+    SHOP_HUB: { getByName: () => hub } } as unknown as Env;
+  sqlite.run("INSERT INTO users(id, role, created_at, updated_at) VALUES ('owner','user',?,?)", [NOW, NOW]);
+  sqlite.run("INSERT INTO auth_sessions(id, user_id, token_hash, expires_at, created_at) VALUES ('as1','owner',?,?,?)",
+    [await sha256("token"), new Date(Date.now() + 3600_000).toISOString(), NOW]);
+  sqlite.run("INSERT INTO shops(id, public_id, name, latitude, longitude, radius_meters, created_by, created_at, updated_at) VALUES ('shop','shop-pub','店',0,0,80,'owner',?,?)", [NOW, NOW]);
+  sqlite.run("INSERT INTO shop_members(id, shop_id, user_id, role, created_at) VALUES ('m1','shop','owner','owner',?)", [NOW]);
+  const repos = createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() });
+  for (const [type, code, name] of [["currency", "free", "余额"], ["currency", "paid", "充值余额"], ["item", "ticket", "兑换券"]] as const)
+    await repos.assetDefinitions.save({ type, code, name, stackable: true, status: "active", metadata: {} });
+  await repos.redeems.savePresent({ id: "gift", name: "开业礼包", oncePerPlayer: false, status: "active",
+    grants: [{ assetType: "item", assetCode: "ticket", amount: 3, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
+  await repos.redeems.saveRedeemCode({ id: "code", code: "OPEN-1", presentId: "gift", activeAt: null, expiresAt: null, maxUseCount: 1 });
+  for (const id of ["p1", "p2"]) await repos.players.save({ id, displayName: id, status: "active", createdAt: new Date(NOW) });
+  const shop = (await readTenantShop(db, "shop-pub"))!;
+  const deps = withOrigin(getOrCreateShopDependencies(db, shop, env.URL_ENCRYPTION_KEY, env), { db, env, shopId: "shop" },
+    { via: { channel: "page", resourceId: null } });
+  const events = async () => repos.deviceEvents.listShopEvents!({ limit: 50 });
+  return { sqlite, db, env, repos, deps, events, announced };
+}
+
+test("a redeemed code, what it gave and the record that uses it up are one commit, told without anyone publishing it", async () => {
+  const { sqlite, repos, deps, events, announced } = await fixture();
+  // The record that counts the code as used cannot be written: nothing may have been given.
+  sqlite.run("CREATE TRIGGER no_record BEFORE INSERT ON redeem_records BEGIN SELECT RAISE(ABORT, 'record failed'); END");
+  await expect(deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" })).rejects.toThrow("record failed");
+  expect(await repos.assets.listAssetHoldings("p1")).toEqual([]);
+  expect(await events()).toEqual([]);
+  expect(announced).toEqual([]);
+
+  sqlite.run("DROP TRIGGER no_record");
+  await deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" });
+  expect((await events()).map(({ name, playerId, via, payload, effects }) => ({ name, playerId, via: via?.channel, payload, effects }))).toEqual([{
+    name: "gift.redeemed", playerId: "p1", via: "page",
+    payload: { presentId: "gift", presentName: "开业礼包", codeId: "code", code: "OPEN-1", granted: [{ name: "兑换券", quantity: 3 }] },
+    effects: [
+      { kind: "asset", assetType: "item", assetCode: "ticket", delta: 3, reason: "gift.redeem" },
+      { kind: "redemption", codeId: "code", presentId: "gift" },
+    ],
+  }]);
+  expect(announced.map((event) => event.key)).toEqual(["gift.redeemed"]);
+  // A single-use code is spent.
+  await expect(deps.playerRedeemCommands.redeemCode({ playerId: "p2", code: "OPEN-1" })).rejects.toMatchObject({ code: "REDEEM_CODE_MAX_USE_REACHED" });
+});
+
+test("a player's asset history reads why off the events, which outlive the resource they happened at", async () => {
+  const { sqlite, db, env, deps, events } = await fixture();
+  sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','kiosk','kiosk-pub','前台小卖铺','',1)");
+  await deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" });
+  await exchangeShopProduct(db, "shop", "p1", "op-1", "kiosk",
+    { id: "water", name: "矿泉水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }], delivery: { kind: "physical", instructions: "自取" } });
+  await deps.staffAssetCommands.adjustWallet({ staffId: "st1", playerId: "p1", amount: 5, reason: "机台吞币补偿" });
+
+  const history = async () => (await deps.staffQueries.getPlayerAssets!("p1")).ledgerEntries
+    .map(({ assetName, delta, event }) => ({ assetName, delta, event: event.name, summary: event.summary, note: event.note }));
+  const expected = [
+    { assetName: "余额", delta: expect.any(Number), event: "wallet.adjusted", summary: null, note: "机台吞币补偿" },
+    { assetName: "兑换券", delta: -1, event: "kiosk.exchanged", summary: "矿泉水", note: null },
+    { assetName: "兑换券", delta: 3, event: "gift.redeemed", summary: "开业礼包", note: null },
+  ];
+  expect(await history()).toEqual(expect.arrayContaining(expected));
+  expect(await history()).toHaveLength(3);
+
+  const deleted = await createApp().fetch(new Request("https://prism.test/api/v1/merchant/machines/kiosk", {
+    method: "DELETE", headers: { cookie: "arcadelink_session=token", origin: "https://prism.test" },
+  }), env);
+  expect(deleted.status).toBe(200);
+  expect((await events()).find((event) => event.name === "kiosk.exchanged"))
+    .toMatchObject({ deviceId: null, payload: { resourceName: "前台小卖铺", summary: "矿泉水" } });
+  expect(await history()).toHaveLength(3);
+
+  // History carried over from the old tables explains holdings, and is left out of the operation records.
+  sqlite.run("INSERT INTO device_events(shop_id,id,capability,kind,name,origin,player_id,payload_json,occurred_at) VALUES ('shop','old','shop','signal','assets.recorded','platform','p1','{}',?)", [NOW]);
+  expect((await listShopOperationEvents(db, "shop", {})).events.map((event) => event.name)).not.toContain("assets.recorded");
+});

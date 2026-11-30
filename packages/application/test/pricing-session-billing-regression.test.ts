@@ -3,7 +3,6 @@ import type {
   AssetHolding,
   AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   OperationLockRepository,
   PastAppliedAdjustment,
   PlayerCheckout,
@@ -18,6 +17,7 @@ import type {
 } from "@prism/core";
 import { centsOf, createPricingProviderFromConfig, yuanOf } from "@prism/core";
 import { createPricingSessionOrchestrator, createSettlementService } from "../src/index";
+import { MemoryAssetRepository } from "./memory-assets";
 
 const at = new Date("2026-10-01T00:00:00.000Z");
 const minutes = (value: number) => new Date(at.getTime() + value * 60_000);
@@ -135,41 +135,6 @@ class MemoryOperationLocks implements OperationLockRepository {
   }
 }
 
-class MemoryAssetRepository implements AssetRepository {
-  savedHoldings: AssetHolding[][] = [];
-  ledgerEntries: AssetLedgerEntry[] = [];
-  assetTransactions: AssetTransaction[] = [];
-
-  constructor(private readonly holdings: AssetHolding[]) {}
-
-  async listAssetHoldings(): Promise<AssetHolding[]> {
-    return this.holdings.map((holding) => ({ ...holding }));
-  }
-
-  async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }: Parameters<AssetRepository["commitAssetTransaction"]>[0]): Promise<void> {
-    const next = this.holdings
-      .filter((holding) => !holding.id || !holdingChanges.deleteIds.includes(holding.id))
-      .map((holding) => ({ ...holding }));
-    for (const holding of holdingChanges.upserts) {
-      const index = next.findIndex((existing) => existing.id === holding.id);
-      if (index >= 0) next[index] = { ...holding };
-      else next.push({ ...holding });
-    }
-    this.holdings.splice(0, this.holdings.length, ...next);
-    this.savedHoldings.push(next.map((holding) => ({ ...holding })));
-    this.assetTransactions.push({ ...transaction });
-    this.ledgerEntries.push(...assetLedgerEntries.map((entry) => ({ ...entry, transactionId: transaction.id })));
-  }
-
-  async listLedgerEntriesByPlayerId(): Promise<AssetLedgerEntry[]> {
-    return this.ledgerEntries.map((entry) => ({ ...entry }));
-  }
-
-  async listTransactionsByPlayerId(): Promise<AssetTransaction[]> {
-    return this.assetTransactions.map((transaction) => ({ ...transaction }));
-  }
-}
-
 class MemorySettlementRepository implements SettlementRepository {
   saved: SettlementRecord[] = [];
   checkouts: PlayerCheckout[] = [];
@@ -232,6 +197,7 @@ function fixture() {
     id: nextId,
   });
   const settlement = createSettlementService({
+    events: assets,
     sessions,
     operationLocks,
     assets,

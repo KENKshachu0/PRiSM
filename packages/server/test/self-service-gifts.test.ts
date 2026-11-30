@@ -58,14 +58,6 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
   sqlite.run("UPDATE self_service_gift_offers SET enabled=0");
   await expect(purchaseGiftCart(db, SHOP, "player", next)).rejects.toThrow();
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
-  // A legacy redemption has its own issuance ledger and must be visible after migration.
-  sqlite.run("UPDATE asset_transactions SET kind='gift.redeem'");
-  const migration = readFileSync(resolve(import.meta.dir, "../../../migrations/0069_self_service_gifts.sql"), "utf8");
-  for (let run = 0; run < 2; run++)
-    for (const sql of splitD1MigrationStatements(migration)) sqlite.run(sql);
-  expect(sqlite.query("SELECT name FROM device_events ORDER BY name").all()).toEqual([
-    { name: "gift.granted" }, { name: "gift.redeemed" },
-  ]);
   sqlite.close();
 });
 

@@ -4,10 +4,11 @@ import type {
   GrantAssetsResult,
   OperationLockRepository,
   PresentGrant,
+  ShopEventStore,
   RedeemRepository,
   RedeemRecord,
 } from "@prism/core";
-import { diffAssetHoldings, PrismDomainError, isActiveInWindow, redeemGift } from "@prism/core";
+import { assetEffect, assetQuantityToNatural, diffAssetHoldings, PrismDomainError, isActiveInWindow, redeemGift } from "@prism/core";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "./operation-lock";
 import { assetKey, toAvailableAssetView, type AvailableAssetReader, type AvailableAssetView } from "./available-assets";
 
@@ -15,6 +16,7 @@ export type RedeemServiceDependencies = {
   assets: AssetRepository;
   assetDefinitions?: AssetDefinitionRepository;
   redeems: RedeemRepository;
+  events: ShopEventStore;
   operationLocks?: OperationLockRepository;
   availableAssets: AvailableAssetReader;
   now: () => Date;
@@ -78,24 +80,6 @@ export function createRedeemService(dependencies: RedeemServiceDependencies): Re
         idFactory: dependencies.id,
       });
 
-      await dependencies.assets.commitAssetTransaction({
-        transaction: {
-          id: `asset-tx:gift.redeem:${code.id}:${input.playerId}`,
-          playerId: input.playerId,
-          kind: "gift.redeem",
-          refId: code.id,
-          createdAt: result.redeemRecord.redeemedAt,
-          metadata: {
-            presentId: present.id,
-            presentName: present.name,
-            grantCount: present.grants.length,
-          },
-        },
-        holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-        assetLedgerEntries: result.assetLedgerEntries,
-      });
-      await dependencies.redeems.saveRedeemRecord(result.redeemRecord);
-
       const available = await dependencies.availableAssets.resolveAvailableHoldings(result.holdings);
       const availableByKey = new Map(
         available.map((asset) => [assetKey(asset.holding.assetType, asset.holding.assetCode), asset]),
@@ -111,6 +95,24 @@ export function createRedeemService(dependencies: RedeemServiceDependencies): Re
           quantity: entry.delta,
         }];
       });
+
+      // The record is what counts the code as used, so it goes in with what it gave.
+      await dependencies.events.commit({
+        id: `asset-tx:gift.redeem:${code.id}:${input.playerId}`,
+        name: "gift.redeemed",
+        playerId: input.playerId,
+        occurredAt: result.redeemRecord.redeemedAt,
+        payload: {
+          presentId: present.id,
+          presentName: present.name,
+          codeId: code.id,
+          code: code.code,
+          granted: grantedAssets.map((asset) => ({ name: asset.assetName, quantity: assetQuantityToNatural(asset.assetType, asset.quantity) })),
+        },
+      }, [
+        assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries),
+        { kind: "redemption", record: result.redeemRecord },
+      ]);
 
       return {
         ...result,

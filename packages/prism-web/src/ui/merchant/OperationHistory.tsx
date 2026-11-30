@@ -143,7 +143,8 @@ export const actionLabels: Record<string, string> = {
   "assets.adjusted": "调整资产",
   "gift.redeemed": "兑换礼物",
   "gift.purchased": "自助购买（已发放，待核账）",
-  "gift.granted": "礼物发放",
+  "kiosk.exchanged": "小卖铺兑换",
+  "signup.granted": "新玩家赠礼",
   "player.changed": "玩家档案",
   "shop.changed": "店铺配置",
   "idle.settings.changed": "闲置关机设置",
@@ -279,6 +280,7 @@ function OperationEventRow({
     detail.push(t("原因：{reason}", { reason: e.payload.reason }));
   }
   if (typeof e.payload.presentName === "string") detail.push(e.payload.presentName);
+  if (typeof e.payload.summary === "string") detail.push(e.payload.summary);
   if (typeof e.payload.price === "number") detail.push(`¥${(e.payload.price / 100).toFixed(2)}`);
   if (typeof e.payload.orderId === "string") detail.push(`订单：${e.payload.orderId}`);
   if (e.name === "gift.redeemed" && Array.isArray(e.payload.granted)) {

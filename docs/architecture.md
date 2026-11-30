@@ -7,7 +7,7 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
 ## 模块与包边界
 
 - `packages/core`：纯粹的 TypeScript 领域逻辑。禁止在此引入 Hono、数据库客户端、Cloudflare 绑定、Koishi API、文件系统访问或网络请求。
-  - `assets`：资产定义、计费效果、资产持有量、合并赠送策略、资产账本流水。
+  - `assets`：资产定义、计费效果、资产持有量、合并赠送策略，以及事件与其副作用（`shop-events.ts`）。
   - `session`：活跃/已关闭场次的生命周期。
   - `settlement`：费用项收集、资产效果调整、货币扣减和结算输出。
   - `pricing-config`：持久化计费配置模型、基本校验以及配置到计费提供商的构建器。
@@ -76,7 +76,7 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
 - 核心结算系统扣减货币类的 `AssetHolding` 记录。
 - 核心结算系统输出 `AssetLedgerEntry[]`。
 
-通过这种设计，时间计费、套餐计费、人工费用、优惠券、月卡以及未来非时间类的商品，都能统一通过一套资产持有与资产账本系统进行集成结算。统一结账响应同时提供 `checkoutAdjustments` 和 `pricingCapAdjustments`：前者表示不属于单一 session 的整单优惠或人工调整，后者表示全局封顶的计价结果；兼容用的 `adjustments` 仍保留合集。展示层不得把两类调整附着到结账锚点 session，也不得把方案内封顶或全局封顶称为优惠。
+通过这种设计，时间计费、套餐计费、人工费用、优惠券、月卡以及未来非时间类的商品，都能统一通过一套资产持有与事件副作用机制进行集成结算。统一结账响应同时提供 `checkoutAdjustments` 和 `pricingCapAdjustments`：前者表示不属于单一 session 的整单优惠或人工调整，后者表示全局封顶的计价结果；兼容用的 `adjustments` 仍保留合集。展示层不得把两类调整附着到结账锚点 session，也不得把方案内封顶或全局封顶称为优惠。
 
 **运输层关注点不得下沉到核心域。**
 
@@ -87,16 +87,16 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 - `PricingEffect`：可复用的资产结算效果，如月卡免时费、固定抵扣券、按比例折扣券。它有自己的生效时间、过期时间、归档状态和可选扩展配置。资产定义通过 `pricingEffectId` 绑定它，而不是把正式结算规则写进资产定义 JSON。扩展配置可限定适用计时名称、计费方案和具体计费规则，使单个玩家的多条平级计时能各自套用正确的优惠或加减价。
 - `AssetDefinition`：店铺管理的资产目录项。包含类型（`type`）、代号（`code`）、显示名称、是否可堆叠、可选计费效果绑定，以及资产定义自身的生效/过期时间。
 - `AssetHolding`：玩家当前持有的资产。包含数量（`quantity`）及可选的激活时间/过期时间。这是快速查询用的当前状态投影，而非审计源。
-- `AssetTransaction`：单次业务行为导致的资产交易，如场次结算、CDK 兑换、注册赠送或员工调整。包含唯一 ID、交易类型、业务引用、创建时间及元数据。
+- `ShopEvent` 与 `EventEffect`：改变店铺所存数据的一件事（结账、兑换、充值、小卖铺兑换、员工调整、新玩家赠礼）就是一个事件，它引起的改动是它的副作用。见下文「事件与副作用」。
 
 玩家可见或可消费的当前资产统一使用 `evaluateAssetHoldingAvailability` 解析。只有数量为正、持有记录已生效且未过期、关联资产定义存在且未归档、资产定义已生效且未过期的记录才属于可用资产（「数量为正」按 `money.ts` 的 `isPositiveQuantity` 判定，浮点残渣不算余额）；面向玩家的读取还会排除资产定义元数据中 `hiddenFromPlayer: true` 的项目。应用层的 `AvailableAssetReader` 用于结算、兑换和购买等已取得持有快照的流程；玩家摘要、员工玩家列表的钱包余额与资产列表由 `storage-sql` 用单条关联 SQL 同时读取持有和定义，再调用同一 evaluator。玩家钱包、资产接口和兑换回执默认只返回玩家可见资产；结算和人工扣款会显式请求内部可用资产，以便隐藏的后台计费资产仍能按定义参与结算。结账响应不再让客户端从资产列表推导余额，而是直接返回 `wallet.balanceBefore` 和 `wallet.balanceAfter`；两个值都是经过相同可用性规则后的结算余额，余额为 `0` 也会返回。员工资产审计和历史流水保留原始记录，以免归档或过期后丢失历史；当前 holdings 会附加可用状态和不可用原因，dashboard 默认显示可用记录并允许切换到无效或全部。所有读取均无副作用，不会顺便清理持有记录。
-- `AssetLedgerEntry`：追加式资产变更明细记录，包含增量（`delta`）、变更原因、引用 ID 以及可选的 `transactionId`。
+- `AssetLedgerEntry`：领域计算得出的一笔资产变化（资产、`delta`、`reason`）。它不单独存表，作为资产副作用记在事件上。
 - `PlayerIdentity`：玩家的外部身份绑定。以 provider（如 聊天平台、Aime 卡）加 subject 唯一键标识，用于第三方登录与遗留数据映射。
 - `PlayerSession`：玩家 Web 或自助前台登录后的短期会话。它绑定单个 `playerId`，只存储 token hash，不作为店内机器人或机器软件的长期接入凭证。
 
 系统不单独设立“钱包账户”模型，货币只是一种特殊的资产类型（`type=currency`）。系统内建的账户本位币为 `(type=currency, code=paid)`（充值余额）和 `(type=currency, code=free)`（赠送余额）。OOBE 创建向导会首先初始化这两个资产；商家可以更改其显示文本（如“游戏点数”、“余额”），但底层关联键值保持不变。
 
-金额、余额和资产数量都按 decimal-capable `number` 处理，不要求必须是整数。SQLite/D1 schema 中的资产持有量、资产流水增量、结算金额、费用细项、计费历史、计费效果金额和服务项目价格均使用 `REAL` 列声明；API 层接收 JSON number，Staff Web 的金额输入支持小数。时间长度、次数上限、使用次数、优先级等仍保持整数语义。
+金额、余额和资产数量都按 decimal-capable `number` 处理，不要求必须是整数。SQLite/D1 schema 中的资产持有量、结算金额、费用细项、计费历史、计费效果金额和服务项目价格均使用 `REAL` 列声明；API 层接收 JSON number，Staff Web 的金额输入支持小数。时间长度、次数上限、使用次数、优先级等仍保持整数语义。
 
 因为 `REAL` 是二进制浮点，金额和数量**必须**通过 `packages/core/src/money.ts` 的统一入口比较与量化，不能直接写 `quantity > 0`、`amount === 0` 或 `available < amount`。入参在 API 和 application 边界量化到分，使存储里的值规范化。完整规则、已量化的边界、已知残留风险和后续收敛路径见 [money.md](money.md)。
 
@@ -105,10 +105,21 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 新版资产系统不再使用旧版的资产变更日志形状，采用：
 
 - 资产当前持有表（`asset_holdings`），供前端快速读取。
-- 不可变的资产交易表（`asset_transactions`），记录单一业务动作。
-- 追加式的流水账本表（`asset_ledger_entries`），详细记录每个资产在交易下的具体 delta。
+- 事件日志（`device_events`）：只追加。改变过数据的事件在 `effects_json` 里记下每项改动，没有单独的资产交易表或流水表。
 
-每个资产写入先在 core 中比较变更前后的 holdings，得到只包含新增/变更记录的 `upserts` 和仅包含被移除 ID 的 `deleteIds`。`AssetRepository.commitAssetTransaction()` 将这些差异、`asset_transactions` 和 `asset_ledger_entries` 作为同一个原子单元提交：SQLite 使用数据库事务，D1 使用批处理事务。它不会按 `player_id` 删除后重建整份资产列表，因此一次结账、兑换或人工调整只触及实际变化的 holding，同时保留完整交易和流水审计。
+每个资产写入先在 core 中比较变更前后的 holdings，得到只包含新增/变更记录的 `upserts` 和仅包含被移除 ID 的 `deleteIds`，因此一次结账、兑换或人工调整只触及实际变化的 holding。
+
+### 事件与副作用
+
+改动资产的唯一入口是 `ShopEventStore.commit(event, effects)`：事件和它的全部副作用在同一个原子单元里提交（SQLite 事务，D1 batch），要么全部生效要么全部不生效。`AssetRepository` 只能读持有量。
+
+- **事件**说明原因：`name`、玩家、员工、资源、来源（`via`）和 `payload`（买了什么、兑了哪个码、账单、员工填写的原因）。同一件只能发生一次的事使用固定 ID（如 `asset-tx:session.settlement:<会话>`、`self:<请求编号>`、`shop:<请求编号>`；沿用旧资产交易 ID，迁移前后的防重复一致），重复提交会在事件主键上失败。
+- **副作用**是要做的改动。每一种在 `packages/storage-sql/src/shop-event-store.ts` 里有一个处理器，给出要执行的语句和记在事件上的结果（`effects_json`）。现有三种：`asset`（改 `asset_holdings`，每笔变化记资产、`delta`、`reason`；`reason` 只用来区分同一事件里的几笔，如优惠券抵扣与扣余额）、`redemption`（写兑换记录，限次按它计算）、`player`（建玩家，用于带赠礼的建档）。接入新的改动只需增加一种副作用及其处理器，提交入口、事件表和历史查询不变。
+- 和事件属于同一件事的其他记录可随同一批写入：结账的账单、会话与计费历史（`commitCheckout`），自助购买的订单、凭证与付款订单号，小卖铺的购物车与回执。它们目前不是副作用。
+- **通知**：服务端的仓储经过 `events/event-scope.ts`，提交时补上来源和员工并记下写入的事件；服务调用结束后统一交给订阅者（Bot 播报、玩家页面与实时活动刷新），调用方不需要自己发布。提交之后调用才失败时，已提交的事件仍会通知。不改变数据的业务事实（入场、被拒绝等）仍由 `publishShopFacts` 事后写入。
+- **读取**：玩家资产流水和报表的资产入账笔数直接从事件日志按副作用筛选（带 `effects_json` 的部分索引）；流水的原因取自事件本身（事件名、`payload.summary`／`presentName`、`payload.reason`）。当前持有量仍存于 `asset_holdings`，不靠重放事件计算。
+- 带副作用的事件不删除：删除资源时它们只清空 `device_id`（资源名称记在 `payload` 里），店铺删除时随店铺删除。
+- 迁移 `20261130041402_asset_changes_into_events.sql` 把旧的资产交易与流水转成名为 `assets.recorded` 的事件（沿用交易 ID，原元数据进 `payload`；没有交易的流水各成一个事件），删除重复的 `gift.granted` 事件，再删掉两张旧表。`assets.recorded` 只用于解释资产来历，不出现在操作记录里。
 
 这在保留完整审计能力的同时，避免了核心资产操作与遗留数据库行怪癖的深耦合。
 
@@ -116,10 +127,10 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 
 - 一个 API 读模型能够由同一数据库快照表达时，优先使用单条 `JOIN`、CTE 或带行类型的 `UNION ALL`。玩家摘要、玩家/员工资产、玩家与身份列表、活动场次与身份、会话详情、结算详情及报表汇总都有查询次数测试，正常调用只执行一条 SQL。
 - 当前持有与历史流水虽然来自不同表，但资产接口通过一条带 `row_kind` 的 `UNION ALL` 返回；运行时在 TypeScript 中按行类型还原结果，不再先执行旧 holdings 查询后丢弃其结果。
-- 同表的重复写入使用多行 `VALUES`。为兼容 SQLite 与 D1，每条动态语句最多绑定 100 个参数，数据超过上限时才分块；资产流水、计费历史、兑换码和迁移导入均遵循此规则。
+- 同表的重复写入使用多行 `VALUES`。为兼容 SQLite 与 D1，每条动态语句最多绑定 100 个参数，数据超过上限时才分块；计费历史、兑换码和迁移导入均遵循此规则。
 - 跨表写入不会为了表面上的“一条 SQL”破坏数据边界。一次资产业务会把差异 holding、交易和流水放入一个原子批处理；结算账单仍需分别保存概要、费用项和调整项。此类流程按表批量执行，不再按记录 N 次执行；当前 holdings 不允许按玩家整表删除后重建。
 - Home Assistant 状态同步要求仓储提供批量保存；统一结账要求仓储同时保存 `player_checkouts` 与关联 session 结算，不会回退为只写单个 session 结算。
-- 资产账本、结算明细和计费历史仍保留原有审计记录与顺序；SQL 精简不能删除流水、改变有效期边界或把读请求变成清理数据的写请求。
+- 带副作用的事件、结算明细和计费历史保留审计记录与顺序；SQL 精简不能删除它们、改变有效期边界或把读请求变成清理数据的写请求。
 
 ## 已实现的业务切片
 
@@ -128,13 +139,13 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 1. 将场次数据传递给计费提供商。
 2. 计费提供商返回具体的费用项。
 3. 核心结算按“赠送余额优先于充值余额”的顺序进行扣减。
-4. 返回结算结果、资产账本明细、费用细项以及更新后的持有量缓存。
+4. 返回结算结果、资产变化明细、费用细项以及更新后的持有量缓存。
 5. 计费提供商只能读取资产快照，禁止擅自修改核心账户状态。
 
 已实现的辅助业务切片：
 
 - 场次启动/结束生命周期。同一玩家可同时拥有多个平级 active session；这些 session 不区分主次，现场页按玩家聚合展示，最终由玩家级统一结算处理未结 session。Integration 创建的 session 会带有来源 metadata，该 metadata 仅用于审计：停止 session 的授权边界是玩家归属，而非开启渠道，因此 Integration 可以停止当前外部身份玩家名下的任意一条 session（停止后仍保持未结算状态），但停不了别人的。
-- 新玩家注册统一经过 Staff Player 应用服务；当 `player.registration.defaultPresentId` 指向有效礼物时，按礼物中当前有效的 grants 生成一次 `player.register.present` 资产交易。默认礼物未配置、已归档、过期或不存在时只跳过发放，不阻断玩家注册。
+- 新玩家注册统一经过 Staff Player 应用服务；当 `player.registration.defaultPresentId` 指向有效礼物时，按礼物中当前有效的 grants 生成一个 `signup.granted` 事件（与建档同一次提交）。默认礼物未配置、已归档、过期或不存在时只跳过发放，不阻断玩家注册。
 - 计费状态编排：`packages/application/src/pricing-session-orchestrator.ts` 是开始与结束计费会话的唯一入口。一条会话只计一个方案，方案间的 `requires` / `conflicts` 随计费版本发布，编排器据此在同一时间点原子地开始、保留或结束会话。见 [计费状态编排](pricing-sessions.md)。
 - 资源与资源组：玩家扫码的对象统称资源（仍存于 `machines`），可以没有任何硬件能力。资源按「专属方案，否则资源组方案」决定计费方案，未分组的资源属于默认资源组（存储方式与其他资源组相同）；没有默认计费方案，前台收银也是一个资源。有方案的资源，使用时要求它的方案在计费中；没有方案的资源免费使用；扫码页先预览、确认后由编排器开始。见 [资源与资源组](resources.md)。
 - 优先级计费引擎：支持星期、指定日期、绝对日期范围、跨天区间（按开始日匹配）、时间舍入单位、宽限期、方案内封顶、跨场次历史计费封顶，以及用于叠加抵扣 session 的负数单价规则。支持设备操作与首次宽限联动（操作设备即产生费用）：若玩家在计费场次时间窗内有未失败、且能力目录标记为「算作玩过」的设备操作（`device_operations.counts_as_play`，如 `coin` 投币、`aime.scan` 刷卡、`power.on`/`power.off`；门禁 `door.open` 不算），即视为已操作设备（结算时把它写成 `metadata.deviceOperated: true`，历史场次已有的该标记继续有效），并立即使首次进店免单宽限失效，收取至少 1 个计费单位基础费用（即使即时登出或游玩不足 1 分钟；后续尾数取整宽限保留不受影响）；未操作任何设备的玩家在宽限期内离场依然享受免费离场。每个 session 保留原始正负计费贡献，只在玩家级统一结账完成全部 session 汇总后将最终应付金额限制为不低于 `0`。每次统一结账会写入一条 `player_checkouts`，并以 `settlements.checkout_id` 关联其中全部 session；营业报表直接汇总这个持久化批次，不再用相同时间戳猜测哪些 session 属于同一单。全局封顶时间轴使用同一套时间匹配规则，但不产生费用项；它在资产和手动改单等后置优惠之前，对选中的按时计费方案合计做二次封顶，并把历史写入 `pricing_cap_history_entries`。员工展示按该规则锚定的封顶窗口聚合历史和本次参与金额；达到上限时显示封顶后的最终金额，而不是本次封顶调整的差额。
@@ -149,7 +160,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 - Aime 卡扫码自动绑定并转换命令发送至机器软件通道。
 - 机器软件状态定时上报并于 Staff Web 展示；Home Assistant 状态读取由 runtime 外部适配器实现，application 的同步服务负责并发读取、容错和批量持久化，Hono 只触发服务并返回缓存结果。
 - 员工前台覆盖结算（Checkout Override）：手动改单，溢出部分自动以 `staff.override` 存入调整记录。
-- 财务报表读模型：聚合收入、场次数量、正向资产流水笔数和出币次数；结账明细与玩家排行使用 `limit`/`offset` 分页并返回 `hasMore`，避免 Dashboard 把首屏结果误作完整数据。
+- 财务报表读模型：聚合收入、场次数量、正向资产变化笔数和出币次数；结账明细与玩家排行使用 `limit`/`offset` 分页并返回 `hasMore`，避免 Dashboard 把首屏结果误作完整数据。
 - 基于 Hono 的员工 API，以及 `packages/prism-web` React 后台。独立 API 的 `/admin` 保留部署提示页；统一平台的店铺后台使用 `/merchant`。
 - 现场运营读模型：`/api/v1/shops/:shopCode/staff/live-players` 将玩家、钱包、在场时间和未结 sessions 聚合为玩家优先的视图，同时批量读取只读 UTC 计费快照。统一平台的预估和时间轴由浏览器 Web Worker 复用应用层计费引擎生成，服务器保留结账核算；详见[在店计费预估](live-billing-performance.md)。未结 sessions 包含 active sessions，以及已经停止但仍是 unpaid 的 closed sessions；停止后的计时项仍留在玩家账单中，直到玩家级统一结账。每条 session 会带出当前结算预览中的 `pricingCharges`，展示该计时实际命中的计费方案、时段规则和金额；方案名称来自员工计费配置，取不到时才退回方案 ID。单条 `stop` 只停止某个 session 计时，不扣款；玩家级 `preview`/`confirm` 负责统一预览与结算。管理员加开计时时可指定这条计时使用哪些计费方案，后续资产计费效果也可以继续精确到这些方案和规则。
 

@@ -4,7 +4,6 @@ import {
   AssetHolding,
   AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   Present,
   Player,
   PlayerIdentity,
@@ -15,6 +14,7 @@ import {
   yuanOf,
 } from "@prism/core";
 import { createStaffPlayerService } from "../src/index";
+import { MemoryAssetRepository } from "./memory-assets";
 
 class MemoryPlayerRepository implements PlayerRepository {
   saved: Player[] = [];
@@ -36,41 +36,6 @@ class MemoryPlayerRepository implements PlayerRepository {
 
   async updateStatus(playerId: string, status: PlayerStatus): Promise<void> {
     this.statuses.push({ playerId, status });
-  }
-}
-
-class MemoryAssetRepository implements AssetRepository {
-  savedHoldings: AssetHolding[][] = [];
-  ledgerEntries: AssetLedgerEntry[] = [];
-  assetTransactions: AssetTransaction[] = [];
-
-  constructor(private readonly holdings: AssetHolding[] = []) {}
-
-  async listAssetHoldings(): Promise<AssetHolding[]> {
-    return this.holdings.map((holding) => ({ ...holding }));
-  }
-
-  async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }: Parameters<AssetRepository["commitAssetTransaction"]>[0]): Promise<void> {
-    const next = this.holdings
-      .filter((holding) => !holding.id || !holdingChanges.deleteIds.includes(holding.id))
-      .map((holding) => ({ ...holding }));
-    for (const holding of holdingChanges.upserts) {
-      const index = next.findIndex((existing) => existing.id === holding.id);
-      if (index >= 0) next[index] = { ...holding };
-      else next.push({ ...holding });
-    }
-    this.holdings.splice(0, this.holdings.length, ...next);
-    this.savedHoldings.push(next.map((holding) => ({ ...holding })));
-    this.assetTransactions.push({ ...transaction });
-    this.ledgerEntries.push(...assetLedgerEntries.map((entry) => ({ ...entry, transactionId: transaction.id })));
-  }
-
-  async listLedgerEntriesByPlayerId(): Promise<AssetLedgerEntry[]> {
-    return this.ledgerEntries.map((entry) => ({ ...entry }));
-  }
-
-  async listTransactionsByPlayerId(): Promise<AssetTransaction[]> {
-    return [];
   }
 }
 
@@ -139,6 +104,7 @@ describe("createStaffPlayerService", () => {
     const assets = new MemoryAssetRepository();
     const ids = ["player-1", "holding-1"];
     const service = createStaffPlayerService({
+      events: assets.alsoApplying({ player: (player) => players.save(player) }),
       players,
       assets,
       id: () => ids.shift() ?? "extra-id",
@@ -173,16 +139,13 @@ describe("createStaffPlayerService", () => {
         },
       ],
     ]);
-    expect(assets.assetTransactions).toEqual([
+    expect(assets.events).toEqual([
       {
         id: "asset-tx:player.register.grant:player-1",
+        name: "signup.granted",
         playerId: "player-1",
-        kind: "player.register.grant",
-        refId: "player-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
-          grantCount: 1,
-        },
+        occurredAt: new Date("2026-06-07T10:00:00.000Z"),
+        payload: { grantCount: 1, source: "player.register.grant" },
       },
     ]);
     expect(assets.ledgerEntries).toEqual([
@@ -192,7 +155,6 @@ describe("createStaffPlayerService", () => {
         delta: centsOf(80),
         reason: "player.register.grant",
         refId: "player-1",
-        transactionId: "asset-tx:player.register.grant:player-1",
       },
     ]);
   });
@@ -236,6 +198,7 @@ describe("createStaffPlayerService", () => {
     };
     const ids = ["player-1", "holding-1"];
     const service = createStaffPlayerService({
+      events: assets.alsoApplying({ player: (player) => players.save(player) }),
       players,
       assets,
       assetDefinitions,
@@ -261,10 +224,10 @@ describe("createStaffPlayerService", () => {
         expiresAt: null,
       },
     ]);
-    expect(assets.assetTransactions[0]).toMatchObject({
-      kind: "player.register.present",
-      refId: "present-welcome",
-      metadata: {
+    expect(assets.events[0]).toMatchObject({
+      name: "signup.granted",
+      payload: {
+        source: "player.register.present",
         presentId: "present-welcome",
         presentName: "新用户欢迎包",
         grantCount: 1,
