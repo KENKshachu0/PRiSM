@@ -119,6 +119,11 @@ The original 31 public response serializer bodies in
 TypeScript ASTs and rejects deletion or alteration of their function bodies.
 In particular `toPlayerManagementView` must always output `createdAt`.
 
+Retired on purpose: `toBusinessItemManagementView` and `toBusinessItemOrderView`
+went with the business item and business order endpoints, which had no client
+(removed 2026-11-30, migration `20261130034803_drop_business_items.sql`). The
+check names them; `view-contracts.test.ts` asserts no such route is left.
+
 Intentional changes since the freeze, each additive and covered by
 `packages/server/test/view-contracts.test.ts` (every earlier field still
 present, only the listed additions):

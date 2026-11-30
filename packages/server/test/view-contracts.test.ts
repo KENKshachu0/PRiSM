@@ -2,11 +2,18 @@ import { describe, expect, it } from "bun:test";
 import { centsOf, type BillTimeline, type PricingConfig } from "@prism/core";
 import type { PreviewPlayerCheckoutResult, SettlePlayerCheckoutResult } from "@prism/application";
 import { previewBillTimeline } from "@prism/application";
+import { createApp } from "../src/app.js";
 import {
   toPlayerCheckoutPreviewView,
   toPlayerCheckoutResultView,
   toPricingConfigManagementView,
 } from "../src/routes/shops/views.js";
+
+describe("serializers retired after the freeze", () => {
+  it("went with their endpoints: no business item route is left to answer in another shape", () => {
+    expect(createApp().routes.filter((route) => route.path.includes("business-item"))).toEqual([]);
+  });
+});
 
 /**
  * Serializers changed after the pre-merge freeze (see
