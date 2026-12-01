@@ -74,6 +74,7 @@ const labels: Record<string, string> = {
   self_service_gift_offers: "自助礼物上架",
   self_service_gift_order_proofs: "自助礼物订单凭证",
   pricing_changes: "调价记录",
+  resource_shop_stock: "小卖铺库存",
 };
 export function ShopDataTransfer() {
   const { shopCode } = useMerchant();

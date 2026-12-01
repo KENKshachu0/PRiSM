@@ -1,3 +1,5 @@
+import { fromOrigin } from "./events/event-origin.js";
+import { originChannel, requestOrigin } from "./middleware/tenant.js";
 import { errorResponse } from "./http-errors.js";
 import { Hono, type Context } from "hono";
 import type { AppBindings } from "./bindings.js";
@@ -64,6 +66,8 @@ export function createApp(): Hono<AppBindings> {
     c.header("x-response-time", `${durationMs}ms`);
   });
   app.use("*", attachUser);
+  // Where each request came in by, said once: every event committed for it takes it from here.
+  app.use("*", (c, next) => fromOrigin(requestOrigin(c, originChannel(c.req.path)), next));
   app.use("*", serveWebAssets());
 
   // System routes

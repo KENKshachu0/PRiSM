@@ -31,6 +31,7 @@ describe("self-declared event effect descriptors", () => {
       { kind: "proofs", orderId: "ord-1", count: 2 },
       { kind: "kiosk_cart", resourceId: "k1" },
       { kind: "occupancy", resourceId: "m1", action: "started" },
+      { kind: "stock", resourceId: "k1", productId: "cola", productName: "可乐", delta: -2 },
     ];
 
     // Verify exhaustive coverage of all descriptor keys
@@ -52,6 +53,7 @@ describe("self-declared event effect descriptors", () => {
       ["proofs", "转账凭证", "保存 2 张凭证"],
       ["kiosk_cart", "小卖铺结算", "前台小卖铺 显示兑换结果"],
       ["occupancy", "上机占座", "在 m1 上机"],
+      ["stock", "商品库存", "可乐 库存 -2"],
     ]);
 
     expect(described[0]!.template).toBe("{asset} {delta}");

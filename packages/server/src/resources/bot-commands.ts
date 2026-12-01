@@ -51,6 +51,10 @@ import {
 } from "./bot-replies.js";
 import { loadResources, matchesRef } from "./resource.js";
 import { rosterMessage } from "./roster.js";
+import { listKiosks, parseRestock, stockMessage } from "./bot-stock.js";
+import { commitStockAdjustment, readShopStock, SHOP_STOCK_LIMIT } from "./shop-stock.js";
+import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
+import { writableStaffOfAccount } from "../middleware/auth.js";
 import { eventPlayer } from "./shop-events.js";
 import { notifyBotsChanged } from "../durable-objects/shop-hub-client.js";
 import { logger } from "../log.js";
@@ -90,6 +94,8 @@ type BotCommand = {
   entry?: boolean;
   /** May be run for someone else, by staff; `required` when it must be. */
   target?: "optional" | "required";
+  /** A staff command: only staff run it, and only while the bot's staff commands are on. */
+  staffOnly?: boolean;
   run(ctx: BotCommandContext, args: string[]): Promise<Say[]>;
 };
 
@@ -125,6 +131,18 @@ async function addressee(ctx: BotCommandContext, playerId: string | null): Promi
 
 const isStaff = (view: BotView, identity: ChatIdentity) =>
   view.staff.some((staff) => staff.provider === identity.provider && staff.subject === identity.subject);
+
+/** The staff the sender's chat account may change the shop as. */
+async function botStaffId(ctx: BotCommandContext): Promise<string | null> {
+  const account = await ctx.env.DB.prepare(
+    `SELECT a.user_id AS id, p.display_name AS displayName
+     FROM player_identities i
+     JOIN ${ACCOUNT_PROFILES_SQL} a ON a.shop_id = i.shop_id AND a.player_id = i.player_id
+     JOIN players p ON p.shop_id = i.shop_id AND p.id = i.player_id
+     WHERE i.shop_id = ? AND i.provider = ? AND i.subject = ?`,
+  ).bind(ctx.shop.id, ctx.from.provider, ctx.from.subject).first<{ id: string; displayName: string }>();
+  return account ? writableStaffOfAccount(ctx.env.DB, ctx.shop.id, account) : null;
+}
 
 const runtime = (ctx: BotCommandContext) => ({ env: ctx.env, executionCtx: { waitUntil: ctx.waitUntil } });
 /** Where what a command does comes from, for the facts it publishes: this bot. */
@@ -404,6 +422,36 @@ export const botCommands: Record<string, BotCommand> = {
       return answer(ctx, "success", deviceStatesMessage(wanted, name));
     },
   },
+  库存: {
+    async run(ctx, args) {
+      const kiosks = await listKiosks(ctx.env.DB, ctx.shop.id, ctx.env.URL_ENCRYPTION_KEY);
+      const name = args.join(" ").trim();
+      const wanted = name ? kiosks.filter((kiosk) => matchesRef(kiosk.resource, name)) : kiosks;
+      if (!wanted.length) return answer(ctx, "empty", botMessage(name ? `没有找到小卖铺「${name}」` : "本店还没有小卖铺"));
+      return answer(ctx, "success", stockMessage(wanted));
+    },
+  },
+  补货: {
+    staffOnly: true,
+    async run(ctx, args) {
+      // The chat account is staff; what it may change is what its web account may.
+      const staffId = await botStaffId(ctx);
+      if (!staffId) return notice(ctx, "权限不足：只读员工不能补货");
+      const kiosks = await listKiosks(ctx.env.DB, ctx.shop.id, ctx.env.URL_ENCRYPTION_KEY);
+      const asked = parseRestock(kiosks, args.join(" "));
+      if ("problem" in asked) return notice(ctx, asked.problem);
+      const { kiosk, product, count } = asked;
+      const held = kiosk.stock[product.id];
+      // Starting to count limits what can be sold, which is not what adding to it means.
+      if (held === undefined) return notice(ctx, `「${product.name}」目前不限量，请先在商家后台给它设置库存数量。`);
+      if (held + count > SHOP_STOCK_LIMIT) return notice(ctx, `库存最多记到 ${SHOP_STOCK_LIMIT} 件`);
+      await commitStockAdjustment(ctx.deps.repositories.events, {
+        operationId: crypto.randomUUID(), resourceId: kiosk.resource.id, resourceName: kiosk.resource.name, staffId, product, adjustment: { add: count },
+      });
+      const now = (await readShopStock(ctx.env.DB, ctx.shop.id, kiosk.resource.id))[product.id] ?? 0;
+      return answer(ctx, "success", botMessage(`✅ ${kiosk.resource.name}「${product.name}」补货 +${count}，现有 ${now} 件`));
+    },
+  },
   麻将列表: {
     async run(ctx) {
       const tables = await Promise.all((await listTables(ctx)).map(async (resource) => {
@@ -525,6 +573,10 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
     return refused(notice(ctx, view.settings.readOnlyNotice || DEFAULT_READ_ONLY_NOTICE), "BOT_READ_ONLY");
   }
   if (command.entry && !view.billingEnabled) return refused(answer(ctx, "free", botMessage(RESOURCE_NOT_BILLED_NOTICE)), "RESOURCE_NOT_BILLED");
+  if (command.staffOnly) {
+    if (!view.settings.staffCommands) return refused(notice(ctx, "员工命令未启用"), "BOT_STAFF_COMMANDS_OFF");
+    if (!staff) return refused(notice(ctx, "权限不足"), "FORBIDDEN");
+  }
   let who = from;
   if (input.target) {
     if (!command.target) return refused(notice(ctx, "这个命令不能代他人操作"), "BOT_TARGET_NOT_ALLOWED");

@@ -489,6 +489,7 @@ export function ResourcesPage() {
               groupId={"id" in editing ? undefined : editing.groupId}
               onLockChange={setEditorLocked}
               onWideChange={setEditorWide}
+              onStockChanged={reloadAll}
               done={() => {
                 setEditing(null);
                 setEditorWide(null);

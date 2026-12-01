@@ -275,6 +275,7 @@ export const fullBusinessTables = [
   "self_service_gift_offers",
   "self_service_gift_order_proofs",
   "pricing_changes",
+  "resource_shop_stock",
 ] as const;
 const v6BusinessTables = [
   "staff_users",
@@ -308,7 +309,7 @@ const v2BusinessTables = [
   "checkout_report_states",
 ] as const;
 export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable | "cashier_payments";
-/** The tables the current format (v12) carries; export writes exactly these. */
+/** The tables the current format (v13) carries; export writes exactly these. */
 export const currentTablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? fullBusinessTables : fullConfigurationTables;
 const v7TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
@@ -406,7 +407,7 @@ v3Schemas.device_events = v5Events;
 const v2Schemas = buildSchemas([...v2BusinessTables, "cashier_payments"], [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema]);
 v2Schemas.player_checkouts = v11PlayerCheckouts;
 
-export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
 export function schemasFor(version: FormatVersion): Record<FullTable, TableSchema> {
   return version >= 12
     ? schemas
@@ -451,7 +452,7 @@ export function importColumns(table: FullTable, version: FormatVersion): string[
 export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13)]),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -484,7 +485,8 @@ function baseTables(header: FullHeader): readonly FullTable[] {
 }
 /** The tables a file of this header carries. */
 export function fullTables(header: FullHeader): readonly FullTable[] {
-  const tables: FullTable[] = baseTables(header).map((table) =>
+  // Counted stock came with v13: an older file has none, and leaves what the shop counts alone.
+  const tables: FullTable[] = baseTables(header).filter((table) => header.version >= 13 || table !== "resource_shop_stock").map((table) =>
     header.version < 10 && table === "present_claims"
       ? redeemRecordsTable
       : header.version < 11 && table === "shop_events"
@@ -498,7 +500,7 @@ export function fullTables(header: FullHeader): readonly FullTable[] {
   }
   return tables;
 }
-export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 12): string[] {
+export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 13): string[] {
   const errors: string[] = [],
     schema = schemasFor(version)[table];
   const columns = schema.columns

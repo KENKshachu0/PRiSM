@@ -1,9 +1,16 @@
+import { useState } from "react";
 import { ArrowRight, Gift, Package, Plus, Store, Trash2, X } from "lucide-react";
 import type { ShopAsset, ShopProduct } from "../../api";
 import { useI18n } from "../../i18n";
-import { Field, button, buttonQuiet, input, useResource, type Asset } from "./shared";
+import { Field, button, buttonQuiet, input, staffMessage, useResource, useStaffApi, type Asset } from "./shared";
 
-type Props = { products: ShopProduct[]; onChange: (products: ShopProduct[]) => void };
+type Props = {
+  products: ShopProduct[];
+  onChange: (products: ShopProduct[]) => void;
+  /** The saved resource: stock is set on what it sells already. */
+  saved?: { id: string; products: ShopProduct[]; stock: Record<string, number> };
+  onStockChanged?: () => void;
+};
 const smallButton = `${buttonQuiet} !min-h-8 !px-2.5 !py-1.5 !text-xs`;
 const assetKey = (type: string, code: string) => JSON.stringify([type, code]);
 
@@ -37,8 +44,46 @@ function AssetRows({ items, assets, onChange, label }: {
   </div>;
 }
 
-export function ShopProductsEditor({ products, onChange }: Props) {
+/** What is left of one product. Changed on its own, at once, since sales change it while this is open. */
+function StockControl({ resourceId, productId, left, onChange }: {
+  resourceId: string; productId: string; left: number | undefined; onChange: (stock: Record<string, number>) => void;
+}) {
   const { t } = useI18n();
+  const request = useStaffApi();
+  const [amount, setAmount] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const entered = /^\d+$/.test(amount) ? Number(amount) : null;
+  const send = async (change: { add: number } | { set: number | null }) => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await request<{ stock: Record<string, number> }>(`resources/${resourceId}/stock`, "POST", { productId, ...change });
+      setAmount("");
+      onChange(result.stock);
+    } catch (caught) {
+      setError(caught instanceof Error ? staffMessage(caught) : t("操作失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="grid gap-2">
+    <p className="text-sm">{left === undefined ? t("不限量") : left === 0 ? t("已售罄") : t("剩余 {count} 件", { count: left })}</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <input className={`${input} !w-24 tabular-nums`} aria-label={t("库存数量")} inputMode="numeric" placeholder={t("数量")} value={amount}
+        onChange={e => setAmount(e.target.value)} onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} />
+      {left !== undefined && <button type="button" className={smallButton} disabled={busy || !entered} onClick={() => void send({ add: entered! })}><Plus size={14} />{t("补货")}</button>}
+      <button type="button" className={smallButton} disabled={busy || entered === null} onClick={() => void send({ set: entered })}>{left === undefined ? t("开始限量") : t("按盘点改为")}</button>
+      {left !== undefined && <button type="button" className={smallButton} disabled={busy} onClick={() => void send({ set: null })}>{t("改为不限量")}</button>}
+    </div>
+    {error && <p role="alert" className="text-xs text-coral">{error}</p>}
+    <p className="text-xs text-ink/45">{t("库存改动立即生效，不用点保存。")}</p>
+  </div>;
+}
+
+export function ShopProductsEditor({ products, onChange, saved, onStockChanged }: Props) {
+  const { t } = useI18n();
+  const [stock, setStock] = useState(saved?.stock ?? {});
   const definitions = useResource<{ assetDefinitions: Asset[] }>("asset-definitions");
   const assets = definitions.data?.assetDefinitions ?? [];
   const add = () => onChange([...products, { id: crypto.randomUUID(), name: "", costs: [{ assetType: "", assetCode: "", quantity: 1 }], delivery: { kind: "physical", instructions: "" } }]);
@@ -68,6 +113,11 @@ export function ShopProductsEditor({ products, onChange }: Props) {
                 <div className="grid grid-cols-2 gap-1 rounded-xl bg-ink/[0.04] p-1">{(["physical", "virtual"] as const).map(kind => <button type="button" key={kind} aria-pressed={product.delivery.kind === kind} className={`flex items-center justify-center gap-2 rounded-lg px-2 py-2 text-xs transition ${product.delivery.kind === kind ? "bg-panel font-semibold text-ink shadow-sm" : "text-ink/50 hover:text-ink"}`} onClick={() => { if (product.delivery.kind !== kind) update({ ...product, delivery: kind === "physical" ? { kind, instructions: "" } : { kind, assets: [{ assetType: "", assetCode: "", quantity: 1 }] } }); }}>{kind === "physical" ? <Package size={14} /> : <Gift size={14} />}{kind === "physical" ? t("实体商品") : t("虚拟商品")}</button>)}</div>
                 {product.delivery.kind === "physical" ? <Field label={t("取货说明")}><input className={input} maxLength={500} placeholder={t("例如：从右侧冰箱取走一瓶")} value={product.delivery.instructions} onChange={e => update({ ...product, delivery: { kind: "physical", instructions: e.target.value } })} /><p className="mt-2 text-xs text-ink/45">{t("兑换成功后提示玩家自行取货，无需店员核销。")}</p></Field> : <AssetRows label={t("发放资产")} items={product.delivery.assets} assets={assets} onChange={items => update({ ...product, delivery: { kind: "virtual", assets: items } })} />}
               </div>
+            </div>
+            <div className="grid gap-3 border-t border-ink/[0.06] pt-4"><h4 className="flex items-center gap-2 text-xs font-semibold text-ink/65"><span className="grid size-5 place-items-center rounded-full bg-ink/[0.05] text-[10px]">3</span>{t("库存")}</h4>
+              {saved?.products.some(item => item.id === product.id)
+                ? <StockControl resourceId={saved.id} productId={product.id} left={stock[product.id]} onChange={next => { setStock(next); onStockChanged?.(); }} />
+                : <p className="text-xs text-ink/45">{t("保存商品后可以设置库存，不设置则不限量。")}</p>}
             </div>
           </div>
         </section>;

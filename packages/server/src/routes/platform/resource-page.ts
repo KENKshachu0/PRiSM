@@ -1,12 +1,13 @@
+import { errorNotice } from "../../notices.js";
+import { PrismDomainError } from "@prism/core";
 import { dismissShopReceipt, readShopReceipt, shopCartFrom, shopCartQuote } from "../../resources/shop-cart.js";
+import { readShopStock } from "../../resources/shop-stock.js";
 import { checkResourceLocation } from "../../middleware/geo.js";
 import { pageUi } from "../../resources/page-ui.js";
 import { exchangeShopProduct, exchangeShopCart } from "../../resources/shop-exchange.js";
 import { getShopForMachine, requireShopPlayer } from "./machine-login.js";
 import { runPlayerOperation } from "../shops/player-operation.js";
 import { jsonError } from "../../http.js";
-import { requestOrigin } from "../../middleware/tenant.js";
-import { withEventsHeard } from "../../events/shop-facts.js";
 import type { ShopConfig } from "../../resources/capabilities/catalog.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -97,7 +98,9 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
     const shopDefinitions = device?.capabilities.has("shop")
       ? await c.env.DB.prepare("SELECT type,code,name FROM asset_definitions WHERE shop_id=?").bind(shopId).all<{ type: string; code: string; name: string }>() : null;
     const shopConfig = device?.capabilities.get("shop")?.config as ShopConfig | undefined;
-    const shopReceipt = shopConfig && user ? await readShopReceipt(c.env.DB, shopId, machine.id, user.id) : undefined;
+    const [shopReceipt, shopStock] = shopConfig && user ? await Promise.all([
+      readShopReceipt(c.env.DB, shopId, machine.id, user.id), readShopStock(c.env.DB, shopId, machine.id),
+    ]) : [undefined, undefined];
     return renderPage({
       locale: requestLocale(c.req.header("accept-language")),
       head: {
@@ -112,6 +115,7 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
       capabilities,
       shop: shopConfig,
       shopOrder: shopReceipt,
+      shopStock,
       shopQuote: shopConfig ? await shopCartQuote(shopConfig) : undefined,
       shopAssetNames: Object.fromEntries((shopDefinitions?.results ?? []).map(a => [JSON.stringify([a.type, a.code]), a.name])),
       billed: !!machine.billed,
@@ -207,8 +211,15 @@ export function createResourcePageRouter(
       return runPlayerOperation(c, shop.id, body.action, body, async () => {
         await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
         const quote = z.string().parse(body.payload?.quote);
-        await withEventsHeard({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
-          () => exchangeShopCart(c.env.DB, shop.id, player.id, body.operationId, machine.id, config, user.id, sent, quote));
+        try {
+          await exchangeShopCart(c.env, shop.id, player.id, body.operationId, machine.id, config, user.id, sent, quote);
+        } catch (error) {
+          if (!(error instanceof PrismDomainError) || error.code !== "SHOP_OUT_OF_STOCK") throw error;
+          // Someone got there first: the page that comes back holds the cart to what is left. A toast,
+          // since the button it would sit by is gone if nothing is.
+          const notice = errorNotice({ code: error.code, message: error.message, status: 409 }, requestLocale(c.req.header("accept-language")));
+          return c.json({ ok: false, page: await readPage(c, machine), notices: [{ ...notice, presentation: "toast" as const }] });
+        }
         return c.json({ ok: true, page: await readPage(c, machine), notices: [] });
       });
     }
@@ -223,8 +234,7 @@ export function createResourcePageRouter(
       if (!product) jsonError(404, "商品不存在", "NOT_FOUND");
       return runPlayerOperation(c, shop.id, "shop.exchange", body, async () => {
         await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
-        await withEventsHeard({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"),
-          () => exchangeShopProduct(c.env.DB, shop.id, player.id, body.operationId, machine.id, product));
+        await exchangeShopProduct(c.env, shop.id, player.id, body.operationId, machine.id, product);
         const page = await readPage(c, machine);
         page.blocks.unshift(pageUi.text("exchange-success", product.delivery.kind === "physical"
           ? `兑换成功，请自行取走「${product.name}」。${product.delivery.instructions}`

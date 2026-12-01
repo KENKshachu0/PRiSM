@@ -141,6 +141,12 @@ export const sqliteSchema = [
     FOREIGN KEY (shop_id, asset_type, asset_code) REFERENCES asset_definitions(shop_id, type, code),
     PRIMARY KEY (shop_id, id)
   )`,
+  `CREATE TABLE IF NOT EXISTS resource_shop_stock (
+    shop_id TEXT NOT NULL, resource_id TEXT NOT NULL, product_id TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    PRIMARY KEY(shop_id,resource_id,product_id),
+    CONSTRAINT resource_shop_stock_not_negative CHECK(quantity >= 0)
+  )`,
   `CREATE TABLE IF NOT EXISTS resource_shop_receipts (
     shop_id TEXT NOT NULL, resource_id TEXT NOT NULL, user_id TEXT NOT NULL,
     receipt_json TEXT NOT NULL,

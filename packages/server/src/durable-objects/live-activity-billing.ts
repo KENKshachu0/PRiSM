@@ -1,4 +1,4 @@
-import { createD1Repositories } from "@prism/adapter-d1";
+import { shopReads } from "../events/shop-repositories.js";
 import { billEventLabel, billEvents, previewBillTimeline } from "@prism/application";
 import {
   addCents,
@@ -98,7 +98,7 @@ async function calculateActivityBill(
   now: Date,
 ): Promise<{ snapshot: ActivitySnapshot; events: { at: Date; label: string }[] } | null> {
   await ensureD1UtcPricing(env.DB, now);
-  const repos = createD1Repositories({
+  const repos = shopReads({
     db: env.DB,
     shopId,
     now: () => now,

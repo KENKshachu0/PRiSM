@@ -70,6 +70,7 @@ import {
   isAssetEffectConfigAvailable,
   resolveAssetDefinitionEffectConfig,
 } from "./asset-definition-effects";
+import { actingStaff } from "./event-actor";
 
 export type SettlementServiceDependencies = {
   players?: PlayerRepository;
@@ -261,7 +262,7 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
           ...closedActiveSessions,
         ]);
         const details = await calculateUnifiedCheckoutDetails(dependencies, input.playerId, closedSessions, assetHoldings, now);
-        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, closedActiveSessions, now);
+        return persistUnifiedPlayerCheckout(dependencies, input.playerId, details, closedActiveSessions, now, undefined, undefined, undefined, input.staffId);
       });
     },
 
@@ -408,7 +409,7 @@ export function createSettlementService(dependencies: SettlementServiceDependenc
           id: "staff.override",
           source: `staff.override:${input.staffId}`,
           label: `Staff override: ${input.reason}`,
-        });
+        }, undefined, undefined, input.staffId);
       });
     },
   };
@@ -773,6 +774,8 @@ async function persistUnifiedPlayerCheckout(
   },
   externalPayment?: PlayerCheckout["externalPayment"],
   recharge?: { staffId: string; amount: Cents; ledgerEntries: AssetLedgerEntry[] },
+  /** The staff member who asked for the checkout, when a player did not. */
+  askedBy?: string,
 ): Promise<SettlePlayerCheckoutResult> {
   const anchorSession = details.anchorSession;
   const sessionIds = details.sessionResults.map((result) => result.session.id);
@@ -908,7 +911,7 @@ async function persistUnifiedPlayerCheckout(
     id: `asset-tx:session.settlement:${anchorSession.id}`,
     name: "checkout.settled",
     playerId,
-    ...(recharge ? { staffId: recharge.staffId } : {}),
+    ...actingStaff({ staffId: askedBy ?? recharge?.staffId ?? externalPayment?.staffId }),
     occurredAt: now,
     payload: {
       sessionIds,

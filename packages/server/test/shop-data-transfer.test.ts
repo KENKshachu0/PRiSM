@@ -14,9 +14,14 @@ const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
 const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_order_proofs","pricing_changes"];
+/** The tables of a v12 export of the same shop: no counted stock yet. */
+function v12Tables(current:Tables):Tables{
+  const {resource_shop_stock:_stock,...tables}=current;
+  return tables;
+}
 /** The tables of a v11 export of the same shop: cashier payments and checkout archive flags in separate tables. */
 function v11Tables(current:Tables):Tables{
-  const tables=Object.fromEntries(Object.entries(current).map(([table,rows])=>table==="player_checkouts"
+  const tables=Object.fromEntries(Object.entries(v12Tables(current)).map(([table,rows])=>table==="player_checkouts"
     ?[table,rows.map(({cashier_staff_id:_s,cashier_method:_m,cashier_collected_at:_c,...row})=>row)]
     :[table,rows]));
   return {...tables,...(current.players?{cashier_payments:[],checkout_report_states:[]}:{})};
@@ -123,7 +128,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(12);
+    expect(current.version).toBe(13);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -191,7 +196,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(12);
+    expect(backup.version).toBe(13);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -228,7 +233,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(12);
+    expect(backup.version).toBe(13);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -394,7 +399,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(12);
+    expect(backup.version).toBe(13);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -566,7 +571,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(12);
+    expect(backup.version).toBe(13);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -654,6 +659,26 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     await restore(old.app,old.env,old.headers,"destination",{...backup,version:7,tables:v7Tables(backup.tables)});
     expect(rowsOf(old.sqlite,"pricing_changes","destination")).toEqual([]);
     sqlite.close();to.sqlite.close();old.sqlite.close();
+  });
+
+  it("carries a kiosk's counted stock, and leaves it alone for a file from before there was any",async()=>{
+    const {sqlite,env,app,headers}=await transferFixture();
+    sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted) VALUES ('m1','pub-m1','source','Cabinet','')");
+    sqlite.run("INSERT INTO resource_shop_stock(shop_id,resource_id,product_id,quantity) VALUES ('source','m1','cola',7)");
+    const backup=await exportBackup(app,env,headers,"business");
+    expect(backup.tables.resource_shop_stock).toEqual([{resource_id:"m1",product_id:"cola",quantity:7}]);
+    // Copied to another shop, the kiosk gets a new id there and its stock goes with it.
+    await restore(app,env,headers,"destination",backup);
+    const copy=(sqlite.query("SELECT id FROM machines WHERE shop_id='destination' AND name='Cabinet'").get() as {id:string}).id;
+    expect(copy).not.toBe("m1");
+    expect(sqlite.query("SELECT resource_id,product_id,quantity FROM resource_shop_stock WHERE shop_id='destination'").all())
+      .toEqual([{resource_id:copy,product_id:"cola",quantity:7}]);
+
+    const old=await transferFixture();
+    old.sqlite.run("INSERT INTO resource_shop_stock(shop_id,resource_id,product_id,quantity) VALUES ('destination','m9','tea',2)");
+    await restore(old.app,old.env,old.headers,"destination",{...backup,version:12,tables:v12Tables(backup.tables)});
+    expect(old.sqlite.query("SELECT quantity FROM resource_shop_stock WHERE shop_id='destination'").all()).toEqual([{quantity:2}]);
+    sqlite.close();old.sqlite.close();
   });
 
   it("copies identity groups, nodes and gift offers with the configuration, but no orders",async()=>{

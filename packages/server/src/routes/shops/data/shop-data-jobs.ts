@@ -1,3 +1,4 @@
+import { shopReads } from "../../../events/shop-repositories.js";
 import { HA_CONNECTION_PREFIX, HA_CONNECTION_SECRETS } from "../../../resources/capabilities/ha-connections.js";
 import type { LegacyD1Database as D1Database, LegacyD1PreparedStatement as D1PreparedStatement } from "./compat.js";
 import type { LegacyD1Database } from "./compat.js";
@@ -6,7 +7,6 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { validatePricingConfig, resolveLocationTimeZone } from "@prism/core";
 import { toPricingConfig, type PricingConfigRow } from "@prism/storage-sql";
-import { createD1Repositories } from "@prism/adapter-d1";
 import { withOperationLease } from "@prism/application";
 import { requireUser } from "../../../middleware/auth.js";
 import { type BillingShop } from "./compat.js";
@@ -708,7 +708,9 @@ async function applyJob(
         ? "machine_id"
         : table === "device_capabilities" || table === "device_operations" || targetTable === "shop_events" || table === "device_state"
           ? "device_id"
-          : null;
+          : table === "resource_shop_stock"
+            ? "resource_id"
+            : null;
     // The resource an event came through (a bot) is renumbered like the device it happened on.
     for (const col of [deviceCol, ...(targetTable === "shop_events" ? ["via_resource_id"] : [])])
       if (col && cols.includes(col))
@@ -1007,7 +1009,7 @@ export function registerShopDataJobRoutes(app: Hono<AppBindings>) {
       z.object({ fingerprint: z.string(), operationId: z.string().uuid(), overwrite: z.boolean().optional().default(false) }).strict(),
       await body(c),
     );
-    const repos = createD1Repositories({
+    const repos = shopReads({
       db: c.env.DB,
       shopId: shop.id,
       id: crypto.randomUUID,

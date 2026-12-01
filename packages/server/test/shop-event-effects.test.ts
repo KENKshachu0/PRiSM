@@ -1,3 +1,4 @@
+import { fromOrigin } from "../src/events/event-origin.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -12,6 +13,9 @@ import { getOrCreateShopDependencies, readTenantShop } from "../src/middleware/t
 import { listShopOperationEvents } from "../src/events/operation-history.js";
 import { exchangeShopProduct } from "../src/resources/shop-exchange.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
+
+/** The bindings these need of a Worker's: its database. */
+const envOf = (DB: unknown) => ({ DB }) as unknown as Env;
 
 const NOW = "2026-11-20T06:00:00.000Z";
 
@@ -57,7 +61,8 @@ test("a redeemed code, what it gave and the record that uses it up are one commi
   expect(announced).toEqual([]);
 
   sqlite.run("DROP TRIGGER no_record");
-  await deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" });
+  // From where its way in says it stands, as a request on the player's page does.
+  await fromOrigin({ via: { channel: "page", resourceId: null } }, () => deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" }));
   expect((await events()).map(({ name, playerId, via, payload, effects }) => ({ name, playerId, via: via?.channel, payload, effects }))).toEqual([{
     name: "gift.redeemed", playerId: "p1", via: "page",
     payload: { presentId: "gift", presentName: "开业礼包", codeId: "code", code: "OPEN-1", granted: [{ name: "兑换券", quantity: 3 }] },
@@ -81,7 +86,7 @@ test("a player's asset history reads why off the events, which outlive the resou
   const { sqlite, db, env, deps, events } = await fixture();
   sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','kiosk','kiosk-pub','前台小卖铺','',1)");
   await deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" });
-  await exchangeShopProduct(db, "shop", "p1", "op-1", "kiosk",
+  await exchangeShopProduct(envOf(db), "shop", "p1", "op-1", "kiosk",
     { id: "water", name: "矿泉水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }], delivery: { kind: "physical", instructions: "自取" } });
   await deps.staffAssetCommands.adjustWallet({ staffId: "st1", playerId: "p1", amount: 5, reason: "机台吞币补偿" });
 
@@ -112,7 +117,7 @@ test("orders are the events a player got something in; staff void them without t
   const { sqlite, db, env, repos, deps } = await fixture();
   sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','kiosk','kiosk-pub','前台小卖铺','',1)");
   await deps.playerRedeemCommands.redeemCode({ playerId: "p1", code: "OPEN-1" });
-  await exchangeShopProduct(db, "shop", "p1", "op-1", "kiosk",
+  await exchangeShopProduct(envOf(db), "shop", "p1", "op-1", "kiosk",
     { id: "water", name: "矿泉水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }], delivery: { kind: "physical", instructions: "自取" } });
   // A change to a balance by hand is no order.
   await deps.staffAssetCommands.adjustWallet({ staffId: "st1", playerId: "p1", amount: 5, reason: "补偿" });

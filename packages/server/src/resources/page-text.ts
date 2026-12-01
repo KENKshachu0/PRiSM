@@ -194,6 +194,8 @@ const EN: Record<string, string> = {
   "已选 {count} 件": "{count} selected",
   "去结算": "Check out cart",
   "继续选购": "Keep shopping",
+  "仅剩 {count} 件": "{count} left",
+  "已售罄": "Sold out",
   "选购": "Shop",
   "购物车还是空的": "Your cart is empty",
   "确认兑换": "Redeem",

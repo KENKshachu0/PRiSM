@@ -1,7 +1,7 @@
+import { shopReads } from "../../events/shop-repositories.js";
 import { type Context } from "hono";
 import { z } from "zod";
 import { chatName } from "@prism/core";
-import { createD1Repositories } from "@prism/adapter-d1";
 import { withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { sha256 } from "../../crypto.js";
@@ -67,7 +67,7 @@ export async function confirmBinding(
     jsonError(410, "验证码已失效，请重新生成", "BINDING_CODE_EXPIRED");
   }
 
-  const repos = createD1Repositories({
+  const repos = shopReads({
     db: c.env.DB,
     shopId: shop.id,
     id: crypto.randomUUID,

@@ -32,6 +32,7 @@ import {
   type ShopEventStore,
   type TransitionPlan,
 } from "@prism/core";
+import { actingStaff } from "./event-actor";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "./operation-lock";
 
 export type PricingSessionTransitionItem = {
@@ -309,13 +310,14 @@ export function createPricingSessionOrchestrator(
   async function commit(
     change: { close: readonly Session[]; create: readonly Session[] },
     about: Session,
-    input: { playerId: string; resourceId?: string },
+    input: { playerId: string; resourceId?: string; metadata?: Record<string, unknown> },
     at: Date,
   ) {
     await dependencies.events.commit({
       id: crypto.randomUUID(),
       name: change.create.length ? "session.started" : "session.stopped",
       playerId: input.playerId,
+      ...actingStaff(input),
       ...(input.resourceId ? { resourceId: input.resourceId } : {}),
       occurredAt: at,
       payload: { sessionId: about.id, pricingConfigId: about.pricingConfigId ?? null },

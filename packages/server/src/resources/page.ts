@@ -32,6 +32,8 @@ export type PageInput = {
   capabilities: { power: boolean; climate: boolean; card: boolean; coin: boolean; door: boolean; table: boolean; shop?: boolean };
   shop?: ShopConfig;
   shopAssetNames?: Record<string, string>;
+  /** What is left of the products the kiosk counts, by product id. */
+  shopStock?: Record<string, number>;
   /** What `receipt` shows. */
   shopOrder?: ShopOrder;
   shopQuote?: string;

@@ -15,6 +15,8 @@ type Asset = Product["costs"][number];
 const quantityId = (productId: string) => `${SHOP_QUANTITY_PREFIX}${productId}`;
 const assetKey = (asset: Asset) => JSON.stringify([asset.assetType, asset.assetCode]);
 
+/** Stock is said once this few or fewer are left. */
+const SHOP_STOCK_SHOWN = 5;
 /**
  * The two screens a player moves between before redeeming, and the one bar both of them show. The bar,
  * its total and its button go by the same ids on both, so a client carries them across as it grows.
@@ -45,6 +47,12 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
     return [...totals.values()].map((a) => `${assetQuantityToNatural(a.assetType, a.quantity)} ${nameOf(a)}`).join(" + ");
   };
   const priceOf = (product: Product) => amounts([{ assets: product.costs, times: 1 }]);
+  /** The price, and what is left once that is worth saying. */
+  const offerOf = (product: Product) => {
+    const left = input.shopStock?.[product.id];
+    if (left === undefined || left > SHOP_STOCK_SHOWN) return priceOf(product);
+    return `${priceOf(product)} · ${left ? t("仅剩 {count} 件").replace("{count}", String(left)) : t("已售罄")}`;
+  };
   // In the order the products are listed.
   const listed = (id: string) => products.findIndex((p) => p.id === id);
 
@@ -62,12 +70,13 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
     const labelled = (template: string) => t(template).replace("{name}", product.name);
     return ui.stepper(quantityId(product.id), {
       name: quantityId(product.id), value: 0,
-      max: SHOP_CART_LIMIT, addLabel: labelled("添加 {name}"), removeLabel: labelled("减少 {name}"),
+      // No more than is left; at none the add button is off.
+      max: Math.min(SHOP_CART_LIMIT, input.shopStock?.[product.id] ?? SHOP_CART_LIMIT), addLabel: labelled("添加 {name}"), removeLabel: labelled("减少 {name}"),
       amounts: product.costs.map((asset) => ({ unit: assetKey(asset), value: assetQuantityOf(asset.assetType, asset.quantity) })),
     });
   };
   const productRow = (id: string, product: Product, swipe?: PageButton) => ui.row(id, [
-    ui.section(`${id}-summary`, [], { style: "item", title: product.name, subtitle: priceOf(product) }),
+    ui.section(`${id}-summary`, [], { style: "item", title: product.name, subtitle: offerOf(product) }),
     stepper(product),
   ], "trailing", swipe);
 
@@ -90,7 +99,7 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
       {
         id: "catalog", label: t("选购"),
         blocks: [ui.section("shop-catalog", productGrid(products.map((product) =>
-          productTile(`product-${product.id}`, product.name, priceOf(product), stepper(product)))))],
+          productTile(`product-${product.id}`, product.name, offerOf(product), stepper(product)))))],
         footer: [cartBar(BAR, tally(BAR_TOTAL, "已选 {count} 件"),
           show(BAR_ACTION, t("去结算"), "cart", { style: "primary", size: "compact" }), { any: all })],
       },

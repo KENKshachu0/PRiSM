@@ -1,3 +1,4 @@
+import { readShopStocks, type ShopStock } from "../../resources/shop-stock.js";
 import { shopConfig } from "../../resources/capabilities/catalog.js";
 import { Hono, type Context } from "hono";
 import { recordBindingEdit } from "../../pricing-changes.js";
@@ -183,6 +184,7 @@ async function presentResource(
   canConfigure: boolean,
   nodeBindings: ReadonlyMap<string, NodeResourceBinding[]>,
   locationOverride: ResourceLocationOverride,
+  stock?: ShopStock,
 ) {
   const hinata = hinataConfigOf(device);
   const io = device.capabilities.get("hinata_io");
@@ -232,6 +234,7 @@ async function presentResource(
     ttlockLockId: doorConfigOf(device)?.lockId ?? null,
     table: tableConfigOf(device),
     shop: device.capabilities.get("shop")?.config ?? null,
+    shopStock: device.capabilities.has("shop") ? stock ?? {} : null,
     // Unified cabinet buttons (`keys` capability): keyboard (Launcher/IO) or GPIO pulse (IoT).
     hasKeys: device.capabilities.has("keys"),
     keys: keys?.buttons ?? [],
@@ -374,7 +377,7 @@ async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<stri
 async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicId: string, canConfigure: boolean) {
   const shopId = devices[0]?.shopId;
   const doorDeviceIds = devices.filter((device) => device.capabilities.has("door")).map((device) => device.id);
-  const [statuses, bindings, bots, io, nodeBindings, locationSettings, doorSummaries] = await Promise.all([
+  const [statuses, bindings, bots, io, nodeBindings, locationSettings, doorSummaries, stocks] = await Promise.all([
     liveNodeStatuses(c, devices),
     billingBindings(c, devices),
     shopId && devices.some((device) => device.capabilities.has("bot")) ? connectedBots(c.env, shopId) : null,
@@ -382,12 +385,13 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
     shopId ? bindingsByNode(c.env.DB, shopId) : new Map<string, NodeResourceBinding[]>(),
     shopId ? readShopLocationSettings(c.env.DB, shopId) : null,
     shopId && doorDeviceIds.length ? readDoorSummaries(c.env.DB, shopId, doorDeviceIds) : new Map(),
+    shopId && devices.some((device) => device.capabilities.has("shop")) ? readShopStocks(c.env.DB, shopId) : new Map<string, ShopStock>(),
   ]);
   return Promise.all(devices.map(async (device) => {
     const locOverride = locationSettings
       ? resourceLocationOverrideOf(locationSettings, device.id)
       : { mode: "inherit" as const, beaconNodeId: null, rssiThreshold: null };
-    const presented = await presentResource(c, device, shopPublicId, canConfigure, nodeBindings, locOverride);
+    const presented = await presentResource(c, device, shopPublicId, canConfigure, nodeBindings, locOverride, stocks.get(device.id));
     const liveIo = statuses.hinata.get(device.id);
     const liveHost = statuses.host.get(device.id);
     const liveIot = statuses.iot.get(device.id);
@@ -1811,6 +1815,8 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
       (SELECT name FROM machines WHERE shop_id=?1 AND id=?2)) WHERE shop_id=?1 AND device_id=?2 AND effects_json IS NOT NULL`).bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM shop_events WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM device_state WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
+    c.env.DB.prepare("DELETE FROM resource_shop_stock WHERE shop_id=? AND resource_id=?").bind(machine.shop_id, id),
+    c.env.DB.prepare("DELETE FROM resource_shop_receipts WHERE shop_id=? AND resource_id=?").bind(machine.shop_id, id),
     c.env.DB.prepare("DELETE FROM machines WHERE id=? AND shop_id=?").bind(id, machine.shop_id),
     // Remove auto-owned 1:1 edge nodes belonging to this resource.
     c.env.DB.prepare("DELETE FROM shop_nodes WHERE shop_id=? AND id=? AND kind='hinata_io'").bind(machine.shop_id, `io_${id}`),

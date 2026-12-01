@@ -61,7 +61,9 @@ v2／v3 恢复来源店铺的资料及设置，保留目标店铺的编号、所
 
 旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）和 `self_service_gift_orders`（订单就是购买事件，见迁移 `20261130044745_orders_from_events.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；
 
-当前导出 **v12**。与 v11 相比去掉 `cashier_payments` 和 `checkout_report_states` 两张表：前台收款信息并入 `player_checkouts` 的 `cashier_staff_id` / `cashier_method` / `cashier_collected_at` 列，结账归档状态改为 `shop_events` 中的 `checkout.archived` / `checkout.restored` 事件（并删除旧表 `machine_login_events`、`device_commands`、`device_states`、`machine_connections`）。导入 v1–v11 文件时，`cashier_payments` 自动回填到 `player_checkouts`，`checkout_report_states` 自动转为 `shop_events` 事件。
+当前导出 **v13**。与 v12 相比业务备份多了小卖铺库存表 `resource_shop_stock`（导入到另一家店时资源编号随资源一起换）；导入 v12 及更早的文件时不动目标店铺现有的库存。v13 需要迁移 **20261201072658_kiosk_product_stock.sql**。
+
+**v12**：与 v11 相比去掉 `cashier_payments` 和 `checkout_report_states` 两张表：前台收款信息并入 `player_checkouts` 的 `cashier_staff_id` / `cashier_method` / `cashier_collected_at` 列，结账归档状态改为 `shop_events` 中的 `checkout.archived` / `checkout.restored` 事件（并删除旧表 `machine_login_events`、`device_commands`、`device_states`、`machine_connections`）。导入 v1–v11 文件时，`cashier_payments` 自动回填到 `player_checkouts`，`checkout_report_states` 自动转为 `shop_events` 事件。
 
 **v11**：与 v10 相比把事件日志表 `device_events` 改名为 `shop_events`，列结构不变。导入 v1–v10 文件时，`device_events` 的行按原样写入 `shop_events`。
 

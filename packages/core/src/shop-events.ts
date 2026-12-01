@@ -758,6 +758,12 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     },
   }),
 
+  fact(["账单"], "stock.adjusted", "调整库存", "📦 {device} 库存调整：{change}", {
+    params: {
+      change: { label: "调整内容", sample: "可乐 +12", from: ({ payload }) => str(payload.summary) || "-" },
+    },
+  }),
+
   ...attempt(
     ["门禁与环境"],
     "door.open",

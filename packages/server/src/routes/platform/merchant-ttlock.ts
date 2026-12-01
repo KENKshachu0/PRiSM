@@ -1,4 +1,4 @@
-import { createD1Repositories } from "@prism/adapter-d1";
+import { shopReads } from "../../events/shop-repositories.js";
 import { withOperationLease } from "@prism/application";
 import { ttlockManagementOperations, ttlockManagementOperation, executeTTLockManagement, validateTTLockManagementInput, presentTTLockManagementResult } from "../../hardware/ttlock-management.js";
 import { Hono, type Context } from "hono";
@@ -501,7 +501,7 @@ merchantTtlockRouter.post("/machines/:id/door/management", async (c) => {
   const hashKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(hashSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const hashInput = JSON.stringify({ lockId, command: body.command, parameters: Object.fromEntries(Object.entries(parameters).sort(([a], [b]) => a.localeCompare(b))) });
   const requestHash = Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", hashKey, new TextEncoder().encode(hashInput))), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const repositories = createD1Repositories({ db: c.env.DB, shopId, id: () => crypto.randomUUID(), now: () => new Date() });
+  const repositories = shopReads({ db: c.env.DB, shopId, id: () => crypto.randomUUID(), now: () => new Date() });
   return withOperationLease({ repository: repositories.operationLocks, scope: "ttlock.management", resourceId: body.operationId, now: () => new Date() }, async () => {
     const previous = await c.env.DB.prepare("SELECT device_id, action, status, payload_json FROM device_operations WHERE shop_id=? AND id=?")
       .bind(shopId, body.operationId).first<{ device_id: string; action: string; status: string; payload_json: string }>();

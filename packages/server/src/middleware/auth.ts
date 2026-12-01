@@ -1,3 +1,4 @@
+import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Context, MiddlewareHandler } from "hono";
 import type { AppBindings, AuthUser, StaffPrincipal, TenantShop } from "../bindings.js";
@@ -89,6 +90,40 @@ export function requireAdmin(c: Context<AppBindings>): AuthUser {
   return user;
 }
 
+/** An owner acting for the first time gets the staff row their changes are recorded under. */
+async function ensureOwnerStaff(db: D1DatabaseLike, shopId: string, user: { id: string; displayName: string }): Promise<string> {
+  const staffId = `account:${user.id}`;
+  const now = new Date().toISOString();
+  await db.batch([
+    db.prepare(
+      "INSERT INTO staff_users (shop_id, id, username, display_name, password_hash, password_salt, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'owner', 'active', ?, ?) ON CONFLICT(shop_id, id) DO NOTHING",
+    ).bind(shopId, staffId, `account:${user.id}`, user.displayName, crypto.randomUUID(), crypto.randomUUID(), now, now),
+    db.prepare(
+      "INSERT INTO shop_staff_accounts (shop_id, user_id, staff_id) VALUES (?, ?, ?) ON CONFLICT(shop_id, user_id) DO NOTHING",
+    ).bind(shopId, user.id, staffId),
+  ]);
+  return staffId;
+}
+
+/**
+ * The staff an account may change a shop as, by the rules of `staffPrincipal`,
+ * for callers without the account's own request, such as a bot command. `null`
+ * for whoever may only look.
+ */
+export async function writableStaffOfAccount(db: D1DatabaseLike, shopId: string, user: { id: string; displayName: string }): Promise<string | null> {
+  const [mapping, member] = await Promise.all([
+    db.prepare(
+      `SELECT s.id, s.role, s.status FROM shop_staff_accounts a
+       JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
+       WHERE a.shop_id = ? AND a.user_id = ?`,
+    ).bind(shopId, user.id).first<{ id: string; role: string; status: string }>(),
+    db.prepare("SELECT role FROM shop_members WHERE shop_id = ? AND user_id = ?").bind(shopId, user.id).first<{ role: string }>(),
+  ]);
+  if (!member) return null;
+  if (mapping?.status === "active") return mapping.role === "viewer" ? null : mapping.id;
+  return member.role === "owner" ? ensureOwnerStaff(db, shopId, user) : null;
+}
+
 export async function staffPrincipal(
   c: Context<AppBindings>,
   shop: TenantShop,
@@ -156,23 +191,7 @@ export async function staffPrincipal(
   const staffId = `account:${user.id}`;
   if (readOnly) return { role: "staff", staffId, staffRole: "owner" };
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      "INSERT INTO staff_users (shop_id, id, username, display_name, password_hash, password_salt, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'owner', 'active', ?, ?) ON CONFLICT(shop_id, id) DO NOTHING",
-    ).bind(
-      shop.id,
-      staffId,
-      `account:${user.id}`,
-      user.displayName,
-      crypto.randomUUID(),
-      crypto.randomUUID(),
-      new Date().toISOString(),
-      new Date().toISOString(),
-    ),
-    c.env.DB.prepare(
-      "INSERT INTO shop_staff_accounts (shop_id, user_id, staff_id) VALUES (?, ?, ?) ON CONFLICT(shop_id, user_id) DO NOTHING",
-    ).bind(shop.id, user.id, staffId),
-  ]);
+  await ensureOwnerStaff(c.env.DB, shop.id, user);
 
   return { role: "staff", staffId, staffRole: "owner" };
 }

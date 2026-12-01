@@ -1,3 +1,6 @@
+import { commitStockAdjustment, readShopStock, SHOP_STOCK_LIMIT, type StockAdjustment } from "../../resources/shop-stock.js";
+import { loadResource } from "../../resources/resource.js";
+import type { ShopConfig } from "../../resources/capabilities/catalog.js";
 import { readProofRecipients, proofRecipientsSchema, PROOF_RECIPIENTS_KEY, proofVerificationEnabled, PROOF_VERIFICATION_KEY, reviewPaymentProofs } from "../../resources/proof-verification.js";
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
@@ -1023,6 +1026,39 @@ for (const [action, voided] of [["void", true], ["restore", false]] as const) {
     return c.json({ ok: true });
   });
 }
+
+/** Restocking or counting a kiosk's product: anyone on staff who can change things. */
+staffRouter.post("/resources/:resourceId/stock", async (c) => {
+  const shop = getShop(c);
+  const principal = await staffPrincipal(c, shop);
+  if (principal.staffRole === "viewer") jsonError(403, "只读员工不能调整库存", "FORBIDDEN");
+  const body = z.object({
+    operationId: z.string().uuid(), productId: z.string().min(1).max(80),
+    add: z.number().int().min(-SHOP_STOCK_LIMIT).max(SHOP_STOCK_LIMIT).refine((n) => n !== 0).optional(),
+    set: z.number().int().min(0).max(SHOP_STOCK_LIMIT).nullable().optional(),
+  }).strict().refine((value) => (value.add === undefined) !== (value.set === undefined), "add 和 set 只能给一个").parse(await c.req.json());
+  const adjustment: StockAdjustment = body.add !== undefined ? { add: body.add } : { set: body.set ?? null };
+  const resourceId = c.req.param("resourceId");
+  const resource = await loadResource(c.env.DB, shop.id, resourceId);
+  const config = resource?.capabilities.get("shop")?.config as ShopConfig | undefined;
+  const product = config?.products.find((item) => item.id === body.productId);
+  if (!resource || !product) jsonError(404, "没有找到这件商品", "NOT_FOUND");
+  // Sent again after its answer was lost, it has already happened.
+  const done = await c.env.DB.prepare("SELECT 1 FROM shop_events WHERE shop_id=? AND id=?").bind(shop.id, `stock:${body.operationId}`).first();
+  if (!done) {
+    const stock = await readShopStock(c.env.DB, shop.id, resourceId);
+    if ("add" in adjustment) {
+      const left = stock[product.id];
+      if (left === undefined) jsonError(409, "这件商品不限量，请先设置库存数量", "SHOP_STOCK_UNCOUNTED");
+      if (left + adjustment.add < 0) jsonError(409, `库存只有 ${left} 件`, "SHOP_OUT_OF_STOCK");
+      if (left + adjustment.add > SHOP_STOCK_LIMIT) jsonError(409, `库存最多记到 ${SHOP_STOCK_LIMIT} 件`, "SHOP_STOCK_TOO_LARGE");
+    }
+    await commitStockAdjustment(getShopDeps(c).repositories.events, {
+      operationId: body.operationId, resourceId, resourceName: resource.name, staffId: principal.staffId, product, adjustment,
+    });
+  }
+  return c.json({ stock: await readShopStock(c.env.DB, shop.id, resourceId) });
+});
 
 staffRouter.get("/settings", async (c) => {
   // This settings DTO contains HA / TTLock access tokens and Hinata passwords.

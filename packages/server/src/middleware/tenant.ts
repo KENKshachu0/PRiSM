@@ -1,7 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import {
   createD1Executor,
-  createD1Repositories,
   type D1DatabaseLike,
 } from "@prism/adapter-d1";
 import {
@@ -37,7 +36,8 @@ import {
 import { createResourceBilling } from "../resources/activation.js";
 import { applyDuePricingChanges, forgetPricingChangeSchedule, pendingPlanUsers } from "../pricing-changes.js";
 import { settledBill, withOrigin, type FactOrigin } from "../events/shop-facts.js";
-import { journaledRepositories } from "../events/event-scope.js";
+import { shopRepositories } from "../events/shop-repositories.js";
+import type { DeviceEventChannel } from "@prism/core";
 import { createOccupancy } from "../resources/occupancy/service.js";
 import { createRoster } from "../resources/roster.js";
 import { resourcePlanUsers } from "../resources/repository.js";
@@ -158,13 +158,8 @@ export function createShopDependencies(input: {
   const id = input.id ?? (() => crypto.randomUUID());
   const shopId = input.shop.id;
 
-  // Every event a service commits is stamped and heard (`events/event-scope.ts`).
-  const repos = journaledRepositories(createD1Repositories({
-    db: input.db,
-    shopId,
-    id,
-    now,
-  }));
+  // Committing through these is all there is to committing: see `events/shop-repositories.ts`.
+  const repos = shopRepositories({ db: input.db, env: input.env ?? ({ DB: input.db } as Env), shopId, id, now });
 
   const queries = createSqlReadModels({
     executor: createD1Executor(input.db, shopId),
@@ -691,7 +686,7 @@ export async function setTenantFromShop(
 }
 
 /** Where a request stands for the facts its services publish: its door, its client, its `waitUntil`. */
-export function requestOrigin(c: Context<AppBindings>, channel: FactOrigin["via"]["channel"]): FactOrigin {
+export function requestOrigin(c: Context<AppBindings>, channel: DeviceEventChannel): FactOrigin {
   return {
     via: { channel, resourceId: null },
     defer: (work) => {
@@ -712,13 +707,14 @@ export function shopServices(c: Context<AppBindings>, shop: TenantShop, origin: 
 }
 
 /**
- * Which door a shop request came in by: the scanned page and the player's own
- * pages, the merchant board and the cashier, or a token on the HTTP API.
+ * Which door a request came in by: the scanned page and the player's own pages
+ * (a machine's too), a token on the HTTP API, or else the merchant board, the
+ * cashier and whatever else staff use.
  */
-function originChannel(path: string): FactOrigin["via"]["channel"] {
+export function originChannel(path: string): DeviceEventChannel {
   const channel = path.match(/^\/api\/v1\/shops\/[^/]+\/([^/]+)/)?.[1];
-  if (channel === "player") return "page";
-  if (channel === "integration") return "api";
+  if (channel === "player" || /^\/api\/v1\/(devices|machines)\//.test(path)) return "page";
+  if (channel === "integration" || path.startsWith("/api/v1/integration/")) return "api";
   return "merchant";
 }
 

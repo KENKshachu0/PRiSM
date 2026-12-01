@@ -14,6 +14,8 @@
 
 事件机制重构之前的小卖铺兑换当时没有事件，只在资产流水里（`assets.recorded`），不出现在订单列表中。
 
+否决小卖铺订单不回补库存；货回到货架时由店员在商品编辑器里补货或盘点（见 [player-page.md](player-page.md) 的「库存」）。
+
 ## 付款信息
 
 开启凭证审核时，模型从每张凭证上读出的平台、支付订单号、支付时间和金额记在事件的 `payload.payments` 里：每项是 `{ proof, platform, orderNumber, amountCents, paymentTime }`，`proof` 是第几张凭证（从 1 起），`paymentTime` 是凭证上显示的当地时间，时区是同一事件的 `timeZone`（店铺时区）。

@@ -44,6 +44,7 @@ import { recordChatNames } from "../resources/player-names.js";
 import { DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type SayFrame } from "./shop-hub-bot.js";
 import { botCommandRecord, judgeBotCommand, type BotCommandOutcome, type BotView } from "../resources/bot-commands.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
+import { fromOrigin } from "../events/event-origin.js";
 import { botConfigView, type BotResource } from "../resources/bot.js";
 import { getOrCreateShopDependencies, readTenantShop, tenantShop } from "../middleware/tenant.js";
 import type { PageScope } from "./shop-hub-client.js";
@@ -953,7 +954,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         defer: (work) => this.ctx.waitUntil(work),
       };
       const { says, outcome } = found.bot.enabled
-        ? await judgeBotCommand({
+        ? await fromOrigin({ ...origin, hub: this }, () => judgeBotCommand({
           env: this.env,
           waitUntil: (promise) => this.ctx.waitUntil(promise),
           shop,
@@ -969,7 +970,7 @@ export class ShopHub extends BaseDurableObject<Env> {
           name: frame.name,
           args: frame.args,
           ...(frame.target ? { target: frame.target } : {}),
-        })
+        }))
         : { says: [{ message: botMessage("Bot 已被店铺停用") }], outcome: { status: "refused" as const, code: "BOT_DISABLED" } };
       record = { shopId, botId: found.bot.id, outcome };
       frames = says.map((said, index) => sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }));

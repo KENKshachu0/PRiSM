@@ -3,16 +3,14 @@
  * entering, a bill settled, a balance changed, a gift redeemed.
  *
  * These are events like a device's (`shop_events`, capability `shop`), heard
- * by the same subscribers (`subscribers.ts`). What changes a visit, a seat, a
- * bill or a balance is committed by the service that does it, as an event with
- * its effects; the rest (refusals, a player's standing, the shop's rules) is a
- * fact published here once the service has answered. Either way it happens
- * where the shop's services are handed out (`withOrigin`), so every caller is
- * covered and nobody reads events back out of a URL: the scanned page, the
- * merchant board, the cashier, the HTTP API and a bot's commands all reach the
- * services through here. Each caller says where it is (`FactOrigin.via`), which
- * is how a bot's history shows an entry made through it and how the shop can be
- * told what was done on a scanned page.
+ * by the same subscribers (`subscribers.ts`). What changes what the shop keeps
+ * is committed by the service that does it, as an event with its effects, and
+ * committing is all it takes to be heard (`shop-repositories.ts`). The rest
+ * (refusals, the shop's rules) is a fact published here once the service has
+ * answered, where the services are handed out (`withOrigin`). Either way the
+ * event says where its caller stands (`event-origin.ts`), which is how a bot's
+ * history shows an entry made through it and how the shop can be told what was
+ * done on a scanned page.
  *
  * Losing a published fact never undoes or fails what was done. A committed
  * event cannot be lost: without it nothing was changed.
@@ -27,7 +25,7 @@ import { PrismDomainError } from "@prism/core";
 import type { Env, PrismAppDependencies } from "../bindings.js";
 import type { HubCalls } from "../durable-objects/shop-hub-client.js";
 import { createEventDispatcher } from "./dispatcher.js";
-import { eventScope } from "./event-scope.js";
+import type { FactOrigin } from "./event-origin.js";
 import { eventSubscribers } from "./subscribers.js";
 import { logger } from "../log.js";
 
@@ -56,6 +54,8 @@ export const SHOP_FACTS = [
   "gift.purchased",
   /** A player spent what they hold at a kiosk, for the goods in its payload. */
   "kiosk.exchanged",
+  /** Staff restocked a kiosk's product, counted it, or stopped counting it. */
+  "stock.adjusted",
   /** What a new player started with. */
   "signup.granted",
   /** A player's standing at the shop changed: created, enabled or disabled, an identity bound or removed. */
@@ -82,21 +82,12 @@ export type ShopFact = {
   payload?: Record<string, unknown>;
 };
 
-/** Where a caller of the shop's services stands. */
-export type FactOrigin = {
-  via: DeviceEventVia;
-  /** A request's `waitUntil`: what only reacts to a fact runs after the answer. */
-  defer?: (work: Promise<unknown>) => void;
-  /** The client that asked, which already shows what it did and is not pushed its own news. */
-  clientId?: string | null;
-  /** Destination where the initiating bot answered this command, so broadcasts skip only that chat. */
-  botChannel?: string | null;
-};
+export type { FactOrigin };
 
 export type FactRuntime = { db: D1DatabaseLike; env: Env; shopId: string; hub?: HubCalls };
 
 /** Tell whoever listens about events already written. Never throws. */
-async function tellShopEvents(runtime: FactRuntime, origin: FactOrigin, events: readonly DeviceEvent[]): Promise<void> {
+export async function tellShopEvents(runtime: FactRuntime, origin: FactOrigin, events: readonly DeviceEvent[]): Promise<void> {
   try {
     await createEventDispatcher({
       subscribers: eventSubscribers,
@@ -116,21 +107,6 @@ async function tellShopEvents(runtime: FactRuntime, origin: FactOrigin, events: 
       events: events.map((event) => event.name),
       error,
     });
-  }
-}
-
-/**
- * Runs a call that may commit events (`event-scope.ts`): each is stamped with
- * where the call came from, and heard once the call is over, also when it
- * failed after committing. Inside another such call, that one tells them.
- */
-export async function withEventsHeard<Result>(runtime: FactRuntime, origin: FactOrigin, work: () => Promise<Result>, staffId: string | null = null): Promise<Result> {
-  if (eventScope.getStore()) return work();
-  const scope = { via: origin.via, staffId, committed: [] as DeviceEvent[] };
-  try {
-    return await eventScope.run(scope, work);
-  } finally {
-    if (scope.committed.length) await tellShopEvents(runtime, origin, scope.committed);
   }
 }
 
@@ -363,22 +339,5 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
         async (input) => (await integration.resolvePlayerByIdentity(input)).id),
     },
   };
-  /** Each of a service's calls as one whose commits are heard from where this caller stands. */
-  const hearing = <Service extends object>(service: Service): Service => Object.fromEntries(
-    Object.entries(service).map(([name, call]) => [name, typeof call === "function"
-      ? (...args: unknown[]) => withEventsHeard(runtime, origin, async () => await call.apply(service, args), staffOf(args[0]))
-      : call]),
-  ) as Service;
-  return {
-    ...wrapped,
-    resourceBilling: hearing(wrapped.resourceBilling),
-    playerCommands: hearing(wrapped.playerCommands),
-    playerCheckoutCommands: hearing(wrapped.playerCheckoutCommands),
-    staffCheckoutCommands: hearing(wrapped.staffCheckoutCommands),
-    staffOperations: hearing(wrapped.staffOperations),
-    staffAssetCommands: hearing(wrapped.staffAssetCommands),
-    playerRedeemCommands: hearing(wrapped.playerRedeemCommands),
-    staffPlayerCommands: hearing(wrapped.staffPlayerCommands),
-    integrationCommands: hearing(wrapped.integrationCommands),
-  };
+  return wrapped;
 }

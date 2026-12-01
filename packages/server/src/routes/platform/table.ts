@@ -2,13 +2,13 @@ import type { Context } from "hono";
 import { applyDuePricingChanges } from "../../pricing-changes.js";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease, type PricingSessionChange, type PricingSessionOrchestrator } from "@prism/application";
 import { assertNotBanned, getShopForMachine as getBillingShop, requireShopPlayer } from "./machine-login.js";
-import { createD1Repositories } from "@prism/adapter-d1";
 import { PrismDomainError, type EventEffect, type TableSeat } from "@prism/core";
 import { requireUser } from "../../middleware/auth.js";
 import { getOrCreateShopDependencies } from "../../middleware/tenant.js";
 import { checkResourceLocation } from "../../middleware/geo.js";
-import { withEventsHeard, type FactOrigin } from "../../events/shop-facts.js";
-import { journaled } from "../../events/event-scope.js";
+import type { FactOrigin } from "../../events/shop-facts.js";
+import { currentOrigin, fromOrigin } from "../../events/event-origin.js";
+import { shopRepositories } from "../../events/shop-repositories.js";
 import { requestOrigin } from "../../middleware/tenant.js";
 import { jsonError } from "../../http.js";
 import { runPlayerOperation } from "../shops/player-operation.js";
@@ -225,7 +225,7 @@ export async function moveTable(
   const config = await tableConfig(c, machine);
   if (!config) jsonError(409, "这里不支持此操作", "DEVICE_ACTION_UNSUPPORTED");
   const confirmed = onBehalf || body.consent === true;
-  const repos = createD1Repositories({ db: c.env.DB, shopId: shop.id, id: crypto.randomUUID, now: () => new Date() });
+  const repos = shopRepositories({ db: c.env.DB, env: c.env, shopId: shop.id });
   const deps = getOrCreateShopDependencies(c.env.DB, shop, c.env.URL_ENCRYPTION_KEY, c.env);
   return withOperationLease({
     // One shop seat lock serializes transfers across tables; billing locks still protect each player.
@@ -283,9 +283,9 @@ export async function moveTable(
       // One event for everyone there, to refresh their pages (`moved` marks whose
       // news it is), each carrying what the move changes of that player's: all
       // of them commit, or none.
-      const runtime = { db: c.env.DB, env: c.env, shopId: shop.id };
-      await withEventsHeard(runtime, input.origin, async () => {
-        await journaled(repos.events).commitAll([...new Set([...ids, ...prepared.keys()])].map((id) => {
+      // The move is told as coming from where it was asked for; the rest of the way there stands.
+      await fromOrigin({ ...currentOrigin(), via: input.origin.via }, async () => {
+        await repos.events.commitAll([...new Set([...ids, ...prepared.keys()])].map((id) => {
           const billing = prepared.get(id);
           const moved = id === player.id;
           const seat = changedSeats.find(s => s.playerId === id);

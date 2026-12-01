@@ -855,3 +855,62 @@ it("scanned shop redeems nothing at a price the player was not shown", async () 
   sqlite.close();
   clearShopDependenciesCache();
 });
+
+it("scanned shop shows what is left, holds the cart to it, and staff restock through an event", async () => {
+  clearShopDependenciesCache();
+  const { sqlite, page, act, env, app, headers } = await fixture() as any;
+  sqlite.run("UPDATE resource_groups SET default_pricing_config_id=NULL");
+  sqlite.run("DELETE FROM device_capabilities");
+  sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,created_at) VALUES ('owner','shop','u1','owner',?)", [NOW]);
+  const goods = (id: string, name: string) => ({ id, name, costs: [{ assetType: "currency", assetCode: "paid", quantity: 1 }], delivery: { kind: "physical", instructions: "" } });
+  sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','cab','shop',?,'{}',?,?)", [JSON.stringify({ products: [goods("cola", "可乐"), goods("gum", "口香糖")] }), NOW, NOW]);
+  const repos = createD1Repositories({ db: env.DB, shopId: "shop", id: () => crypto.randomUUID(), now: () => new Date() });
+  await repos.events.commit({ id: "seed-stock", name: "test", playerId: "p1", occurredAt: new Date(), payload: {} },
+    [assetEffect({ upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, [])]);
+  const all = (shown: any) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]);
+  const find = (shown: any, id: string) => all(shown).find((b) => b.id === id) as any;
+  const redeem = (shown: any) => walkPageBlocks(find(shown, "shop-screens").items[1].footer).find((b) => b.id === "shop-bar-action") as any;
+  const adjust = async (body: Record<string, unknown>, operationId = op()) => {
+    const response = await app.fetch(new Request("https://prism.test/api/v1/shops/shop-code/staff/resources/cab/stock", {
+      method: "POST", headers: headers(), body: JSON.stringify({ operationId, ...body }),
+    }), env);
+    return { status: response.status, json: await response.json() as any };
+  };
+
+  // Nothing is counted until staff count it.
+  expect(find((await page()).page, "qty:cola").max).toBe(99);
+  expect((await adjust({ productId: "cola", add: 3 })).json.error.code).toBe("SHOP_STOCK_UNCOUNTED");
+  const counted = op();
+  expect((await adjust({ productId: "cola", set: 8 }, counted)).json.data).toEqual({ stock: { cola: 8 } });
+  // Sent again, it happens once.
+  await adjust({ productId: "cola", add: -5 });
+  expect((await adjust({ productId: "cola", set: 8 }, counted)).json.data).toEqual({ stock: { cola: 3 } });
+  expect((await adjust({ productId: "cola", add: -4 })).status).toBe(409);
+  expect((await adjust({ productId: "cola", add: 1, set: 2 })).status).toBe(422);
+  // Stamped with where they were done, which only a commit that is heard gets.
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='stock.adjusted' AND player_id IS NULL AND staff_id IS NOT NULL AND via='merchant'").get()).toEqual({ n: 2 });
+
+  const shown = (await page()).page;
+  expect(find(shown, "product-cola")).toMatchObject({ subtitle: expect.stringContaining("仅剩 3 件") });
+  expect(find(shown, "qty:cola").max).toBe(3);
+  expect(find(shown, "product-gum").subtitle).not.toContain("仅剩");
+
+  // Someone else takes two while this cart holds three: nothing is taken, and the page that comes back holds it to one.
+  const quote = redeem(shown).payload;
+  sqlite.run("UPDATE resource_shop_stock SET quantity=1");
+  const refused = await act("shop.checkout", { ...quote, "qty:cola": 3 });
+  expect(refused.data).toMatchObject({ ok: false, notices: [{ code: "SHOP_OUT_OF_STOCK", body: "「可乐」只剩 1 件", presentation: "toast" }] });
+  expect(find(refused.data.page, "qty:cola").max).toBe(1);
+  expect((await repos.assets.listAssetHoldings("p1"))[0]?.quantity).toBe(1000);
+
+  expect((await act("shop.checkout", { ...quote, "qty:cola": 1 })).data.ok).toBe(true);
+  await act("shop.catalog");
+  const empty = (await page()).page;
+  expect(find(empty, "product-cola").subtitle).toContain("已售罄");
+  expect(find(empty, "qty:cola").max).toBe(0);
+
+  expect((await adjust({ productId: "cola", set: null })).json.data).toEqual({ stock: {} });
+  expect(find((await page()).page, "qty:cola").max).toBe(99);
+  sqlite.close();
+  clearShopDependenciesCache();
+});

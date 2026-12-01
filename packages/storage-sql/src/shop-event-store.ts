@@ -1,4 +1,4 @@
-import type { DeviceEvent, EventEffect, EventEffectRecord, ShopEvent } from "@prism/core";
+import { PrismDomainError, type DeviceEvent, type EventEffect, type EventEffectRecord, type ShopEvent } from "@prism/core";
 import { billStatements } from "./bill-writes";
 import { insertEvent } from "./device-event-repository";
 import { assetHoldingDeleteStatements, assetHoldingUpsertStatements } from "./asset-holding-statements";
@@ -19,6 +19,12 @@ export type SqlShopEventStore = {
 
 type Written = { records: EventEffectRecord[]; statements: SqlStatement[] };
 
+/** The player an effect on a player is about; such an effect cannot go with an event about nobody. */
+function playerOf(event: ShopEvent): string {
+  if (!event.playerId) throw new Error(`Event ${event.name} changes a player but names none.`);
+  return event.playerId;
+}
+
 /** How one kind of effect is carried out, and what its event keeps saying of it. */
 type EffectWriter<Kind extends EventEffect["kind"]> = (
   effect: Extract<EventEffect, { kind: Kind }>,
@@ -34,8 +40,8 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       return { kind: "asset", assetType, assetCode, delta, reason };
     }),
     statements: [
-      ...assetHoldingUpsertStatements(input, event.playerId, effect.holdings.upserts),
-      ...assetHoldingDeleteStatements(input.executor, event.playerId, effect.holdings.deleteIds),
+      ...assetHoldingUpsertStatements(input, playerOf(event), effect.holdings.upserts),
+      ...assetHoldingDeleteStatements(input.executor, playerOf(event), effect.holdings.deleteIds),
     ],
   }),
   claim: ({ claim }, _event, input) => ({
@@ -77,7 +83,7 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       record.privacyMode = effect.privacyMode;
     }
     if (!sets.length) return { records: [], statements: [] };
-    params.push(event.playerId);
+    params.push(playerOf(event));
     return {
       records: [record],
       statements: [{
@@ -95,14 +101,14 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
             sql: `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
                   VALUES (${shop}, ?, ?, ?, ?)
                   ON CONFLICT(shop_id, provider, subject) DO NOTHING`,
-            params: [event.playerId, provider, subject, (createdAt ?? event.occurredAt).toISOString()],
+            params: [playerOf(event), provider, subject, (createdAt ?? event.occurredAt).toISOString()],
           }],
         }
       : {
           records: [{ kind: "player_identity", action, provider, subject }],
           statements: [{
             sql: `DELETE FROM player_identities WHERE shop_id = ${shop} AND player_id = ? AND provider = ? AND subject = ?`,
-            params: [event.playerId, provider, subject],
+            params: [playerOf(event), provider, subject],
           }],
         };
   },
@@ -126,11 +132,11 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
     return {
       records: [{ kind: "seat", resourceId: seat?.resourceId ?? null, leftResourceId: leftResourceId ?? null }],
       statements: [
-        { sql: `DELETE FROM table_seats WHERE shop_id = ${shop} AND player_id = ?`, params: [event.playerId] },
+        { sql: `DELETE FROM table_seats WHERE shop_id = ${shop} AND player_id = ?`, params: [playerOf(event)] },
         ...(seat ? [{
           sql: `INSERT INTO table_seats(shop_id, player_id, machine_id, session_id, entry_session_id, entry_owned, joined_at)
                 VALUES (${shop}, ?, ?, ?, ?, ?, ?)`,
-          params: [event.playerId, seat.resourceId, seat.sessionId, seat.entrySessionId, seat.entryOwned ? 1 : 0, seat.joinedAt],
+          params: [playerOf(event), seat.resourceId, seat.sessionId, seat.entrySessionId, seat.entryOwned ? 1 : 0, seat.joinedAt],
         }] : []),
       ],
     };
@@ -143,6 +149,24 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
     records: [{ kind: "proofs", orderId, count: proofs.length }],
     statements: proofStatements(sqlShop(input.executor), orderId, proofs),
   }),
+  stock: ({ resourceId, changes }, _event, input) => {
+    const shop = sqlShop(input.executor);
+    const where = `shop_id = ${shop} AND resource_id = ? AND product_id = ?`;
+    return {
+      records: changes.map((change) => ({ kind: "stock" as const, resourceId, ...change })),
+      statements: changes.map((change): SqlStatement => {
+        const key = [resourceId, change.productId];
+        // Taking more than is left breaks the table's constraint, and with it the whole commit.
+        if ("delta" in change) return { sql: `UPDATE resource_shop_stock SET quantity = quantity + ? WHERE ${where}`, params: [change.delta, ...key] };
+        if (change.quantity === null) return { sql: `DELETE FROM resource_shop_stock WHERE ${where}`, params: key };
+        return {
+          sql: `INSERT INTO resource_shop_stock(shop_id, resource_id, product_id, quantity) VALUES (${shop}, ?, ?, ?)
+                ON CONFLICT(shop_id, resource_id, product_id) DO UPDATE SET quantity = excluded.quantity`,
+          params: [...key, change.quantity],
+        };
+      }),
+    };
+  },
   kiosk_cart: ({ resourceId, userId, receipt, receiptExpiresAt }, _event, input) => {
     const shop = sqlShop(input.executor);
     return {
@@ -229,6 +253,8 @@ export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShop
     try {
       await input.executor.batch(statements);
     } catch (error) {
+      if (String((error as Error)?.message ?? error).includes("resource_shop_stock_not_negative"))
+        throw new PrismDomainError("库存不足，请重新选购", "SHOP_OUT_OF_STOCK");
       throw sessionWriteError(error);
     }
     return rows;

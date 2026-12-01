@@ -1,23 +1,24 @@
 import { shopCartQuote, shopReceiptExpiry, type ShopCartItem } from "./shop-cart.js";
-import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
-import { createSqlRepositories } from "@prism/storage-sql";
+import type { Env } from "../bindings.js";
 import { createAvailableAssetReader, withOperationLease, PLAYER_BILLING_LOCK_SCOPE } from "@prism/application";
 import { assetEffect, assetQuantityOf, assetQuantityToNatural, diffAssetHoldings, evaluateAssetHoldingAvailability, grantAssets, PrismDomainError, type AssetLedgerEntry, type EventEffect } from "@prism/core";
 import type { ShopConfig } from "./capabilities/catalog.js";
-import { journaled } from "../events/event-scope.js";
+import { readShopStock } from "./shop-stock.js";
+import { shopRepositories } from "../events/shop-repositories.js";
 
 /** Debit and delivery share one atomic asset transaction, including physical pickup receipts. */
-export function exchangeShopProduct(db: D1DatabaseLike, shopId: string, playerId: string,
+export function exchangeShopProduct(env: Env, shopId: string, playerId: string,
   operationId: string, resourceId: string, product: ShopConfig["products"][number]) {
-  return exchange(db, shopId, playerId, operationId, resourceId, { product });
+  return exchange(env, shopId, playerId, operationId, resourceId, { product });
 }
-export function exchangeShopCart(db: D1DatabaseLike, shopId: string, playerId: string,
+export function exchangeShopCart(env: Env, shopId: string, playerId: string,
   operationId: string, resourceId: string, config: ShopConfig, userId: string, cart: ShopCartItem[], quote: string) {
-  return exchange(db, shopId, playerId, operationId, resourceId, { config, userId, cart, quote });
+  return exchange(env, shopId, playerId, operationId, resourceId, { config, userId, cart, quote });
 }
-async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, operationId: string, resourceId: string,
+async function exchange(env: Env, shopId: string, playerId: string, operationId: string, resourceId: string,
   input: { product: ShopConfig["products"][number] } | { config: ShopConfig; userId: string; cart: ShopCartItem[]; quote: string }) {
-  const repos = createSqlRepositories({ executor: createD1Executor(db, shopId), id: () => crypto.randomUUID(), now: () => new Date() });
+  const db = env.DB;
+  const repos = shopRepositories({ db, env, shopId });
   return withOperationLease({ repository: repos.operationLocks, scope: PLAYER_BILLING_LOCK_SCOPE, resourceId: playerId,
     id: () => crypto.randomUUID(), now: () => new Date() }, async () => {
     const now = new Date();
@@ -30,6 +31,16 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
       if (!product) throw new PrismDomainError("购物车中有已下架商品", "NOT_FOUND");
       return { product, quantity: item.quantity };
     });
+    // Refused here with what is left to say; the stock table's constraint refuses whoever gets there second.
+    const stock = await readShopStock(db, shopId, resourceId);
+    for (const { product, quantity } of products) {
+      const left = stock[product.id];
+      if (left !== undefined && quantity > left)
+        throw new PrismDomainError(left ? `「${product.name}」只剩 ${left} 件` : `「${product.name}」已售罄`, "SHOP_OUT_OF_STOCK");
+    }
+    const counted = products.filter(({ product }) => stock[product.id] !== undefined)
+      .map(({ product, quantity }) => ({ productId: product.id, productName: product.name, delta: -quantity }));
+    const taken: EventEffect[] = counted.length ? [{ kind: "stock", resourceId, changes: counted }] : [];
     const before = await repos.assets.listAssetHoldings(playerId);
     const after = before.map(h => ({ ...h }));
     const available = await createAvailableAssetReader({ assets: repos.assets, assetDefinitions: repos.assetDefinitions, now: () => now })
@@ -72,7 +83,7 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
     const costSummary = (await Promise.all([...spent.values()].map(async ({ assetType, assetCode, quantity }) =>
       `${quantity} ${(await repos.assetDefinitions.findByCode(assetType, assetCode))?.name ?? assetCode}`))).join("、");
     const resource = await db.prepare("SELECT name FROM machines WHERE shop_id=? AND id=?").bind(shopId, resourceId).first<{ name: string }>();
-    await journaled(repos.events).commit({
+    await repos.events.commit({
       id: `shop:${operationId}`, name: "kiosk.exchanged", playerId, resourceId, occurredAt: now,
       payload: {
         orderId: operationId,
@@ -82,7 +93,7 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
         costSummary,
         items: products.map(({ product, quantity }) => ({ productId: product.id, name: product.name, quantity, costs: product.costs, delivery: product.delivery.kind })),
       },
-    }, [assetEffect(diffAssetHoldings(before, holdings), entries), ...kiosk]);
+    }, [assetEffect(diffAssetHoldings(before, holdings), entries), ...taken, ...kiosk]);
     return products;
   });
 }

@@ -129,11 +129,16 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
   | `seat` | 玩家现在坐在哪张桌（`table_seats`），或不再在座 | 现在的桌、离开的桌 |
   | `bill` | 写账单、结算明细、时间线、线下收款和价目与封顶的累计记录 | 账单编号 |
   | `proofs` | 保存一次购买的转账凭证图片 | 订单号与张数 |
-  | `kiosk_cart` | 清空账号在这台小卖铺的购物车，并留下屏幕上的回执 | 资源编号 |
+  | `stock` | 小卖铺计数商品的库存增减（兑换、补货），或设为盘点到的数量／改为不限量（`resource_shop_stock`）；数量不能为负 | 每件商品一条：资源编号、商品编号与名称、增减或设定值 |
+  | `kiosk_cart` | 留下这台小卖铺屏幕上给该账号看的兑换回执 | 资源编号 |
 
 - 座位随它所在的场次失效：读取一律经过 `liveSeatsSql`，场次停止后座位自然不再算数，停止和结账不用另外删座位行。
 - 不改变数据的写入（被拒绝的购买保存凭证备查）不走提交。
-- **通知**：服务端的仓储经过 `events/event-scope.ts`，提交时补上来源和员工并记下写入的事件；服务调用结束后统一交给订阅者（Bot 播报、玩家页面与实时活动刷新），调用方不需要自己发布。提交之后调用才失败时，已提交的事件仍会通知。不改变这些数据的业务事实（被拒绝、绑卡、玩家资格与店铺规则变化等）仍由 `publishShopFacts` 事后写入。
+- **提交一个带副作用的事件就是一行**：`events.commit(event, effects)`。它在一个事务里写入事件和副作用，记下调用方的来源，然后交给订阅者（Bot 播报、页面刷新与实时活动等），提交返回时 `inline` 订阅者已经听完，`after` 订阅者交给请求的 `waitUntil`。`commitAll` 把多个事件一起提交、一起通知。调用方不需要建仓储、开监听或自己发布。
+  - **只有一种仓储**：店铺的仓储只在 `events/shop-repositories.ts` 里创建（`shopRepositories`；只读或只拿锁的地方用没有 `events` 的 `shopReads`）。没有只写库、不通知的版本；唯一例外 `eventStoreForSubscriber` 给分发过程中的订阅者用，它写下的行随即用 `emit` 交回同一次分发。`server/test/event-heard.test.ts` 检查别处没有创建仓储、也没有别人用这个例外。
+  - **来源在入口说一次**（`events/event-origin.ts`）：HTTP 请求在 `app.ts` 按路径声明（`/player`、扫码设备与机台接口为 `page`，`/integration` 为 `api`，其余为 `merchant`），Bot 命令在 ShopHub 里声明为 `bot` 并带上资源编号和发问的聊天窗口。提交时事件自己没写 `via` 就用它；定时任务等没有声明来源的，`via` 为空。桌游换桌按调用方指定的来源记录。
+  - **经手员工写在事件上**：由提交事件的服务从调用参数里取（`staffId`，或开场时 `metadata.staffId`，见 `application/src/event-actor.ts`），不由外层猜。
+- 不改变这些数据的业务事实（被拒绝、绑卡、玩家资格与店铺规则变化等）仍由 `publishShopFacts` 事后写入。
 - **读取**：玩家资产流水和报表的资产入账笔数直接从事件日志按副作用筛选（带 `effects_json` 的部分索引）；流水的原因取自事件本身（事件名、`payload.summary`／`presentName`、`payload.reason`）。当前持有量仍存于 `asset_holdings`，不靠重放事件计算。
 - **订单**就是从事件日志里筛出的充值购买、兑换码兑换和小卖铺兑换，否决是另一个事件，见 [orders.md](orders.md)。
 - 带副作用的事件不删除：删除资源时它们只清空 `device_id`（资源名称记在 `payload` 里），店铺删除时随店铺删除。

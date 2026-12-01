@@ -314,7 +314,8 @@ describe("Middleware Test Suite", () => {
       // but they are the same services underneath: nothing is rebuilt.
       const shared = (deps: unknown) => {
         const { repositories, pricingSessions, playerQueries, staffQueries } = deps as PrismAppDependencies;
-        return [repositories, pricingSessions, playerQueries, staffQueries];
+        // The event store alone is the caller's own: it hears commits from where the request stands.
+        return [repositories.sessions, repositories.assets, repositories.players, pricingSessions, playerQueries, staffQueries];
       };
       const [first, second] = [shared(firstDeps), shared(secondDeps)];
       first.forEach((service, index) => expect(service).toBe(second[index]!));

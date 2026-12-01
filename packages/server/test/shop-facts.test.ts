@@ -3,8 +3,8 @@ import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
-import { createD1Repositories } from "@prism/adapter-d1";
-import { journaled } from "../src/events/event-scope.js";
+import { fromOrigin } from "../src/events/event-origin.js";
+import { shopRepositories } from "../src/events/shop-repositories.js";
 import type { Env, PrismAppDependencies } from "../src/bindings.js";
 import { publishShopFacts, withOrigin, type FactOrigin } from "../src/events/shop-facts.js";
 import { announcementSubscriber, billingSubscriber, idleTimerSubscriber, shopChangedSubscriber } from "../src/events/subscribers.js";
@@ -20,6 +20,18 @@ const said = (frame: Record<string, any>, templates?: Record<string, string>) =>
 
 const migrations = resolve(import.meta.dir, "../../../migrations");
 
+/**
+ * The services as a caller calls them: what `withOrigin` hands out, each call made from where the
+ * caller's way in (`app.ts`, the shop hub) says it stands.
+ */
+function reached(base: PrismAppDependencies, runtime: Parameters<typeof withOrigin>[1], origin: FactOrigin): PrismAppDependencies {
+  const deps = withOrigin(base, runtime, origin);
+  return Object.fromEntries(Object.entries(deps).map(([key, service]) => [key, key === "repositories" || !service || typeof service !== "object" ? service
+    : Object.fromEntries(Object.entries(service).map(([name, call]) => [name, typeof call === "function"
+      ? (...args: unknown[]) => fromOrigin(origin, () => call.apply(service, args))
+      : call]))])) as unknown as PrismAppDependencies;
+}
+
 function fixture() {
   const sqlite = new Database(":memory:");
   for (const name of readdirSync(migrations).filter((s) => s.endsWith(".sql")).sort())
@@ -34,7 +46,7 @@ function fixture() {
   const facts = () => sqlite.query(
     "SELECT device_id, capability, kind, name, origin, player_id, staff_id, via, via_resource_id, payload_json FROM shop_events ORDER BY rowid",
   ).all() as Array<Record<string, string | null>>;
-  const store = journaled(createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() }).events);
+  const store = shopRepositories({ db, env: runtime.env, shopId: "shop" }).events;
   /** Commits as the real services do, for the stubs that stand in for them. */
   const commit: Commit = async (name, playerId, payload, staffId, resourceId) => {
     await store.commit({ id: crypto.randomUUID(), name, playerId, ...(staffId ? { staffId } : {}), ...(resourceId ? { resourceId } : {}), occurredAt: new Date(), payload }, []);
@@ -138,10 +150,11 @@ describe("shop facts", () => {
     const calls: string[] = [];
     const base = services(calls, commit);
     const bot = origin({ channel: "bot", resourceId: "bot-1" });
-    const deps = withOrigin(base, runtime, bot);
+    const deps = reached(base, runtime, bot);
 
     // Everything that does not move a bill is the shared instance.
-    expect(deps.repositories).toBe(base.repositories);
+    expect(deps.repositories).toMatchObject({ marker: "shared" });
+    expect(deps.playerCommands).not.toBe(base.playerCommands);
     expect(await deps.resourceBilling.activate({ resourceId: "bot-1", playerId: "p1" } as never))
       .toEqual({ created: true, session: { id: "s1", pricingConfigId: "plan" } } as never);
     expect((await deps.playerCheckoutCommands.checkout({ playerId: "p1" })).playerSettlement.total).toBe(2500 as never);
@@ -170,7 +183,7 @@ describe("shop facts", () => {
   it("says nothing when nothing happened, and one fact per player a sweep checked out", async () => {
     const { sqlite, runtime, origin, facts, commit } = fixture();
     const page = origin({ channel: "page", resourceId: null });
-    const deps = withOrigin(services([], commit), runtime, page);
+    const deps = reached(services([], commit), runtime, page);
     // The plan was already running: no visit started.
     await deps.resourceBilling.activate({ resourceId: "door", playerId: "already-in" } as never);
     expect(facts()).toEqual([]);
@@ -186,7 +199,7 @@ describe("shop facts", () => {
     const { sqlite, runtime, origin, facts, commit } = fixture();
     const calls: string[] = [];
     const merchant = origin({ channel: "merchant", resourceId: null });
-    const deps = withOrigin(services(calls, commit), runtime, merchant);
+    const deps = reached(services(calls, commit), runtime, merchant);
     await deps.staffPlayerCommands.updatePlayerStatus({ playerId: "p4", status: "disabled" } as never);
     await deps.staffPlayerCommands.deletePlayerIdentity({ playerId: "p4", provider: "onebot", subject: "1" } as never);
     await deps.staffPricingCommands.archivePricingConfig({ pricingConfigId: "plan" });
@@ -215,7 +228,7 @@ describe("shop facts", () => {
     try {
       await publishShopFacts(runtime, merchant, [{ name: "wallet.adjusted", playerId: "p1" }]);
       // A checkout is its event: nothing is settled without it.
-      await expect(withOrigin(services([], commit), runtime, merchant).playerCheckoutCommands.checkout({ playerId: "p1" })).rejects.toThrow();
+      await expect(reached(services([], commit), runtime, merchant).playerCheckoutCommands.checkout({ playerId: "p1" })).rejects.toThrow();
     } finally {
       console.error = original;
     }
@@ -246,7 +259,7 @@ describe("shop facts", () => {
         } as never;
       },
     };
-    const deps = withOrigin({ ...base, playerCheckoutCommands: failing } as unknown as PrismAppDependencies, runtime, origin({ channel: "page", resourceId: null }));
+    const deps = reached({ ...base, playerCheckoutCommands: failing } as unknown as PrismAppDependencies, runtime, origin({ channel: "page", resourceId: null }));
     // The caller hears the same error; the refusal is a fact of its own.
     await expect(deps.playerCheckoutCommands.checkout({ playerId: "p1" } as never)).rejects.toBe(refusal);
     const [refused] = facts();
@@ -309,7 +322,7 @@ describe("shop facts", () => {
     const { sqlite, runtime, origin, facts } = fixture();
     const base = services([]);
     const refusal = (code: string) => new PrismDomainError(code, code);
-    const deps = withOrigin({
+    const deps = reached({
       ...base,
       resourceBilling: { ...base.resourceBilling, async activate() { throw refusal("BILLING_DISABLED"); } },
       staffAssetCommands: { ...base.staffAssetCommands, async adjustWallet() { throw refusal("INSUFFICIENT_BALANCE"); } },
@@ -324,7 +337,7 @@ describe("shop facts", () => {
       ["redeem.refused", null, "p2", null, "REDEEM_CODE_USED"],
     ]);
     // Being asked to agree first is a step, not a refusal.
-    const consent = withOrigin({
+    const consent = reached({
       ...base,
       resourceBilling: { ...base.resourceBilling, async activate() { throw refusal("CHECKIN_CONSENT_REQUIRED"); } },
     } as unknown as PrismAppDependencies, runtime, origin({ channel: "page", resourceId: null }));

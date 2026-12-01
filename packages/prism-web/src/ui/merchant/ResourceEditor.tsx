@@ -97,8 +97,11 @@ export function ResourceEditor({
   done,
   onLockChange,
   onWideChange,
+  onStockChanged,
 }: {
   value?: Resource;
+  /** A kiosk's stock was changed, which is done at once rather than on saving. */
+  onStockChanged?: () => void;
   /** The group a new resource is added to. */
   groupId?: string;
   done: () => void;
@@ -1764,7 +1767,8 @@ export function ResourceEditor({
       })()}
       {pane === "shop" && caps.shop && (
         <CapabilityPane meta={capabilityMeta.shop} problem={incomplete("shop")}>
-          <ShopProductsEditor products={products} onChange={setProducts} />
+          <ShopProductsEditor products={products} onChange={setProducts} onStockChanged={onStockChanged}
+            saved={value?.shop ? { id: value.id, products: value.shop.products, stock: value.shopStock ?? {} } : undefined} />
         </CapabilityPane>
       )}
       {pane === "table" && caps.table && (

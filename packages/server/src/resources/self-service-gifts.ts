@@ -1,12 +1,13 @@
+import type { Env } from "../bindings.js";
 import { readShopModel } from "./shop-model.js";
 import { proofVerificationEnabled, reviewPaymentProofs, invalidProof, incompleteProof, mismatchedProofs, recognizedPayments, PROOF_MODEL_TIMEOUT_MS, type RecognizedPayment } from "./proof-verification.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
-import { createSqlRepositories, proofStatements, sqlShop } from "@prism/storage-sql";
+import { proofStatements, sqlShop } from "@prism/storage-sql";
 import { assetEffect, assetQuantityToNatural, claimPresent, diffAssetHoldings, PrismDomainError, type AssetHolding, type AssetLedgerEntry, type EventEffect } from "@prism/core";
 import { assertPresentGrantAssetDefinitionsActive, withOperationLease } from "@prism/application";
 import { sha256 } from "../crypto.js";
 import type { RechargeGrant } from "./recharge-receipt.js";
-import { journaled } from "../events/event-scope.js";
+import { shopRepositories } from "../events/shop-repositories.js";
 import { logger } from "../log.js";
 
 const log = logger("self-service-gifts");
@@ -74,9 +75,9 @@ export const giftCartQuote = (lines: GiftCartLine[]) =>
 
 const notAvailable = (message: string) => new PrismDomainError(message, "PRESENT_NOT_AVAILABLE");
 
-function playerAssetLock(db: D1DatabaseLike, shopId: string) {
-  const executor = createD1Executor(db, shopId);
-  const repos = createSqlRepositories({ executor, id: () => crypto.randomUUID(), now: () => new Date() });
+function playerAssetLock(env: Env, shopId: string) {
+  const executor = createD1Executor(env.DB, shopId);
+  const repos = shopRepositories({ db: env.DB, env, shopId });
   const lock = <T>(playerId: string, work: () => Promise<T>) => withOperationLease({ repository: repos.operationLocks,
     scope: "player.assets", resourceId: playerId, id: () => crypto.randomUUID(), now: () => new Date(),
     // A purchase holds it while the receipts are reviewed, which must not outlast it.
@@ -144,10 +145,11 @@ export async function keepRefusedGiftPurchase(db: D1DatabaseLike, shopId: string
 }
 
 /** The purchase's event, the transfers that paid, every redemption, the assets and the receipts commit in one database batch. */
-export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; time_zone: string }, playerId: string,
+export async function purchaseGiftCart(env: Env, shop: { id: string; time_zone: string }, playerId: string,
   input: { operationId: string; quote: string; items: GiftCartItem[]; proofs: string[] }): Promise<SelfServiceGiftOrder> {
+  const db = env.DB;
   const shopId = shop.id;
-  const { executor, repos, lock } = playerAssetLock(db, shopId);
+  const { executor, repos, lock } = playerAssetLock(env, shopId);
   return lock(playerId, async () => {
     const lines = giftCartLines(await listSelfServiceGiftOffers(db, shopId, playerId), input.items);
     if (!lines.length) throw new PrismDomainError("购物车是空的", "GIFT_CART_EMPTY");
@@ -208,7 +210,7 @@ export async function purchaseGiftCart(db: D1DatabaseLike, shop: { id: string; t
         ({ assetType, assetCode, quantity: assetQuantityToNatural(assetType, delta) })),
     };
     try {
-      await journaled(repos.events).commit({ id: `self:${input.operationId}`, name: "gift.purchased", playerId, occurredAt: now,
+      await repos.events.commit({ id: `self:${input.operationId}`, name: "gift.purchased", playerId, occurredAt: now,
         payload: { ...order, ...(payments.length ? { payments, timeZone: shop.time_zone } : {}) } },
         [...receipts, assetEffect(diffAssetHoldings(existingHoldings, holdings), ledger), ...claims,
           { kind: "proofs", orderId: input.operationId, proofs: input.proofs }]);

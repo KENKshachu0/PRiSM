@@ -1,12 +1,12 @@
+import { shopReads } from "../events/shop-repositories.js";
 /**
  * Which identity groups a player is in. This is the one place the platform
  * answers that: a feature that is open to some players only names group ids and
  * asks here. See `docs/identity-groups.md`.
  */
-import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
+import { type D1DatabaseLike } from "@prism/adapter-d1";
 import { createAvailableAssetReader } from "@prism/application";
 import { identityGroupIdsOf, type IdentityGroup } from "@prism/core";
-import { createSqlRepositories } from "@prism/storage-sql";
 
 export async function listIdentityGroups(db: D1DatabaseLike, shopId: string): Promise<IdentityGroup[]> {
   const rows = await db.prepare("SELECT id,name,assets_json AS assets FROM identity_groups WHERE shop_id=? ORDER BY created_at,id")
@@ -22,7 +22,7 @@ export async function listIdentityGroups(db: D1DatabaseLike, shopId: string): Pr
 export async function playerIdentityGroupIds(db: D1DatabaseLike, shopId: string, playerId: string, now = new Date()): Promise<Set<string>> {
   const groups = await listIdentityGroups(db, shopId);
   if (!groups.length) return new Set();
-  const repos = createSqlRepositories({ executor: createD1Executor(db, shopId), id: () => crypto.randomUUID(), now: () => now });
+  const repos = shopReads({ db, shopId, now: () => now });
   const held = await createAvailableAssetReader({ assets: repos.assets, assetDefinitions: repos.assetDefinitions, now: () => now })
     .listPlayerAvailableAssets(playerId, { includeHidden: true });
   return identityGroupIdsOf(groups, held.map((asset) => asset.holding));

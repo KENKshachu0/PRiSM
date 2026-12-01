@@ -7,6 +7,7 @@ import type {
   ShopEventStore,
 } from "@prism/core";
 import { PrismDomainError, startSession } from "@prism/core";
+import { actingStaff } from "./event-actor";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "./operation-lock";
 
 export type PlayerCommandServiceDependencies = {
@@ -90,6 +91,7 @@ export function createPlayerCommandService(dependencies: PlayerCommandServiceDep
       id: crypto.randomUUID(),
       name: "session.started",
       playerId: input.playerId,
+      ...actingStaff(input),
       ...(input.resourceId ? { resourceId: input.resourceId } : {}),
       occurredAt: now,
       payload: { sessionId: session.id, pricingConfigId: session.pricingConfigId ?? null },

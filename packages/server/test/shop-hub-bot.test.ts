@@ -507,6 +507,71 @@ describe("a bot's commands", () => {
     sqlite.close();
   });
 
+  it("shows every kiosk's stock, and lets staff who may change the shop restock a product", async () => {
+    const { sqlite, hub, ws, tasks } = await fixture();
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-staff','店长','active','2026-01-01'),('shop','p-viewer','看店的','active','2026-01-01'),('shop','p-player','玩家','active','2026-01-01')");
+    sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role) VALUES ('m1','shop','u-staff','owner'),('m2','shop','u-viewer','staff')");
+    sqlite.run("INSERT INTO staff_users(shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('shop','s-viewer','v','看店的','x','y','viewer','active','2026-01-01','2026-01-01')");
+    sqlite.run("INSERT INTO shop_staff_accounts(shop_id,user_id,staff_id) VALUES ('shop','u-viewer','s-viewer')");
+    sqlite.run(`INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff','web-account','u-staff','2026-01-01'),('shop','p-staff','onebot','10001','2026-01-01'),
+      ('shop','p-viewer','web-account','u-viewer','2026-01-01'),('shop','p-viewer','onebot','10002','2026-01-01'),('shop','p-player','onebot','10003','2026-01-01')`);
+    const goods = (id: string, name: string) => ({ id, name, costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }], delivery: { kind: "physical", instructions: "" } });
+    const kiosk = (id: string, name: string, products: object[], enabled = 1) => {
+      sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop',?,?,?,'',?)", [id, `pub-${id}`, name, enabled]);
+      sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop',?,'shop',?,'{}','2026-01-01','2026-01-01')", [id, JSON.stringify({ products })]);
+    };
+    kiosk("front", "前台", [goods("cola", "可乐"), goods("chips", "薯片"), goods("bar", "Energy Bar")]);
+    kiosk("back", "里间 小卖铺", [goods("cola2", "可乐")], 0);
+    sqlite.run("INSERT INTO resource_shop_stock(shop_id,resource_id,product_id,quantity) VALUES ('shop','front','cola',3),('shop','front','bar',0),('shop','back','cola2',1)");
+    const announceGroups = groupsOf([{ events: ["stock.adjusted"], sources: [], to: ["onebot:42", "onebot:99"] }]);
+    botResource(sqlite, { staffCommands: true, playerCommands: "readonly", announceGroups });
+    await hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", commands: 1 }));
+    let sent = 0;
+    const say = async (name: string, args: string[] = [], subject = "10001") => {
+      await hub.webSocketMessage(ws as any, JSON.stringify(command(`k${++sent}`, name, args, { from: { provider: "onebot", subject, name: "x" } })));
+      return text(says(ws).find((frame) => frame.replyTo === `k${sent}`)!);
+    };
+
+    // Anyone can look, a read-only bot's players too.
+    const listed = await say("库存", [], "10003");
+    expect(listed).toContain("【前台】\n- 可乐：3\n- 薯片：不限量\n- Energy Bar：已售罄");
+    expect(listed).toContain("【里间 小卖铺（已停用）】\n- 可乐：1");
+    expect(await say("库存", ["前台"])).not.toContain("里间");
+
+    expect(await say("补货", ["可乐 5"], "10003")).toBe("权限不足");
+    expect(await say("补货", ["Energy Bar 5"], "10002")).toBe("权限不足：只读员工不能补货");
+    expect(await say("补货", ["可乐"])).toContain("用法：");
+    expect(await say("补货", ["可乐 -2"])).toContain("用法：");
+    expect(await say("补货", ["雪碧 2"])).toContain("没有找到商品「雪碧」");
+    expect(await say("补货", ["可乐 5"])).toMatch(/都有「可乐」，请指明小卖铺/);
+    expect(await say("补货", ["薯片 2"])).toContain("目前不限量");
+    // A name with spaces, whether the plugin sends it whole or as words.
+    expect(await say("补货", ["energy bar 4"])).toBe("✅ 前台「Energy Bar」补货 +4，现有 4 件");
+    expect(await say("补货", ["里间", "小卖铺", "可乐", "+2"])).toBe("✅ 里间 小卖铺「可乐」补货 +2，现有 3 件");
+    expect(await say("补货", ["前台 可乐 12"])).toBe("✅ 前台「可乐」补货 +12，现有 15 件");
+
+    // Each is an event of the staff who did it, which came through this bot.
+    expect(sqlite.query("SELECT device_id AS kiosk, staff_id AS staff, player_id AS player, via, via_resource_id AS bot FROM shop_events WHERE name='stock.adjusted' ORDER BY rowid").all()).toEqual(
+      ["front", "back", "front"].map((id) => ({ kiosk: id, staff: "account:u-staff", player: null, via: "bot", bot: "bot-res" })));
+    expect(sqlite.query("SELECT product_id AS id, quantity FROM resource_shop_stock ORDER BY product_id").all())
+      .toEqual([{ id: "bar", quantity: 4 }, { id: "cola", quantity: 15 }, { id: "cola2", quantity: 3 }]);
+
+    // Announced like any restock, except in the chat the bot has already answered it in.
+    await Promise.all(tasks);
+    const news = says(ws).filter((frame) => !frame.replyTo);
+    expect(news.map((frame) => [frame.to, text(frame)])).toEqual([
+      ["onebot:99", "📦 前台 库存调整：Energy Bar +4"],
+      ["onebot:99", "📦 里间 小卖铺 库存调整：可乐 +2"],
+      ["onebot:99", "📦 前台 库存调整：可乐 +12"],
+    ]);
+
+    sqlite.run("UPDATE device_capabilities SET config_json=? WHERE device_id='bot-res'", [JSON.stringify({ tokenId: "t1", staffCommands: false })]);
+    await hub.botsChanged();
+    expect(await say("补货", ["前台 可乐 1"])).toBe("员工命令未启用");
+    expect(await say("库存")).toContain("- 可乐：15");
+    sqlite.close();
+  });
+
   it("lets staff add free, optional paid, or paid-only balance with add and addx", async () => {
     const { sqlite, hub, ws } = await fixture();
     sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','paid','猫粮',1,'active'),('shop','currency','free','赠送',1,'active')");

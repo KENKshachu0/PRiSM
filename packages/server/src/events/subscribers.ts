@@ -1,3 +1,4 @@
+import { eventStoreForSubscriber } from "./shop-repositories.js";
 /**
  * Who listens to what happens at a shop's devices.
  *
@@ -14,7 +15,7 @@
  *   themselves (`routes/platform/table.ts`).
  */
 import { readGiftOrderProofs } from "../resources/self-service-gifts.js";
-import { createD1Executor, createD1Repositories, type D1DatabaseLike } from "@prism/adapter-d1";
+import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createDeviceEventRepository } from "@prism/storage-sql";
 import type { Env } from "../bindings.js";
 import { refreshActivityBill } from "../durable-objects/live-activity-billing.js";
@@ -100,8 +101,8 @@ export const occupancySubscriber: InlineSubscriber<EventContext> = {
     // Commit `occupancy.started` atomically with `resource_occupancies` mutations via ShopEventStore.
     const started = cameOf(heard, { capability: "occupancy", name: "occupancy.started", playerId: result.started.playerId });
     const nowFn = context.now ?? (() => new Date());
-    const repos = createD1Repositories({ db: context.db, shopId: context.shopId, now: nowFn, id: () => crypto.randomUUID() });
-    const committed = await repos.events.commit({
+    // Handed on with `emit` below, so it is told here and now rather than on its own.
+    const committed = await eventStoreForSubscriber({ db: context.db, shopId: context.shopId, now: nowFn }).commit({
       id: started.id,
       name: started.name,
       capability: started.capability,
@@ -301,6 +302,17 @@ export const idleTimerSubscriber: AfterSubscriber<EventContext> = {
   },
 };
 
+/** What a kiosk has left moved: the pages open on it show it. */
+export const kioskStockSubscriber: AfterSubscriber<EventContext> = {
+  name: "kiosk-stock-pages",
+  when: "after",
+  wants: ["kiosk.exchanged", "stock.adjusted"],
+  async run(context, heard) {
+    const resources = new Set(heard.flatMap(({ event }) => (event.deviceId ? [event.deviceId] : [])));
+    for (const device of resources) await pagesChanged(context.env, context.shopId, { device }, "stock", context.hub);
+  },
+};
+
 /**
  * The shop's plans, prices, assets or settings changed: every open page shows
  * them, and every bill running on a phone is priced by them.
@@ -363,6 +375,7 @@ export const eventSubscribers: readonly EventSubscriber<EventContext>[] = [
   occupancySubscriber,
   billingSubscriber,
   shopChangedSubscriber,
+  kioskStockSubscriber,
   announcementSubscriber,
   powerOffSubscriber,
   idleTimerSubscriber,

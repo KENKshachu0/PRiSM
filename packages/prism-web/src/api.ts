@@ -183,6 +183,8 @@ export type ShopAsset = { assetType: string; assetCode: string; quantity: number
 export type ShopProduct = { id: string; name: string; costs: ShopAsset[]; delivery: { kind: "physical"; instructions: string } | { kind: "virtual"; assets: ShopAsset[] } };
 export type Resource = {
   shop?: { products: ShopProduct[] } | null;
+  /** What the kiosk has left of the products it counts, by product id. */
+  shopStock?: Record<string, number> | null;
   /** `startWhen`: the game plan starts once the table is full (`full`, the default) or as each player sits down (`seated`). */
   table?: { capacity: number; pricingConfigIds: string[]; startWhen?: "full" | "seated" } | null;
   /** How many people can use it at once; 0 for one nobody occupies. A table's is its size. */

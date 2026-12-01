@@ -53,6 +53,8 @@ function fixture() {
     CREATE TABLE machine_login_events(id TEXT,machine_id TEXT);
     CREATE TABLE player_operations(id TEXT,device_id TEXT);
     CREATE TABLE machine_tickets(machine_id TEXT,token_hash TEXT);
+    CREATE TABLE resource_shop_stock(shop_id TEXT,resource_id TEXT,product_id TEXT,quantity INTEGER);
+    CREATE TABLE resource_shop_receipts(shop_id TEXT,resource_id TEXT,user_id TEXT,receipt_json TEXT,expires_at TEXT);
     CREATE TABLE table_seats(shop_id TEXT,machine_id TEXT,player_id TEXT,session_id TEXT,entry_session_id TEXT);
     CREATE TABLE sessions(shop_id TEXT,id TEXT,status TEXT);
     CREATE TABLE pricing_configs(shop_id TEXT,id TEXT,kind TEXT,name TEXT,enabled INTEGER,status TEXT,provider_json TEXT,created_at TEXT,updated_at TEXT);

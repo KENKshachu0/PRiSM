@@ -1,7 +1,7 @@
+import { shopReads } from "../../events/shop-repositories.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { runPlayerOperation } from "../shops/player-operation.js";
-import { createD1Repositories } from "@prism/adapter-d1";
 import { withOperationLease } from "@prism/application";
 import type { Session } from "@prism/core";
 import type { AppBindings, TenantShop } from "../../bindings.js";
@@ -75,8 +75,8 @@ export async function requireShopPlayer(c:C,shop:TenantShop):Promise<{id:string,
     if(!bound)jsonError(403,"请先绑定平台身份","PLATFORM_BINDING_REQUIRED");
   }
   if(!player) {
-    const deps=getOrCreateShopDependencies(c.env.DB,shop);
-    const repos=createD1Repositories({db:c.env.DB,shopId:shop.id,id:()=>crypto.randomUUID(),now:()=>new Date()});
+    const deps=getOrCreateShopDependencies(c.env.DB,shop,c.env.URL_ENCRYPTION_KEY,c.env);
+    const repos=shopReads({db:c.env.DB,shopId:shop.id,id:()=>crypto.randomUUID(),now:()=>new Date()});
     player=await withOperationLease(
       {repository:repos.operationLocks,scope:"platform.membership",resourceId:user.id,now:()=>new Date()},
       async()=>{

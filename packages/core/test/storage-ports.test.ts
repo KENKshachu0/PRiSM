@@ -67,7 +67,7 @@ class InMemoryAssetRepository implements AssetRepository, ShopEventStore {
         records.push({ kind: "claim", presentId: effect.claim.presentId, codeId: effect.claim.codeId });
       }
       if (effect.kind !== "asset") continue;
-      const next = (this.assets.get(event.playerId) ?? [])
+      const next = (this.assets.get(event.playerId!) ?? [])
         .filter((holding) => !holding.id || !effect.holdings.deleteIds.includes(holding.id))
         .map((holding) => ({ ...holding }));
       for (const holding of effect.holdings.upserts) {
@@ -75,7 +75,7 @@ class InMemoryAssetRepository implements AssetRepository, ShopEventStore {
         if (index >= 0) next[index] = { ...holding };
         else next.push({ ...holding });
       }
-      this.assets.set(event.playerId, next);
+      this.assets.set(event.playerId!, next);
       records.push(...effect.changes.map(({ assetType, assetCode, delta, reason }) => ({ kind: "asset" as const, assetType, assetCode, delta, reason })));
     }
     const written: DeviceEvent = {

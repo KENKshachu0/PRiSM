@@ -1,7 +1,8 @@
+import { shopReads } from "../../events/shop-repositories.js";
 import { uploadPaymentProof, readPaymentProof } from "../../resources/payment-proof-uploads.js";
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { keepRefusedGiftPurchase, purchaseGiftCart, PROOF_MAX_FILES } from "../../resources/self-service-gifts.js";
-import { publishShopFacts, withEventsHeard, type ShopFact } from "../../events/shop-facts.js";
+import { publishShopFacts, type ShopFact } from "../../events/shop-facts.js";
 import { z } from "zod";
 import { activityBill, refreshActivityBill } from "../../durable-objects/live-activity-billing.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
@@ -14,7 +15,6 @@ import {
   playerOptionsRegistry,
   visiblePlayerOptionDefinitions,
 } from "@prism/core";
-import { createD1Repositories } from "@prism/adapter-d1";
 import { withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { jsonError } from "../../http.js";
@@ -102,7 +102,7 @@ export async function requireShopPlayer(
 
   if (!player) {
     const deps = getShopDeps(c);
-    const repos = createD1Repositories({
+    const repos = shopReads({
       db: c.env.DB,
       shopId: shop.id,
       id: crypto.randomUUID,
@@ -695,8 +695,7 @@ playerRouter.post("/self-service-gifts", async (c) => {
   return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
     const input = { ...body, proofs: await Promise.all(body.proofs.map(key => readPaymentProof(c.env.DB, shop.id, player.id, key))) };
     const publish = (fact: ShopFact) => publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"), [fact]);
-    const runtime = { db: c.env.DB, env: c.env, shopId: shop.id };
-    const order = await withEventsHeard(runtime, requestOrigin(c, "page"), () => purchaseGiftCart(c.env.DB, shop, player.id, input)).catch(async (error: unknown) => {
+    const order = await purchaseGiftCart(c.env, shop, player.id, input).catch(async (error: unknown) => {
       // Recording the refusal must never replace what the player is told.
       const refused = await keepRefusedGiftPurchase(c.env.DB, shop.id, player.id, input, error).catch((failure: unknown) => {
         log.error("recording a refused purchase failed", { event: "refused_purchase_unrecorded", shopId: shop.id, playerId: player.id, error: failure });

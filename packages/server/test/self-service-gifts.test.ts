@@ -1,3 +1,4 @@
+import type { Env } from "../src/bindings.js";
 import { uploadPaymentProof, readPaymentProof, purgeProofUploadsStatement, PROOF_UPLOAD_TTL_MS } from "../src/resources/payment-proof-uploads.js";
 import { expect, test, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -10,6 +11,9 @@ import {
   giftCartFrom, readGiftOrderProofs, purgeRefusedProofsStatement, REFUSED_PROOF_DAYS, giftCartLines, giftCartQuote, listSelfServiceGiftOffers, purchaseGiftCart,
 } from "../src/resources/self-service-gifts.js";
 import { botMessage, botMessageText, maskBotMessagePlayers } from "@prism/core";
+
+/** The bindings these need of a Worker's: its database. */
+const envOf = (DB: unknown) => ({ DB }) as unknown as Env;
 
 const SHOP = { id: "shop", time_zone: "Asia/Tokyo" };
 
@@ -43,15 +47,15 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
     grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
   sell(sqlite);
   const input = await order(db, "player");
-  await expect(purchaseGiftCart(db, { ...SHOP, id: "other" }, "player", input)).rejects.toThrow();
-  await purchaseGiftCart(db, SHOP, "player", input);
+  await expect(purchaseGiftCart(envOf(db), { ...SHOP, id: "other" }, "player", input)).rejects.toThrow();
+  await purchaseGiftCart(envOf(db), SHOP, "player", input);
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   expect(await readGiftOrderProofs(db, "shop", input.operationId)).toEqual(input.proofs);
   // Replaying the operation grants nothing twice.
-  await expect(purchaseGiftCart(db, SHOP, "player", input)).rejects.toThrow();
+  await expect(purchaseGiftCart(envOf(db), SHOP, "player", input)).rejects.toThrow();
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   sqlite.run("CREATE TRIGGER fail_order BEFORE INSERT ON shop_events WHEN NEW.name='gift.purchased' BEGIN SELECT RAISE(ABORT, 'order failed'); END");
-  await expect(purchaseGiftCart(db, SHOP, "player", await order(db, "player"))).rejects.toThrow("order failed");
+  await expect(purchaseGiftCart(envOf(db), SHOP, "player", await order(db, "player"))).rejects.toThrow("order failed");
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   // Buying is claiming a present: no code is made up for it.
   expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(code_id) AS coded FROM present_claims").get()).toEqual({ n: 1, coded: 0 });
@@ -59,7 +63,7 @@ test("purchase commits receipt, redemption and assets together; duplicate order 
   sqlite.run("DROP TRIGGER fail_order");
   const next = await order(db, "player");
   sqlite.run("UPDATE self_service_gift_offers SET enabled=0");
-  await expect(purchaseGiftCart(db, SHOP, "player", next)).rejects.toThrow();
+  await expect(purchaseGiftCart(envOf(db), SHOP, "player", next)).rejects.toThrow();
   expect((await repos.assets.listAssetHoldings("player"))[0]?.quantity).toBe(1000);
   sqlite.close();
 });
@@ -111,29 +115,29 @@ test("verified purchases read payment times in the shop's zone and reject duplic
     }, { preconnect: globalThis.fetch.preconnect }));
     // Five hours old. A zone sent along, which would read it as just paid, changes nothing.
     paidAgoMs = 5 * 3_600_000 + 60_000;
-    await expect(purchaseGiftCart(db, SHOP, "p1", { ...await order(db, "p1"), timeZone: "+04:00" } as Awaited<ReturnType<typeof order>>)).rejects.toThrow("staff");
+    await expect(purchaseGiftCart(envOf(db), SHOP, "p1", { ...await order(db, "p1"), timeZone: "+04:00" } as Awaited<ReturnType<typeof order>>)).rejects.toThrow("staff");
     expect(await repos.assets.listAssetHoldings("p1")).toEqual([]);
     paidAgoMs = 60_000;
     incomplete = true;
-    await expect(purchaseGiftCart(db, SHOP, "p1", await order(db, "p1"))).rejects.toThrow("重新上传");
+    await expect(purchaseGiftCart(envOf(db), SHOP, "p1", await order(db, "p1"))).rejects.toThrow("重新上传");
     expect(await repos.assets.listAssetHoldings("p1")).toEqual([]);
     incomplete = false;
     recipient = "其他店铺";
-    await expect(purchaseGiftCart(db, SHOP, "p1", await order(db, "p1"))).rejects.toThrow("staff");
+    await expect(purchaseGiftCart(envOf(db), SHOP, "p1", await order(db, "p1"))).rejects.toThrow("staff");
     expect(await repos.assets.listAssetHoldings("p1")).toEqual([]);
     recipient = "月见游戏室";
-    await purchaseGiftCart(db, SHOP, "p1", await order(db, "p1"));
-    await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
+    await purchaseGiftCart(envOf(db), SHOP, "p1", await order(db, "p1"));
+    await expect(purchaseGiftCart(envOf(db), SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
     amount = 999;
-    await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
+    await expect(purchaseGiftCart(envOf(db), SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
     fetchMock.mockImplementation(Object.assign(async () => { throw new Error("unavailable"); }, { preconnect: globalThis.fetch.preconnect }));
-    await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
+    await expect(purchaseGiftCart(envOf(db), SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
     expect(await repos.assets.listAssetHoldings("p2")).toEqual([]);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM verified_payment_receipts").get()).toEqual({ n: 1 });
     expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
     sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','store.proof_verification','true',?)", [new Date().toISOString()]);
     sqlite.run("DELETE FROM app_settings WHERE key='ai.model'");
-    await expect(purchaseGiftCart(db, SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
+    await expect(purchaseGiftCart(envOf(db), SHOP, "p2", await order(db, "p2"))).rejects.toThrow("staff");
     expect(await repos.assets.listAssetHoldings("p2")).toEqual([]);
   } finally { fetchMock.mockRestore(); sqlite.close(); }
 });
@@ -152,7 +156,7 @@ test("one order buys several items by the unit and holds once-only items to one"
   // Two of a once-only item is not what any quote names: it is held to one.
   const twice = await order(db, "p1", undefined, [{ presentId: "once", quantity: 2 }]);
   expect(twice.quote).toBe((await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }])).quote);
-  const bought = await purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }, { presentId: "gift", quantity: 2 }]));
+  const bought = await purchaseGiftCart(envOf(db), SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }, { presentId: "gift", quantity: 2 }]));
   expect(bought).toMatchObject({ price: 2500, presentName: "充值 ×2、新手礼包",
     items: [{ presentId: "gift", quantity: 2, price: 1000 }, { presentId: "once", quantity: 1, price: 500 }] });
   expect((await repos.assets.listAssetHoldings("p1")).reduce((sum, holding) => sum + holding.quantity, 0)).toBe(3000);
@@ -161,7 +165,7 @@ test("one order buys several items by the unit and holds once-only items to one"
   expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_codes").get()).toEqual({ n: 0 });
   expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 1 });
   expect((await listSelfServiceGiftOffers(db, "shop", "p1")).map((offer) => offer.limit)).toEqual([99, 0]);
-  await expect(purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }]))).rejects.toThrow("购物车是空的");
+  await expect(purchaseGiftCart(envOf(db), SHOP, "p1", await order(db, "p1", undefined, [{ presentId: "once", quantity: 1 }]))).rejects.toThrow("购物车是空的");
   sqlite.close();
 });
 
@@ -186,7 +190,7 @@ test("several transfers pay one cart only when each passes and together they mat
       const parts = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", dateStyle: "short", timeStyle: "medium" }).format(new Date(Date.now() - 60_000));
       return Response.json({ choices: [{ message: { content: JSON.stringify({ status: "ok", platform: "wechat", tampering: "none", orderNumberTime: "match", paymentTime: parts.replace(" ", "T"), ...transfers[proof] }) } }] });
     }, { preconnect: globalThis.fetch.preconnect }));
-    const buy = async (proofs: string[]) => purchaseGiftCart(db, SHOP, "p1", await order(db, "p1", proofs));
+    const buy = async (proofs: string[]) => purchaseGiftCart(envOf(db), SHOP, "p1", await order(db, "p1", proofs));
     await expect(buy([first])).rejects.toMatchObject({ code: "PAYMENT_PROOF_AMOUNT_MISMATCH" });
     await expect(buy([first, again])).rejects.toMatchObject({ code: "PAYMENT_PROOF_AMOUNT_MISMATCH" });
     expect(await repos.assets.listAssetHoldings("p1")).toEqual([]);
@@ -217,7 +221,7 @@ test("receipts larger than a database row come back whole and in order", async (
   sell(sqlite);
   const large = (letter: string) => `data:image/png;base64,${letter.repeat(2_796_204)}`;
   const input = await order(db, "p1", [large("A"), "data:image/png;base64,YQ==", large("B")]);
-  await purchaseGiftCart(db, SHOP, "p1", input);
+  await purchaseGiftCart(envOf(db), SHOP, "p1", input);
   expect(await readGiftOrderProofs(db, "shop", input.operationId)).toEqual(input.proofs);
   expect((sqlite.query("SELECT MAX(LENGTH(data)) AS n FROM self_service_gift_order_proofs").get() as { n: number }).n).toBeLessThan(1_000_000);
   sqlite.close();

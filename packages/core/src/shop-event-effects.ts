@@ -20,7 +20,8 @@ export type ShopEvent = {
   /** The same for the same happening wherever it may happen only once: committing it again fails. */
   id: string;
   name: string;
-  playerId: string;
+  /** Whom it happened to; `null` for what happens to the shop alone, such as restocking. */
+  playerId: string | null;
   staffId?: string | null;
   /** The resource it happened at, when there is one. */
   resourceId?: string | null;
@@ -67,6 +68,8 @@ export type EventEffect =
   }
   /** A purchase's transfer screenshots are kept under `orderId`, outside the event: they are too big for it. */
   | { kind: "proofs"; orderId: string; proofs: readonly string[] }
+  /** What a kiosk has left of the products it counts moves: by what left it, or to what staff counted. */
+  | { kind: "stock"; resourceId: string; changes: readonly StockChange[] }
   /** A kiosk exchange leaves the account the receipt that kiosk's screen shows. */
   | { kind: "kiosk_cart"; resourceId: string; userId: string; receipt: unknown; receiptExpiresAt: Date }
   /** A resource occupancy stay started, refreshed, or ended atomically with its event. */
@@ -79,6 +82,11 @@ export type EventEffect =
     refresh?: readonly { id: string; expiresAt: Date }[];
     start?: { id: string; playerId: string; expiresAt: Date | null; sessionIds?: readonly string[] } | null;
   };
+
+/** One product's stock: moved by `delta`, or counted as `quantity` (`null` stops counting it). */
+export type StockChange =
+  | { productId: string; productName: string; delta: number }
+  | { productId: string; productName: string; quantity: number | null };
 
 /** A player's place at a table. `sessionId` is the game's visit, or a placeholder while waiting. */
 export type TableSeat = {
@@ -113,6 +121,8 @@ export type EventEffectRecord =
   | { kind: "seat"; resourceId: string | null; leftResourceId: string | null }
   | { kind: "bill"; checkoutId: string }
   | { kind: "proofs"; orderId: string; count: number }
+  /** One stock effect leaves a record per product. */
+  | ({ kind: "stock"; resourceId: string } & StockChange)
   | { kind: "kiosk_cart"; resourceId: string }
   | { kind: "occupancy"; resourceId: string; action: "started" | "ended" | "refreshed"; replacedCount?: number };
 
@@ -302,6 +312,20 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
       template: "保存 {count} 张凭证",
       params: { orderId: record.orderId, count: String(record.count) },
     }),
+  },
+  stock: {
+    label: "商品库存",
+    describe: (record, ctx) => {
+      const params = {
+        resource: ctx.resourceName?.(record.resourceId) ?? record.resourceId,
+        product: record.productName,
+      };
+      if ("delta" in record)
+        return { template: "{product} 库存 {delta}", params: { ...params, delta: `${record.delta > 0 ? "+" : ""}${record.delta}` } };
+      return record.quantity === null
+        ? { template: "{product} 改为不限量", params }
+        : { template: "{product} 库存设为 {quantity}", params: { ...params, quantity: String(record.quantity) } };
+    },
   },
   kiosk_cart: {
     label: "小卖铺结算",
