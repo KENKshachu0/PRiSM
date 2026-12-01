@@ -1,4 +1,5 @@
 import type { AssetHoldingChanges, AssetLedgerEntry } from "./assets";
+import { describeConfigChange, type ConfigAction, type ConfigEntity, type ConfigFieldChange, type ConfigRow } from "./config-changes";
 import type { DeviceEvent, DeviceEventVia } from "./device-events";
 import { yuanOf, type Cents } from "./money";
 import type { PresentClaim } from "./redeem";
@@ -84,6 +85,11 @@ export type EventEffect =
   | { kind: "proofs"; orderId: string; proofs: readonly string[] }
   /** What a kiosk has left of the products it counts moves: by what left it, or to what staff counted. */
   | { kind: "stock"; resourceId: string; changes: readonly StockChange[] }
+  /**
+   * One row of the shop's setup is added (`before` is `null`), edited or removed (`after` is `null`). `key` names the row,
+   * `name` is what the log calls the thing. A row that does not differ changes nothing and leaves no record.
+   */
+  | { kind: "config"; entity: ConfigEntity; key: Readonly<Record<string, string>>; name: string; before: ConfigRow | null; after: ConfigRow | null }
   /** The account is done with the receipt a kiosk's screen showed it. */
   | { kind: "receipt_closed"; resourceId: string; userId: string }
   /** A kiosk exchange leaves the account the receipt that kiosk's screen shows. */
@@ -146,6 +152,8 @@ export type EventEffectRecord =
   | { kind: "proofs"; orderId: string; count: number }
   /** One stock effect leaves a record per product. */
   | ({ kind: "stock"; resourceId: string } & StockChange)
+  /** Which fields differ; never a secret's value. `id` is the row's key, its parts joined by `/`. */
+  | { kind: "config"; entity: ConfigEntity; id: string; name: string; action: ConfigAction; changes: readonly ConfigFieldChange[] }
   | { kind: "receipt_closed"; resourceId: string }
   | { kind: "kiosk_cart"; resourceId: string }
   | { kind: "occupancy"; resourceId: string; action: "started" | "ended" | "refreshed"; replacedCount?: number };
@@ -371,6 +379,10 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
         ? { template: "{product} 改为不限量", params }
         : { template: "{product} 库存设为 {quantity}", params: { ...params, quantity: String(record.quantity) } };
     },
+  },
+  config: {
+    label: "配置修改",
+    describe: describeConfigChange,
   },
   receipt_closed: {
     label: "兑换小票",

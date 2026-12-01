@@ -1316,6 +1316,18 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
       typeof payload.what === "string" ? [`变更：${SHOP_CHANGE_LABELS[payload.what] ?? payload.what}`] : [],
   },
   "idle.settings.changed": { label: "闲置关机设置", logCategory: "shop" },
+  // Each says what differs in its effects.
+  "resource.created": { label: "添加资源", logCategory: "shop" },
+  "resource.updated": { label: "修改资源", logCategory: "shop" },
+  "resource.deleted": { label: "删除资源", logCategory: "shop" },
+  "resource_group.created": { label: "添加资源组", logCategory: "shop" },
+  "resource_group.updated": { label: "修改资源组", logCategory: "shop" },
+  "resource_group.deleted": { label: "删除资源组", logCategory: "shop" },
+  "node.created": { label: "添加硬件节点", logCategory: "shop" },
+  "node.updated": { label: "修改硬件节点", logCategory: "shop" },
+  "node.deleted": { label: "删除硬件节点", logCategory: "shop" },
+  "ha_connection.updated": { label: "修改 Home Assistant 连接", logCategory: "shop" },
+  "ha_connection.deleted": { label: "删除 Home Assistant 连接", logCategory: "shop" },
   "seat.changed": { label: "上下桌", logCategory: "session" },
 };
 

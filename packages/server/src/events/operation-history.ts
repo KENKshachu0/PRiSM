@@ -114,7 +114,7 @@ export async function listShopOperationEvents(
     ...(from ? { from } : {}),
     ...(to ? { to } : {}),
     excludeNames: [RECORDED_HISTORY_EVENT],
-    ...(category === "device" ? { excludeCapabilities: ["shop", "occupancy"] } : {}),
+    ...(category === "device" ? { excludeCapabilities: ["shop", "occupancy", "config"] } : {}),
     ...(effectiveNames ? { names: effectiveNames } : {}),
     limit: limit + 1,
     ...(before ? { before } : {}),
@@ -207,7 +207,10 @@ export async function presentOperationEvents(
         id: event.id,
         device: named(event.deviceId),
         player: playerId ? { id: playerId, name: players.get(playerId) ?? null } : null,
-        staff: event.staffId ? { id: event.staffId, name: staffNames.get(event.staffId) ?? null } : null,
+        // An administrator who works at no shop has no staff record; the event kept their account's name.
+        staff: event.staffId
+          ? { id: event.staffId, name: staffNames.get(event.staffId) ?? (typeof event.payload.operatorName === "string" ? event.payload.operatorName : null) }
+          : null,
         via: event.via ? { channel: event.via.channel, resource: named(event.via.resourceId) } : null,
         capability: event.capability,
         kind: event.kind,

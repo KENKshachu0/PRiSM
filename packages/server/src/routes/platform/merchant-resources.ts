@@ -2,7 +2,7 @@ import { readShopStocks, type ShopStock } from "../../resources/shop-stock.js";
 import { shopConfig } from "../../resources/capabilities/catalog.js";
 import { Hono, type Context } from "hono";
 import { recordBindingEdit } from "../../pricing-changes.js";
-import { createD1Executor, type D1BoundStatementLike } from "@prism/adapter-d1";
+import { createD1Executor } from "@prism/adapter-d1";
 import { createDeviceEventRepository } from "@prism/storage-sql";
 import { clampEventLimit, listShopOperationEvents, presentOperationEvents } from "../../events/operation-history.js";
 import type { AppBindings, AuthUser } from "../../bindings.js";
@@ -39,9 +39,10 @@ import {
   bindingsByNode,
   getNode,
   hashNodeToken,
-  hinataNodeSyncStatement,
-  iotNodeSyncStatement,
-  launcherNodeSyncStatement,
+  hinataNodeSyncEffect,
+  iotNodeSyncEffect,
+  launcherNodeSyncEffect,
+  nodeRemoval,
   listNodes,
   mintNodeChannel,
   mintNodeToken,
@@ -55,13 +56,14 @@ import {
   resourceLocationOverrideOf,
   resourceLocationOverrideSchema,
   withResourceLocationOverride,
-  writeShopLocationSettingsStatement,
+  locationSettingsEffect,
   type ResourceLocationOverride,
 } from "../../resources/location.js";
 import { createRuntimeBus } from "../../resources/capabilities/runtime.js";
 import { presentDoorSummary, readDoorSummaries } from "../../resources/capabilities/ttlock-service.js";
 import { createOccupancy } from "../../resources/occupancy/service.js";
-import { capabilityWrites, storedCapabilities, type StoredCapability } from "../../resources/capabilities/configure.js";
+import { capabilityEffects, storedCapabilities, type StoredCapability } from "../../resources/capabilities/configure.js";
+import { commitConfig, configEffect, configRemoval, readConfigRow, type ConfigEffect } from "../../events/config-events.js";
 import {
   announceGroupSchema,
   botReplyTemplatesSchema,
@@ -85,7 +87,7 @@ import {
   normalizeHaUrl,
   openHaConnection,
   resolveHaConnection,
-  writeHaConnection,
+  haConnectionEffect,
   type StoredHaConnection,
 } from "../../resources/capabilities/ha-connections.js";
 import { afterHaChange, scheduleReadAccess } from "./merchant-ha.js";
@@ -96,7 +98,7 @@ import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
 import { assertBillablePlan } from "./merchant-resource-groups.js";
-import { releaseBotTokenStatement } from "../../resources/bot.js";
+import { botTokenRelease, botTokenRevocation } from "../../resources/bot.js";
 
 /** Restore pre-fork merchant machine discovery and audit-history contracts. */
 export const merchantResourceRouter = new Hono<AppBindings>();
@@ -597,7 +599,10 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
   if (!await programGroupsExist(c.env.DB, shopId, nextHost.data.programs)) jsonError(422, "所选身份组不存在", "IDENTITY_GROUP_NOT_FOUND");
   const stored = await storedCapabilities(c.env.DB, shopId, device.id);
   stored.set("host", { config: nextHost.data, secrets: {}, credentialHash: null });
-  await c.env.DB.batch(capabilityWrites(c.env.DB, { shopId, deviceId: device.id, next: stored, now: new Date() }));
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "resource.updated", name: device.name, resourceId: device.id,
+    effects: await capabilityEffects(c.env.DB, { shopId, deviceId: device.id, resourceName: device.name, next: stored }),
+  });
   await syncNodeConfig(c.env.DB, c.env, shopId, nodeId);
   if (existing?.nodeId && existing.nodeId !== nodeId) {
     await syncNodeConfig(c.env.DB, c.env, shopId, existing.nodeId);
@@ -1143,18 +1148,20 @@ async function nextCapabilities(
   hostToken: string | null;
   iotToken: string | null;
   connections: StoredHaConnection[];
-  nodeStatements: D1BoundStatementLike[];
+  nodeEffects: Array<ConfigEffect | null>;
   syncNodes: Set<string>;
   iotChanged: boolean;
   selfIotNodeId: string | null;
 }> {
   const next = new Map(stored);
-  const seal = (value: string) => encryptSecret(value, encryptionKey(c));
+  /** The sealed value to keep: the same one when the value is what is already sealed, so saving it again changes nothing. */
+  const seal = async (value: string, previous: string | undefined) =>
+    previous && await decryptSecret(previous, encryptionKey(c)).catch(() => null) === value
+      ? previous : encryptSecret(value, encryptionKey(c));
   const connections: StoredHaConnection[] = [];
-  const nodeStatements: D1BoundStatementLike[] = [];
+  const nodeEffects: Array<ConfigEffect | null> = [];
   const syncNodes = new Set<string>();
   let iotChanged = false;
-  const now = new Date();
 
   const previousHa = async (capability: StoredCapability | undefined): Promise<{ url: string; token: string } | null> => {
     if (!capability) return null;
@@ -1234,9 +1241,7 @@ async function nextCapabilities(
         jsonError(409, `该 IoT 控制器仍被「${refs.join("、")}」引用，请先解除引用后再移除`, "NODE_IN_USE");
       }
       if (iotBefore.nodeId === `iot_${machineId}`) {
-        nodeStatements.push(c.env.DB.prepare(
-          "DELETE FROM shop_nodes WHERE shop_id=? AND id=? AND kind='iot'",
-        ).bind(shopId, iotBefore.nodeId));
+        nodeEffects.push(await nodeRemoval(c.env.DB, shopId, iotBefore.nodeId, "iot"));
       }
       iotChanged = true;
     }
@@ -1277,7 +1282,7 @@ async function nextCapabilities(
       haWatch,
       ble: { enabled: bleEnabled, beaconId, txPower, rssiThreshold },
     });
-    nodeStatements.push(await iotNodeSyncStatement(c.env.DB, {
+    nodeEffects.push(await iotNodeSyncEffect(c.env.DB, {
       shopId,
       machineName,
       machineEnabled,
@@ -1285,7 +1290,6 @@ async function nextCapabilities(
       channel,
       credentialHash,
       iot: parsedIot,
-      now,
     }));
     selfIotNodeId = nodeId;
     syncNodes.add(nodeId);
@@ -1295,7 +1299,7 @@ async function nextCapabilities(
     // Keep node name / enabled synced when machine metadata changes.
     const existingNode = await getNode(c.env.DB, shopId, iotBefore.nodeId).catch(() => null);
     if (existingNode) {
-      nodeStatements.push(await iotNodeSyncStatement(c.env.DB, {
+      nodeEffects.push(await iotNodeSyncEffect(c.env.DB, {
         shopId,
         machineName,
         machineEnabled,
@@ -1303,7 +1307,6 @@ async function nextCapabilities(
         channel: existingNode.channel,
         credentialHash: null,
         iot: iotBefore,
-        now,
       }));
       syncNodes.add(iotBefore.nodeId);
     }
@@ -1316,9 +1319,7 @@ async function nextCapabilities(
   if (body.host === null) {
     if (hostBefore?.nodeId) {
       if (hostBefore.nodeId === `ln_${machineId}`) {
-        nodeStatements.push(c.env.DB.prepare(
-          "DELETE FROM shop_nodes WHERE shop_id=? AND id=? AND kind='launcher'",
-        ).bind(shopId, hostBefore.nodeId));
+        nodeEffects.push(await nodeRemoval(c.env.DB, shopId, hostBefore.nodeId, "launcher"));
       } else {
         syncNodes.add(hostBefore.nodeId);
       }
@@ -1351,14 +1352,13 @@ async function nextCapabilities(
       credentialHash = await hashNodeToken(hostToken);
     }
     const channel = existingNode?.channel ?? mintNodeChannel("launcher");
-    nodeStatements.push(await launcherNodeSyncStatement(c.env.DB, {
+    nodeEffects.push(await launcherNodeSyncEffect(c.env.DB, {
       shopId,
       machineName,
       machineEnabled,
       nodeId,
       channel,
       credentialHash,
-      now,
     }));
     if (hostBefore?.nodeId && hostBefore.nodeId !== nodeId) syncNodes.add(hostBefore.nodeId);
     syncNodes.add(nodeId);
@@ -1366,14 +1366,13 @@ async function nextCapabilities(
   } else if (hostBefore) {
     const existingNode = await getNode(c.env.DB, shopId, hostBefore.nodeId).catch(() => null);
     if (existingNode) {
-      nodeStatements.push(await launcherNodeSyncStatement(c.env.DB, {
+      nodeEffects.push(await launcherNodeSyncEffect(c.env.DB, {
         shopId,
         machineName,
         machineEnabled,
         nodeId: hostBefore.nodeId,
         channel: existingNode.channel,
         credentialHash: null,
-        now,
       }));
     }
   }
@@ -1383,10 +1382,10 @@ async function nextCapabilities(
   const beforeIo = io?.config as Partial<HinataConfig> | undefined;
   const secrets = { ...io?.secrets };
   if (body.hinataUrl !== undefined) {
-    if (body.hinataUrl) secrets.url = await seal(body.hinataUrl); else delete secrets.url;
+    if (body.hinataUrl) secrets.url = await seal(body.hinataUrl, secrets.url); else delete secrets.url;
   }
   if (body.hinataPassword !== undefined) {
-    if (body.hinataPassword) secrets.password = await seal(body.hinataPassword); else delete secrets.password;
+    if (body.hinataPassword) secrets.password = await seal(body.hinataPassword, secrets.password); else delete secrets.password;
   }
   const transport = body.relayConnection ?? (body.hinataNodeId ? "embedded" : undefined) ?? beforeIo?.transport ?? "external";
   let relayToken: string | null = null;
@@ -1404,8 +1403,8 @@ async function nextCapabilities(
       if (body.rotateRelayToken || !boundNode.hasToken) {
         relayToken = `prism_io_${randomToken(32)}`;
         credentialHash = await sha256Hex(relayToken);
-        nodeStatements.push(await hinataNodeSyncStatement(c.env.DB, {
-          shopId, machineId, machineName: boundNode.name, machineEnabled, nodeId, channel, credentialHash, now,
+        nodeEffects.push(await hinataNodeSyncEffect(c.env.DB, {
+          shopId, machineId, machineName: boundNode.name, machineEnabled, nodeId, channel, credentialHash,
         }));
       }
     } else {
@@ -1418,16 +1417,14 @@ async function nextCapabilities(
       } else if (!existingNode && io?.credentialHash) {
         credentialHash = io.credentialHash;
       }
-      nodeStatements.push(await hinataNodeSyncStatement(c.env.DB, {
-        shopId, machineId, machineName, machineEnabled, nodeId, channel, credentialHash, now,
+      nodeEffects.push(await hinataNodeSyncEffect(c.env.DB, {
+        shopId, machineId, machineName, machineEnabled, nodeId, channel, credentialHash,
       }));
     }
     next.set("hinata_io", { config: { transport, keys: [], nodeId, channel }, secrets, credentialHash: null });
   } else {
     if (beforeIo?.transport === "embedded" && (!beforeIo.nodeId || beforeIo.nodeId === `io_${machineId}`)) {
-      nodeStatements.push(c.env.DB.prepare(
-        "DELETE FROM shop_nodes WHERE shop_id=? AND id=? AND kind='hinata_io'",
-      ).bind(shopId, `io_${machineId}`));
+      nodeEffects.push(await nodeRemoval(c.env.DB, shopId, `io_${machineId}`, "hinata_io"));
     }
     if (secrets.url) {
       next.set("hinata_io", { config: { transport, keys: [] }, secrets, credentialHash: null });
@@ -1591,7 +1588,7 @@ async function nextCapabilities(
     if (clash) jsonError(409, clash, "GPIO_PIN_CONFLICT");
   }
 
-  return { next, relayToken, hostToken, iotToken, connections, nodeStatements, syncNodes, iotChanged, selfIotNodeId };
+  return { next, relayToken, hostToken, iotToken, connections, nodeEffects, syncNodes, iotChanged, selfIotNodeId };
 }
 
 async function nextBot(
@@ -1599,19 +1596,16 @@ async function nextBot(
   next: Map<CapabilityId, StoredCapability>, body: MachineInput, name: string,
 ) {
   const before = stored.get("bot")?.config as BotConfig | undefined;
-  const statements: D1BoundStatementLike[] = [];
+  const effects: Array<ConfigEffect | null> = [];
   const now = new Date().toISOString();
-  const revoke = (tokenId: string) => statements.push(c.env.DB.prepare(
-    "UPDATE api_tokens SET status='revoked',revoked_at=? WHERE shop_id=? AND id=? AND status='active'",
-  ).bind(now, shopId, tokenId));
   if (body.bot === null) {
     next.delete("bot");
     // Another resource may hold the same credential; unbinding this one must not cut it off.
-    if (before) statements.push(releaseBotTokenStatement(c.env.DB, shopId, before.tokenId, machineId, now));
-    return { statements, token: null as string | null };
+    if (before) effects.push(await botTokenRelease(c.env.DB, shopId, before.tokenId, machineId, now));
+    return { effects, token: null as string | null };
   }
-  if (body.bot === undefined && !body.rotateBotToken) return { statements, token: null as string | null };
-  if (!before && body.bot === undefined) return { statements, token: null as string | null };
+  if (body.bot === undefined && !body.rotateBotToken) return { effects, token: null as string | null };
+  if (!before && body.bot === undefined) return { effects, token: null as string | null };
   if (body.bot?.doorResourceId) {
     const door = await c.env.DB.prepare(
       "SELECT 1 FROM device_capabilities WHERE shop_id=? AND device_id=? AND capability='door'",
@@ -1622,15 +1616,15 @@ async function nextBot(
   let token: string | null = null;
   if (!tokenId || body.rotateBotToken) {
     token = `prism_integration_${randomToken(32)}`;
-    if (tokenId) revoke(tokenId);
+    if (tokenId) effects.push(await botTokenRevocation(c.env.DB, shopId, tokenId, now));
     tokenId = crypto.randomUUID();
-    statements.push(c.env.DB.prepare(
-      "INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES (?,?,?,'integration','prism_integration',?,'active',?)",
-    ).bind(shopId, tokenId, name, await sha256Hex(token), now));
+    effects.push(configEffect("api_token", { id: tokenId }, name, null, {
+      label: name, role: "integration", token_prefix: "prism_integration", token_hash: await sha256Hex(token), status: "active",
+    }));
   }
   const config = capabilities.bot.config.parse({ ...before, ...body.bot, tokenId });
   next.set("bot", { config, secrets: {}, credentialHash: null });
-  return { statements, token };
+  return { effects, token };
 }
 
 async function nextBinding(c: C, shopId: string, machineId: string | null, body: MachineInput) {
@@ -1683,7 +1677,7 @@ async function changeResource(c: C, machineId?: string) {
     hostToken,
     iotToken,
     connections,
-    nodeStatements,
+    nodeEffects,
     syncNodes,
     iotChanged,
     selfIotNodeId,
@@ -1697,7 +1691,7 @@ async function changeResource(c: C, machineId?: string) {
   }
 
   // Optional resource-level location verification override.
-  const locationStatements: D1BoundStatementLike[] = [];
+  let locationEffect: ConfigEffect | null = null;
   if (body.locationOverride !== undefined) {
     const existingLoc = await readShopLocationSettings(c.env.DB, shopId);
     let override = body.locationOverride;
@@ -1711,7 +1705,7 @@ async function changeResource(c: C, machineId?: string) {
       override = { ...override, beaconNodeId: resolvedBeacon };
     }
     const updatedLoc = withResourceLocationOverride(existingLoc, id, override);
-    locationStatements.push(writeShopLocationSettingsStatement(c.env.DB, shopId, updatedLoc));
+    locationEffect = await locationSettingsEffect(c.env.DB, shopId, existingLoc, updatedLoc, name);
   }
 
   const capacity = binding.capacity ?? (next.has("table") ? 4 : (next.has("hinata_io") || next.has("coin")) ? 1 : 0);
@@ -1720,24 +1714,23 @@ async function changeResource(c: C, machineId?: string) {
     jsonError(409, "请先让玩家下桌再修改桌游配置", "TABLE_IN_USE");
   const aliases = [...new Set((body.aliases ?? current?.aliases ?? []).map((x) => x.trim()).filter(Boolean))];
   const kind = body.kind ?? current?.kind ?? "machine";
-  const identity = current
-    ? c.env.DB.prepare(
-      `UPDATE machines SET name=?,enabled=?,kind=?,aliases_json=?,resource_group_id=?,pricing_config_override_id=?,
-         capacity=?,occupancy_minutes=?,updated_at=CURRENT_TIMESTAMP
-       WHERE id=? AND shop_id=?`,
-    ).bind(name, enabled, kind, JSON.stringify(aliases), binding.groupId, binding.overrideId, capacity, binding.occupancyMinutes, id, shopId)
-    : c.env.DB.prepare(
-      `INSERT INTO machines(id,public_id,shop_id,name,enabled,kind,aliases_json,hinata_url_encrypted,resource_group_id,pricing_config_override_id,capacity,occupancy_minutes)
-       VALUES (?,?,?,?,?,?,?,'',?,?,?,?)`,
-    ).bind(id, randomToken(12), shopId, name, enabled, kind, JSON.stringify(aliases), binding.groupId, binding.overrideId, capacity, binding.occupancyMinutes);
-  const write = () => c.env.DB.batch([
-    identity,
-    ...connections.map((connection) => writeHaConnection(c.env.DB, shopId, connection)),
-    ...nodeStatements,
-    ...capabilityWrites(c.env.DB, { shopId, deviceId: id, next, now: new Date() }),
-    ...bot.statements,
-    ...locationStatements,
-  ]);
+  const row = {
+    name, enabled, kind, aliases_json: JSON.stringify(aliases), resource_group_id: binding.groupId,
+    pricing_config_override_id: binding.overrideId, capacity, occupancy_minutes: binding.occupancyMinutes,
+  };
+  const storedRow = current ? await readConfigRow(c.env.DB, shopId, "resource", { id }) : null;
+  const effects = [
+    configEffect("resource", { id }, name, storedRow, current ? row : { public_id: randomToken(12), hinata_url_encrypted: "", ...row }),
+    ...await Promise.all(connections.map((connection) => haConnectionEffect(c.env.DB, shopId, connection))),
+    ...nodeEffects,
+    ...await capabilityEffects(c.env.DB, { shopId, deviceId: id, resourceName: name, next }),
+    ...bot.effects,
+    locationEffect,
+  ];
+  const write = () => commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: current ? "resource.updated" : "resource.created",
+    name, resourceId: id, effects,
+  });
   // Changing an existing resource's plan or its table's game plan is a price change.
   if (current && (body.pricingConfigOverrideId !== undefined || body.table !== undefined)) {
     await recordBindingEdit(c.env.DB, shopId, user.id, write);
@@ -1772,8 +1765,8 @@ merchantResourceRouter.patch("/machines/:id", (c) => changeResource(c, c.req.par
 merchantResourceRouter.delete("/machines/:id", async (c) => {
   const user = requireUser(c), id = c.req.param("id");
   const machine = await c.env.DB.prepare(
-    "SELECT id,shop_id FROM machines WHERE id=?",
-  ).bind(id).first<{ id: string; shop_id: string }>();
+    "SELECT id,shop_id,name FROM machines WHERE id=?",
+  ).bind(id).first<{ id: string; shop_id: string; name: string }>();
   if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
   await assertResourceShop(c, user, machine.shop_id);
   if (!await canConfigureResource(c, user, machine.shop_id))
@@ -1802,28 +1795,23 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
   ).bind(machine.shop_id, id).first<{ tokenId: string | null }>();
 
   const existingLoc = await readShopLocationSettings(c.env.DB, machine.shop_id);
-  const locCleanup = id in existingLoc.resources
-    ? [writeShopLocationSettingsStatement(c.env.DB, machine.shop_id, withResourceLocationOverride(existingLoc, id, null))]
-    : [];
 
-  await c.env.DB.batch([
-    ...(botToken?.tokenId ? [releaseBotTokenStatement(c.env.DB, machine.shop_id, botToken.tokenId, id, new Date().toISOString())] : []),
-    c.env.DB.prepare("DELETE FROM machine_tickets WHERE machine_id=?").bind(id),
-    c.env.DB.prepare("DELETE FROM device_capabilities WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
-    // An event that changed something stays, and keeps saying where it happened.
-    c.env.DB.prepare(`UPDATE shop_events SET device_id=NULL, payload_json=json_insert(payload_json, '$.resourceName',
-      (SELECT name FROM machines WHERE shop_id=?1 AND id=?2)) WHERE shop_id=?1 AND device_id=?2 AND effects_json IS NOT NULL`).bind(machine.shop_id, id),
-    c.env.DB.prepare("DELETE FROM shop_events WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
-    c.env.DB.prepare("DELETE FROM device_state WHERE shop_id=? AND device_id=?").bind(machine.shop_id, id),
-    c.env.DB.prepare("DELETE FROM resource_shop_stock WHERE shop_id=? AND resource_id=?").bind(machine.shop_id, id),
-    c.env.DB.prepare("DELETE FROM resource_shop_receipts WHERE shop_id=? AND resource_id=?").bind(machine.shop_id, id),
-    c.env.DB.prepare("DELETE FROM machines WHERE id=? AND shop_id=?").bind(id, machine.shop_id),
-    // Remove auto-owned 1:1 edge nodes belonging to this resource.
-    c.env.DB.prepare("DELETE FROM shop_nodes WHERE shop_id=? AND id=? AND kind='hinata_io'").bind(machine.shop_id, `io_${id}`),
-    c.env.DB.prepare("DELETE FROM shop_nodes WHERE shop_id=? AND id=? AND kind='launcher'").bind(machine.shop_id, `ln_${id}`),
-    c.env.DB.prepare("DELETE FROM shop_nodes WHERE shop_id=? AND id=? AND kind='iot'").bind(machine.shop_id, `iot_${id}`),
-    ...locCleanup,
-  ]);
+  await commitConfig({
+    // The resource is gone with this, so the event names it rather than pointing at it.
+    db: c.env.DB, env: c.env, shopId: machine.shop_id, editor: user, event: "resource.deleted", name: machine.name,
+    effects: [
+      botToken?.tokenId ? await botTokenRelease(c.env.DB, machine.shop_id, botToken.tokenId, id, new Date().toISOString()) : null,
+      ...await capabilityEffects(c.env.DB, { shopId: machine.shop_id, deviceId: id, resourceName: machine.name, next: new Map() }),
+      await configRemoval(c.env.DB, machine.shop_id, "resource", { id }, machine.name),
+      // Remove auto-owned 1:1 edge nodes belonging to this resource.
+      await nodeRemoval(c.env.DB, machine.shop_id, `io_${id}`, "hinata_io"),
+      await nodeRemoval(c.env.DB, machine.shop_id, `ln_${id}`, "launcher"),
+      await nodeRemoval(c.env.DB, machine.shop_id, `iot_${id}`, "iot"),
+      id in existingLoc.resources
+        ? await locationSettingsEffect(c.env.DB, machine.shop_id, existingLoc, withResourceLocationOverride(existingLoc, id, null), machine.name)
+        : null,
+    ],
+  });
 
   const syncAfterDelete = new Set<string>();
   const oldHost = priorCaps.get("host")?.config as HostConfig | undefined;

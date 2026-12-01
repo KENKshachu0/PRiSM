@@ -1,0 +1,83 @@
+/**
+ * Editing a shop's setup: each row edited is a `config` effect, and what one person saved at once is one event with all of
+ * them. A row left as it was is no effect, and saving nothing new is no event.
+ */
+import type { D1DatabaseLike } from "@prism/adapter-d1";
+import { configChanges, type ConfigEntity, type ConfigRow, type EventEffect } from "@prism/core";
+import { configTables } from "@prism/storage-sql";
+import type { Env } from "../bindings.js";
+import { writableStaffOfAccount } from "../middleware/auth.js";
+import { shopRepositories } from "./shop-repositories.js";
+
+export type ConfigEffect = Extract<EventEffect, { kind: "config" }>;
+export type ConfigKey = Readonly<Record<string, string>>;
+
+/** A row as stored, without its shop and its key; `null` when there is none. */
+export async function readConfigRow(db: D1DatabaseLike, shopId: string, entity: ConfigEntity, key: ConfigKey): Promise<ConfigRow | null> {
+  const spec = configTables[entity];
+  const row = await db.prepare(`SELECT * FROM ${spec.table} WHERE shop_id = ? AND ${spec.keys.map((column) => `${column} = ?`).join(" AND ")}`)
+    .bind(shopId, ...spec.keys.map((column) => key[column]!))
+    .first<Record<string, string | number | null>>();
+  if (!row) return null;
+  const { shop_id: _shop, ...columns } = row;
+  for (const column of spec.keys) delete columns[column];
+  return columns;
+}
+
+/** The effect taking a row from `before` to `after`, or `null` when nothing an event tells of would differ. */
+export function configEffect(entity: ConfigEntity, key: ConfigKey, name: string, before: ConfigRow | null, after: ConfigRow | null): ConfigEffect | null {
+  if (before === null && after === null) return null;
+  if (before && after && !configChanges(entity, before, after).length) return null;
+  return { kind: "config", entity, key, name, before, after };
+}
+
+/** The effect making a stored row `after`: adding it, or editing the columns `after` names. */
+export async function configUpsert(
+  db: D1DatabaseLike, shopId: string, entity: ConfigEntity, key: ConfigKey, name: string,
+  after: ConfigRow, created: ConfigRow = {},
+): Promise<ConfigEffect | null> {
+  const before = await readConfigRow(db, shopId, entity, key);
+  return configEffect(entity, key, name, before, before ? after : { ...created, ...after });
+}
+
+/** The effect removing a stored row, or `null` when there is none. */
+export async function configRemoval(db: D1DatabaseLike, shopId: string, entity: ConfigEntity, key: ConfigKey, name: string): Promise<ConfigEffect | null> {
+  return configEffect(entity, key, name, await readConfigRow(db, shopId, entity, key), null);
+}
+
+export type ConfigEditor = { id: string; displayName: string };
+
+/**
+ * Writes what one person saved as one event. Answers whether anything differed: when nothing did, nothing is written and
+ * nothing happened.
+ */
+export async function commitConfig(input: {
+  db: D1DatabaseLike;
+  env: Env;
+  shopId: string;
+  /** Who saved it, as their platform account. */
+  editor: ConfigEditor;
+  event: string;
+  /** What the log calls the thing edited. */
+  name: string;
+  /** The resource edited, so that it shows in that resource's history. Not for one being removed. */
+  resourceId?: string;
+  effects: ReadonlyArray<ConfigEffect | null>;
+}): Promise<boolean> {
+  const effects = input.effects.filter((effect): effect is ConfigEffect => !!effect);
+  if (!effects.length) return false;
+  // A platform administrator who works at no shop is still told apart by their account.
+  const staffId = await writableStaffOfAccount(input.db, input.shopId, input.editor) ?? `user:${input.editor.id}`;
+  await shopRepositories({ db: input.db, env: input.env, shopId: input.shopId }).events.commit({
+    id: crypto.randomUUID(),
+    name: input.event,
+    // Not a device's own capability: nobody is seen at a resource by editing it.
+    capability: "config",
+    playerId: null,
+    staffId,
+    ...(input.resourceId ? { resourceId: input.resourceId } : {}),
+    payload: { name: input.name, operatorName: input.editor.displayName },
+    occurredAt: new Date(),
+  }, effects);
+  return true;
+}

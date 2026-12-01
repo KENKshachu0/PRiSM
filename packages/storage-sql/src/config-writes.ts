@@ -1,0 +1,83 @@
+import type { ConfigEntity, ConfigRow } from "@prism/core";
+import type { SqlStatement, SqlValue } from "./repositories";
+
+type ConfigTable = {
+  table: string;
+  /** The columns of `key`, besides the shop. */
+  keys: readonly string[];
+  /** How the table writes when a row last changed: an ISO time, or SQLite's own form. */
+  updatedAt?: "iso" | "sql";
+  /** The table's creation time, filled in for a new row. */
+  createdAt?: "iso";
+  /** What goes with a row when it is removed; it runs before the row itself does. */
+  remove?: (shop: string, key: Readonly<Record<string, string>>) => SqlStatement[];
+};
+
+/** Everything a resource keeps beside its own row, which goes when it does. */
+function resourceRemoval(shop: string, key: Readonly<Record<string, string>>): SqlStatement[] {
+  const id = key.id!;
+  const statement = (sql: string, params: SqlValue[] = [id]): SqlStatement => ({ sql, params });
+  return [
+    // A ticket names no shop of its own; the resource's does.
+    statement(`DELETE FROM machine_tickets WHERE machine_id IN (SELECT id FROM machines WHERE shop_id = ${shop} AND id = ?)`),
+    // An event that changed something stays, and keeps saying where it happened.
+    statement(`UPDATE shop_events SET device_id = NULL, payload_json = json_insert(payload_json, '$.resourceName',
+      (SELECT name FROM machines WHERE shop_id = ${shop} AND id = ?)) WHERE shop_id = ${shop} AND device_id = ? AND effects_json IS NOT NULL`, [id, id]),
+    statement(`DELETE FROM shop_events WHERE shop_id = ${shop} AND device_id = ?`),
+    statement(`DELETE FROM device_state WHERE shop_id = ${shop} AND device_id = ?`),
+    statement(`DELETE FROM resource_shop_stock WHERE shop_id = ${shop} AND resource_id = ?`),
+    statement(`DELETE FROM resource_shop_receipts WHERE shop_id = ${shop} AND resource_id = ?`),
+  ];
+}
+
+const settings: ConfigTable = { table: "app_settings", keys: ["key"], updatedAt: "iso" };
+
+/** Where each thing a config effect changes is kept. */
+export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
+  resource: { table: "machines", keys: ["id"], updatedAt: "sql", remove: resourceRemoval },
+  capability: { table: "device_capabilities", keys: ["device_id", "capability"], updatedAt: "iso", createdAt: "iso" },
+  resource_group: { table: "resource_groups", keys: ["id"], updatedAt: "iso", createdAt: "iso" },
+  node: { table: "shop_nodes", keys: ["id"], updatedAt: "iso", createdAt: "iso" },
+  api_token: { table: "api_tokens", keys: ["id"], createdAt: "iso" },
+  ha_connection: settings,
+  location_settings: settings,
+};
+
+/** The statements that take a row from `before` to `after`. `differs` says which columns the writer must set. */
+export function configStatements(
+  shop: string,
+  input: { entity: ConfigEntity; key: Readonly<Record<string, string>>; before: ConfigRow | null; after: ConfigRow | null },
+  at: Date,
+): SqlStatement[] {
+  const { entity, key, before, after } = input;
+  const spec = configTables[entity];
+  const keyed = spec.keys.map((column) => {
+    const value = key[column];
+    if (value === undefined) throw new Error(`A ${entity} change names no ${column}.`);
+    return value;
+  });
+  const where = `shop_id = ${shop} AND ${spec.keys.map((column) => `${column} = ?`).join(" AND ")}`;
+  if (after === null) return [...(spec.remove?.(shop, key) ?? []), { sql: `DELETE FROM ${spec.table} WHERE ${where}`, params: keyed }];
+  const columns = Object.keys(after).filter((column) => before === null || after[column] !== before[column]);
+  const unsafe = columns.find((column) => !/^[a-z_]+$/.test(column));
+  if (unsafe) throw new Error(`${unsafe} is not a column.`);
+  const stamp = at.toISOString();
+  const values: SqlValue[] = columns.map((column) => after[column]!);
+  if (before === null) {
+    const stamps = [spec.createdAt && !("created_at" in after) ? "created_at" : null, spec.updatedAt === "iso" && !("updated_at" in after) ? "updated_at" : null]
+      .filter((column): column is string => !!column);
+    const names = [...spec.keys, ...columns, ...stamps];
+    return [{
+      // A row added meanwhile breaks the table's uniqueness here, and with it the whole commit.
+      sql: `INSERT INTO ${spec.table} (shop_id, ${names.join(", ")}) VALUES (${shop}, ${names.map(() => "?").join(", ")})`,
+      params: [...keyed, ...values, ...stamps.map(() => stamp)],
+    }];
+  }
+  const sets = columns.map((column) => `${column} = ?`);
+  if (spec.updatedAt === "sql") sets.push("updated_at = CURRENT_TIMESTAMP");
+  if (spec.updatedAt === "iso") {
+    sets.push("updated_at = ?");
+    values.push(stamp);
+  }
+  return sets.length ? [{ sql: `UPDATE ${spec.table} SET ${sets.join(", ")} WHERE ${where}`, params: [...values, ...keyed] }] : [];
+}

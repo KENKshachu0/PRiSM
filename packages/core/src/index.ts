@@ -2,6 +2,7 @@ export * from "./assets";
 export * from "./bot-announcements";
 export * from "./bot-message";
 export * from "./bot-reply-template.js";
+export * from "./config-changes";
 export * from "./device-command";
 export * from "./device-events";
 export * from "./device-legacy";

@@ -14,6 +14,7 @@
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { decryptSecret, encryptSecret, sha256Hex } from "../../crypto.js";
+import { configRemoval, configUpsert, type ConfigEffect } from "../../events/config-events.js";
 
 export const HA_CONNECTION_PREFIX = "devices.ha_connection:";
 
@@ -101,9 +102,12 @@ export function writeHaConnection(db: D1DatabaseLike, shopId: string, connection
     .bind(shopId, HA_CONNECTION_PREFIX + connection.id, JSON.stringify(connection), connection.updatedAt);
 }
 
-export function deleteHaConnection(db: D1DatabaseLike, shopId: string, id: string) {
-  return db.prepare("DELETE FROM app_settings WHERE shop_id = ? AND key = ?").bind(shopId, HA_CONNECTION_PREFIX + id);
-}
+/** The effect of someone adding or editing a connection; `writeHaConnection` is for what the platform finds out about one. */
+export const haConnectionEffect = (db: D1DatabaseLike, shopId: string, connection: StoredHaConnection): Promise<ConfigEffect | null> =>
+  configUpsert(db, shopId, "ha_connection", { key: HA_CONNECTION_PREFIX + connection.id }, connection.url, { value_json: JSON.stringify(connection) });
+
+export const haConnectionRemoval = (db: D1DatabaseLike, shopId: string, connection: StoredHaConnection): Promise<ConfigEffect | null> =>
+  configRemoval(db, shopId, "ha_connection", { key: HA_CONNECTION_PREFIX + connection.id }, connection.url);
 
 /** Decrypt a connection for use. Null when it is missing or the key cannot open it. */
 export async function openHaConnection(

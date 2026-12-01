@@ -7,6 +7,7 @@
  * read from the platform when the bot asks, never configured twice.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import { configEffect, readConfigRow, type ConfigEffect } from "../events/config-events.js";
 import { jsonError } from "../http.js";
 import { logger } from "../log.js";
 import { resourceBilledSql } from "./billed-sql.js";
@@ -35,11 +36,21 @@ export async function findBotByToken(db: D1DatabaseLike, shopId: string, tokenId
   return config.success ? { id: row.id, name: row.name, enabled: row.enabled === 1, config: config.data } : null;
 }
 
+/** The effect revoking a bot's credential, or `null` when it is not active. */
+export async function botTokenRevocation(db: D1DatabaseLike, shopId: string, tokenId: string, now: string): Promise<ConfigEffect | null> {
+  const token = await readConfigRow(db, shopId, "api_token", { id: tokenId });
+  return token?.status === "active"
+    ? configEffect("api_token", { id: tokenId }, String(token.label), token, { status: "revoked", revoked_at: now })
+    : null;
+}
+
 /** Revokes a bot's credential, unless a resource other than the one giving it up still holds it. */
-export const releaseBotTokenStatement = (db: D1DatabaseLike, shopId: string, tokenId: string, resourceId: string, now: string) =>
-  db.prepare(`UPDATE api_tokens SET status = 'revoked', revoked_at = ? WHERE shop_id = ? AND id = ? AND status = 'active'
-    AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = api_tokens.shop_id AND c.capability = 'bot'
-      AND json_extract(c.config_json, '$.tokenId') = api_tokens.id AND c.device_id != ?)`).bind(now, shopId, tokenId, resourceId);
+export async function botTokenRelease(db: D1DatabaseLike, shopId: string, tokenId: string, resourceId: string, now: string): Promise<ConfigEffect | null> {
+  const held = await db.prepare(
+    "SELECT 1 FROM device_capabilities WHERE shop_id = ? AND capability = 'bot' AND json_extract(config_json, '$.tokenId') = ? AND device_id != ?",
+  ).bind(shopId, tokenId, resourceId).first();
+  return held ? null : botTokenRevocation(db, shopId, tokenId, now);
+}
 
 /**
  * The bot resource of a connecting credential. A resource exists only because

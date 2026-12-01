@@ -1,9 +1,9 @@
 /**
- * Writing capability bindings. Reading goes through `device.ts`; this is the
- * only place that writes `device_capabilities`, so every stored config has
- * passed the catalog's schema.
+ * Editing capability bindings. Reading goes through `device.ts`; every edit
+ * is made here, so every stored config has passed the catalog's schema.
  */
-import type { D1BoundStatementLike, D1DatabaseLike } from "@prism/adapter-d1";
+import type { D1DatabaseLike } from "@prism/adapter-d1";
+import { configEffect, type ConfigEffect } from "../../events/config-events.js";
 import { capabilitySpec, legacyCoin, type CapabilityId } from "./catalog.js";
 
 /** A capability exactly as stored: secrets are still encrypted. */
@@ -61,58 +61,50 @@ export async function storedCapabilities(
 }
 
 /**
- * Statements that make the device's capabilities exactly `next`. A capability
+ * The effects that make the device's capabilities exactly `next`. A capability
  * missing from `next` is unbound. Throws when a config does not match the catalog.
+ *
+ * Each is compared with the row as stored, not as `storedCapabilities` reads
+ * it: a save also brings a row kept in an older shape to the current one.
  */
-export function capabilityWrites(
+export async function capabilityEffects(
   db: D1DatabaseLike,
   input: {
     shopId: string;
     deviceId: string;
+    /** What the log calls the resource. */
+    resourceName: string;
     next: ReadonlyMap<CapabilityId, StoredCapability>;
-    now: Date;
   },
-): D1BoundStatementLike[] {
-  const at = input.now.toISOString();
-  const statements: D1BoundStatementLike[] = [];
-  const kept: string[] = [];
+): Promise<Array<ConfigEffect | null>> {
+  const rows = (
+    await db
+      .prepare("SELECT * FROM device_capabilities WHERE shop_id = ? AND device_id = ?")
+      .bind(input.shopId, input.deviceId)
+      .all<Record<string, string | null>>()
+  ).results;
+  const before = new Map(rows.map(({ shop_id: _shop, device_id: _device, capability, ...row }) => [capability!, row]));
+  const effect = (capability: string, after: Record<string, string | null> | null) => configEffect(
+    "capability",
+    { device_id: input.deviceId, capability },
+    `${input.resourceName} · ${capabilitySpec(capability)?.label ?? capability}`,
+    before.get(capability) ?? null,
+    after,
+  );
+  const kept = new Set<string>();
+  const effects: Array<ConfigEffect | null> = [];
   for (const [id, capability] of input.next) {
     const spec = capabilitySpec(id)!;
     const config = spec.config.parse(capability.config);
     const unknownSecret = Object.keys(capability.secrets).find((name) => !spec.secrets.includes(name));
     if (unknownSecret) throw new Error(`Capability ${id} has no secret named ${unknownSecret}`);
-    kept.push(id);
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO device_capabilities
-             (shop_id, device_id, capability, config_json, secret_json, credential_hash, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(shop_id, device_id, capability) DO UPDATE SET
-             config_json = excluded.config_json,
-             secret_json = excluded.secret_json,
-             credential_hash = excluded.credential_hash,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(
-          input.shopId,
-          input.deviceId,
-          id,
-          JSON.stringify(config),
-          JSON.stringify(capability.secrets),
-          capability.credentialHash,
-          at,
-          at,
-        ),
-    );
+    kept.add(id);
+    effects.push(effect(id, {
+      config_json: JSON.stringify(config),
+      secret_json: JSON.stringify(capability.secrets),
+      credential_hash: capability.credentialHash,
+    }));
   }
-  statements.push(
-    db
-      .prepare(
-        `DELETE FROM device_capabilities
-         WHERE shop_id = ? AND device_id = ? AND capability NOT IN (SELECT value FROM json_each(?))`,
-      )
-      .bind(input.shopId, input.deviceId, JSON.stringify(kept)),
-  );
-  return statements;
+  for (const capability of before.keys()) if (!kept.has(capability)) effects.push(effect(capability, null));
+  return effects;
 }

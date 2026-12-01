@@ -6,14 +6,15 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppBindings } from "../../bindings.js";
-import { encryptSecret } from "../../crypto.js";
+import { decryptSecret, encryptSecret } from "../../crypto.js";
+import { commitConfig } from "../../events/config-events.js";
 import {
-  deleteHaConnection,
+  haConnectionEffect,
+  haConnectionRemoval,
   getHaConnection,
   listHaConnections,
   normalizeHaUrl,
   openHaConnection,
-  writeHaConnection,
   type StoredHaConnection,
 } from "../../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../../resources/capabilities/ha-read-access.js";
@@ -119,13 +120,18 @@ merchantHaRouter.patch("/ha-connections/:id", async (c) => {
   const { shopId } = await shopFromQuery(c, true);
   const body = patchInput.parse(await c.req.json());
   const connection = await connectionOf(c, shopId);
+  // The token it already has, typed again, stays as it is sealed: saving it changes nothing.
+  const newToken = body.token && await decryptSecret(connection.token, encryptionKey(c)).catch(() => null) !== body.token ? body.token : null;
   const next: StoredHaConnection = {
     ...connection,
     ...(body.url ? { url: normalizeHaUrl(body.url) } : {}),
-    ...(body.token ? { token: await encryptSecret(body.token, encryptionKey(c)) } : {}),
+    ...(newToken ? { token: await encryptSecret(newToken, encryptionKey(c)) } : {}),
     updatedAt: new Date().toISOString(),
   };
-  await writeHaConnection(c.env.DB, shopId, next).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "ha_connection.updated", name: next.url,
+    effects: [await haConnectionEffect(c.env.DB, shopId, next)],
+  });
   // A new address or token may now be an administrator's; try again.
   if (body.url || body.token) scheduleReadAccess(c, shopId, next.id);
   afterHaChange(c, shopId);
@@ -137,7 +143,10 @@ merchantHaRouter.delete("/ha-connections/:id", async (c) => {
   const { shopId } = await shopFromQuery(c, true);
   const connection = await connectionOf(c, shopId);
   if ((await usage(c, shopId)).get(connection.id)) jsonError(409, "还有设备在使用这个 Home Assistant", "HA_CONNECTION_IN_USE");
-  await deleteHaConnection(c.env.DB, shopId, connection.id).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "ha_connection.deleted", name: connection.url,
+    effects: [await haConnectionRemoval(c.env.DB, shopId, connection)],
+  });
   return c.json({ ok: true });
 });
 

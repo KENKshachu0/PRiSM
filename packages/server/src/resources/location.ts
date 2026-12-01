@@ -18,6 +18,7 @@
 import type { D1BoundStatementLike, D1DatabaseLike } from "@prism/adapter-d1";
 import { z } from "zod";
 import type { TenantShop } from "../bindings.js";
+import { configUpsert, type ConfigEffect } from "../events/config-events.js";
 import type { ShopBeaconEntry } from "./nodes.js";
 
 export const LOCATION_SETTINGS_KEY = "location.settings";
@@ -99,6 +100,15 @@ export function writeShopLocationSettingsStatement(
       }),
       now.toISOString(),
     );
+}
+
+/** The effect of one resource's save changing the location settings, or `null` when they stay as they read. */
+export async function locationSettingsEffect(
+  db: D1DatabaseLike, shopId: string, current: ShopLocationSettings, next: ShopLocationSettings, name: string,
+): Promise<ConfigEffect | null> {
+  const stored = (settings: ShopLocationSettings) => JSON.stringify({ rssiThreshold: settings.rssiThreshold, resources: settings.resources });
+  return stored(current) === stored(next) ? null
+    : configUpsert(db, shopId, "location_settings", { key: LOCATION_SETTINGS_KEY }, name, { value_json: stored(next) });
 }
 
 export function resourceLocationOverrideOf(

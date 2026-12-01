@@ -8,6 +8,7 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppBindings } from "../../bindings.js";
+import { commitConfig, configEffect, configRemoval, configUpsert } from "../../events/config-events.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
@@ -133,15 +134,14 @@ merchantNodeRouter.post("/nodes", async (c) => {
   const channel = mintNodeChannel(kind);
   const token = mintNodeToken(kind);
   const credentialHash = await hashNodeToken(token);
-  const now = new Date().toISOString();
   const enabled = parsed.data.enabled ?? true;
 
-  await c.env.DB.prepare(
-    `INSERT INTO shop_nodes (shop_id, id, kind, name, enabled, channel, credential_hash, config_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(shopId, id, kind, name, enabled ? 1 : 0, channel, credentialHash, JSON.stringify(config), now, now)
-    .run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: "node.created", name,
+    effects: [configEffect("node", { id }, name, null, {
+      kind, name, enabled: enabled ? 1 : 0, channel, credential_hash: credentialHash, config_json: JSON.stringify(config),
+    })],
+  });
 
   const created = (await getNode(c.env.DB, shopId, id))!;
   const [presented] = await presentNodes(c, shopId, [created]);
@@ -199,17 +199,14 @@ merchantNodeRouter.patch("/nodes/:id", async (c) => {
 
   const nextName = parsed.data.name ?? existing.name;
   const nextEnabled = parsed.data.enabled ?? existing.enabled;
-  const now = new Date().toISOString();
 
-  await c.env.DB.prepare(
-    `UPDATE shop_nodes
-     SET name = ?, enabled = ?, config_json = ?,
-         credential_hash = COALESCE(?, credential_hash),
-         updated_at = ?
-     WHERE shop_id = ? AND id = ?`,
-  )
-    .bind(nextName, nextEnabled ? 1 : 0, JSON.stringify(parseNodeConfig(existing.kind, nextConfig)), nextHash, now, shopId, nodeId)
-    .run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: "node.updated", name: nextName,
+    effects: [await configUpsert(c.env.DB, shopId, "node", { id: nodeId }, nextName, {
+      name: nextName, enabled: nextEnabled ? 1 : 0, config_json: JSON.stringify(parseNodeConfig(existing.kind, nextConfig)),
+      ...(nextHash ? { credential_hash: nextHash } : {}),
+    })],
+  });
 
   await syncNodeConfig(c.env.DB, c.env, shopId, nodeId);
   if (existing.kind === "iot") {
@@ -233,7 +230,10 @@ merchantNodeRouter.delete("/nodes/:id", async (c) => {
   if (bindings.length) {
     jsonError(409, `该节点仍被「${bindings[0]!.deviceName}」等资源绑定，请先解除绑定`, "NODE_IN_USE");
   }
-  await c.env.DB.prepare("DELETE FROM shop_nodes WHERE shop_id = ? AND id = ?").bind(shopId, nodeId).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: "node.deleted", name: existing.name,
+    effects: [await configRemoval(c.env.DB, shopId, "node", { id: nodeId }, existing.name)],
+  });
   return c.json({ ok: true });
 });
 

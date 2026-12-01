@@ -38,9 +38,39 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
       "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
     },
   },
-  resource_shop_receipts: {
-    writers: [`${WRITERS}shop-event-store.ts`],
-    except: { "server/src/routes/platform/merchant-resources.ts": "deleting a resource takes its rows with it; resources are not events yet" },
+  resource_shop_receipts: { writers: [`${WRITERS}shop-event-store.ts`, `${WRITERS}config-writes.ts`] },
+  machines: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/pricing-changes.ts": "a scheduled price change taking effect moves bindings; price changes are not events yet",
+      "server/src/resources/billed-sql.ts": "restoring a backup of a shop that did not bill",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+      "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
+    },
+  },
+  device_capabilities: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
+      "server/src/pricing-changes.ts": "a scheduled price change taking effect moves a table's plan; price changes are not events yet",
+      "server/src/resources/capabilities/ha-connections.ts": "brings bindings kept in an older shape onto shop connections",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet",
+      "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
+    },
+  },
+  resource_groups: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "gives a new local database its default group",
+      "server/src/pricing-changes.ts": "a scheduled price change taking effect moves a group's plan; price changes are not events yet",
+      "server/src/resources/billed-sql.ts": "restoring a backup of a shop that did not bill",
+      "server/src/resources/repository.ts": "the default group every shop starts with, laid down when it is created or restored",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+    },
+  },
+  shop_nodes: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: { "server/src/routes/platform/shops.ts": "deleting a shop takes its rows with it" },
   },
   platform_binding_codes: {
     writers: [`${WRITERS}shop-event-store.ts`],
@@ -73,10 +103,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     writers: [`${WRITERS}proof-writes.ts`],
     except: { "server/src/resources/self-service-gifts.ts": "drops refused purchases' screenshots once they are past keeping" },
   },
-  resource_shop_stock: {
-    writers: [`${WRITERS}shop-event-store.ts`],
-    except: { "server/src/routes/platform/merchant-resources.ts": "deleting a resource takes its rows with it; resources are not events yet" },
-  },
+  resource_shop_stock: { writers: [`${WRITERS}shop-event-store.ts`, `${WRITERS}config-writes.ts`] },
 };
 
 const packages = resolve(import.meta.dir, "../..");
@@ -86,20 +113,24 @@ const sources = ["core", "application", "storage-sql", "adapter-d1", "adapter-sq
   .flatMap((name) => files(resolve(packages, name, "src")))
   .map((file) => ({ path: relative(packages, file), text: readFileSync(file, "utf8") }));
 
-/** Whether this source writes the table: an `INSERT INTO`, `UPDATE … SET` or `DELETE FROM` naming it. */
-const writes = (text: string, table: string) =>
-  new RegExp(`(INSERT(\\s+OR\\s+\\w+)?\\s+INTO|DELETE\\s+FROM)\\s+${table}\\b|UPDATE\\s+${table}\\s+(AS\\s+\\w+\\s+)?SET\\b`, "i").test(text);
+/**
+ * Whether this source writes the table: an `INSERT INTO`, `UPDATE … SET` or `DELETE FROM` naming it. The config writer
+ * builds its statements instead, for the table each kind of config is declared to be kept in.
+ */
+const writes = ({ path, text }: { path: string; text: string }, table: string) =>
+  new RegExp(`(INSERT(\\s+OR\\s+\\w+)?\\s+INTO|DELETE\\s+FROM)\\s+${table}\\b|UPDATE\\s+${table}\\s+(AS\\s+\\w+\\s+)?SET\\b`, "i").test(text)
+  || (path === `${WRITERS}config-writes.ts` && new RegExp(`\\btable: "${table}"`).test(text));
 
 test("what events own is written by their writers alone", () => {
   const strays = Object.entries(OWNED).flatMap(([table, { writers, except }]) => sources
-    .filter(({ path, text }) => writes(text, table) && !writers.includes(path) && !except?.[path])
+    .filter((source) => writes(source, table) && !writers.includes(source.path) && !except?.[source.path])
     .map(({ path }) => `${table}: ${path}`));
   expect(strays).toEqual([]);
 });
 
 test("every writer and exception listed still writes its table", () => {
   const stale = Object.entries(OWNED).flatMap(([table, { writers, except }]) => [...writers, ...Object.keys(except ?? {})]
-    .filter((path) => !sources.some((source) => source.path === path && writes(source.text, table)))
+    .filter((path) => !sources.some((source) => source.path === path && writes(source, table)))
     .map((path) => `${table}: ${path}`));
   expect(stale).toEqual([]);
 });

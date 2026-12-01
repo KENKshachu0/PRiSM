@@ -2,10 +2,11 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { isStartablePricingKind, type PricingConfigKind } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
+import { commitConfig, configEffect, configRemoval, configUpsert } from "../../events/config-events.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
-import { ensureDefaultGroupStatement, findResourceGroup, listResourceGroups } from "../../resources/repository.js";
+import { findResourceGroup, listResourceGroups } from "../../resources/repository.js";
 import { assertResourceShop, canConfigureResource } from "./merchant-resources.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import { recordBindingEdit } from "../../pricing-changes.js";
@@ -86,12 +87,13 @@ merchantResourceGroupRouter.post("/resource-groups", async (c) => {
   const body = createInput.parse(await c.req.json());
   await configurable(c, body.shopId);
   await assertBillablePlan(c, body.shopId, body.defaultPricingConfigId);
-  const now = new Date().toISOString();
   const id = crypto.randomUUID();
-  await c.env.DB.prepare(
-    `INSERT INTO resource_groups(shop_id, id, name, enabled, default_pricing_config_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(body.shopId, id, body.name, +body.enabled, body.defaultPricingConfigId, now, now).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId: body.shopId, editor: requireUser(c), event: "resource_group.created", name: body.name,
+    effects: [configEffect("resource_group", { id }, body.name, null, {
+      name: body.name, enabled: +body.enabled, default_pricing_config_id: body.defaultPricingConfigId,
+    })],
+  });
   return c.json({ resourceGroup: (await view(c, body.shopId)).find((group) => group.id === id) }, 201);
 });
 
@@ -100,21 +102,18 @@ merchantResourceGroupRouter.patch("/resource-groups/:id", async (c) => {
   const id = c.req.param("id");
   await configurable(c, body.shopId);
   await assertBillablePlan(c, body.shopId, body.defaultPricingConfigId);
-  // The default group is edited like any other; a shop missing its row gets one.
-  if (id === DEFAULT_RESOURCE_GROUP_ID) await ensureDefaultGroupStatement(c.env.DB, body.shopId).run();
   const group = await findResourceGroup(c.env.DB, body.shopId, id);
   if (!group) jsonError(404, "没有找到这个资源组", "RESOURCE_GROUP_NOT_FOUND");
-  const write = () => c.env.DB.prepare(
-    `UPDATE resource_groups SET name = ?, enabled = ?, default_pricing_config_id = ?, updated_at = ?
-     WHERE shop_id = ? AND id = ?`,
-  ).bind(
-    body.name ?? group.name,
-    +(body.enabled ?? group.enabled),
-    body.defaultPricingConfigId === undefined ? group.defaultPricingConfigId : body.defaultPricingConfigId,
-    new Date().toISOString(),
-    body.shopId,
-    id,
-  ).run();
+  const name = body.name ?? group.name;
+  // The default group is edited like any other; a shop missing its row gets one.
+  const effect = await configUpsert(c.env.DB, body.shopId, "resource_group", { id }, name, {
+    name,
+    enabled: +(body.enabled ?? group.enabled),
+    default_pricing_config_id: body.defaultPricingConfigId === undefined ? group.defaultPricingConfigId : body.defaultPricingConfigId,
+  });
+  const write = () => commitConfig({
+    db: c.env.DB, env: c.env, shopId: body.shopId, editor: requireUser(c), event: "resource_group.updated", name, effects: [effect],
+  });
   // A change of plan is a price change: it goes into the history.
   if (body.defaultPricingConfigId !== undefined) await recordBindingEdit(c.env.DB, body.shopId, requireUser(c).id, write);
   else await write();
@@ -129,10 +128,14 @@ merchantResourceGroupRouter.delete("/resource-groups/:id", async (c) => {
   const id = c.req.param("id");
   await configurable(c, shopId);
   if (id === DEFAULT_RESOURCE_GROUP_ID) jsonError(400, "默认资源组不能删除", "RESOURCE_GROUP_DEFAULT_FIXED");
-  if (!await findResourceGroup(c.env.DB, shopId, id)) jsonError(404, "没有找到这个资源组", "RESOURCE_GROUP_NOT_FOUND");
+  const group = await findResourceGroup(c.env.DB, shopId, id);
+  if (!group) jsonError(404, "没有找到这个资源组", "RESOURCE_GROUP_NOT_FOUND");
   const used = await c.env.DB.prepare("SELECT 1 FROM machines WHERE shop_id = ? AND resource_group_id = ? LIMIT 1")
     .bind(shopId, id).first();
   if (used) jsonError(409, "请先把组内资源移到其他资源组", "RESOURCE_GROUP_IN_USE");
-  await c.env.DB.prepare("DELETE FROM resource_groups WHERE shop_id = ? AND id = ?").bind(shopId, id).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "resource_group.deleted", name: group.name,
+    effects: [await configRemoval(c.env.DB, shopId, "resource_group", { id }, group.name)],
+  });
   return c.json({ ok: true });
 });

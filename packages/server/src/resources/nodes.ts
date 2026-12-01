@@ -9,8 +9,9 @@
  * configuration (`node.setConfig`) from those bindings so edge firmware/clients
  * only ever need `url` + `token`.
  */
-import type { D1BoundStatementLike, D1DatabaseLike } from "@prism/adapter-d1";
+import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { Env } from "../bindings.js";
+import { configEffect, readConfigRow, type ConfigEffect } from "../events/config-events.js";
 import { randomToken, sha256Hex } from "../crypto.js";
 import { machineRelayNamespace } from "../gateway/machine-relay-gateway.js";
 import {
@@ -161,7 +162,7 @@ export function mintNodeChannel(kind: NodeKind): string {
   return `${prefix}${randomToken(16)}`;
 }
 
-async function upsertNodeStatement(
+async function nodeUpsert(
   db: D1DatabaseLike,
   input: {
     shopId: string;
@@ -172,44 +173,32 @@ async function upsertNodeStatement(
     channel: string;
     credentialHash: string | null;
     config: NodeConfig;
-    now: Date;
     preserveExistingName?: boolean;
   },
-): Promise<D1BoundStatementLike> {
-  const existing = await getNode(db, input.shopId, input.nodeId);
-  const at = input.now.toISOString();
-  const configJson = JSON.stringify(parseNodeConfig(input.kind, input.config));
-  const resolvedName = input.preserveExistingName ? (existing?.name ?? input.name) : input.name;
-  return db
-    .prepare(
-      `INSERT INTO shop_nodes (shop_id, id, kind, name, enabled, channel, credential_hash, config_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(shop_id, id) DO UPDATE SET
-         name = excluded.name,
-         enabled = excluded.enabled,
-         channel = excluded.channel,
-         config_json = excluded.config_json,
-         credential_hash = COALESCE(excluded.credential_hash, shop_nodes.credential_hash),
-         updated_at = excluded.updated_at`,
-    )
-    .bind(
-      input.shopId,
-      input.nodeId,
-      input.kind,
-      resolvedName,
-      input.enabled ? 1 : 0,
-      existing?.channel ?? input.channel,
-      input.credentialHash,
-      configJson,
-      existing?.createdAt ?? at,
-      at,
-    );
+): Promise<ConfigEffect | null> {
+  const existing = await readConfigRow(db, input.shopId, "node", { id: input.nodeId });
+  const name = input.preserveExistingName && existing ? String(existing.name) : input.name;
+  const after = {
+    name,
+    enabled: input.enabled ? 1 : 0,
+    channel: existing ? String(existing.channel) : input.channel,
+    config_json: JSON.stringify(parseNodeConfig(input.kind, input.config)),
+    // A save that issues no new credential keeps the one the node has.
+    credential_hash: input.credentialHash ?? (existing?.credential_hash ?? null),
+  };
+  return configEffect("node", { id: input.nodeId }, name, existing, existing ? after : { kind: input.kind, ...after });
+}
+
+/** The effect removing a node of `kind`, or `null` when there is no such node. */
+export async function nodeRemoval(db: D1DatabaseLike, shopId: string, nodeId: string, kind: NodeKind): Promise<ConfigEffect | null> {
+  const existing = await readConfigRow(db, shopId, "node", { id: nodeId });
+  return existing?.kind === kind ? configEffect("node", { id: nodeId }, String(existing.name), existing, null) : null;
 }
 
 /**
  * Keep a direct-connected `hinata_io` capability synchronized with its `shop_nodes` row.
  */
-export async function hinataNodeSyncStatement(
+export async function hinataNodeSyncEffect(
   db: D1DatabaseLike,
   input: {
     shopId: string;
@@ -219,11 +208,10 @@ export async function hinataNodeSyncStatement(
     nodeId: string;
     channel: string;
     credentialHash: string | null;
-    now: Date;
   },
-): Promise<D1BoundStatementLike> {
+): Promise<ConfigEffect | null> {
   const existing = await getNode(db, input.shopId, input.nodeId);
-  return upsertNodeStatement(db, {
+  return nodeUpsert(db, {
     shopId: input.shopId,
     nodeId: input.nodeId,
     kind: "hinata_io",
@@ -232,13 +220,12 @@ export async function hinataNodeSyncStatement(
     channel: input.channel,
     credentialHash: input.credentialHash,
     config: existing ? existing.config : parseNodeConfig("hinata_io", {}),
-    now: input.now,
     preserveExistingName: true,
   });
 }
 
 /** Keep a resource's `host` (PRiSM Launcher) capability synchronized with its `shop_nodes` row. */
-export async function launcherNodeSyncStatement(
+export async function launcherNodeSyncEffect(
   db: D1DatabaseLike,
   input: {
     shopId: string;
@@ -247,11 +234,10 @@ export async function launcherNodeSyncStatement(
     nodeId: string;
     channel: string;
     credentialHash: string | null;
-    now: Date;
   },
-): Promise<D1BoundStatementLike> {
+): Promise<ConfigEffect | null> {
   const existing = await getNode(db, input.shopId, input.nodeId);
-  return upsertNodeStatement(db, {
+  return nodeUpsert(db, {
     shopId: input.shopId,
     nodeId: input.nodeId,
     kind: "launcher",
@@ -260,12 +246,11 @@ export async function launcherNodeSyncStatement(
     channel: existing?.channel ?? input.channel,
     credentialHash: input.credentialHash,
     config: existing ? existing.config : parseNodeConfig("launcher", {}),
-    now: input.now,
   });
 }
 
 /** Keep a resource's `iot` controller capability synchronized with its `shop_nodes` row. */
-export async function iotNodeSyncStatement(
+export async function iotNodeSyncEffect(
   db: D1DatabaseLike,
   input: {
     shopId: string;
@@ -275,11 +260,10 @@ export async function iotNodeSyncStatement(
     channel: string;
     credentialHash: string | null;
     iot: Pick<IotConfig, "haWatch" | "ble">;
-    now: Date;
   },
-): Promise<D1BoundStatementLike> {
+): Promise<ConfigEffect | null> {
   const existing = await getNode(db, input.shopId, input.nodeId);
-  return upsertNodeStatement(db, {
+  return nodeUpsert(db, {
     shopId: input.shopId,
     nodeId: input.nodeId,
     kind: "iot",
@@ -295,7 +279,6 @@ export async function iotNodeSyncStatement(
         txPower: input.iot.ble.txPower,
       },
     }),
-    now: input.now,
   });
 }
 

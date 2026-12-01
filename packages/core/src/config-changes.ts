@@ -1,0 +1,237 @@
+/**
+ * What of a shop's setup is changed through events: each entity is a row someone edits. A change is that row before and after;
+ * what the event keeps saying of it is which fields differ. A secret is only ever said to have changed.
+ */
+
+export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings";
+
+/** A row's columns as stored. A column left out of `after` is not touched. */
+export type ConfigRow = Readonly<Record<string, string | number | null>>;
+
+export type ConfigAction = "created" | "updated" | "deleted";
+
+/** One field that differs. `from` and `to` are left out where the side does not exist or is too big (`big`); a secret has neither. */
+export type ConfigFieldChange = { field: string; from?: unknown; to?: unknown; secret?: true; big?: true };
+
+/** The longest value, as JSON, an event keeps of one side of a field: its row has to stay within what the database takes. */
+const MAX_KEPT_LENGTH = 32_000;
+
+type ConfigField = {
+  /** How the log names it. */
+  label: string;
+  /** Said only to have changed. */
+  secret?: boolean;
+  /** A yes or no kept as 1 or 0. */
+  flag?: boolean;
+  /** An id nobody reads: the log names the field and no values. */
+  ref?: boolean;
+  /** JSON, compared down to this many object keys. `0` compares it whole; left out, the column is plain. */
+  json?: number;
+};
+
+/** The columns an event tells of. A column not listed is bookkeeping, such as when the row was written. */
+export const configEntities: Readonly<Record<ConfigEntity, { label: string; fields: Readonly<Record<string, ConfigField>> }>> = {
+  resource: {
+    label: "资源",
+    fields: {
+      name: { label: "名称" },
+      enabled: { label: "启用", flag: true },
+      kind: { label: "类型" },
+      aliases_json: { label: "别名", json: 0 },
+      resource_group_id: { label: "资源组", ref: true },
+      pricing_config_override_id: { label: "单独计费方案", ref: true },
+      capacity: { label: "容量" },
+      occupancy_minutes: { label: "占用分钟数" },
+    },
+  },
+  capability: {
+    label: "能力",
+    fields: {
+      config_json: { label: "设置", json: 1 },
+      secret_json: { label: "密钥", secret: true },
+      credential_hash: { label: "接入凭据", secret: true },
+    },
+  },
+  resource_group: {
+    label: "资源组",
+    fields: {
+      name: { label: "名称" },
+      enabled: { label: "启用", flag: true },
+      default_pricing_config_id: { label: "默认计费方案", ref: true },
+    },
+  },
+  node: {
+    label: "硬件节点",
+    fields: {
+      kind: { label: "类型" },
+      name: { label: "名称" },
+      enabled: { label: "启用", flag: true },
+      channel: { label: "通道", secret: true },
+      credential_hash: { label: "接入凭据", secret: true },
+      config_json: { label: "设置", json: 1 },
+    },
+  },
+  api_token: {
+    label: "接入密钥",
+    fields: {
+      label: { label: "名称" },
+      role: { label: "用途" },
+      status: { label: "状态" },
+      token_hash: { label: "密钥", secret: true },
+    },
+  },
+  ha_connection: {
+    label: "Home Assistant 连接",
+    fields: { value_json: { label: "连接", json: 1 } },
+  },
+  location_settings: {
+    label: "定位验证设置",
+    fields: { value_json: { label: "设置", json: 2 } },
+  },
+};
+
+/** What the log calls the keys inside a JSON column; one not named here goes by its own name. */
+const KEY_LABELS: Readonly<Record<string, string>> = {
+  products: "商品",
+  purchaseOptions: "购买方式",
+  announceGroups: "播报组",
+  replyTemplates: "回复文案",
+  replyGroups: "回复群",
+  playerCommands: "玩家命令",
+  staffCommands: "店员命令",
+  doorResourceId: "门锁资源",
+  idleReminderMinutes: "闲置提醒分钟数",
+  programs: "游戏程序",
+  defaultProgram: "默认程序",
+  allowedRoots: "允许目录",
+  buttons: "按键",
+  entityId: "实体",
+  connectionId: "连接",
+  lockId: "门锁",
+  url: "地址",
+  token: "控制令牌",
+  readToken: "只读令牌",
+  ble: "蓝牙信标",
+  resources: "资源定位",
+  rssiThreshold: "信号阈值",
+};
+
+/** A key holding a credential, wherever in a JSON column it sits. */
+const SECRET_KEY = /(token|secret|password|hash|channel|binding)$/i;
+/** Keys inside a JSON column that say nothing: when it was written, or its own id. */
+const SILENT_KEYS: Partial<Record<ConfigEntity, ReadonlySet<string>>> = { ha_connection: new Set(["id", "updatedAt"]) };
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().filter((key) => value[key] !== undefined).map((key) => [key, sorted(value[key])]));
+}
+
+/** Whether two values are the same, whatever order their keys were written in. */
+const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+
+/** A value as the log may keep it: every credential inside it is left out. */
+function withoutSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutSecrets);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !SECRET_KEY.test(key)).map(([key, each]) => [key, withoutSecrets(each)]));
+}
+
+const empty = (value: unknown) => value === undefined || value === null || value === ""
+  || (Array.isArray(value) && !value.length) || (isObject(value) && !Object.keys(value).length);
+
+function parsed(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+type Sides = { before: unknown; after: unknown };
+
+function compare(entity: ConfigEntity, path: string, key: string, sides: Sides, depth: number, secret: boolean): ConfigFieldChange[] {
+  const { before, after } = sides;
+  if (SILENT_KEYS[entity]?.has(key)) return [];
+  const objects = (isObject(before) || before === undefined) && (isObject(after) || after === undefined);
+  if (depth > 0 && objects && (isObject(before) || isObject(after))) {
+    const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])];
+    return keys.flatMap((each) => compare(entity, path ? `${path}.${each}` : each, each,
+      { before: (before as Record<string, unknown> | undefined)?.[each], after: (after as Record<string, unknown> | undefined)?.[each] },
+      depth - 1, secret || SECRET_KEY.test(each)));
+  }
+  if (same(before, after) || (empty(before) && empty(after))) return [];
+  if (secret) return [{ field: path, secret: true }];
+  const kept = (side: "from" | "to", value: unknown) => {
+    const told = empty(value) ? undefined : withoutSecrets(value);
+    if (told === undefined) return {};
+    return JSON.stringify(told).length > MAX_KEPT_LENGTH ? { big: true as const } : { [side]: told };
+  };
+  return [{ field: path, ...kept("from", before), ...kept("to", after) }];
+}
+
+/**
+ * The fields that differ between a row before and after a change, secrets without their values. Nothing differing means
+ * nothing happened. A JSON column's keys are told apart as `column.key`.
+ */
+export function configChanges(entity: ConfigEntity, before: ConfigRow | null, after: ConfigRow | null): ConfigFieldChange[] {
+  return Object.entries(configEntities[entity].fields).flatMap(([column, field]) => {
+    // A column left out of `after` is not being written.
+    if (before && after && !(column in after)) return [];
+    const read = (row: ConfigRow | null) => (row === null || row[column] === undefined ? undefined
+      : field.json === undefined ? row[column] : parsed(row[column]));
+    const sides = { before: read(before), after: read(after) };
+    if (field.json === undefined) {
+      return compare(entity, column, column, sides, 0, !!field.secret);
+    }
+    const changes = compare(entity, "", column, sides, field.json, !!field.secret);
+    return changes.map((change) => ({ ...change, field: change.field ? `${column}.${change.field}` : column }));
+  });
+}
+
+export function configAction(before: ConfigRow | null, after: ConfigRow | null): ConfigAction {
+  return before === null ? "created" : after === null ? "deleted" : "updated";
+}
+
+const ACTION_WORDS: Readonly<Record<ConfigAction, string>> = { created: "新增", updated: "修改", deleted: "删除" };
+
+/** A value short and plain enough to read in a log line, else `null`. */
+function readable(value: unknown, flag: boolean): string | null {
+  if (value === undefined || value === null || value === "") return "空";
+  if (flag) return value ? "开" : "关";
+  if (typeof value === "boolean") return value ? "开" : "关";
+  if (typeof value === "number") return String(value);
+  return typeof value === "string" && value.length <= 30 ? value : null;
+}
+
+/** One changed field as the log says it. */
+function said(entity: ConfigEntity, change: ConfigFieldChange, action: ConfigAction): string {
+  const [column = "", ...keys] = change.field.split(".");
+  const field = configEntities[entity].fields[column];
+  const label = keys.length ? KEY_LABELS[keys[0]!] ?? keys[0]! : field?.label ?? column;
+  if (change.secret) return `${label}改过`;
+  if (action !== "updated" || change.big || field?.ref || keys.at(-1)?.endsWith("Id")) return label;
+  const from = readable(change.from, !!field?.flag);
+  const to = readable(change.to, !!field?.flag);
+  return from === null || to === null ? label : `${label} ${from} → ${to}`;
+}
+
+/** What one config change did, as a log line: what was done to which thing, and which of its fields. */
+export function describeConfigChange(record: { entity: ConfigEntity; name: string; action: ConfigAction; changes: readonly ConfigFieldChange[] }): {
+  template: string;
+  params: Record<string, string>;
+} {
+  const fields = record.action === "updated" ? [...new Set(record.changes.map((change) => said(record.entity, change, record.action)))].join("、") : "";
+  return {
+    template: fields ? "{action}{entity}「{name}」：{fields}" : "{action}{entity}「{name}」",
+    params: {
+      action: ACTION_WORDS[record.action],
+      entity: configEntities[record.entity]?.label ?? record.entity,
+      name: record.name,
+      ...(fields ? { fields } : {}),
+    },
+  };
+}

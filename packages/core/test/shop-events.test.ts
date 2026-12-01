@@ -37,6 +37,7 @@ describe("self-declared event effect descriptors", () => {
       { kind: "cashier_card", cardKind: "felica" },
       { kind: "receipt_closed", resourceId: "k1" },
       { kind: "identity_conversion", sourceProvider: "qq", targetProvider: "onebot" },
+      { kind: "config", entity: "resource", id: "m1", name: "1 号机", action: "updated", changes: [{ field: "name", from: "旧名", to: "1 号机" }] },
     ];
 
     // Verify exhaustive coverage of all descriptor keys
@@ -64,6 +65,7 @@ describe("self-declared event effect descriptors", () => {
       ["cashier_card", "前台档案卡", "用 felica 卡建立前台档案"],
       ["receipt_closed", "兑换小票", "前台小卖铺 的小票已看过"],
       ["identity_conversion", "身份类型转换", "qq 身份改为 onebot"],
+      ["config", "配置修改", "修改资源「1 号机」：名称 旧名 → 1 号机"],
     ]);
 
     expect(described[0]!.template).toBe("{asset} {delta}");
