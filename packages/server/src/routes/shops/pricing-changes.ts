@@ -4,7 +4,7 @@ import { normalizePricingConfigDraft } from "@prism/application";
 import type { PricingBindings, PricingConfig, PricingSnapshot } from "@prism/core";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { staffPrincipal } from "../../middleware/auth.js";
+import { requireShopPermission } from "../../middleware/auth.js";
 import { getShop } from "../../middleware/tenant.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import {
@@ -60,7 +60,7 @@ const changeInput = z.object({
 
 async function writer(c: C) {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
+  const principal = await requireShopPermission(c, shop, "pricing.manage", "没有管理计费方案的权限");
   const actor = await pricingActor(c.env.DB, shop.id, { userId: c.get("user")?.id ?? null, staffId: principal.staffId });
   return { shop, actor, by: { staffId: principal.staffId }, pricing: { db: c.env.DB, env: c.env, shopId: shop.id } };
 }
@@ -93,7 +93,7 @@ async function draftOf(c: C, shop: TenantShop, body: z.infer<typeof changeInput>
 
 pricingChangesRouter.get("/", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   await applyDuePricingChanges({ db: c.env.DB, env: c.env, shopId: shop.id });
   const timeline = await pricingTimeline(c.env.DB, shop.id, {
     before: c.req.query("before") || undefined,
@@ -110,7 +110,7 @@ pricingChangesRouter.get("/", async (c) => {
 /** The price list as it will be at `at`, for a new scheduled change to start from. */
 pricingChangesRouter.get("/projected", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   await applyDuePricingChanges({ db: c.env.DB, env: c.env, shopId: shop.id });
   const at = new Date(c.req.query("at") ?? "");
   if (Number.isNaN(at.getTime())) jsonError(400, "请提供有效的时间", "INVALID_TIME");
@@ -119,7 +119,7 @@ pricingChangesRouter.get("/projected", async (c) => {
 
 pricingChangesRouter.get("/:id", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   const { entry, snapshot } = await pricingChangeDetail(c.env.DB, shop.id, c.req.param("id"));
   const baseNames = await names(c, shop);
   const planNames = { ...baseNames.plans, ...Object.fromEntries(snapshot.configs.map((config) => [config.id, config.name])) };
@@ -129,7 +129,7 @@ pricingChangesRouter.get("/:id", async (c) => {
 /** A draft that brings back the price list of this entry. */
 pricingChangesRouter.get("/:id/restore-draft", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   return c.json({ snapshot: snapshotView(await restoreDraft(c.env.DB, shop.id, c.req.param("id"))), names: await names(c, shop) });
 });
 

@@ -115,38 +115,59 @@ export function SettingsPage({
   guide?: boolean;
 }) {
   const { t } = useI18n();
-  const { shopCode, owner } = useMerchant();
+  const { shopCode, owner, can } = useMerchant();
+  const canDevices = owner || can("resources.manage");
+  const canReports = owner || can("reports.manage");
+  const visibleGroups = groups.filter(
+    (item) =>
+      owner ||
+      (item.id === "devices" && canDevices) ||
+      (item.id === "reports" && canReports),
+  );
   const request = useStaffApi();
   const [params] = useSearchParams();
   const group =
-    groups.find((item) => item.id === params.get("group")) ?? groups[0];
+    visibleGroups.find((item) => item.id === params.get("group")) ?? visibleGroups[0];
   const settings = useResource<{ settings: Settings }>(
     owner ? "settings" : null,
   );
+  const deviceSettings = useResource<{
+    settings: Pick<Settings, "operations" | "ttLockConnection">;
+  }>(canDevices ? "device-settings" : null);
   const gifts = useResource<{
     presents: { id: string; name: string; status: string }[];
   }>(owner ? "presents" : null);
   const [notice, setNotice] = useState("");
   useEffect(() => {
-    window.addEventListener("prism-shop-settings", settings.reload);
+    const reloadAll = () => {
+      if (owner) settings.reload();
+      if (canDevices) deviceSettings.reload();
+    };
+    window.addEventListener("prism-shop-settings", reloadAll);
     return () =>
-      window.removeEventListener("prism-shop-settings", settings.reload);
-  }, [settings.reload]);
+      window.removeEventListener("prism-shop-settings", reloadAll);
+  }, [owner, canDevices, settings.reload, deviceSettings.reload]);
   // Staff settings are a whole-document API; merge only this form's fields into the latest document.
   async function saveSettings(patch: Partial<Settings>) {
     const current = await request<{ settings: Settings }>("settings");
     await request("settings", "PUT", { ...current.settings, ...patch });
   }
+  async function saveDeviceSettings(
+    patch: Partial<Pick<Settings, "operations" | "ttLockConnection">>,
+  ) {
+    await request("device-settings", "PUT", patch);
+  }
   function saved(id: string) {
     setNotice(id);
-    settings.reload();
+    if (owner) settings.reload();
+    if (canDevices) deviceSettings.reload();
   }
-  if (!owner) return null;
+  if (!group) return null;
   return (
     <div className="grid gap-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <h2 className="text-xl font-semibold">{t("店铺设置")}</h2>
-        {guide && (
+        {owner && guide && (
           <Link
             className="text-sm text-ink/60 underline hover:text-ink"
             to={`/merchant/${segment(shopCode)}/guide`}
@@ -160,7 +181,7 @@ export function SettingsPage({
           aria-label={t("设置分类")}
           className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:self-start"
         >
-          {groups.map((item) => {
+          {visibleGroups.map((item) => {
             const next = new URLSearchParams(params);
             next.set("group", item.id);
             return (
@@ -189,20 +210,25 @@ export function SettingsPage({
             </p>
           )}
           {/* Keep drafts and one-time credentials mounted when changing groups. */}
-          <div hidden={group.id !== "general"}>{shopDetails}</div>
-          <BillingSettings
-            shopCode={shopCode}
-            embedded
-            section={
-              group.id === "billing" || group.id === "players"
-                ? group.id
-                : null
-            }
-          />
-          <div hidden={group.id !== "location"}>
-            {group.id === "location" && <LocationSettings shop={shop} onShopSaved={onShopSaved} />}
-          </div>
-          <div hidden={group.id !== "players"}>
+          {owner && <div hidden={group.id !== "general"}>{shopDetails}</div>}
+          {owner && (
+            <BillingSettings
+              shopCode={shopCode}
+              embedded
+              section={
+                group.id === "billing" || group.id === "players"
+                  ? group.id
+                  : null
+              }
+            />
+          )}
+          {owner && (
+            <div hidden={group.id !== "location"}>
+              {group.id === "location" && <LocationSettings shop={shop} onShopSaved={onShopSaved} />}
+            </div>
+          )}
+          {owner && (
+            <div hidden={group.id !== "players"}>
             <div className="grid gap-5">
               <BindingPromptSettings shopCode={shopCode} />
               {!settings.data ? (
@@ -286,10 +312,12 @@ export function SettingsPage({
               </details>
             </div>
           </div>
+          )}
+          {canDevices && (
           <div hidden={group.id !== "devices"}>
             <div data-tour="settings-devices-panel" className="grid gap-5">
-              {!settings.data ? (
-                <State error={settings.error} />
+              {!deviceSettings.data ? (
+                <State error={deviceSettings.error} />
               ) : (
                 <>
                   <section className="rounded-xl border border-ink/10 bg-panel p-5">
@@ -298,7 +326,7 @@ export function SettingsPage({
                       label="保存投币设置"
                       done={() => saved("devices")}
                       submit={(f) =>
-                        saveSettings({
+                        saveDeviceSettings({
                           operations: {
                             coinCooldownMs: Number(f.get("cooldown")) * 1000,
                           },
@@ -313,7 +341,7 @@ export function SettingsPage({
                           step="0.1"
                           name="cooldown"
                           defaultValue={
-                            settings.data.settings.operations.coinCooldownMs /
+                            deviceSettings.data.settings.operations.coinCooldownMs /
                             1000
                           }
                           required
@@ -325,21 +353,26 @@ export function SettingsPage({
                   <TTLockConnection
                     shopId={shop.id}
                     shopPublicId={shop.publicId}
-                    settings={settings.data.settings}
-                    reload={settings.reload}
+                    settings={deviceSettings.data.settings}
+                    reload={deviceSettings.reload}
                   />
                 </>
               )}
             </div>
           </div>
+          )}
+          {owner && (
           <div hidden={group.id !== "model"}>
             <ModelSettings key={shopCode} saved={() => saved("model")} />
           </div>
+          )}
+          {canReports && (
           <div hidden={group.id !== "reports"}>
             <ReportSettings key={shopCode} saved={() => saved("reports")} />
           </div>
-          <div hidden={group.id !== "data"}><ShopDataTransfer key={shopCode} /></div>
-          <div hidden={group.id !== "members"}>{members}</div>
+          )}
+          {owner && <div hidden={group.id !== "data"}><ShopDataTransfer key={shopCode} /></div>}
+          {owner && <div hidden={group.id !== "members"}>{members}</div>}
         </div>
       </div>
     </div>
@@ -519,7 +552,7 @@ function TTLockConnection({
 }: {
   shopId: string;
   shopPublicId: string;
-  settings: Settings;
+  settings: Pick<Settings, "ttLockConnection">;
   reload: () => void;
 }) {
   const { t } = useI18n();
@@ -578,9 +611,8 @@ function TTLockConnection({
     setSaved(false);
     setError("");
     try {
-      const current = await request<{ settings: Settings }>("settings");
-      await request("settings", "PUT", {
-        ...current.settings,
+      const current = await request<{ settings: Pick<Settings, "operations" | "ttLockConnection"> }>("device-settings");
+      await request("device-settings", "PUT", {
         ttLockConnection: {
           ...current.settings.ttLockConnection,
           baseUrl: normalizedBase || "https://cnapi.ttlock.com",

@@ -1,3 +1,5 @@
+import type { ShopPermission } from "@prism/core";
+
 export const MCP_READ_PERMISSIONS = [
   "read:players",
   "read:billing",
@@ -311,4 +313,31 @@ export function deriveEffectiveScope(
     scopes.add("offline_access");
   }
   return formatScopes(scopes);
+}
+
+/** Fine-grained shop permissions that unlock each MCP permission (OR semantics within each entry). */
+export const MCP_REQUIRED_SHOP_PERMISSIONS: Readonly<
+  Record<McpPermission, readonly ShopPermission[] | "any">
+> = Object.freeze({
+  "read:players": ["players.read", "sessions.read"],
+  "read:billing": ["pricing.read", "assets.read"],
+  "read:reports": ["reports.read", "audit.read"],
+  "read:resources": ["resources.read"],
+  "manage:authorizations": "any",
+  "write:players": ["players.manage", "players.balance"],
+  "write:sessions": ["sessions.operate"],
+  "write:billing": ["pricing.manage", "assets.manage"],
+  "write:resources": ["resources.manage"],
+  "write:devices": ["resources.operate"],
+} as const satisfies Record<McpPermission, readonly ShopPermission[] | "any">);
+
+export function mcpPermissionAllowedForShop(
+  mcpPermission: McpPermission,
+  shop: { isOwner: boolean; permissions: readonly ShopPermission[] | ReadonlySet<ShopPermission> },
+): boolean {
+  if (shop.isOwner) return true;
+  const set = shop.permissions instanceof Set ? shop.permissions : new Set(shop.permissions);
+  const req = MCP_REQUIRED_SHOP_PERMISSIONS[mcpPermission];
+  if (req === "any") return set.size > 0;
+  return req.some((perm) => set.has(perm));
 }

@@ -61,7 +61,13 @@ type DeviceFilter = "all" | "running" | "occupied" | "alert";
 
 export function DashboardPage() {
   const { t } = useI18n();
-  const { shopId, shopCode, canWrite, timeZone } = useMerchant();
+  const { shopId, shopCode, can, canAny, timeZone } = useMerchant();
+  const canReports = can("reports.read");
+  const canSessions = can("sessions.read");
+  const canResources = can("resources.read");
+  const canOperateResources = can("resources.operate");
+  const canManageResources = can("resources.manage");
+  const canHistory = canAny("reports.read", "orders.read", "audit.read");
 
   const [deviceFilter, setDeviceFilter] = useState<DeviceFilter>("all");
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -69,7 +75,7 @@ export function DashboardPage() {
 
   // Reuse analytics summary strictly for today's live operational counters.
   const analyticsResource = useResource<{ analytics?: DashboardAnalytics }>(
-    "reports/analytics?days=7",
+    canReports ? "reports/analytics?days=7" : null,
   );
   const analytics = analyticsResource.data?.analytics ?? null;
 
@@ -146,18 +152,21 @@ export function DashboardPage() {
   }, [shopId]);
 
   useEffect(() => {
+    if (!canResources) return;
     void loadDevices();
     void readOccupancy();
     const timer = setInterval(() => {
       void readOccupancy();
     }, 30_000);
     return () => clearInterval(timer);
-  }, [loadDevices, readOccupancy]);
+  }, [canResources, loadDevices, readOccupancy]);
 
-  const hasStateDevices = (devices ?? []).some((device) => {
-    const caps = resourceCapabilities(device);
-    return caps.power || caps.climate;
-  });
+  const hasStateDevices =
+    canResources &&
+    (devices ?? []).some((device) => {
+      const caps = resourceCapabilities(device);
+      return caps.power || caps.climate;
+    });
 
   useBoardLive(
     shopId,
@@ -224,19 +233,19 @@ export function DashboardPage() {
   async function refreshAll() {
     setRefreshing(true);
     setRefreshSignal((value) => value + 1);
-    analyticsResource.reload();
+    if (canReports) analyticsResource.reload();
     await Promise.all([
-      loadDevices(),
-      readOccupancy(),
+      canResources ? loadDevices() : Promise.resolve(),
+      canResources ? readOccupancy() : Promise.resolve(),
       hasStateDevices ? readStates() : Promise.resolve(),
     ]);
     setRefreshing(false);
   }
 
   const handlePlayerMutated = useCallback(() => {
-    analyticsResource.reload();
-    void readOccupancy();
-  }, [analyticsResource.reload, readOccupancy]);
+    if (canReports) analyticsResource.reload();
+    if (canResources) void readOccupancy();
+  }, [canReports, canResources, analyticsResource.reload, readOccupancy]);
 
   const todayDelta = analytics
     ? deltaIndicator(analytics.today.revenueTotal, analytics.today.yesterdayRevenueTotal)
@@ -258,13 +267,15 @@ export function DashboardPage() {
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to={`/merchant/${segment(shopCode)}/history`}
-            className={button}
-          >
-            <BarChart3 size={15} aria-hidden="true" />
-            {t("历史与统计")}
-          </Link>
+          {canHistory && (
+            <Link
+              to={`/merchant/${segment(shopCode)}/history`}
+              className={button}
+            >
+              <BarChart3 size={15} aria-hidden="true" />
+              {t("历史与统计")}
+            </Link>
+          )}
           <button
             type="button"
             className={button}
@@ -284,6 +295,8 @@ export function DashboardPage() {
 
       {/* Live Operational KPI Strip */}
       <div data-tour="dashboard-kpi-strip" className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+        {canSessions && (
+          <>
         <button
           type="button"
           onClick={() => scrollTo("dashboard-live-players")}
@@ -346,7 +359,10 @@ export function DashboardPage() {
                   : t("当前暂无未结账单")}
           </p>
         </button>
+          </>
+        )}
 
+        {canReports && (
         <Link
           to={`/merchant/${segment(shopCode)}/history`}
           className="focus-ring grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 text-left shadow-soft transition-colors hover:border-mint/40"
@@ -369,7 +385,9 @@ export function DashboardPage() {
               : "—"}
           </p>
         </Link>
+        )}
 
+        {canResources && (
         <button
           type="button"
           onClick={() => scrollTo("dashboard-devices")}
@@ -399,13 +417,15 @@ export function DashboardPage() {
           </div>
           <p className="truncate text-xs text-ink/55 tabular-nums">
             {devices
-              ? `${t("开机")} ${deviceSummary.poweredOn} · ${t("占用")} ${deviceSummary.occupied} · ${t("今日投币")} ${analytics?.today.coinCount ?? 0}`
+              ? `${t("开机")} ${deviceSummary.poweredOn} · ${t("占用")} ${deviceSummary.occupied}${canReports ? ` · ${t("今日投币")} ${analytics?.today.coinCount ?? 0}` : ""}`
               : "—"}
           </p>
         </button>
+        )}
       </div>
 
       {/* Live Devices Overview */}
+      {canResources && (
       <section
         id="dashboard-devices"
         data-tour="dashboard-devices"
@@ -520,7 +540,7 @@ export function DashboardPage() {
         ) : deviceSummary.total === 0 ? (
           <div className="grid justify-items-center gap-3 rounded-xl border border-dashed border-ink/15 px-4 py-8 text-center">
             <p className="text-sm text-ink/60">{t("还没有配置可用资源")}</p>
-            {canWrite && (
+            {canManageResources && (
               <Link
                 to={`/merchant/${segment(shopCode)}/resources?add=1`}
                 className={button}
@@ -540,15 +560,17 @@ export function DashboardPage() {
                 item={item}
                 state={states?.[item.device.id] ?? null}
                 timeZone={displayZone}
-                canWrite={canWrite}
+                canWrite={canOperateResources}
                 onOpen={() => setActing(item.device)}
               />
             ))}
           </div>
         )}
       </section>
+      )}
 
       {/* Merged Live On-Site Players Workspace */}
+      {canSessions && (
       <section
         id="dashboard-live-players"
         className="scroll-mt-6"
@@ -562,6 +584,7 @@ export function DashboardPage() {
           onMutated={handlePlayerMutated}
         />
       </section>
+      )}
 
       {acting && (() => {
         const activeActing = devices?.find((device) => device.id === acting.id) ?? acting;

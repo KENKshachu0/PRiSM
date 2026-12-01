@@ -3,7 +3,7 @@ import { z } from "zod";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { staffPrincipal } from "../../middleware/auth.js";
+import { requireShopPermission } from "../../middleware/auth.js";
 import { getShop, getShopDeps, requestOrigin } from "../../middleware/tenant.js";
 import { publishShopErrorFact, publishShopFacts } from "../../events/shop-facts.js";
 import {
@@ -72,10 +72,13 @@ export const cashierRouter = new Hono<AppBindings>();
 
 cashierRouter.use("*", async (c, next) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop, true);
-  if (staff.staffRole === "viewer" && c.req.method !== "GET" && !c.req.path.endsWith("/lookup")) {
-    jsonError(403, "只读账号不能操作前台收银", "FORBIDDEN");
-  }
+  const isRead = c.req.method === "GET" || c.req.path.endsWith("/lookup") || c.req.path.endsWith("/checkout/preview");
+  await requireShopPermission(
+    c,
+    shop,
+    isRead ? "sessions.read" : "sessions.operate",
+    isRead ? "没有查看前台收银的权限" : "没有操作前台收银的权限",
+  );
   if (!shop.cashier_enabled) {
     jsonError(409, "店铺未启用前台收银", "CASHIER_DISABLED");
   }
@@ -117,7 +120,7 @@ cashierRouter.get("/profiles/:playerId/billing-inputs", async (c) => {
 // Register Card Profile
 cashierRouter.post("/register", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.operate", "没有操作前台收银的权限");
   const deps = getShopDeps(c);
   const body = z
     .object({
@@ -163,7 +166,7 @@ cashierRouter.post("/register", async (c) => {
 // Entry Session
 cashierRouter.post("/profiles/:playerId/entry", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.operate", "没有操作前台收银的权限");
   const deps = getShopDeps(c);
   const playerId = c.req.param("playerId");
 
@@ -229,7 +232,7 @@ cashierRouter.post("/profiles/:playerId/checkout/preview", async (c) => {
 // Checkout Confirm (External Payment Settle)
 cashierRouter.post("/profiles/:playerId/checkout/confirm", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.operate", "没有操作前台收银的权限");
   const deps = getShopDeps(c);
   const playerId = c.req.param("playerId");
   await getCashierProfile(c, shop, playerId);

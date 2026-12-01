@@ -74,11 +74,28 @@ export function ReportsPage() {
 
 function ReportsContent() {
   const { t, errorText } = useI18n();
-  const { shopId, shopCode, timeZone } = useMerchant();
+  const { shopId, shopCode, timeZone, can, canAny } = useMerchant();
+  const canOverview = can("reports.read");
+  const canOrders = can("orders.read");
+  const canAudit = can("audit.read");
+  const canDevices = canAny("resources.read", "pricing.read", "reports.read", "orders.read");
+  const availableViews: ReadonlyArray<readonly ["overview" | "orders" | "operations", string]> = [
+    ...(canOverview ? [["overview", "经营与结账"] as const] : []),
+    ...(canOrders ? [["orders", "订单"] as const] : []),
+    ...(canAudit ? [["operations", "事件日志"] as const] : []),
+  ];
   const request = useStaffApi();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedView = searchParams.get("view");
-  const view = requestedView === "operations" || requestedView === "orders" ? requestedView : "overview";
+  const defaultView = availableViews[0]?.[0] ?? "overview";
+  const view: "overview" | "orders" | "operations" =
+    requestedView === "operations" && canAudit
+      ? "operations"
+      : requestedView === "orders" && canOrders
+        ? "orders"
+        : requestedView === "overview" && canOverview
+          ? "overview"
+          : defaultView;
   const setView = (next: "overview" | "orders" | "operations") => {
     const updated = new URLSearchParams(searchParams);
     if (next !== "overview") updated.set("view", next);
@@ -87,7 +104,7 @@ function ReportsContent() {
   };
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
-  const playerOptions = useResource<{ excludedPlayerIds: string[] }>("reports/exclusions");
+  const playerOptions = useResource<{ excludedPlayerIds: string[] }>(canOverview ? "reports/exclusions" : null);
   const excludedIds = playerOptions.data?.excludedPlayerIds ?? [];
   const exclusionKey = JSON.stringify(excludedIds);
   const exclusionQuery = `excludePlayers=${encodeURIComponent(exclusionKey)}`;
@@ -125,7 +142,7 @@ function ReportsContent() {
 
   const recordsRange = archive === "active" ? `${range}&${exclusionQuery}` : range;
   const analyticsPath =
-    !valid || analyticsTooLong || !playerOptions.data
+    !canOverview || !valid || analyticsTooLong || !playerOptions.data
       ? null
       : `reports/analytics?source=1&startDate=${from}&endDate=${to}&${exclusionQuery}`;
   const analyticsResource = useResource<{ source: StaffReportsAnalyticsSource }>(analyticsPath);
@@ -151,8 +168,8 @@ function ReportsContent() {
 
   useEffect(() => {
     setDevices(null);
-    void loadDevices();
-  }, [loadDevices]);
+    if (canDevices) void loadDevices();
+  }, [canDevices, loadDevices]);
 
   function selectPreset(next: RangePreset) {
     setOffset(0);
@@ -262,18 +279,13 @@ function ReportsContent() {
           </button>
         </div>
       </header>
+      {availableViews.length > 1 && (
       <div
         role="group"
         aria-label={t("历史视图")}
         className="inline-flex w-fit flex-wrap rounded-xl bg-ink/[0.045] p-0.5 text-xs"
       >
-        {(
-          [
-            ["overview", "经营与结账"],
-            ["orders", "订单"],
-            ["operations", "事件日志"],
-          ] as const
-        ).map(([key, label]) => (
+        {availableViews.map(([key, label]) => (
           <button
             key={key}
             type="button"
@@ -289,6 +301,7 @@ function ReportsContent() {
           </button>
         ))}
       </div>
+      )}
       {exportError && <p role="alert" className="text-sm text-coral">{exportError}</p>}
 
       {view === "orders" ? (
@@ -769,7 +782,8 @@ function ReportArchiveAction({
   changed: () => void;
 }) {
   const { t, errorText } = useI18n();
-  const { canWrite, shopCode } = useMerchant();
+  const { can, shopCode } = useMerchant();
+  const canManageReports = can("reports.manage");
   const locked = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -791,7 +805,7 @@ function ReportArchiveAction({
       setError(errorText(e instanceof Error ? e.message : "操作失败"));
     }
   }
-  if (!canWrite) return null;
+  if (!canManageReports) return null;
   return (
     <div className="grid gap-1">
       <button
@@ -826,7 +840,8 @@ export function ReportDetail({
   changed: () => void;
 }) {
   const { t, errorText } = useI18n();
-  const { timeZone, canWrite, shopCode } = useMerchant();
+  const { timeZone, can, shopCode } = useMerchant();
+  const canWrite = can("reports.manage");
   const detail = useResource<StaffReportCheckoutDetail>(
     `reports/checkouts/${segment(checkoutId)}`,
   );

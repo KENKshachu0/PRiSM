@@ -3,7 +3,7 @@ import { z } from "zod";
 import { PrismDomainError } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { optionalUser, requireUser } from "../../middleware/auth.js";
+import { optionalUser, requireShopPermission, requireUser } from "../../middleware/auth.js";
 import { getOrCreateShopDependencies } from "../../middleware/tenant.js";
 import type { ResourceBillingPreview } from "../../resources/activation.js";
 import { toPricingConfigManagementView } from "../shops/views.js";
@@ -255,27 +255,19 @@ resourceSessionRouter.post("/session/actions",async c=>{
 });
 
 async function merchantMachine(c:import("hono").Context<AppBindings, any, any>,write=false):Promise<ScannedResource>{
-  const user=requireUser(c);
+  requireUser(c);
   const id=c.req.param("id");
   if(!id)jsonError(400,"缺少资源编号","INVALID_REQUEST");
   const machine=await c.env.DB.prepare(
     "SELECT m.*,s.public_id AS shop_public_id FROM machines m JOIN shops s ON s.id=m.shop_id WHERE m.id=?",
   ).bind(id).first<ScannedResource>();
   if(!machine)jsonError(404,"没有找到这个资源","DEVICE_NOT_FOUND");
-  if(user.role!=="admin"){
-    const member=await c.env.DB.prepare(
-      "SELECT role FROM shop_members WHERE shop_id=? AND user_id=?",
-    ).bind(machine.shop_id,user.id).first<{role:string}>();
-    if(!member)jsonError(403,"没有店铺管理权限","FORBIDDEN");
-    if(write){
-      const role=await c.env.DB.prepare(
-        `SELECT s.role FROM shop_staff_accounts a JOIN staff_users s
-         ON s.shop_id=a.shop_id AND s.id=a.staff_id
-         WHERE a.shop_id=? AND a.user_id=? AND s.status='active'`,
-      ).bind(machine.shop_id,user.id).first<{role:string}>();
-      if(role?.role==="viewer")jsonError(403,"只读账号不能操作设备","FORBIDDEN");
-    }
-  }
+  await requireShopPermission(
+    c,
+    machine.shop_id,
+    write ? "resources.operate" : "resources.read",
+    write ? "没有控制设备的权限" : "没有查看资源的权限",
+  );
   if(write&&!machine.enabled)jsonError(409,"这个资源已停用","DEVICE_DISABLED");
   return machine;
 }

@@ -57,7 +57,10 @@ type History = {
 };
 export function Players({ live = false }: { live?: boolean }) {
   const { t } = useI18n();
-  const { canWrite, shopCode, cashierEnabled } = useMerchant();
+  const { can, shopCode, cashierEnabled } = useMerchant();
+  const canReadPlayers = can("players.read");
+  const canManagePlayers = can("players.manage");
+  const canOperateSessions = can("sessions.operate");
   const identityText = (identity: NonNullable<Player["identities"]>[number]) =>
     `${identity.provider === "web-account" ? t("PRiSM 账号") : identity.provider}: ${
       identity.displayName ? `${identity.displayName} · ` : ""
@@ -101,19 +104,19 @@ export function Players({ live = false }: { live?: boolean }) {
         <button className={button} onClick={refresh} aria-label={t("刷新")}>
           <RefreshCw size={16} />
         </button>
-        {canWrite && (
+        {canManagePlayers && (
           <button className={button} onClick={() => setBind(true)}>
             {t("绑定账号")}
           </button>
         )}
-        {canWrite && (
+        {canManagePlayers && (
           <button className={primary} onClick={() => setCreate(true)}>
             <Plus size={16} />
             {t("添加玩家")}
           </button>
         )}
       </div>
-      {live && cashierEnabled && <Cashier onChanged={refresh} />}
+      {live && cashierEnabled && canOperateSessions && <Cashier onChanged={refresh} />}
       <input
         className={`${input} max-w-md`}
         type="search"
@@ -207,7 +210,7 @@ export function Players({ live = false }: { live?: boolean }) {
           </div>
         </>
       )}
-      {live && (
+      {live && canReadPlayers && (
         <Link
           to={`/merchant/${shopCode}/players`}
           className="w-fit text-sm underline underline-offset-4"
@@ -279,7 +282,10 @@ function PlayerDetail({
   refresh: () => void;
 }) {
   const { t } = useI18n();
-  const { canWrite, shopCode, cashierEnabled, timeZone, privacyModeEnabled } = useMerchant();
+  const { can, shopCode, cashierEnabled, timeZone, privacyModeEnabled } = useMerchant();
+  const canManagePlayers = can("players.manage");
+  const canAdjustBalance = can("players.balance");
+  const canOperateSessions = can("sessions.operate");
   const request = useStaffApi();
   const base = `players/${segment(player.id)}`;
   const playerOptions = useResource<{
@@ -290,7 +296,7 @@ function PlayerDetail({
   const assets = useResource<Holdings>(`${base}/assets`);
   const history = useResource<History>(`${base}/sessions/history`);
   const definitions = useResource<{ assetDefinitions: Asset[] }>(
-    "asset-definitions",
+    canAdjustBalance ? "asset-definitions" : null,
   );
   const [action, setAction] = useState<
     "wallet" | "entry" | "checkout" | "identity" | "status" | "grant" | null
@@ -350,22 +356,28 @@ function PlayerDetail({
           {error}
         </p>
       )}
-      {canWrite && cashierEnabled && player.paymentMode === "cashier" && <Link className={`${primary} mb-5`} to={`/merchant/${segment(shopCode)}/dashboard?cashierPlayer=${segment(player.id)}`}>{t("前台收银")}</Link>}
-      {canWrite && player.paymentMode !== "cashier" && (
+      {canOperateSessions && cashierEnabled && player.paymentMode === "cashier" && <Link className={`${primary} mb-5`} to={`/merchant/${segment(shopCode)}/dashboard?cashierPlayer=${segment(player.id)}`}>{t("前台收银")}</Link>}
+      {(canAdjustBalance || canOperateSessions) && player.paymentMode !== "cashier" && (
         <div className="mb-5 flex flex-wrap gap-2">
-          <button className={primary} onClick={() => setAction("wallet")}>
-            {t("充值 / 扣款")}
-          </button>
-          <button
-            className={button}
-            disabled={busy || player.status !== "active"}
-            onClick={() => (active ? checkout() : setAction("entry"))}
-          >
-            {t(active ? "结账" : "入场")}
-          </button>
-          <button className={button} onClick={() => setAction("grant")}>
-            {t("发放资产")}
-          </button>
+          {canAdjustBalance && (
+            <button className={primary} onClick={() => setAction("wallet")}>
+              {t("充值 / 扣款")}
+            </button>
+          )}
+          {canOperateSessions && (
+            <button
+              className={button}
+              disabled={busy || player.status !== "active"}
+              onClick={() => (active ? checkout() : setAction("entry"))}
+            >
+              {t(active ? "结账" : "入场")}
+            </button>
+          )}
+          {canAdjustBalance && (
+            <button className={button} onClick={() => setAction("grant")}>
+              {t("发放资产")}
+            </button>
+          )}
         </div>
       )}
       {action === "wallet" && (
@@ -587,7 +599,7 @@ function PlayerDetail({
                   type="checkbox"
                   className="size-4 accent-[var(--color-mint)]"
                   checked={playerOptions.data.options.excludeFromReports}
-                  disabled={!canWrite || optionSaving || playerOptions.data.meta.isStaff}
+                  disabled={!canManagePlayers || optionSaving || playerOptions.data.meta.isStaff}
                   onChange={(e) => void updatePlayerOption({ excludeFromReports: e.target.checked })}
                 />
               </label>
@@ -602,7 +614,7 @@ function PlayerDetail({
                   type="checkbox"
                   className="size-4 accent-[var(--color-mint)]"
                   checked={playerOptions.data.options.privacyMode}
-                  disabled={!canWrite || optionSaving}
+                  disabled={!canManagePlayers || optionSaving}
                   onChange={(e) => void updatePlayerOption({ privacyMode: e.target.checked })}
                 />
               </label>
@@ -620,7 +632,7 @@ function PlayerDetail({
               {i.displayName && <span>{i.displayName} · </span>}{i.subject}
             </p>
           ))}
-          {canWrite && (
+          {canManagePlayers && (
             <div className="mt-4 grid gap-5">
               <p className="text-sm text-ink/50">{t("PRiSM 账号通过绑定码关联")}</p>
               <ActionForm

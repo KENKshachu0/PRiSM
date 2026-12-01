@@ -165,7 +165,7 @@ test("orders are the events a player got something in; staff void them without t
     [await sha256("viewer-token"), new Date(Date.now() + 3600_000).toISOString(), NOW]);
   sqlite.run("INSERT INTO staff_users(shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('shop','s-view','viewer','只读','h','s','viewer','active',?,?)", [NOW, NOW]);
   sqlite.run("INSERT INTO shop_staff_accounts(shop_id,user_id,staff_id) VALUES ('shop','viewer','s-view')");
-  sqlite.run("INSERT INTO shop_members(id, shop_id, user_id, role, created_at) VALUES ('m2','shop','viewer','manager',?)", [NOW]);
+  sqlite.run("INSERT INTO shop_members(id, shop_id, user_id, role, permissions_json, created_at) VALUES ('m2','shop','viewer','staff','[\"orders.read\"]',?)", [NOW]);
   expect((await call("orders", undefined, "viewer-token")).status).toBe(200);
   expect((await call(`orders/${encodeURIComponent(kiosk.id)}/void`, {}, "viewer-token")).status).toBe(403);
 });

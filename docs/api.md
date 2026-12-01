@@ -177,7 +177,7 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 
 | 请求方法 | 路由路径 | 接口用途 |
 | --- | --- | --- |
-| `GET` | `/api/v1/shops/:shopCode/staff/me` | 验证当前员工 Token，返回角色身份和读写权限。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/me` | 返回当前成员在本店的身份与权限视图 `{ staff: { id, displayName, role, isOwner, canWrite, permissions } }`；无任何细粒度权限的普通成员返回 `role: "none", canWrite: false, permissions: []` 而非 403，前端据此展示无权限空状态。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/players` | 获取玩家列表，附带钱包余额总额、活跃会话摘要和外部身份绑定摘要。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players` | 创建新玩家，支持在创建时直接给予初始化资产。 |
 | `PATCH` | `/api/v1/shops/:shopCode/staff/players/:playerId/status` | 设置玩家状态（`active` / `disabled` / `banned`）。 |
@@ -226,8 +226,10 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `GET` / `POST` / `PATCH` | `/api/v1/shops/:shopCode/staff/pricing-configs/changes[/:id]` | 价目修改记录与调价计划：时间轴、某时刻的预计价目（`/projected?at=`）、记录详情、恢复草稿（`/:id/restore-draft`）、新建 / 修改计划（`effectiveAt` 为空即立即生效）、取消（`/:id/cancel`）、立即生效（`/:id/apply-now`）。规则的新建、编辑、归档、恢复返回 `pendingConflicts`：会在到点时覆盖这次修改的待生效计划。详见 [价目修改记录与调价计划](pricing-changes.md)。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/timeline?date=YYYY-MM-DD` | 获取指定日期下该方案的可视化 24 小时时间轴分段明细。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/pricing-timeline/preview` | 发送未保存的计费规则草稿，计算并预览其 24 小时时间轴；普通计费草稿发送 `pricing`，全局封顶草稿发送 `priceCap` 与 `includedPricingConfigIds: []`。 |
-| `GET` | `/api/v1/shops/:shopCode/staff/settings` | 读取店铺通用和硬件设置。 |
-| `PUT` | `/api/v1/shops/:shopCode/staff/settings` | 更改店铺配置、投币冷却时间、新用户注册礼物包、Home Assistant、TTLock（含区域预设与 `callbackSecret`）和 Hinata IO 设置；`registration.defaultPresentId` 填现有礼物 ID，填 `null` 表示关闭。 |
+| `GET` | `/api/v1/shops/:shopCode/staff/settings` | 读取店铺通用、营业模式、注册赠礼、定位与硬件设置（仅店主）。 |
+| `PUT` | `/api/v1/shops/:shopCode/staff/settings` | 更改店铺配置、投币冷却时间、新用户注册礼物包、Home Assistant、TTLock（含区域预设与 `callbackSecret`）和 Hinata IO 设置（仅店主）；`registration.defaultPresentId` 填现有礼物 ID，填 `null` 表示关闭。 |
+| `GET` / `PUT` | `/api/v1/shops/:shopCode/staff/device-settings` | 读取或修改设备与连接运行设置（`operations.coinCooldownMs` 与 `ttLockConnection`，需要 `resources.manage` 权限）。 |
+| `GET` / `POST` / `DELETE` | `/api/v1/merchant/shop-members`、`PUT /api/v1/merchant/shop-members/:id/permissions` | 店铺成员与细粒度权限管理（仅店主）。成员分为 `owner`（天然拥有全部权限，不可降权为最后一位负责人）与 `staff`（按 18 项细粒度权限 `permissions` 控制各模块读写与操作，`POST /shop-members` 将 `owner` 降级为 `staff` 时自动清空全部权限并停用其 `staff_users` 行）。兼容路由 `GET/PUT /api/v1/shops/:shopCode/billing-members` 同步读写同一权限真源。 |
 | `GET` | `/api/v1/merchant/ttlock/locks?shopId=` | 商家后台发现 TTLock 账号名下门锁列表并刷新各关联资源的 `door/summary` 缓存（需可配置资源权限）。 |
 | `POST` | `/api/v1/merchant/ttlock/test?shopId=` | 测试 TTLock 连接凭据并预览可发现门锁数，不写入数据库配置。 |
 | `GET` | `/api/v1/merchant/machines/:id/door` | 读取资源绑定门锁的缓存状态 `summary`；传 `?sync=cloud` 时按 15 分钟 TTL 同步云端详情、网关与常开配置（不轮询蓝牙）。 |
@@ -239,16 +241,16 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `POST` | `/api/v1/shops/:shopCode/staff/device-actions` | 员工从后台直接发起设备动作。设备看板使用它与 `POST /api/v1/merchant/machines/:id/actions` 发送动作；其中门锁 `door.open` 生成 3 分钟临时密码，仅店员可用 `door.unlock` / `door.lock` / `door.passage_mode` 分别用于远程开锁、闭锁与配置常开模式（玩家扫码页与 `/api/v1/devices/session/actions` 仍只保留 `door.open`，提交后台专属动作返回 `403`）。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/device-commands?limit=50` | 审计近期所有硬件发送指令的流水。失败命令会在 `payload.executorFailure.message` 中返回执行器原因，设备看板会直接展示。 |
 | `GET` / `POST` | `/api/v1/shops/:shopCode/staff/orders`、`/staff/orders/:orderId/void`、`/staff/orders/:orderId/restore` | 订单列表（充值购买、兑换码兑换、小卖铺兑换）以及否决、撤销否决，见 [orders.md](orders.md)。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/resources/:resourceId/stock` | 小卖铺补货（`add`）、盘点（`set`）或改为不限量（`set: null`），见 [player-page.md](player-page.md) 的「库存」。只读员工不可用。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/resources/:resourceId/stock` | 小卖铺补货（`add`）、盘点（`set`）或改为不限量（`set: null`），见 [player-page.md](player-page.md) 的「库存」。需要 `orders.manage` 或 `resources.manage` 权限。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/events`（以及平台路由 `GET /api/v1/merchant/events?shopId=`） | 查询全店操作记录（同时覆盖绑定资源的设备动作、入场/上机，以及不绑定单个资源的结账、结账失败、余额调整、兑换、订单与店铺设置变更，`device` 为 `null`）。支持 `scope=all\|non_resource\|resource`、`category=all\|checkout\|session\|wallet\|redeem\|device\|shop`、`resourceId`、`playerId`、`capability`、`limit`（1–200）及游标 `before` 分页；返回 `{ nextCursor, events }`，每条附带 `device`、`player`、`staff`、`via` 与按店铺时区格式化的 `at`。后台改资源、资源组、硬件节点、Home Assistant 连接、计费方案、计费效果和调价计划（含到点生效）、资产定义、礼物、兑换码和充值商店的事件能力为 `config`，不在 `device` 里；礼物、兑换码和充值商店归在 `category=redeem`，其余（含店铺资料、各项设置、身份组和启用计费）归在 `category=shop`；改了什么在 `effects` 里，见 [architecture.md](architecture.md) 的「事件与副作用」。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/reports/summary?from=<iso>&to=<iso>` | 查询特定时段内未归档账单的收入；消费笔数、分发道具数和投币次数仍含归档账单。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/reports/analytics?days=7\|14\|30` 或 `?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD` | 商户「历史」页与首页「仪表板」共用的经营统计汇总：支持 `days=7\|14\|30` 预设或自定义本地日期区间（含首尾最多 366 天，非法范围返回 400 `INVALID_REPORT_RANGE`）。按店铺时区归属自然日与小时，返回今日/昨日、当前周期/上一周期对比（含按店铺「单次有效在店时长上限」（默认 12 小时）截断计算的 `medianDurationMinutes`、`avgDurationMinutes`、`totalEffectiveDurationMinutes`、`totalInactiveDurationMinutes`、`inactiveCheckoutCount` 与 `medianTicket`/`avgTicket`）、每日趋势（营收、结账笔数、到店人次、投币次数）、24 小时客流分布、收款方式分布（余额结算及前台微信/支付宝/现金/其他，均排除已归档账单），以及按综合热度降序的 `topDevicesByHeat`（`plays > 0`；同一玩家在同一资源 3 分钟内的投币/刷卡/访问/游玩操作合并为一次游玩 `plays`，平局依次比较参与玩家数 `players` 与原始信号总数）。为兼容已有调用方仍返回按投币降序的 `topDevices`（`coins > 0`）。每个资源条目均含 `operations`、`coins`、`swipes`、`visits`、`plays`、`players`。 |
-| `GET` / `PUT` | `/api/v1/shops/:shopCode/staff/reports/settings` | 店铺统计设置 `{ settings: { stayCapHours } }`：每次计时从入场起最多计入多少小时有效在店时长，超出部分视为忘记结账（默认 12，整数 1–72，超出范围返回 422）。读取需店员身份，修改仅限店铺负责人；保存在 `app_settings` 的 `reports.settings`，统计汇总与 `source=1` 事实批次（返回 `stayCapHours`）均使用该值。 |
+| `GET` / `PUT` | `/api/v1/shops/:shopCode/staff/reports/settings` | 店铺统计设置 `{ settings: { stayCapHours } }`：每次计时从入场起最多计入多少小时有效在店时长，超出部分视为忘记结账（默认 12，整数 1–72，超出范围返回 422）。读取需要 `reports.read`，修改需要 `reports.manage`；保存在 `app_settings` 的 `reports.settings`，统计汇总与 `source=1` 事实批次（返回 `stayCapHours`）均使用该值。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/reports/analytics?source=1&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD` | 历史页批量事实模式，复用员工只读权限与 1–366 天校验，返回 `{ source: { range, asOf, checkoutRows, sessionRows, playerRows, operationRows, assetGrantCount } }`。`range` 为门店自然日对应的 UTC 左闭右开范围；结账数据包含所选区间及等长上期并排除归档，计时查询覆盖上期起点至期末的所有重叠计时或对应结账计时（含此前开始、未结束计时），新玩家/设备操作/资产入账限定所选区间，`operationRows` 同时并入实体读卡器 `card.consumed` 事件（仅 `operation_id IS NULL`，不与虚拟刷卡重复计数）及已登录有效访问事件 `resource.visited`。`checkoutRows.total` 明确为整数分，其余原汇总接口金额仍为元；计时包含 `player_id/started_at/ended_at/checkout_id`，并返回店铺的 `stayCapHours`。前端负责有效/无效在店时长截断与汇总、中位数/均值、按小时日均/中位数分布、综合热度排名与 Excel 生成。未支持此查询的适配器返回 503 `REPORT_SOURCE_UNAVAILABLE`。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/reports/settlements?from=<iso>&to=<iso>&limit=50&offset=0` | 分页查询特定时段内结账流水；返回 `settlements` 和 `{ limit, offset, hasMore }`。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/reports/checkouts?from=<iso>&to=<iso>&archive=active&limit=50&offset=0` | 整张账单分页，筛选 active / archived / all；返回 records 和 page。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/reports/checkouts/:checkoutId` | 店铺范围完整历史账单，返回 record 与玩家同源的 receipt/时间轴。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/reports/checkouts/:checkoutId/archive` | 店主/manager 输入 archived 布尔值归档或恢复；同步调整营业额，其他统计、玩家历史和余额不变。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/reports/checkouts/:checkoutId/archive` | 拥有 `reports.manage` 权限的成员输入 `archived` 布尔值归档或恢复；同步调整营业额，其他统计、玩家历史和余额不变。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/reports/players?from=<iso>&to=<iso>&limit=20&offset=0` | 分页查询特定时段内玩家消费贡献榜；返回 `players` 和 `{ limit, offset, hasMore }`。 |
 
 已归档的资产定义、计费效果、礼物、商品项目和计费配置都会保留供历史账单与审计视图查阅。新员工赠送和新礼物不能使用已归档或不在有效期内的资产定义；已归档或过期的礼物不能被兑换；兑换码过期也会拒绝兑换。礼物过期但兑换码没过期、礼物没过期但兑换码过期，都会无法兑换；礼物和兑换码都有效但礼物内容过期时，兑换会成功记录，但过期内容不会到账。礼物可重复兑换（`oncePerPlayer` 为否）时，带 `maxPerPlayer` 的内容只在该玩家兑换此礼物的次数未超过上限时到账，超过后兑换仍然成功并记录，只是跳过该内容，可用于首充类优惠；如果所有有效内容都已达到上限，兑换会以 `PRESENT_GRANT_LIMIT_REACHED` 拒绝，不消耗兑换码次数。现有的兑换码、商品项目、插件和账本历史流水保持可读。已归档的资产定义、计费效果、礼物、商品项目和计费配置可以从 Staff Web 还原；已归档计费方案允许编辑并保存到原记录，但会继续保持归档和禁用，直到员工显式还原并开启。错误的草稿规则会从当前编辑列表中物理移除。导入的礼物授予日期会在仓储层恢复为 `Date | null`，避免旧 JSON 字符串破坏员工接口。导入的提供商有效负载可能仍包含退役的时间规则行或整段日期时间范围，以供迁移上下文使用；结算报价、会话启动营业时间验证、已启用配置验证和时间轴渲染会按领域规则处理这些历史行。

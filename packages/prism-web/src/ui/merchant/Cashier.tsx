@@ -19,7 +19,8 @@ type CashierPreview = Preview & { settlementPreview: { total: number; previewedA
 type Scan = { card: BasicCard; profile: Profile | null };
 export function Cashier({ onChanged }: { onChanged: () => void }) {
   const { t } = useI18n();
-  const { shopCode, canWrite, timeZone } = useMerchant();
+  const { shopCode, can, timeZone } = useMerchant();
+  const canOperateSessions = can("sessions.operate");
   const [params, setParams] = useSearchParams();
   const [scan, setScan] = useState<Scan | null>(null);
   const [preview, setPreview] = useState<CashierPreview | null>(null);
@@ -78,7 +79,7 @@ export function Cashier({ onChanged }: { onChanged: () => void }) {
   }, []);
   useEffect(() => {
     const hid = browserHid();
-    if (!hid || !canWrite) return;
+    if (!hid || !canOperateSessions) return;
     let active = true;
     const manager = new HinataReaderManager(hid, {
       onState: state => {
@@ -103,10 +104,10 @@ export function Cashier({ onChanged }: { onChanged: () => void }) {
       if (reader.current === manager) reader.current = null;
       void manager.dispose();
     };
-  }, [canWrite, t]);
+  }, [canOperateSessions, t]);
   const playerId = params.get("cashierPlayer");
   useEffect(() => {
-    if (!playerId || !canWrite) return;
+    if (!playerId || !canOperateSessions) return;
     let current = true;
     let resolved = false;
     occupied.current = true; working.current = true; setBusy(true); setError("");
@@ -115,7 +116,7 @@ export function Cashier({ onChanged }: { onChanged: () => void }) {
       .catch(e => { if (current) { setError(e.message); occupied.current = resolved; } })
       .finally(() => { if (current) { working.current = false; setBusy(false); } });
     return () => { current = false; quoteRequest.current?.abort(); };
-  }, [playerId, canWrite, read, loadProfile]);
+  }, [playerId, canOperateSessions, read, loadProfile]);
   async function connect() {
     setConnecting(true); setReaderError(""); setReaderDetail("");
     try {
@@ -162,7 +163,7 @@ export function Cashier({ onChanged }: { onChanged: () => void }) {
       onChanged();
     });
   }
-  if (!canWrite) return <p className="py-10 text-ink/60">{t("只读账号不能操作前台收银")}</p>;
+  if (!canOperateSessions) return null;
   const at = (value: string) => displayDateTime(value, timeZone || undefined);
   return <section ref={panel} data-tour="cashier-panel" className="grid scroll-mt-5 gap-5 rounded-xl border border-ink/10 p-4 sm:p-5" aria-label={t("前台收银")}>
     <header className="flex flex-wrap items-center justify-between gap-3">

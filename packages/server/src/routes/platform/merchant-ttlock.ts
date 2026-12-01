@@ -8,7 +8,7 @@ import type { AppBindings } from "../../bindings.js";
 import { sha256Hex } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { logger } from "../../log.js";
-import { requireUser } from "../../middleware/auth.js";
+import { requireShopPermission, requireUser } from "../../middleware/auth.js";
 import {
   TTLockApiError,
   sanitizeTTLockRecord,
@@ -51,27 +51,20 @@ async function setShopResponseTimeZone(c: C, shopId: string) {
 }
 
 async function requireDoorResource(c: C, write = false) {
-  const user = requireUser(c);
+  requireUser(c);
   const id = c.req.param("id");
   if (!id) jsonError(400, "缺少资源编号", "INVALID_REQUEST");
   const machine = await c.env.DB.prepare("SELECT shop_id, enabled FROM machines WHERE id=?")
     .bind(id)
     .first<{ shop_id: string; enabled: number }>();
   if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
-  await assertResourceShop(c, user, machine.shop_id);
-  if (write) {
-    if (user.role !== "admin") {
-      const role = await c.env.DB.prepare(
-        `SELECT s.role FROM shop_staff_accounts a JOIN staff_users s
-         ON s.shop_id=a.shop_id AND s.id=a.staff_id
-         WHERE a.shop_id=? AND a.user_id=? AND s.status='active'`,
-      )
-        .bind(machine.shop_id, user.id)
-        .first<{ role: string }>();
-      if (role?.role === "viewer") jsonError(403, "只读账号不能操作设备", "FORBIDDEN");
-    }
-    if (!machine.enabled) jsonError(409, "这个资源已停用", "DEVICE_DISABLED");
-  }
+  await requireShopPermission(
+    c,
+    machine.shop_id,
+    write ? "resources.operate" : "resources.read",
+    write ? "没有控制设备的权限" : "没有查看资源的权限",
+  );
+  if (write && !machine.enabled) jsonError(409, "这个资源已停用", "DEVICE_DISABLED");
   const device = await loadResource(c.env.DB, machine.shop_id, id);
   const door = device ? doorConfigOf(device) : null;
   if (!device || !door) jsonError(409, "这里不支持此操作", "DEVICE_ACTION_UNSUPPORTED");

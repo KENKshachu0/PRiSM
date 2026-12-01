@@ -61,7 +61,7 @@ function fixture() {
     CREATE TABLE resource_groups(shop_id TEXT,id TEXT,name TEXT,default_pricing_config_id TEXT);
     CREATE TABLE pricing_releases(shop_id TEXT,id TEXT,created_at TEXT);
     CREATE TABLE pricing_release_heads(shop_id TEXT PRIMARY KEY,release_id TEXT);
-    CREATE TABLE shop_members(shop_id TEXT,user_id TEXT,role TEXT);
+    CREATE TABLE shop_members(shop_id TEXT,user_id TEXT,role TEXT,permissions_json TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE staff_users(shop_id TEXT, id TEXT, username TEXT, display_name TEXT, password_hash TEXT, password_salt TEXT, role TEXT, status TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY(shop_id, id));
     CREATE TABLE shop_staff_accounts(shop_id TEXT,user_id TEXT,staff_id TEXT, PRIMARY KEY(shop_id, user_id));
   `);

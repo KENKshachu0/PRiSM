@@ -4,7 +4,7 @@ import { isStartablePricingKind, type PricingConfigKind } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { commitConfig, configEffect, configRemoval, configUpsert } from "../../events/config-events.js";
 import { jsonError } from "../../http.js";
-import { requireUser } from "../../middleware/auth.js";
+import { requireShopAnyPermission, requireUser } from "../../middleware/auth.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { findResourceGroup, listResourceGroups } from "../../resources/repository.js";
 import { assertResourceShop, canConfigureResource } from "./merchant-resources.js";
@@ -76,10 +76,10 @@ async function view(c: C, shopId: string) {
 }
 
 merchantResourceGroupRouter.get("/resource-groups", async (c) => {
-  const user = requireUser(c);
+  requireUser(c);
   const shopId = c.req.query("shopId");
   if (!shopId) jsonError(400, "请选择店铺", "SHOP_REQUIRED");
-  await assertResourceShop(c, user, shopId);
+  await requireShopAnyPermission(c, shopId, ["resources.read", "pricing.read"], "没有查看资源组的权限");
   return c.json({ resourceGroups: await view(c, shopId) });
 });
 

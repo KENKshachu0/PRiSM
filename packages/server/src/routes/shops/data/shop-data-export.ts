@@ -150,18 +150,16 @@ export async function startShopExport(
 async function getExport(c: C, cancel = false) {
   const user = requireUser(c),
     code = c.req.param("shopCode")!;
-  // Match staffPrincipal's owner rules without fetching billing/settings or doing three serial permission reads.
+  // Check shop ownership directly against shop_members (plus platform admin).
   const [permission, jobs] = await (c.env.DB as LegacyD1Database).batch<
     ExportJob & { allowed: number }
   >([
     (c.env.DB as LegacyD1Database).prepare(
       `SELECT s.id,
-      (m.user_id IS NOT NULL OR ?='admin') AND
-      CASE WHEN f.status='active' THEN f.role='owner' ELSE (m.role='owner' OR ?='admin') END AS allowed
+      (m.role='owner' OR ?='admin') AS allowed
       FROM shops s LEFT JOIN shop_members m ON m.shop_id=s.id AND m.user_id=?
-      LEFT JOIN shop_staff_accounts a ON a.shop_id=s.id AND a.user_id=?
-      LEFT JOIN staff_users f ON f.shop_id=a.shop_id AND f.id=a.staff_id WHERE s.public_id=?`,
-    ).bind(user.role, user.role, user.id, user.id, code),
+      WHERE s.public_id=?`,
+    ).bind(user.role, user.id, code),
     (c.env.DB as LegacyD1Database).prepare(
       `SELECT * FROM shop_data_exports WHERE id=?
       AND shop_id=(SELECT id FROM shops WHERE public_id=?)${cancel ? "" : " AND user_id=?"}`,

@@ -510,7 +510,7 @@ describe("a bot's commands", () => {
   it("shows every kiosk's stock, and lets staff who may change the shop restock a product", async () => {
     const { sqlite, hub, ws, tasks } = await fixture();
     sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-staff','店长','active','2026-01-01'),('shop','p-viewer','看店的','active','2026-01-01'),('shop','p-player','玩家','active','2026-01-01')");
-    sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role) VALUES ('m1','shop','u-staff','owner'),('m2','shop','u-viewer','staff')");
+    sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,permissions_json) VALUES ('m1','shop','u-staff','owner','[]'),('m2','shop','u-viewer','staff','[\"orders.read\"]')");
     sqlite.run("INSERT INTO staff_users(shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('shop','s-viewer','v','看店的','x','y','viewer','active','2026-01-01','2026-01-01')");
     sqlite.run("INSERT INTO shop_staff_accounts(shop_id,user_id,staff_id) VALUES ('shop','u-viewer','s-viewer')");
     sqlite.run(`INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff','web-account','u-staff','2026-01-01'),('shop','p-staff','onebot','10001','2026-01-01'),
@@ -539,7 +539,7 @@ describe("a bot's commands", () => {
     expect(await say("库存", ["前台"])).not.toContain("里间");
 
     expect(await say("补货", ["可乐 5"], "10003")).toBe("权限不足");
-    expect(await say("补货", ["Energy Bar 5"], "10002")).toBe("权限不足：只读员工不能补货");
+    expect(await say("补货", ["Energy Bar 5"], "10002")).toBe("权限不足：没有商品补货权限");
     expect(await say("补货", ["可乐"])).toContain("用法：");
     expect(await say("补货", ["可乐 -2"])).toContain("用法：");
     expect(await say("补货", ["雪碧 2"])).toContain("没有找到商品「雪碧」");

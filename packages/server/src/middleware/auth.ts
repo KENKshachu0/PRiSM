@@ -1,4 +1,13 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import {
+  ALL_STAFF_PERMISSIONS,
+  deriveLegacyBillingRole,
+  hasAnyShopPermission,
+  hasShopPermission,
+  parseShopPermissionsJson,
+  permissionsForLegacyBillingRole,
+  type ShopPermission,
+} from "@prism/core";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Context, MiddlewareHandler } from "hono";
 import type { AppBindings, AuthUser, StaffPrincipal, TenantShop } from "../bindings.js";
@@ -7,6 +16,7 @@ import { randomToken, sha256, sha256Hex } from "../crypto.js";
 
 const cookieName = "arcadelink_session";
 const sessionDays = 30;
+const OWNER_PERMISSION_SET: ReadonlySet<ShopPermission> = new Set(ALL_STAFF_PERMISSIONS);
 
 export const attachUser: MiddlewareHandler<AppBindings> = async (c, next) => {
   const authHeader = c.req.header("authorization");
@@ -90,14 +100,19 @@ export function requireAdmin(c: Context<AppBindings>): AuthUser {
   return user;
 }
 
-/** An owner acting for the first time gets the staff row their changes are recorded under. */
-async function ensureOwnerStaff(db: D1DatabaseLike, shopId: string, user: { id: string; displayName: string }): Promise<string> {
+/** An acting account gets the staff row its events and billing changes are recorded under. */
+async function ensureAccountStaff(
+  db: D1DatabaseLike,
+  shopId: string,
+  user: { id: string; displayName: string },
+  role: "owner" | "manager" | "viewer",
+): Promise<string> {
   const staffId = `account:${user.id}`;
   const now = new Date().toISOString();
   await db.batch([
     db.prepare(
-      "INSERT INTO staff_users (shop_id, id, username, display_name, password_hash, password_salt, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'owner', 'active', ?, ?) ON CONFLICT(shop_id, id) DO NOTHING",
-    ).bind(shopId, staffId, `account:${user.id}`, user.displayName, crypto.randomUUID(), crypto.randomUUID(), now, now),
+      "INSERT INTO staff_users (shop_id, id, username, display_name, password_hash, password_salt, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) ON CONFLICT(shop_id, id) DO NOTHING",
+    ).bind(shopId, staffId, `account:${user.id}`, user.displayName, crypto.randomUUID(), crypto.randomUUID(), role, now, now),
     db.prepare(
       "INSERT INTO shop_staff_accounts (shop_id, user_id, staff_id) VALUES (?, ?, ?) ON CONFLICT(shop_id, user_id) DO NOTHING",
     ).bind(shopId, user.id, staffId),
@@ -105,30 +120,112 @@ async function ensureOwnerStaff(db: D1DatabaseLike, shopId: string, user: { id: 
   return staffId;
 }
 
-/**
- * The staff an account may change a shop as, by the rules of `staffPrincipal`,
- * for callers without the account's own request, such as a bot command. `null`
- * for whoever may only look.
- */
-export async function writableStaffOfAccount(db: D1DatabaseLike, shopId: string, user: { id: string; displayName: string }): Promise<string | null> {
+export async function resolveUserShopAccess(
+  db: D1DatabaseLike,
+  shopId: string,
+  user: Pick<AuthUser, "id" | "role" | "displayName">,
+): Promise<{
+  isMember: boolean;
+  isOwner: boolean;
+  staffId: string;
+  hasStaffRow: boolean;
+  staffRole: "owner" | "manager" | "viewer" | "none";
+  permissions: ReadonlySet<ShopPermission>;
+}> {
   const [mapping, member] = await Promise.all([
     db.prepare(
-      `SELECT s.id, s.role, s.status FROM shop_staff_accounts a
+      `SELECT s.id FROM shop_staff_accounts a
        JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
        WHERE a.shop_id = ? AND a.user_id = ?`,
-    ).bind(shopId, user.id).first<{ id: string; role: string; status: string }>(),
-    db.prepare("SELECT role FROM shop_members WHERE shop_id = ? AND user_id = ?").bind(shopId, user.id).first<{ role: string }>(),
+    ).bind(shopId, user.id).first<{ id: string }>(),
+    db.prepare("SELECT role, permissions_json FROM shop_members WHERE shop_id = ? AND user_id = ?")
+      .bind(shopId, user.id)
+      .first<{ role: string; permissions_json: string | null }>(),
   ]);
-  if (!member) return null;
-  if (mapping?.status === "active") return mapping.role === "viewer" ? null : mapping.id;
-  return member.role === "owner" ? ensureOwnerStaff(db, shopId, user) : null;
+
+  const isOwner = user.role === "admin" || member?.role === "owner";
+  const isMember = isOwner || Boolean(member);
+  const staffId = mapping?.id ?? `account:${user.id}`;
+
+  if (isOwner) {
+    return {
+      isMember: true,
+      isOwner: true,
+      staffId,
+      hasStaffRow: Boolean(mapping?.id),
+      staffRole: "owner",
+      permissions: OWNER_PERMISSION_SET,
+    };
+  }
+
+  if (!member) {
+    return {
+      isMember: false,
+      isOwner: false,
+      staffId,
+      hasStaffRow: Boolean(mapping?.id),
+      staffRole: "none",
+      permissions: new Set<ShopPermission>(),
+    };
+  }
+
+  const permissions = new Set(parseShopPermissionsJson(member.permissions_json));
+  const staffRole = deriveLegacyBillingRole(false, permissions);
+  return {
+    isMember: true,
+    isOwner: false,
+    staffId,
+    hasStaffRow: Boolean(mapping?.id),
+    staffRole,
+    permissions,
+  };
 }
 
-export async function staffPrincipal(
+/**
+ * The staff id an account may change a shop as, for callers without the account's own
+ * HTTP request, such as a bot command. `null` when the account lacks the required permission.
+ */
+export async function writableStaffOfAccount(
+  db: D1DatabaseLike,
+  shopId: string,
+  user: { id: string; displayName: string; role?: AuthUser["role"] },
+  requiredPermission?: ShopPermission,
+): Promise<string | null> {
+  const member = await db
+    .prepare("SELECT role, permissions_json FROM shop_members WHERE shop_id = ? AND user_id = ?")
+    .bind(shopId, user.id)
+    .first<{ role: string; permissions_json: string | null }>();
+  if (!member) return null;
+  const isOwner = member.role === "owner";
+  const permissions = isOwner ? OWNER_PERMISSION_SET : new Set(parseShopPermissionsJson(member.permissions_json));
+  if (requiredPermission) {
+    if (!isOwner && !permissions.has(requiredPermission)) return null;
+  } else if (!isOwner && deriveLegacyBillingRole(false, permissions) !== "manager") {
+    return null;
+  }
+  const mapping = await db
+    .prepare(
+      `SELECT s.id FROM shop_staff_accounts a
+       JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
+       WHERE a.shop_id = ? AND a.user_id = ?`,
+    )
+    .bind(shopId, user.id)
+    .first<{ id: string }>();
+  if (mapping?.id) return mapping.id;
+  return ensureAccountStaff(db, shopId, user, isOwner ? "owner" : "manager");
+}
+
+function resolveShopId(shopOrId: TenantShop | string): string {
+  return typeof shopOrId === "string" ? shopOrId : shopOrId.id;
+}
+
+export async function resolveShopAccess(
   c: Context<AppBindings>,
-  shop: TenantShop,
-  readOnly = false,
+  shopOrId: TenantShop | string,
+  options?: { ensureStaffRow?: boolean },
 ): Promise<StaffPrincipal> {
+  const shopId = resolveShopId(shopOrId);
+
   // The standalone runtime issues per-shop admin-session bearer tokens.
   // Resolve those before platform cookies, always against the selected tenant.
   if (!c.get("user")) {
@@ -139,61 +236,113 @@ export async function staffPrincipal(
       if (session && session.expiresAt.getTime() > Date.now()) {
         const staff = await deps.repositories.system.findStaffUserById(session.staffUserId);
         if (staff?.status === "active") {
-          if (!readOnly && staff.role === "viewer") {
-            jsonError(403, "只读账号不能执行此操作", "FORBIDDEN");
-          }
-          return { role: "staff", staffId: staff.id, staffRole: staff.role };
+          const isOwner = staff.role === "owner";
+          const permissions = isOwner
+            ? OWNER_PERMISSION_SET
+            : new Set(permissionsForLegacyBillingRole(staff.role));
+          return {
+            role: "staff",
+            staffId: staff.id,
+            staffRole: staff.role,
+            isOwner,
+            permissions,
+          };
         }
       }
     }
   }
+
   const user = requireUser(c);
-
-  const mapping = await c.env.DB.prepare(
-    `SELECT s.id, s.role, s.status FROM shop_staff_accounts a
-     JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
-     WHERE a.shop_id = ? AND a.user_id = ?`,
-  )
-    .bind(shop.id, user.id)
-    .first<{
-      id: string;
-      role: "owner" | "manager" | "viewer";
-      status: string;
-    }>();
-
-  const member = await c.env.DB.prepare(
-    "SELECT role FROM shop_members WHERE shop_id = ? AND user_id = ?",
-  )
-    .bind(shop.id, user.id)
-    .first<{ role: string }>();
-
-  if (!member && user.role !== "admin") {
-    jsonError(403, "没有店铺账务管理权限", "FORBIDDEN");
+  const access = await resolveUserShopAccess(c.env.DB, shopId, user);
+  if (!access.isMember) {
+    jsonError(403, "你没有这个店铺的管理权限", "FORBIDDEN");
   }
 
-  if (mapping?.status === "active") {
-    // An old billing-owner mapping must not survive revocation of shop ownership.
-    // Billing managers remain writable; owner-only actions require actual membership.
-    const effectiveRole =
-      mapping.role === "owner" && member?.role !== "owner" && user.role !== "admin"
+  let staffId = access.staffId;
+  if (options?.ensureStaffRow && !access.hasStaffRow) {
+    const rowRole = access.isOwner
+      ? "owner"
+      : access.staffRole === "manager"
         ? "manager"
-        : mapping.role;
-    if (!readOnly && effectiveRole === "viewer") {
-      jsonError(403, "只读账号不能执行此操作", "FORBIDDEN");
-    }
-    return { role: "staff", staffId: mapping.id, staffRole: effectiveRole };
+        : "viewer";
+    staffId = await ensureAccountStaff(c.env.DB, shopId, user, rowRole);
   }
 
-  if (member?.role !== "owner" && user.role !== "admin") {
+  return {
+    role: "staff",
+    staffId,
+    staffRole: access.staffRole,
+    isOwner: access.isOwner,
+    permissions: access.permissions,
+  };
+}
+
+/** Any member of the shop (including a staff member with zero permissions), platform admin, or standalone session. */
+export async function requireShopMember(
+  c: Context<AppBindings>,
+  shopOrId: TenantShop | string,
+): Promise<StaffPrincipal> {
+  return resolveShopAccess(c, shopOrId);
+}
+
+/** Requires shop owner (or platform admin / standalone owner session). */
+export async function requireShopOwner(
+  c: Context<AppBindings>,
+  shopOrId: TenantShop | string,
+  message = "只有店铺负责人可以执行此操作",
+  options?: { ensureStaffRow?: boolean },
+): Promise<StaffPrincipal> {
+  const principal = await resolveShopAccess(c, shopOrId, options);
+  if (!principal.isOwner) jsonError(403, message, "FORBIDDEN");
+  return principal;
+}
+
+/** Requires a specific fine-grained shop permission (owners always pass). */
+export async function requireShopPermission(
+  c: Context<AppBindings>,
+  shopOrId: TenantShop | string,
+  permission: ShopPermission,
+  message = "你没有执行此操作的权限",
+  options?: { ensureStaffRow?: boolean },
+): Promise<StaffPrincipal> {
+  const principal = await resolveShopAccess(c, shopOrId, {
+    ensureStaffRow: options?.ensureStaffRow ?? !permission.endsWith(".read"),
+  });
+  if (!hasShopPermission(principal, permission)) {
+    jsonError(403, message, "FORBIDDEN");
+  }
+  return principal;
+}
+
+/** Requires at least one of the listed fine-grained shop permissions (owners always pass). */
+export async function requireShopAnyPermission(
+  c: Context<AppBindings>,
+  shopOrId: TenantShop | string,
+  permissions: readonly ShopPermission[],
+  message = "你没有执行此操作的权限",
+  options?: { ensureStaffRow?: boolean },
+): Promise<StaffPrincipal> {
+  const principal = await resolveShopAccess(c, shopOrId, options);
+  if (!hasAnyShopPermission(principal, permissions)) {
+    jsonError(403, message, "FORBIDDEN");
+  }
+  return principal;
+}
+
+/** Legacy compatibility wrapper: checks any permission when readOnly, or any write permission otherwise. */
+export async function staffPrincipal(
+  c: Context<AppBindings>,
+  shop: TenantShop,
+  readOnly = false,
+): Promise<StaffPrincipal> {
+  const principal = await resolveShopAccess(c, shop, { ensureStaffRow: !readOnly });
+  if (!principal.isOwner && principal.staffRole === "none") {
     jsonError(403, "没有店铺账务管理权限", "FORBIDDEN");
   }
-
-  const staffId = `account:${user.id}`;
-  if (readOnly) return { role: "staff", staffId, staffRole: "owner" };
-
-  await ensureOwnerStaff(c.env.DB, shop.id, user);
-
-  return { role: "staff", staffId, staffRole: "owner" };
+  if (!readOnly && !principal.isOwner && principal.staffRole === "viewer") {
+    jsonError(403, "只读账号不能执行此操作", "FORBIDDEN");
+  }
+  return principal;
 }
 
 export async function createSession(

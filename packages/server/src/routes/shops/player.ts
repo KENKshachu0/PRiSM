@@ -18,7 +18,7 @@ import {
 import { withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { requireUser, staffPrincipal } from "../../middleware/auth.js";
+import { requireShopAnyPermission, requireUser } from "../../middleware/auth.js";
 import { getShop, getShopDeps, requestOrigin } from "../../middleware/tenant.js";
 import { publishShopErrorFact } from "../../events/shop-facts.js";
 import { checkResourceLocation } from "../../middleware/geo.js";
@@ -64,7 +64,7 @@ export async function requireShopPlayer(
 
   const playerIdHeader = c.req.header("X-PRiSM-Player-Id");
   if (playerIdHeader) {
-    const isStaff = await staffPrincipal(c, shop).then(() => true).catch(() => false);
+    const isStaff = await requireShopAnyPermission(c, shop, ["sessions.operate", "players.manage"]).then(() => true).catch(() => false);
     if (!isStaff && user.role !== "admin") {
       jsonError(403, "无权指定玩家身份", "FORBIDDEN");
     }

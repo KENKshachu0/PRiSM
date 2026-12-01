@@ -46,7 +46,7 @@ function fixture() {
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,resource_group_id TEXT,pricing_config_override_id TEXT,capacity INTEGER NOT NULL DEFAULT 0,occupancy_minutes INTEGER NOT NULL DEFAULT 15,PRIMARY KEY(shop_id,id));
   `);
   sqlite.run("CREATE TABLE players(shop_id TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(shop_id,id))");
-  sqlite.run("CREATE TABLE shop_members(shop_id TEXT,user_id TEXT,role TEXT)");
+  sqlite.run("CREATE TABLE shop_members(shop_id TEXT,user_id TEXT,role TEXT,permissions_json TEXT NOT NULL DEFAULT '[]')");
   sqlite.run("CREATE TABLE staff_users(shop_id TEXT, id TEXT, username TEXT, display_name TEXT, password_hash TEXT, password_salt TEXT, role TEXT, status TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY(shop_id, id))");
   sqlite.run("CREATE TABLE shop_staff_accounts(shop_id TEXT,staff_id TEXT,user_id TEXT, PRIMARY KEY(shop_id, user_id))");
   for (const statement of deviceEventSchema) sqlite.run(statement);

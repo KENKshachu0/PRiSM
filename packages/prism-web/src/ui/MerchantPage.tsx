@@ -51,7 +51,7 @@ import { ResourcesPage } from "./merchant/Resources";
 import { ShopForm, MembersPanel } from "./merchant/ShopDetails";
 import { SetupContext, ShopGuide, useSetupStatus } from "./merchant/ShopGuide";
 import { SetupTourProvider } from "./merchant/SetupTour";
-import type { StaffMeView } from "@prism/core";
+import type { ShopPermission, StaffMeView } from "@prism/core";
 
 export function MerchantPage() {
   return (
@@ -201,7 +201,7 @@ function MerchantShellLayout({
     </div>
   );
 
-  const merchantNav = shop && tabs.length > 0 && (
+  const merchantNav = shop && tabs.length > 0 ? (
     <nav
       aria-label={t("店家导航")}
       className="flex-1 space-y-1 overflow-y-auto px-3 py-3"
@@ -223,7 +223,7 @@ function MerchantShellLayout({
         </NavLink>
       ))}
     </nav>
-  );
+  ) : null;
 
   const siteLinks = (
     <nav aria-label={t("主导航")} className="space-y-0.5">
@@ -365,12 +365,14 @@ function Workspace({
   create: () => void;
   reload: () => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [state, setState] = useState<{
     cashierEnabled: boolean;
     privacyModeEnabled: boolean;
     timeZone: string;
     canWrite: boolean;
     owner: boolean;
+    permissions: ReadonlySet<ShopPermission>;
   } | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
@@ -382,11 +384,14 @@ function Workspace({
         shopApi(shop.publicId, "staff/me"),
       ),
     ]);
+    const isOwner = Boolean(me.staff.isOwner ?? me.staff.role === "owner");
+    const permissions = new Set<ShopPermission>(me.staff.permissions ?? []);
     setState({
       ...info.shop,
       privacyModeEnabled: !!info.shop.privacyModeEnabled,
       canWrite: me.staff.canWrite,
-      owner: me.staff.role === "owner",
+      owner: isOwner,
+      permissions,
     });
   }, [shop.publicId]);
   useEffect(() => {
@@ -408,39 +413,70 @@ function Workspace({
       </MerchantShellLayout>
     );
   }
-  // A bare shop URL opens where the owner has work left, otherwise on the
-  // unified merchant homepage dashboard.
+  const can = (permission: ShopPermission) => state.owner || state.permissions.has(permission);
+  const canAny = (...list: ShopPermission[]) =>
+    state.owner || list.some((permission) => state.permissions.has(permission));
+
+  const canDashboard = canAny("sessions.read", "resources.read", "reports.read");
+  const canPlayers = canAny("players.read", "sessions.read");
+  const canResources = can("resources.read");
+  const canPricing = can("pricing.read");
+  const canAssets = can("assets.read");
+  const canHistory = canAny("reports.read", "orders.read", "audit.read");
+  const canSettings = state.owner || canAny("resources.manage", "reports.manage");
+
+  const tabs: MerchantTab[] = [
+    ...(state.owner && setup.status && (!setup.status.complete || requested === "guide")
+      ? [{ key: "guide", label: "开店指引", icon: Compass }]
+      : []),
+    ...(canDashboard ? [{ key: "dashboard", label: "仪表板", icon: LayoutDashboard }] : []),
+    ...(canPlayers ? [{ key: "players", label: "玩家", icon: Users }] : []),
+    ...(canResources ? [{ key: "resources", label: "资源", icon: Cpu }] : []),
+    ...(canPricing ? [{ key: "pricing", label: "计费", icon: Receipt }] : []),
+    ...(canAssets ? [{ key: "assets", label: "资产", icon: Ticket }] : []),
+    ...(canHistory ? [{ key: "history", label: "历史", icon: BarChart3 }] : []),
+    ...(canSettings ? [{ key: "settings", label: "设置", icon: Settings }] : []),
+  ];
+
+  // Zero-permission staff see a clear explanation instead of a 403 error or blank screen.
+  if (tabs.length === 0) {
+    return (
+      <MerchantShellLayout shop={shop} shops={shops} create={create}>
+        <div className="mx-auto grid max-w-md gap-3 rounded-2xl border border-ink/10 bg-panel px-6 py-12 text-center">
+          <Shield className="mx-auto text-ink/35" size={32} aria-hidden="true" />
+          <h2 className="text-lg font-semibold text-ink">{t("暂未分配管理权限")}</h2>
+          <p className="text-sm leading-relaxed text-ink/60">
+            {t("你已是这家店铺的成员，但负责人尚未为你开通后台模块权限。请联系店铺负责人在「成员与权限」中为你分配权限。")}
+          </p>
+        </div>
+      </MerchantShellLayout>
+    );
+  }
+
+  const defaultSection =
+    state.owner && setup.status && !setup.status.complete
+      ? "guide"
+      : tabs[0]!.key;
+
+  // A bare shop URL opens where the owner has work left, otherwise the first accessible tab.
   if (!requested)
     return (
       <Navigate
         replace
-        to={`/merchant/${shop.publicId}/${
-          setup.status && !setup.status.complete ? "guide" : "dashboard"
-        }`}
+        to={`/merchant/${shop.publicId}/${defaultSection}`}
       />
     );
   // Older links and bookmarks point at the in-shop workspace under /live.
   if (requested === "live")
-    return <Navigate replace to={`/merchant/${shop.publicId}/dashboard${window.location.search}`} />;
+    return <Navigate replace to={`/merchant/${shop.publicId}/${canDashboard ? "dashboard" : defaultSection}${window.location.search}`} />;
   // Older links and printed guides point at the page under its former name.
   if (requested === "devices")
-    return <Navigate replace to={`/merchant/${shop.publicId}/resources${window.location.search}`} />;
+    return <Navigate replace to={`/merchant/${shop.publicId}/${canResources ? "resources" : defaultSection}${window.location.search}`} />;
   // Former /reports route merged with historical analytics under /history.
   if (requested === "reports")
-    return <Navigate replace to={`/merchant/${shop.publicId}/history${window.location.search}`} />;
+    return <Navigate replace to={`/merchant/${shop.publicId}/${canHistory ? "history" : defaultSection}${window.location.search}`} />;
   const section = requested;
-  const tabs: MerchantTab[] = [
-    ...(state.owner && setup.status && (!setup.status.complete || section === "guide")
-      ? [{ key: "guide", label: "开店指引", icon: Compass }]
-      : []),
-    { key: "dashboard", label: "仪表板", icon: LayoutDashboard },
-    { key: "players", label: "玩家", icon: Users },
-    { key: "resources", label: "资源", icon: Cpu },
-    { key: "pricing", label: "计费", icon: Receipt },
-    { key: "assets", label: "资产", icon: Ticket },
-    { key: "history", label: "历史", icon: BarChart3 },
-    ...(state.owner ? [{ key: "settings", label: "设置", icon: Settings }] : []),
-  ];
+
   return (
     <MerchantContext.Provider
       value={{
@@ -448,6 +484,10 @@ function Workspace({
         shopId: shop.id,
         canWrite: state.canWrite,
         owner: state.owner,
+        isOwner: state.owner,
+        permissions: state.permissions,
+        can,
+        canAny,
         timeZone: state.timeZone,
         cashierEnabled: state.cashierEnabled,
         privacyModeEnabled: state.privacyModeEnabled,
@@ -470,21 +510,21 @@ function Workspace({
             <div key={section}>
               {section === "guide" && state.owner ? (
                 <ShopGuide />
-              ) : section === "resources" ? (
+              ) : section === "resources" && canResources ? (
                 <ResourcesPage />
-              ) : section === "cashier" ? (
+              ) : section === "cashier" && canDashboard ? (
                 <CashierRedirect shopCode={shop.publicId} />
-              ) : section === "dashboard" ? (
+              ) : section === "dashboard" && canDashboard ? (
                 <DashboardPage />
-              ) : section === "players" ? (
+              ) : section === "players" && canPlayers ? (
                 <PlayerWorkspace />
-              ) : section === "pricing" ? (
+              ) : section === "pricing" && canPricing ? (
                 <PricingPage />
-              ) : section === "assets" ? (
+              ) : section === "assets" && canAssets ? (
                 <AssetsPage />
-              ) : section === "history" ? (
+              ) : section === "history" && canHistory ? (
                 <ReportsPage />
-              ) : section === "settings" && state.owner ? (
+              ) : section === "settings" && canSettings ? (
                 <div className="mx-auto w-full max-w-5xl">
                   <SettingsPage
                     shop={shop}
@@ -492,12 +532,12 @@ function Workspace({
                     shopDetails={<section className="rounded-xl border border-ink/10 bg-panel p-5">
                       <ShopForm shop={shop} hideLocation onSaved={async () => { await reload(); }} />
                     </section>}
-                    members={<StaffMembers shopId={shop.id} />}
-                    guide={!!setup.status}
+                    members={state.owner ? <StaffMembers shopId={shop.id} /> : null}
+                    guide={state.owner && !!setup.status}
                   />
                 </div>
               ) : (
-                <Navigate to={`/merchant/${shop.publicId}`} replace />
+                <Navigate to={`/merchant/${shop.publicId}/${defaultSection}`} replace />
               )}
             </div>
           </MerchantShellLayout>

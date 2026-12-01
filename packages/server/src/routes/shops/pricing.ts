@@ -4,7 +4,7 @@ import { normalizePricingConfigDraft, simulateBilling } from "@prism/application
 import type { PricingConfig } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { staffPrincipal } from "../../middleware/auth.js";
+import { requireShopAnyPermission, requireShopPermission } from "../../middleware/auth.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
 import { toPricingConfigManagementView, toStaffPricingExtensionView } from "./views.js";
 import { applyDuePricingChanges, ensurePricingBaseline, pricingActor, readCurrentSnapshot, recordPricingChange, syncDirectEdit } from "../../pricing-changes.js";
@@ -39,7 +39,7 @@ const relationsInput = z.object({
 // List Pricing Configs
 pricingRouter.get("/", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopAnyPermission(c, shop, ["pricing.read", "sessions.read", "resources.read"]);
   await applyDuePricingChanges({ db: c.env.DB, env: c.env, shopId: shop.id });
   const deps = getShopDeps(c);
   const configs = await deps.staffPricingCommands.listPricingConfigs();
@@ -50,10 +50,7 @@ pricingRouter.get("/", async (c) => {
 // current plans or a provided schedule snapshot (future, historical, or draft).
 pricingRouter.post("/simulate/preview", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole === "viewer") {
-    jsonError(403, "Write permission required.", "FORBIDDEN");
-  }
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   const body = z.object({
     sessions: z.array(z.object({
       startedAt: z.string(),
@@ -95,7 +92,7 @@ pricingRouter.post("/simulate/preview", async (c) => {
 // Create Pricing Config
 pricingRouter.post("/", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
+  const principal = await requireShopPermission(c, shop, "pricing.manage", "没有管理计费方案的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.createPricingConfig({
@@ -112,7 +109,7 @@ pricingRouter.post("/", async (c) => {
 // Pricing Extensions
 pricingRouter.get("/extensions", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   const deps = getShopDeps(c);
   const commandsWithExtensions = deps.staffPricingCommands as {
     listPricingExtensions?: () => Promise<any[]>;
@@ -126,7 +123,7 @@ pricingRouter.get("/extensions", async (c) => {
 // Single Pricing Config
 pricingRouter.get("/:pricingConfigId", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   const deps = getShopDeps(c);
   const config = await deps.repositories.pricingConfigs.findById(c.req.param("pricingConfigId"));
   if (!config) {
@@ -138,7 +135,7 @@ pricingRouter.get("/:pricingConfigId", async (c) => {
 // Update Pricing Config
 pricingRouter.patch("/:pricingConfigId", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
+  const principal = await requireShopPermission(c, shop, "pricing.manage", "没有管理计费方案的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.updatePricingConfig({
@@ -155,7 +152,7 @@ pricingRouter.patch("/:pricingConfigId", async (c) => {
 // Archive Pricing Config
 pricingRouter.post("/:pricingConfigId/archive", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
+  const principal = await requireShopPermission(c, shop, "pricing.manage", "没有管理计费方案的权限");
   const deps = getShopDeps(c);
   const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.archivePricingConfig({
     pricingConfigId: c.req.param("pricingConfigId"),
@@ -167,7 +164,7 @@ pricingRouter.post("/:pricingConfigId/archive", async (c) => {
 // Restore Pricing Config
 pricingRouter.post("/:pricingConfigId/restore", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
+  const principal = await requireShopPermission(c, shop, "pricing.manage", "没有管理计费方案的权限");
   const deps = getShopDeps(c);
   const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.restorePricingConfig({
     pricingConfigId: c.req.param("pricingConfigId"),
@@ -179,7 +176,7 @@ pricingRouter.post("/:pricingConfigId/restore", async (c) => {
 // Pricing Timeline
 pricingRouter.get("/:pricingConfigId/timeline", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   const deps = getShopDeps(c);
   const localDate = c.req.query("date") ?? new Date().toISOString().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
@@ -195,7 +192,7 @@ pricingRouter.get("/:pricingConfigId/timeline", async (c) => {
 // Preview Pricing Timeline
 pricingRouter.post("/timeline/preview", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "pricing.read", "没有查看计费方案的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const localDate = body.localDate ?? new Date().toISOString().slice(0, 10);

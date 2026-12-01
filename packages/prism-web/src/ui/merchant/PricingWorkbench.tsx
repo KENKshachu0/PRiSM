@@ -134,7 +134,8 @@ function diffStaged(saved: Snapshot | null, draft: Snapshot | null) {
 
 export function PricingPage() {
   const { t } = useI18n();
-  const { canWrite, shopCode, shopId, owner } = useMerchant();
+  const { can, shopCode, shopId, owner } = useMerchant();
+  const canWrite = can("pricing.manage");
   const request = useStaffApi();
   const resourceGroups = useResourceGroups(shopId);
   const [machines, setMachines] = useState<Resource[] | null>(null);
@@ -435,7 +436,7 @@ export function PricingPage() {
   // What the right pane shows: the pick if this version has it, otherwise the
   // first thing the tab lists.
   const picked: Pick | null = (() => {
-    if (pick?.kind === "simulator" && canWrite) return pick;
+    if (pick?.kind === "simulator") return pick;
     if (pick?.kind === "plan" && tab === "plans" && rows.some((row) => row.id === pick.id)) return pick;
     if (pick?.kind === "relations" && tab === "plans" && timePlans.length > 1) return pick;
     if (pick?.kind === "binding" && tab === "bindings") {
@@ -776,22 +777,20 @@ export function PricingPage() {
               </nav>
 
               <div className="flex shrink-0 items-center gap-1 border-t border-ink/10 p-2">
-                {canWrite && (
-                  <button
-                    type="button"
-                    data-tour="pricing-simulator-btn"
-                    aria-current={!edit && picked?.kind === "simulator" ? "true" : undefined}
-                    className={`focus-ring flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
-                      !edit && picked?.kind === "simulator"
-                        ? "bg-mint/[0.08] text-mint ring-1 ring-mint/25"
-                        : "text-ink/70 hover:bg-ink/[0.04] hover:text-ink"
-                    }`}
-                    onClick={() => leaveEditor(() => setPick({ kind: "simulator" }))}
-                  >
-                    <Calculator size={14} className="shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t("计费模拟器")}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-tour="pricing-simulator-btn"
+                  aria-current={!edit && picked?.kind === "simulator" ? "true" : undefined}
+                  className={`focus-ring flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
+                    !edit && picked?.kind === "simulator"
+                      ? "bg-mint/[0.08] text-mint ring-1 ring-mint/25"
+                      : "text-ink/70 hover:bg-ink/[0.04] hover:text-ink"
+                  }`}
+                  onClick={() => leaveEditor(() => setPick({ kind: "simulator" }))}
+                >
+                  <Calculator size={14} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t("计费模拟器")}</span>
+                </button>
                 <BillingManualButton />
               </div>
             </div>
@@ -848,7 +847,7 @@ export function PricingPage() {
                     done={() => setEdit(null)}
                   />
                 </div>
-              ) : picked?.kind === "simulator" && canWrite ? (
+              ) : picked?.kind === "simulator" ? (
                 <div className="grid gap-4">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <Calculator size={16} className="text-ink/50" aria-hidden="true" />

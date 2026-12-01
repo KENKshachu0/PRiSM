@@ -81,20 +81,18 @@ export async function shopCurrencyName(db: D1DatabaseLike, shopId: string): Prom
 /** Everything a bot is told: its settings plus what the platform knows. */
 export async function botConfigView(db: D1DatabaseLike, shopId: string, bot: BotResource) {
   const [staff, currency, tables, doors, own] = await Promise.all([
-    // Staff are whoever works at the shop: the platform identities on the
-    // profile their web account owns there.
+    // Staff are whoever holds owner status or at least one granted shop permission.
     db.prepare(
       `SELECT DISTINCT i.provider, i.subject
        FROM ${ACCOUNT_PROFILES_SQL} pa
        JOIN player_identities i ON i.shop_id = pa.shop_id AND i.player_id = pa.player_id
        WHERE pa.shop_id = ? AND ${platformIdentitySql("i")} AND (
-         pa.user_id IN (SELECT user_id FROM shop_members WHERE shop_id = ?)
-         OR pa.user_id IN (
-           SELECT a.user_id FROM shop_staff_accounts a
-           JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
-           WHERE a.shop_id = ? AND s.status = 'active'))
+         pa.user_id IN (
+           SELECT user_id FROM shop_members
+           WHERE shop_id = ? AND (role = 'owner' OR (permissions_json IS NOT NULL AND permissions_json <> '[]'))
+         ))
        ORDER BY i.provider, i.subject`,
-    ).bind(shopId, shopId, shopId).all<{ provider: string; subject: string }>(),
+    ).bind(shopId, shopId).all<{ provider: string; subject: string }>(),
     shopCurrencyName(db, shopId),
     db.prepare(
       `SELECT m.id, m.name, m.aliases_json, m.capacity

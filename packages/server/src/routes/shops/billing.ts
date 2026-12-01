@@ -1,14 +1,22 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { withOperationLease } from "@prism/application";
+import {
+  ALL_STAFF_PERMISSIONS,
+  SHOP_PERMISSIONS,
+  deriveLegacyBillingRole,
+  normalizeShopPermissions,
+  parseShopPermissionsJson,
+  permissionsForLegacyBillingRole,
+} from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { sha256 } from "../../crypto.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import { jsonError } from "../../http.js";
-import { requireUser, staffPrincipal } from "../../middleware/auth.js";
+import { requireShopOwner, requireUser } from "../../middleware/auth.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
-import { commitConfig } from "../../events/config-events.js";
-import { readBillingAccess } from "../../events/billing-access.js";
+import { commitConfig, configUpsert } from "../../events/config-events.js";
+import { syncDerivedStaffAccess } from "../../events/billing-access.js";
 import { accountName } from "../../resources/account-name.js";
 import { billingSetupEffects, billingSetupSchema } from "../platform/shops.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
@@ -29,43 +37,81 @@ billingRouter.get("/operations/:operationId", async (c) => {
 
 billingRouter.get("/billing-members", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "此操作需要店主权限", "FORBIDDEN");
+  await requireShopOwner(c, shop, "此操作需要店主权限");
   const members = await c.env.DB.prepare(
-    `SELECT m.user_id AS userId,i.display_name AS name,m.role AS shopRole,
-      CASE WHEN s.status='active' THEN s.role ELSE 'none' END AS billingRole
-      FROM shop_members m LEFT JOIN auth_identities i ON i.user_id=m.user_id AND i.provider='munet'
-      LEFT JOIN shop_staff_accounts a ON a.shop_id=m.shop_id AND a.user_id=m.user_id
-      LEFT JOIN staff_users s ON s.shop_id=a.shop_id AND s.id=a.staff_id WHERE m.shop_id=?`,
-  ).bind(shop.id).all();
-  return c.json({ members: members.results });
+    `SELECT m.id, m.user_id AS userId, i.display_name AS name, m.role AS shopRole,
+            m.permissions_json AS permissionsJson
+     FROM shop_members m
+     LEFT JOIN auth_identities i ON i.user_id=m.user_id AND i.provider='munet'
+     WHERE m.shop_id=?`,
+  ).bind(shop.id).all<{
+    id: string;
+    userId: string;
+    name: string | null;
+    shopRole: "owner" | "staff";
+    permissionsJson: string | null;
+  }>();
+  return c.json({
+    members: members.results.map((m) => {
+      const permissions = m.shopRole === "owner"
+        ? [...ALL_STAFF_PERMISSIONS]
+        : parseShopPermissionsJson(m.permissionsJson);
+      return {
+        userId: m.userId,
+        name: m.name,
+        shopRole: m.shopRole,
+        billingRole: deriveLegacyBillingRole(m.shopRole === "owner", permissions),
+        permissions,
+      };
+    }),
+  });
 });
 
 billingRouter.put("/billing-members/:userId", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "此操作需要店主权限", "FORBIDDEN");
+  const principal = await requireShopOwner(c, shop, "此操作需要店主权限", { ensureStaffRow: true });
   const userId = c.req.param("userId");
-  const body = z.object({ role: z.enum(["manager", "viewer", "none"]) }).parse(await c.req.json());
-  const member = await c.env.DB.prepare("SELECT role FROM shop_members WHERE shop_id=? AND user_id=?")
-    .bind(shop.id, userId).first<{ role: string }>();
+  const body = z.object({
+    role: z.enum(["manager", "viewer", "none"]).optional(),
+    permissions: z.array(z.enum(SHOP_PERMISSIONS)).max(SHOP_PERMISSIONS.length).optional(),
+  }).refine((val) => val.role !== undefined || val.permissions !== undefined, "请提供权限或角色")
+    .parse(await c.req.json());
+
+  const member = await c.env.DB.prepare(
+    "SELECT id, role, permissions_json FROM shop_members WHERE shop_id=? AND user_id=?",
+  ).bind(shop.id, userId).first<{ id: string; role: string; permissions_json: string | null }>();
   if (!member) jsonError(404, "请先把账号添加为店铺成员", "MEMBER_NOT_FOUND");
   if (member.role === "owner") jsonError(409, "店主的账务权限由店铺身份决定", "OWNER_ROLE_IMMUTABLE");
-  const access = await readBillingAccess(c.env.DB, shop.id, userId);
-  if (access.role !== body.role) {
-    const name = await accountName(c.env.DB, userId);
-    await commitConfig({
-      db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId }, event: "member.billing_access_changed", name,
-      effects: [{ kind: "staff_access", userId, staffId: access.staffId ?? `account:${userId}`, name, from: access.role, to: body.role }],
-    });
-  }
-  return c.json({ role: body.role });
+
+  const nextPermissions = body.permissions !== undefined
+    ? normalizeShopPermissions(body.permissions)
+    : permissionsForLegacyBillingRole(body.role!);
+  const derivedRole = deriveLegacyBillingRole(false, nextPermissions);
+  const name = await accountName(c.env.DB, userId);
+
+  const changed = await commitConfig({
+    db: c.env.DB,
+    env: c.env,
+    shopId: shop.id,
+    editor: { staffId: principal.staffId },
+    event: body.permissions !== undefined ? "member.permissions_updated" : "member.billing_access_changed",
+    name,
+    effects: [
+      await configUpsert(c.env.DB, shop.id, "member", { id: member.id }, name, {
+        user_id: userId,
+        role: member.role,
+        permissions_json: JSON.stringify(nextPermissions),
+      }),
+      await syncDerivedStaffAccess(c.env.DB, shop.id, userId, name, false, nextPermissions),
+    ],
+  });
+  if (changed) notifyBotsChangedAfter(c, shop.id);
+  return c.json({ role: derivedRole, permissions: nextPermissions });
 });
 
 billingRouter.post("/billing/setup", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以启用计费", "FORBIDDEN");
+  const principal = await requireShopOwner(c, shop, "只有店铺负责人可以启用计费", { ensureStaffRow: true });
   const body = billingSetupSchema.omit({ autoRegister: true, botContact: true }).extend({
     operationId: z.string().uuid(),
     cashierEnabled: z.boolean().default(false),

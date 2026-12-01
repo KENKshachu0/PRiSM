@@ -462,6 +462,7 @@ test("read-only scope and current staff permissions cannot be bypassed by write 
   expect(refreshed.status).toBe(200);
   const next = await refreshed.json() as Tokens;
   expect(next.scope).toContain("prism:write");
+  db.run("UPDATE shop_members SET role='staff', permissions_json='[\"players.read\",\"reports.read\",\"resources.read\",\"pricing.read\",\"assets.read\",\"sessions.read\",\"orders.read\",\"audit.read\"]' WHERE shop_id='a'");
   db.run("UPDATE staff_users SET role='viewer' WHERE shop_id='a'");
   expect((await callTool(next.access_token, "manage_player", { action: "create", displayName: "Forbidden again", operationId: crypto.randomUUID() })).isError).toBe(true);
   expect((await request("/oauth/mcp/token", form({ grant_type: "refresh_token", client_id: writer.grant.client_id, refresh_token: next.refresh_token }))).status).toBe(403);
@@ -471,6 +472,7 @@ test("read-only scope and current staff permissions cannot be bypassed by write 
 test("MCP writes respect owner-only actions and resource tenant boundaries", async () => {
   const { tokens } = await writerTokens();
   await callTool(tokens.access_token, "manage_player", { action: "create", displayName: "Bootstrap", operationId: crypto.randomUUID() });
+  db.run("UPDATE shop_members SET role='staff', permissions_json='[\"players.read\",\"players.manage\",\"resources.read\",\"resources.operate\",\"resources.manage\"]' WHERE shop_id='a'");
   db.run("UPDATE staff_users SET role='manager' WHERE shop_id='a'");
   const denied = await callTool(tokens.access_token, "update_shop_settings", { target: "report", stayCapHours: 12, operationId: crypto.randomUUID() });
   expect(denied.isError).toBe(true);
@@ -780,7 +782,7 @@ test("upgraded consent UI supports bilingual CSP rendering, granular selection, 
 
   // Viewer role sees write permissions disabled and receives read-only access
   db.run("INSERT INTO users (id) VALUES ('viewer-user')");
-  db.run("INSERT INTO shop_members (id,shop_id,user_id,role) VALUES ('m-viewer','a','viewer-user','staff')");
+  db.run("INSERT INTO shop_members (id,shop_id,user_id,role,permissions_json) VALUES ('m-viewer','a','viewer-user','staff','[\"sessions.read\",\"players.read\",\"orders.read\",\"resources.read\",\"pricing.read\",\"assets.read\",\"reports.read\",\"audit.read\"]')");
   db.run(
     "INSERT INTO staff_users (shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('a','s-viewer','viewer','Viewer','h','s','viewer','active','2026-01-01','2026-01-01')",
   );
@@ -837,7 +839,7 @@ test("upgraded consent UI supports bilingual CSP rendering, granular selection, 
 
 test("multi-shop OAuth consent selects subsets and enforces per-shop roles and shopCode requirement", async () => {
   db.run("INSERT INTO shops (id,public_id,name,latitude,longitude,created_by) VALUES ('c','c','Shop c (viewer)',0,0,'owner'),('d','d','Forbidden Shop d',0,0,'stranger-owner')");
-  db.run("INSERT INTO shop_members (id,shop_id,user_id,role) VALUES ('member-b','b','owner','owner'),('member-c','c','owner','staff')");
+  db.run("INSERT INTO shop_members (id,shop_id,user_id,role,permissions_json) VALUES ('member-b','b','owner','owner','[]'),('member-c','c','owner','staff','[\"sessions.read\",\"players.read\",\"orders.read\",\"resources.read\",\"pricing.read\",\"assets.read\",\"reports.read\",\"audit.read\"]')");
   db.run("INSERT INTO staff_users (shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('c','sc-viewer','viewer','Viewer','h','s','viewer','active','2026-01-01','2026-01-01')");
   db.run("INSERT INTO shop_staff_accounts (shop_id,user_id,staff_id) VALUES ('c','owner','sc-viewer')");
 
@@ -1174,6 +1176,7 @@ test("user account OAuth session management supports cross-shop listing, live sh
   ).toBe(400);
 
   // Downgrading staff role to viewer blocks granting write permissions via PATCH
+  db.run("UPDATE shop_members SET role='staff', permissions_json='[\"players.read\",\"reports.read\",\"resources.read\",\"pricing.read\",\"assets.read\",\"sessions.read\",\"orders.read\",\"audit.read\"]' WHERE shop_id='a'");
   db.run("UPDATE staff_users SET role='viewer' WHERE shop_id='a'");
   expect(
     (

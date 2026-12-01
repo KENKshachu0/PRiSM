@@ -139,6 +139,7 @@ function createTestEnvironment(): {
       shop_id TEXT NOT NULL REFERENCES shops(id),
       user_id TEXT NOT NULL REFERENCES users(id),
       role TEXT NOT NULL DEFAULT 'owner',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(shop_id, user_id)
     );

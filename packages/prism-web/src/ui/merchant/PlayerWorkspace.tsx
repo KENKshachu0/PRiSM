@@ -286,7 +286,7 @@ function HistoryPager({
  * replacing grouping dropdowns, and a Bento + timeline-unified right profile.
  */
 export function PlayerWorkspace({
-  live = false,
+  live: requestedLive = false,
   embedded = false,
   refreshSignal = 0,
   onLiveSummary,
@@ -299,7 +299,13 @@ export function PlayerWorkspace({
   onMutated?: () => void;
 }) {
   const { t } = useI18n();
-  const { canWrite, shopCode, cashierEnabled, timeZone } = useMerchant();
+  const { can, shopCode, cashierEnabled, timeZone } = useMerchant();
+  const canReadPlayers = can("players.read");
+  const canManagePlayers = can("players.manage");
+  const canReadSessions = can("sessions.read");
+  const canOperateSessions = can("sessions.operate");
+  const canOverrideSessions = can("sessions.override");
+  const live = requestedLive || !canReadPlayers;
   const request = useStaffApi();
   const identityText = (identity: NonNullable<Player["identities"]>[number]) =>
     formatIdentityText(identity, t);
@@ -311,7 +317,7 @@ export function PlayerWorkspace({
     players: LivePlayer[];
     roster?: Roster;
     billingSnapshot?: unknown;
-  }>(live || hasInShopPlayer ? "live-players" : null);
+  }>(canReadSessions && (live || hasInShopPlayer) ? "live-players" : null);
   const roster = onSite.data?.roster;
   const [search, setSearch] = useState("");
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
@@ -609,7 +615,7 @@ export function PlayerWorkspace({
               {t("刷新")}
             </button>
           )}
-          {canWrite && (
+          {canManagePlayers && (
             <button
               type="button"
               className={button}
@@ -622,9 +628,9 @@ export function PlayerWorkspace({
         </div>
       </header>
 
-      {live && cashierEnabled && <CashierSlot onChanged={refresh} />}
+      {live && cashierEnabled && canReadSessions && <CashierSlot onChanged={refresh} />}
 
-      {pickedRows.length > 0 && (
+      {canOperateSessions && pickedRows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-mint/40 bg-mint/[0.05] px-3.5 py-2.5">
           <span className="text-sm font-medium">
             {t("已选 {count} 人", { count: pickedRows.length })}
@@ -647,14 +653,16 @@ export function PlayerWorkspace({
           >
             {t("批量结账")}
           </button>
-          <button
-            type="button"
-            className={button}
-            disabled={!!busy}
-            onClick={() => setBulk("override")}
-          >
-            {t("批量改价结账")}
-          </button>
+          {canOverrideSessions && (
+            <button
+              type="button"
+              className={button}
+              disabled={!!busy}
+              onClick={() => setBulk("override")}
+            >
+              {t("批量改价结账")}
+            </button>
+          )}
         </div>
       )}
 
@@ -1063,16 +1071,25 @@ function PlayerPanel({
   onChanged: () => void;
 }) {
   const { t } = useI18n();
-  const { canWrite, shopCode, cashierEnabled, timeZone, privacyModeEnabled } = useMerchant();
+  const { can, shopCode, cashierEnabled, timeZone, privacyModeEnabled } = useMerchant();
+  const canReadPlayers = can("players.read");
+  const canManagePlayers = can("players.manage");
+  const canAdjustBalance = can("players.balance");
+  const canOperateSessions = can("sessions.operate");
+  const canOverrideSessions = can("sessions.override");
   const request = useStaffApi();
   const base = `players/${segment(player.id)}`;
   const playerOptions = useResource<{
     options: { excludeFromReports: boolean; privacyMode: boolean };
     meta: { isStaff: boolean; privacyModeEnabled: boolean };
-  }>(`${base}/options`);
-  const assets = useResource<Holdings>(`${base}/assets`);
-  const definitions = useResource<{ assetDefinitions: Asset[] }>("asset-definitions");
-  const plans = useResource<{ pricingConfigs: EntryPlan[] }>("pricing-configs");
+  }>(canReadPlayers ? `${base}/options` : null);
+  const assets = useResource<Holdings>(canReadPlayers ? `${base}/assets` : null);
+  const definitions = useResource<{ assetDefinitions: Asset[] }>(
+    canAdjustBalance || can("assets.read") ? "asset-definitions" : null,
+  );
+  const plans = useResource<{ pricingConfigs: EntryPlan[] }>(
+    canOperateSessions || can("pricing.read") ? "pricing-configs" : null,
+  );
 
   const hasBillTab = Boolean(livePlayer || expectLive);
   const [action, setAction] = useState<
@@ -1155,7 +1172,9 @@ function PlayerPanel({
   const statusMeta = playerStatusMeta(player, false, livePlayer);
   const shortfall = shortfallAmount(player, livePlayer);
   const hasActionButtons =
-    canWrite && (player.paymentMode !== "cashier" || cashierEnabled);
+    player.paymentMode === "cashier"
+      ? canOperateSessions && cashierEnabled
+      : (!billing && canOperateSessions) || canAdjustBalance;
 
   const todayDate = billTime(new Date().toISOString(), timeZone || undefined).date;
   const entryAt = livePlayer?.sessions[0]?.startedAt;
@@ -1200,11 +1219,15 @@ function PlayerPanel({
 
   const tabItems: Array<readonly [ProfileTab, string, number | null]> = [
     ...(hasBillTab ? ([["bill", "账单", null]] as const) : []),
-    ["assets", "资产", holdings.length],
-    ["checkouts", "消费记录", null],
-    ["ledger", "资产流水", ledgerEntries.length],
-    ["identity", "身份与状态", identities.length],
-    ["settings", "选项", null],
+    ...(canReadPlayers
+      ? ([
+          ["assets", "资产", holdings.length],
+          ["checkouts", "消费记录", null],
+          ["ledger", "资产流水", ledgerEntries.length],
+          ["identity", "身份与状态", identities.length],
+          ["settings", "选项", null],
+        ] as const)
+      : []),
   ];
 
   return (
@@ -1268,7 +1291,7 @@ function PlayerPanel({
                 )
               ) : (
                 <>
-                  {!billing && (
+                  {!billing && canOperateSessions && (
                     <button
                       type="button"
                       className={action === "entry" ? compactActive : compactPrimary}
@@ -1278,25 +1301,29 @@ function PlayerPanel({
                       {t("开启计费")}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={action === "wallet" ? compactActive : compactButton}
-                    aria-expanded={action === "wallet"}
-                    onClick={() => {
-                      setWalletDirection("plus");
-                      toggleInlineAction("wallet");
-                    }}
-                  >
-                    {t("充值 / 扣款")}
-                  </button>
-                  <button
-                    type="button"
-                    className={action === "grant" ? compactActive : compactButton}
-                    aria-expanded={action === "grant"}
-                    onClick={() => toggleInlineAction("grant")}
-                  >
-                    {t("发放资产")}
-                  </button>
+                  {canAdjustBalance && (
+                    <>
+                      <button
+                        type="button"
+                        className={action === "wallet" ? compactActive : compactButton}
+                        aria-expanded={action === "wallet"}
+                        onClick={() => {
+                          setWalletDirection("plus");
+                          toggleInlineAction("wallet");
+                        }}
+                      >
+                        {t("充值 / 扣款")}
+                      </button>
+                      <button
+                        type="button"
+                        className={action === "grant" ? compactActive : compactButton}
+                        aria-expanded={action === "grant"}
+                        onClick={() => toggleInlineAction("grant")}
+                      >
+                        {t("发放资产")}
+                      </button>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -1570,7 +1597,7 @@ function PlayerPanel({
                           />
                           <span className="truncate">{planName}</span>
                         </span>
-                        {canWrite && (
+                        {canOperateSessions && (
                           <button
                             type="button"
                             className="focus-ring min-h-8 shrink-0 rounded-lg border border-ink/20 bg-panel px-2.5 py-1 text-xs font-medium text-ink/80 hover:bg-ink/5 hover:text-ink"
@@ -1593,7 +1620,7 @@ function PlayerPanel({
                 )}
               </div>
 
-              {canWrite && player.paymentMode !== "cashier" && (
+              {canOperateSessions && player.paymentMode !== "cashier" && (
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -1603,32 +1630,36 @@ function PlayerPanel({
                   >
                     {t("结账")}
                   </button>
-                  <button
-                    type="button"
-                    className={compactButton}
-                    disabled={busy || player.status !== "active"}
-                    onClick={() => {
-                      setOverrideTotal((player.estimatedTotal ?? 0).toFixed(2));
-                      setAction("override");
-                    }}
-                  >
-                    {t("改价结账")}
-                  </button>
-                  <button
-                    type="button"
-                    className={compactButton}
-                    disabled={busy || player.status !== "active"}
-                    onClick={() => {
-                      const due = Math.max(
-                        0,
-                        (player.estimatedTotal ?? 0) - player.walletTotal,
-                      );
-                      setRechargeAmount(due.toFixed(2));
-                      setAction("recharge");
-                    }}
-                  >
-                    {t("充值结账")}
-                  </button>
+                  {canOverrideSessions && (
+                    <>
+                      <button
+                        type="button"
+                        className={compactButton}
+                        disabled={busy || player.status !== "active"}
+                        onClick={() => {
+                          setOverrideTotal((player.estimatedTotal ?? 0).toFixed(2));
+                          setAction("override");
+                        }}
+                      >
+                        {t("改价结账")}
+                      </button>
+                      <button
+                        type="button"
+                        className={compactButton}
+                        disabled={busy || player.status !== "active"}
+                        onClick={() => {
+                          const due = Math.max(
+                            0,
+                            (player.estimatedTotal ?? 0) - player.walletTotal,
+                          );
+                          setRechargeAmount(due.toFixed(2));
+                          setAction("recharge");
+                        }}
+                      >
+                        {t("充值结账")}
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1973,7 +2004,7 @@ function PlayerPanel({
                         <code className="select-all break-all text-xs text-ink/60">
                           {subject}
                         </code>
-                        {canWrite && (
+                        {canManagePlayers && (
                           <button
                             type="button"
                             className="focus-ring grid size-7 shrink-0 place-items-center rounded-lg text-ink/45 hover:bg-coral/10 hover:text-coral"
@@ -2016,7 +2047,7 @@ function PlayerPanel({
               )}
             </div>
 
-            {canWrite && (
+            {canManagePlayers && (
               <div className="grid gap-3 border-t border-ink/10 pt-3">
                 <p className="text-xs text-ink/50">
                   {t("PRiSM 账号通过绑定码关联")}
@@ -2111,7 +2142,7 @@ function PlayerPanel({
                     className="size-4 accent-[var(--color-mint)]"
                     checked={playerOptions.data.options.excludeFromReports}
                     disabled={
-                      !canWrite || optionSaving || playerOptions.data.meta.isStaff
+                      !canManagePlayers || optionSaving || playerOptions.data.meta.isStaff
                     }
                     onChange={(e) => void updatePlayerOption({ excludeFromReports: e.target.checked })}
                   />
@@ -2127,7 +2158,7 @@ function PlayerPanel({
                     type="checkbox"
                     className="size-4 accent-[var(--color-mint)]"
                     checked={playerOptions.data.options.privacyMode}
-                    disabled={!canWrite || optionSaving}
+                    disabled={!canManagePlayers || optionSaving}
                     onChange={(e) => void updatePlayerOption({ privacyMode: e.target.checked })}
                   />
                 </label>

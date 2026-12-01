@@ -10,7 +10,7 @@ import { sha256 } from "../../crypto.js";
 import { requestLocale } from "../../notices.js";
 import { renderBindingPromptLines } from "../../resources/page-text.js";
 import { jsonError } from "../../http.js";
-import { optionalUser, requireUser, staffPrincipal } from "../../middleware/auth.js";
+import { optionalUser, requireShopMember, requireShopOwner, requireUser } from "../../middleware/auth.js";
 import { getShop, getShopDeps, tenantMiddleware } from "../../middleware/tenant.js";
 import { billingSetupStatements } from "../platform/shops.js";
 
@@ -207,7 +207,7 @@ shopRouter.get("/hero", async (c) => {
 // Shop Settings
 shopRouter.get("/settings", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopMember(c, shop);
   const [cashierResource, configuration, locationSettings, beacons] = await Promise.all([
     cashierResourceId(c.env.DB, shop.id),
     billingConfiguration(c.env.DB, shop.id),
@@ -227,10 +227,7 @@ shopRouter.get("/settings", async (c) => {
 // Update Shop Settings
 shopRouter.put("/settings", async (c) => {
   const initialShop = getShop(c);
-  const principal = await staffPrincipal(c, initialShop);
-  if (principal.staffRole !== "owner") {
-    jsonError(403, "只有店铺负责人可以修改平台设置");
-  }
+  const principal = await requireShopOwner(c, initialShop, "只有店铺负责人可以修改平台设置", { ensureStaffRow: true });
 
   const deps = getShopDeps(c);
   return withOperationLease(

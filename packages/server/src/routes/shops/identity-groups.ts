@@ -4,7 +4,7 @@ import type { AppBindings } from "../../bindings.js";
 import { pagesChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import { commitConfig, configEffect, readConfigRow } from "../../events/config-events.js";
 import { jsonError } from "../../http.js";
-import { staffPrincipal } from "../../middleware/auth.js";
+import { requireShopAnyPermission, requireShopPermission } from "../../middleware/auth.js";
 import { getShop } from "../../middleware/tenant.js";
 import { listIdentityGroups, resourcesUsingIdentityGroup } from "../../resources/identity-groups.js";
 
@@ -17,13 +17,13 @@ const groupSchema = z.object({
 
 identityGroupsRouter.get("/identity-groups", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopAnyPermission(c, shop, ["assets.read", "resources.read"]);
   return c.json({ identityGroups: await listIdentityGroups(c.env.DB, shop.id) });
 });
 
 identityGroupsRouter.put("/identity-groups/:groupId", async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage");
   const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).safeParse(c.req.param("groupId"));
   const body = groupSchema.safeParse(await c.req.json().catch(() => null));
   if (!id.success || !body.success) jsonError(422, "请填写名称并至少选择一个资产", "INVALID_IDENTITY_GROUP");
@@ -48,7 +48,7 @@ identityGroupsRouter.put("/identity-groups/:groupId", async (c) => {
 
 identityGroupsRouter.delete("/identity-groups/:groupId", async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage");
   const id = c.req.param("groupId");
   const used = await resourcesUsingIdentityGroup(c.env.DB, shop.id, id);
   if (used.length) jsonError(409, `身份组正在被这些资源使用：${used.join("、")}`, "IDENTITY_GROUP_IN_USE");

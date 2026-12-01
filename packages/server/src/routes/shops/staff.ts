@@ -28,7 +28,12 @@ import {
 } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { staffPrincipal } from "../../middleware/auth.js";
+import {
+  requireShopAnyPermission,
+  requireShopMember,
+  requireShopOwner,
+  requireShopPermission,
+} from "../../middleware/auth.js";
 import { staffMeView } from "./staff-me-view.js";
 import { confirmPlatformBinding } from "./binding.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
@@ -64,15 +69,13 @@ export const staffRouter = new Hono<AppBindings>();
 // Shop-wide model connection, shared by all model-backed features.
 staffRouter.get("/model", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop, true);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置");
   const model = await readShopModel(c.env.DB, shop.id);
   return c.json({ model: model ? { endpoint: model.endpoint, model: model.model, apiKey: "" } : null });
 });
 staffRouter.put("/model", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  const principal = await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置", { ensureStaffRow: true });
   const body = z.object({ model: shopModelSchema.extend({ apiKey: z.string().trim().max(4000) }).nullable() }).parse(await c.req.json());
   const stored = await readConfigRow(c.env.DB, shop.id, "shop_setting", { key: SHOP_MODEL_KEY });
   const effects: Array<ConfigEffect | null> = [];
@@ -109,8 +112,7 @@ function resolveStaffModelApiKey(
 
 staffRouter.post("/model/models", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  const principal = await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置");
   await enforceRateLimits(c, [{ key: `model-list:${shop.id}:${principal.staffId}`, limit: 15 }]);
   const body = z.object({
     endpoint: modelEndpointSchema,
@@ -129,8 +131,7 @@ staffRouter.post("/model/models", async (c) => {
 
 staffRouter.post("/model/test", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以测试大模型连接", "FORBIDDEN");
+  const principal = await requireShopOwner(c, shop, "只有店铺负责人可以测试大模型连接");
   await enforceRateLimits(c, [{ key: `model-test:${shop.id}:${principal.staffId}`, limit: 10 }]);
   const body = z.object({
     endpoint: modelEndpointSchema.optional(),
@@ -149,16 +150,14 @@ staffRouter.post("/model/test", async (c) => {
 
 staffRouter.get("/model/receipt-settings", async c => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop, true);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置");
   const modelConfigured = Boolean(await readShopModel(c.env.DB, shop.id));
   return c.json({ recipients: await readProofRecipients(c.env.DB, shop.id), modelConfigured,
     enabled: await proofVerificationEnabled(c.env.DB, shop.id, modelConfigured) });
 });
 staffRouter.put("/model/receipt-settings", async c => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
+  const principal = await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置", { ensureStaffRow: true });
   const { enabled, ...recipients } = proofRecipientsSchema.extend({ enabled: z.boolean().optional() }).parse(await c.req.json());
   const modelConfigured = Boolean(await readShopModel(c.env.DB, shop.id));
   if (enabled && !modelConfigured) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
@@ -175,8 +174,7 @@ staffRouter.put("/model/receipt-settings", async c => {
 });
 staffRouter.post("/model/test-receipt", async c => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以测试凭证", "FORBIDDEN");
+  const principal = await requireShopOwner(c, shop, "只有店铺负责人可以测试凭证");
   await enforceRateLimits(c, [{ key: `proof-test:${shop.id}:${principal.staffId}`, limit: 5 }]);
   const body = z.object({
     proof: z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
@@ -217,24 +215,24 @@ export async function reportExclusions(db: import("@prism/adapter-d1").D1Databas
 }
 staffRouter.get("/reports/player-options", async c => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopAnyPermission(c, shop, ["reports.read", "players.read"]);
   return c.json({ players: await reportPlayerFlags(c.env.DB, shop.id) });
 });
 staffRouter.get("/reports/exclusions", async c => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopAnyPermission(c, shop, ["reports.read", "players.read"]);
   return c.json({ excludedPlayerIds: await reportExclusions(c.env.DB, shop.id) });
 });
 staffRouter.get("/players/:playerId/report-settings", async c => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家的权限");
   const [settings] = await reportPlayerFlags(c.env.DB, shop.id, c.req.param("playerId"));
   if (!settings) jsonError(404, "玩家不存在", "PLAYER_NOT_FOUND");
   return c.json({ excluded: settings.excluded || settings.isStaff, isStaff: settings.isStaff });
 });
 staffRouter.put("/players/:playerId/report-settings", async c => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家的权限");
   const body = z.object({ excluded: z.boolean() }).parse(await c.req.json());
   const [settings] = await reportPlayerFlags(c.env.DB, shop.id, c.req.param("playerId"));
   if (!settings) jsonError(404, "玩家不存在", "PLAYER_NOT_FOUND");
@@ -270,7 +268,7 @@ function staffPlayerOptionsView(
 
 staffRouter.get("/players/:playerId/options", async c => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家的权限");
   const [settings] = await reportPlayerFlags(c.env.DB, shop.id, c.req.param("playerId"));
   if (!settings) jsonError(404, "玩家不存在", "PLAYER_NOT_FOUND");
   return c.json(staffPlayerOptionsView(settings, !!shop.privacy_mode_enabled));
@@ -278,7 +276,7 @@ staffRouter.get("/players/:playerId/options", async c => {
 
 staffRouter.put("/players/:playerId/options", async c => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家的权限");
   const body = z.object({
     excludeFromReports: z.boolean().optional(),
     privacyMode: z.boolean().optional(),
@@ -316,14 +314,14 @@ staffRouter.put("/players/:playerId/options", async c => {
 // Only serialize the historic staff API view, not the authentication principal.
 staffRouter.get("/me", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop, true);
+  const principal = await requireShopMember(c, shop);
   return c.json({ staff: await staffMeView(c, shop, principal) });
 });
 
 // List Players
 staffRouter.get("/players", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家的权限");
   const deps = getShopDeps(c);
   const players = await deps.staffQueries.listPlayers();
   const data = await withPrismAccountIdentities(c.env.DB, shop.id, {
@@ -335,7 +333,7 @@ staffRouter.get("/players", async (c) => {
 // Standalone and tenant-scoped staff browser billing preview inputs.
 staffRouter.get("/players/:playerId/billing-inputs", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopAnyPermission(c, shop, ["players.read", "sessions.read"], "没有查看玩家账单的权限");
   const playerId = c.req.param("playerId");
   const deps = getShopDeps(c);
   const found = await deps.staffQueries.listPlayers({ playerIds: [playerId] });
@@ -347,7 +345,7 @@ staffRouter.get("/players/:playerId/billing-inputs", async (c) => {
 // Create Player
 staffRouter.post("/players", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  await requireShopPermission(c, shop, "players.manage", "没有管理玩家的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<{ displayName: string; externalIdentity?: any }>();
   if (!body.displayName?.trim()) {
@@ -360,7 +358,7 @@ staffRouter.post("/players", async (c) => {
 // Update Player Status
 staffRouter.patch("/players/:playerId/status", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<{ status: "active" | "disabled" }>();
   const player = await deps.staffPlayerCommands.updatePlayerStatus({
@@ -374,7 +372,7 @@ staffRouter.patch("/players/:playerId/status", async (c) => {
 // Player Assets
 staffRouter.get("/players/:playerId/assets", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家资产的权限");
   const deps = getShopDeps(c);
   const assets = deps.staffQueries.getPlayerAssets
     ? await deps.staffQueries.getPlayerAssets(c.req.param("playerId"))
@@ -387,7 +385,7 @@ staffRouter.get("/players/:playerId/assets", async (c) => {
 // Grant Assets
 staffRouter.post("/players/:playerId/assets/grants", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.balance", "没有发放玩家资产的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<{ grants: any[]; reason?: string }>();
   return runPlayerOperation(c, shop.id, `staff/players/${c.req.param("playerId")}/assets/grants`, body, async () => {
@@ -407,7 +405,7 @@ staffRouter.post("/players/:playerId/assets/grants", async (c) => {
 // Adjust Assets
 staffRouter.post("/players/:playerId/assets/adjustments", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.balance", "没有调整玩家资产的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<{ adjustments: any[] }>();
   const result = await deps.staffAssetCommands.adjustAssets({
@@ -425,7 +423,7 @@ staffRouter.post("/players/:playerId/assets/adjustments", async (c) => {
 // Adjust Wallet
 staffRouter.post("/players/:playerId/wallet/adjustment", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.balance", "没有调整玩家余额的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<{ amount: number; reason?: string }>();
   if (!deps.staffAssetCommands.adjustWallet) {
@@ -445,7 +443,7 @@ staffRouter.post("/players/:playerId/wallet/adjustment", async (c) => {
 // Add Player Identity
 staffRouter.post("/players/:playerId/identities", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家身份的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<{ provider: string; subject: string }>();
   const identity = await deps.staffPlayerCommands.bindPlayerIdentity({
@@ -459,7 +457,7 @@ staffRouter.post("/players/:playerId/identities", async (c) => {
 
 // The UI sends the stored key verbatim, including legacy spelling and URL dot segments.
 staffRouter.delete("/players/:playerId/identities", async (c) => {
-  const staff = await staffPrincipal(c, getShop(c));
+  const staff = await requireShopPermission(c, getShop(c), "players.manage", "没有管理玩家身份的权限");
   const key = z.object({ provider: z.string(), subject: z.string() }).parse(await c.req.json());
   await getShopDeps(c).staffPlayerCommands.deletePlayerIdentity({ ...key, staffId: staff.staffId, playerId: c.req.param("playerId"), exact: true });
   return c.json({ ok: true });
@@ -468,7 +466,7 @@ staffRouter.delete("/players/:playerId/identities", async (c) => {
 // Remove Player Identity
 staffRouter.delete("/players/:playerId/identities/:provider/:subject", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家身份的权限");
   const deps = getShopDeps(c);
   await deps.staffPlayerCommands.deletePlayerIdentity({
     staffId: staff.staffId,
@@ -493,7 +491,7 @@ function namedPlan(body: PlanStartBody): string | undefined {
 // Preview a plan start: what would start, stop and keep.
 staffRouter.post("/players/:playerId/session/preview", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  await requireShopPermission(c, shop, "sessions.operate", "没有操作场次的权限");
   const body = (await c.req.json<PlanStartBody>().catch(() => ({}))) as PlanStartBody;
   const pricingConfigId = namedPlan(body);
   const preview = await getShopDeps(c).resourceBilling.preview({
@@ -511,7 +509,7 @@ staffRouter.post("/players/:playerId/session/preview", async (c) => {
 // Start Session: the plan staff named; there is no default plan to fall back on.
 staffRouter.post("/players/:playerId/session/start", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.operate", "没有操作场次的权限");
   const body = (await c.req.json<PlanStartBody>().catch(() => ({}))) as PlanStartBody;
   const pricingConfigId = namedPlan(body);
   if (body.expectedRevision !== undefined && typeof body.expectedRevision !== "string") {
@@ -529,7 +527,7 @@ staffRouter.post("/players/:playerId/session/start", async (c) => {
 // Stop Session
 staffRouter.post("/players/:playerId/sessions/:sessionId/stop", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.operate", "没有操作场次的权限");
   const deps = getShopDeps(c);
   const session = await deps.staffCheckoutCommands.stopSession({
     playerId: c.req.param("playerId"),
@@ -542,7 +540,7 @@ staffRouter.post("/players/:playerId/sessions/:sessionId/stop", async (c) => {
 // Preview Checkout
 staffRouter.post("/players/:playerId/checkout/preview", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  await requireShopPermission(c, shop, "sessions.operate", "没有执行结账的权限");
   const deps = getShopDeps(c);
   const result = await deps.staffCheckoutCommands.previewCheckout({
     playerId: c.req.param("playerId"),
@@ -553,7 +551,7 @@ staffRouter.post("/players/:playerId/checkout/preview", async (c) => {
 // Confirm Checkout
 staffRouter.post("/players/:playerId/checkout/confirm", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.operate", "没有执行结账的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
   return runPlayerOperation(c, shop.id, `staff/players/${c.req.param("playerId")}/checkout/confirm`, body, async () => {
@@ -568,7 +566,7 @@ staffRouter.post("/players/:playerId/checkout/confirm", async (c) => {
 // Override Checkout
 staffRouter.post("/players/:playerId/checkout/override", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.override", "没有手动改价结账的权限");
   const deps = getShopDeps(c);
   const body = z.object({
     sessionId: z.string().optional(),
@@ -593,7 +591,7 @@ staffRouter.post("/players/:playerId/checkout/override", async (c) => {
 // Recharge the paid wallet and settle in one atomic checkout transaction.
 staffRouter.post("/players/:playerId/checkout/recharge", async (c) => {
   const shop = getShop(c);
-  const staff = await staffPrincipal(c, shop);
+  const staff = await requireShopPermission(c, shop, "sessions.override", "没有结账快捷充值的权限");
   const deps = getShopDeps(c);
   const body = z.object({
     amount: z.number().finite().positive(),
@@ -612,7 +610,7 @@ staffRouter.post("/players/:playerId/checkout/recharge", async (c) => {
 // Player Session History
 staffRouter.get("/players/:playerId/sessions/history", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家记录的权限");
   const deps = getShopDeps(c);
   if (!deps.playerQueries.listPlayerSessionHistory) {
     jsonError(503, "Player session history queries are not configured.", "PLAYER_SESSION_HISTORY_QUERIES_NOT_CONFIGURED");
@@ -624,7 +622,7 @@ staffRouter.get("/players/:playerId/sessions/history", async (c) => {
 // Player Checkouts: every bill the player has settled, archived ones included, newest first.
 staffRouter.get("/players/:playerId/checkouts", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家账单的权限");
   const deps = getShopDeps(c);
   if (!deps.staffQueries.listReportCheckouts) {
     jsonError(503, "Report queries are not configured.", "STAFF_REPORT_QUERIES_NOT_CONFIGURED");
@@ -645,7 +643,7 @@ staffRouter.get("/players/:playerId/checkouts", async (c) => {
 // Player Session History Detail
 staffRouter.get("/players/:playerId/sessions/:sessionId/history", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家记录的权限");
   const deps = getShopDeps(c);
   if (!deps.playerQueries.getPlayerSessionHistoryDetail) {
     jsonError(503, "Player session history queries are not configured.", "PLAYER_SESSION_HISTORY_QUERIES_NOT_CONFIGURED");
@@ -663,7 +661,7 @@ staffRouter.get("/players/:playerId/sessions/:sessionId/history", async (c) => {
 // Player Redeem Records
 staffRouter.get("/players/:playerId/redeem-records", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "players.read", "没有查看玩家兑换记录的权限");
   const deps = getShopDeps(c);
   const records = deps.staffQueries.listPlayerRedeemRecords
     ? await deps.staffQueries.listPlayerRedeemRecords(c.req.param("playerId"))
@@ -674,7 +672,7 @@ staffRouter.get("/players/:playerId/redeem-records", async (c) => {
 // Live Players
 staffRouter.get("/live-players", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "sessions.read", "没有查看在店玩家的权限");
   const deps = getShopDeps(c);
   // The browser expects grouped LivePlayerView objects (including sessions[]),
   // not the flat StaffActiveSessionListItem rows returned by listLiveSessions().
@@ -694,7 +692,7 @@ staffRouter.get("/live-players", async (c) => {
 // Who is in the shop, each listed once; with `?name=`, one resource or one plan only.
 staffRouter.get("/roster", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "sessions.read", "没有查看在店名单的权限");
   const deps = getShopDeps(c);
   const name = c.req.query("name")?.trim();
   if (!name) return c.json(toRosterView(await deps.roster.list()));
@@ -706,7 +704,7 @@ staffRouter.get("/roster", async (c) => {
 // Active Sessions
 staffRouter.get("/sessions/active", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "sessions.read", "没有查看在店场次的权限");
   const deps = getShopDeps(c);
   const sessions = await deps.staffQueries.listActiveSessions();
   return c.json({ sessions: sessions.map(toStaffActiveSessionView) });
@@ -715,7 +713,7 @@ staffRouter.get("/sessions/active", async (c) => {
 // Reports Summary
 staffRouter.get("/reports/summary", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "reports.read", "没有查看经营报表的权限");
   const deps = getShopDeps(c);
   const from = c.req.query("from") ? new Date(c.req.query("from")!) : new Date(Date.now() - 30 * 86400000);
   const to = c.req.query("to") ? new Date(c.req.query("to")!) : new Date();
@@ -769,14 +767,13 @@ async function readReportSettings(db: AppBindings["Bindings"]["DB"], shopId: str
 
 staffRouter.get("/reports/settings", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "reports.read", "没有查看统计设置的权限");
   return c.json({ settings: await readReportSettings(c.env.DB, shop.id) });
 });
 
 staffRouter.put("/reports/settings", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以修改统计设置", "FORBIDDEN");
+  const principal = await requireShopPermission(c, shop, "reports.manage", "没有修改统计设置的权限");
   const body = z.object({
     stayCapHours: z.number().int().min(MIN_STAY_CAP_HOURS).max(MAX_STAY_CAP_HOURS),
   }).parse(await c.req.json());
@@ -792,7 +789,7 @@ staffRouter.put("/reports/settings", async (c) => {
 // Reports Analytics (Dashboard & History)
 staffRouter.get("/reports/analytics", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "reports.read", "没有查看经营报表的权限");
   const deps = getShopDeps(c);
   const rawStartDate = c.req.query("startDate")?.trim();
   const rawEndDate = c.req.query("endDate")?.trim();
@@ -893,7 +890,7 @@ staffRouter.get("/reports/analytics", async (c) => {
 // Settlement Reports
 staffRouter.get("/reports/settlements", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "reports.read", "没有查看经营报表的权限");
   const deps = getShopDeps(c);
   const from = c.req.query("from") ? new Date(c.req.query("from")!) : new Date(0);
   const to = c.req.query("to") ? new Date(c.req.query("to")!) : new Date();
@@ -908,7 +905,7 @@ staffRouter.get("/reports/settlements", async (c) => {
 // Player Reports
 staffRouter.get("/reports/players", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "reports.read", "没有查看经营报表的权限");
   const deps = getShopDeps(c);
   const from = c.req.query("from") ? new Date(c.req.query("from")!) : new Date(0);
   const to = c.req.query("to") ? new Date(c.req.query("to")!) : new Date();
@@ -923,7 +920,7 @@ staffRouter.get("/reports/players", async (c) => {
 // Checkout Reports: retain the paginated, archivable contract of server-hono.
 staffRouter.get("/reports/checkouts", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "reports.read", "没有查看历史账单的权限");
   const deps = getShopDeps(c);
   const from = c.req.query("from") ? new Date(c.req.query("from")!) : null;
   const to = c.req.query("to") ? new Date(c.req.query("to")!) : null;
@@ -950,7 +947,7 @@ staffRouter.get("/reports/checkouts", async (c) => {
 
 staffRouter.post("/reports/checkouts/:checkoutId/archive", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
+  const principal = await requireShopPermission(c, shop, "reports.manage", "没有归档账单的权限");
   const deps = getShopDeps(c);
   if (!deps.staffReportCommands) {
     jsonError(503, "Report commands are not configured.", "STAFF_REPORT_COMMANDS_NOT_CONFIGURED");
@@ -970,7 +967,7 @@ staffRouter.post("/reports/checkouts/:checkoutId/archive", async (c) => {
 // Checkout Report Detail
 staffRouter.get("/reports/checkouts/:checkoutId", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopAnyPermission(c, shop, ["reports.read", "players.read"], "没有查看账单详情的权限");
   const deps = getShopDeps(c);
   const detail = deps.staffQueries.getReportCheckout
     ? await deps.staffQueries.getReportCheckout(c.req.param("checkoutId"))
@@ -984,17 +981,14 @@ staffRouter.get("/reports/checkouts/:checkoutId", async (c) => {
 // Platform Binding Confirm
 staffRouter.post("/platform-binding/confirm", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole === "viewer") {
-    jsonError(403, "没有玩家管理权限", "FORBIDDEN");
-  }
+  await requireShopPermission(c, shop, "players.manage", "没有玩家管理权限");
   return confirmPlatformBinding(c, shop, "staff");
 });
 
 // Shop-wide operation & event history (resource and non-resource operations)
 staffRouter.get("/events", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "audit.read", "没有查看操作日志的权限");
   return c.json(await listShopOperationEvents(c.env.DB, shop.id, {
     scope: c.req.query("scope"),
     resourceId: c.req.query("resourceId") ?? c.req.query("deviceId"),
@@ -1009,7 +1003,7 @@ staffRouter.get("/events", async (c) => {
 
 staffRouter.get("/orders", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "orders.read", "没有查看订单的权限");
   return c.json(await listShopOrders(c.env.DB, shop.id, {
     type: c.req.query("type"),
     status: c.req.query("status"),
@@ -1022,8 +1016,7 @@ staffRouter.get("/orders", async (c) => {
 for (const [action, voided] of [["void", true], ["restore", false]] as const) {
   staffRouter.post(`/orders/:orderId/${action}`, async (c) => {
     const shop = getShop(c);
-    const principal = await staffPrincipal(c, shop);
-    if (principal.staffRole === "viewer") jsonError(403, "只读员工不能否决订单", "FORBIDDEN");
+    const principal = await requireShopPermission(c, shop, "orders.manage", "没有审核或管理订单的权限");
     const { reason } = z.object({ reason: z.string().trim().max(500).optional() }).parse(await c.req.json().catch(() => ({})));
     await markShopOrder(c.env.DB, shop.id, getShopDeps(c).repositories.events,
       { orderId: c.req.param("orderId"), voided, staffId: principal.staffId, ...(reason ? { reason } : {}) });
@@ -1031,11 +1024,10 @@ for (const [action, voided] of [["void", true], ["restore", false]] as const) {
   });
 }
 
-/** Restocking or counting a kiosk's product: anyone on staff who can change things. */
+/** Restocking or counting a kiosk's product: requires orders.manage or resources.manage. */
 staffRouter.post("/resources/:resourceId/stock", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole === "viewer") jsonError(403, "只读员工不能调整库存", "FORBIDDEN");
+  const principal = await requireShopAnyPermission(c, shop, ["orders.manage", "resources.manage"], "没有调整商品库存的权限");
   const body = z.object({
     operationId: z.string().uuid(), productId: z.string().min(1).max(80),
     add: z.number().int().min(-SHOP_STOCK_LIMIT).max(SHOP_STOCK_LIMIT).refine((n) => n !== 0).optional(),
@@ -1067,23 +1059,51 @@ staffRouter.post("/resources/:resourceId/stock", async (c) => {
 
 staffRouter.get("/settings", async (c) => {
   // This settings DTO contains HA / TTLock access tokens and Hinata passwords.
-  const principal = await staffPrincipal(c, getShop(c));
-  if (principal.staffRole !== "owner") jsonError(403, "Owner principal required.", "FORBIDDEN");
+  await requireShopOwner(c, getShop(c), "Owner principal required.");
   return c.json({ settings: await getShopDeps(c).staffSettingsCommands.getSettings() });
 });
 staffRouter.put("/settings", async (c) => {
-  const principal = await staffPrincipal(c, getShop(c));
-  if (principal.staffRole !== "owner") jsonError(403, "Owner principal required.", "FORBIDDEN");
+  const principal = await requireShopOwner(c, getShop(c), "Owner principal required.", { ensureStaffRow: true });
   const body = await c.req.json();
   const settings = await getShopDeps(c).staffSettingsCommands.updateSettings(body, { staffId: principal.staffId });
   return c.json({ settings });
 });
 
+// Device-scoped global settings (coin cooldown & TTLock connection) for resources.manage staff.
+staffRouter.get("/device-settings", async (c) => {
+  await requireShopPermission(c, getShop(c), "resources.manage", "没有配置设备的权限");
+  const all = await getShopDeps(c).staffSettingsCommands.getSettings();
+  return c.json({
+    settings: {
+      operations: all.operations,
+      ttLockConnection: all.ttLockConnection,
+    },
+  });
+});
+staffRouter.put("/device-settings", async (c) => {
+  const principal = await requireShopPermission(c, getShop(c), "resources.manage", "没有配置设备的权限");
+  const body = await c.req.json<{ operations?: unknown; ttLockConnection?: unknown }>();
+  const current = await getShopDeps(c).staffSettingsCommands.getSettings();
+  const updated = await getShopDeps(c).staffSettingsCommands.updateSettings(
+    {
+      ...current,
+      ...(body.operations !== undefined ? { operations: body.operations as typeof current.operations } : {}),
+      ...(body.ttLockConnection !== undefined ? { ttLockConnection: body.ttLockConnection as typeof current.ttLockConnection } : {}),
+    },
+    { staffId: principal.staffId },
+  );
+  return c.json({
+    settings: {
+      operations: updated.operations,
+      ttLockConnection: updated.ttLockConnection,
+    },
+  });
+});
+
 /** Bulk checkout used by the MCP staff tool. */
 staffRouter.post("/sessions/active/checkout", async (c) => {
   const shop = getShop(c);
-  const principal = await staffPrincipal(c, shop);
-  if (principal.staffRole === "viewer") jsonError(403, "只读员工不能执行结账", "FORBIDDEN");
+  await requireShopPermission(c, shop, "sessions.operate", "没有执行结账的权限");
   const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
   return runPlayerOperation(c, shop.id, "staff/sessions/active/checkout", body, async () => {
     const settled = await getShopDeps(c).staffOperations.checkoutAllActivePlayers();

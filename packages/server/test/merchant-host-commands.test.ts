@@ -90,7 +90,7 @@ function fixture() {
       resource_group_id TEXT, pricing_config_override_id TEXT, capacity INTEGER NOT NULL DEFAULT 0,
       occupancy_minutes INTEGER NOT NULL DEFAULT 15, PRIMARY KEY(shop_id, id)
     );
-    CREATE TABLE shop_members(shop_id TEXT, user_id TEXT, role TEXT);
+    CREATE TABLE shop_members(shop_id TEXT, user_id TEXT, role TEXT, permissions_json TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE shop_staff_accounts(shop_id TEXT, staff_id TEXT, user_id TEXT, PRIMARY KEY(shop_id, user_id));
     CREATE TABLE staff_users(shop_id TEXT, id TEXT, username TEXT, display_name TEXT, password_hash TEXT, password_salt TEXT, role TEXT, status TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY(shop_id, id));
     CREATE TABLE app_settings(shop_id TEXT, key TEXT, value_json TEXT, updated_at TEXT, PRIMARY KEY(shop_id,key));
@@ -110,7 +110,7 @@ function fixture() {
     [JSON.stringify({ nodeId: "ln-1", defaultProgram: null, programs: [] })],
   );
 
-  sqlite.run("INSERT INTO shop_members(shop_id,user_id,role) VALUES ('shop-1','owner-1','owner'),('shop-1','readonly-1','staff')");
+  sqlite.run("INSERT INTO shop_members(shop_id,user_id,role,permissions_json) VALUES ('shop-1','owner-1','owner','[]'),('shop-1','readonly-1','staff','[\"resources.read\"]'),('shop-1','mgr-1','staff','[\"resources.read\",\"resources.manage\"]'),('shop-1','clerk-1','staff','[\"resources.read\"]')");
   sqlite.run("INSERT INTO staff_users(shop_id,id,role,status) VALUES ('shop-1','st-mgr','manager','active'),('shop-1','st-clerk','clerk','active')");
   sqlite.run("INSERT INTO shop_staff_accounts(shop_id,staff_id,user_id) VALUES ('shop-1','st-mgr','mgr-1'),('shop-1','st-clerk','clerk-1')");
 

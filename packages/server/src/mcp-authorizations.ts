@@ -1,4 +1,10 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import {
+  ALL_STAFF_PERMISSIONS,
+  deriveLegacyBillingRole,
+  parseShopPermissionsJson,
+  type ShopPermission,
+} from "@prism/core";
 import type { AuthUser, StaffPrincipal } from "./bindings.js";
 import { jsonError } from "./http.js";
 import {
@@ -20,7 +26,9 @@ export type McpAuthorizationStatus =
 
 export type McpStaffRoleResult = {
   staffRole: StaffPrincipal["staffRole"] | null;
+  isOwner: boolean;
   canWrite: boolean;
+  permissions: ShopPermission[];
 };
 
 export type AccessibleMcpShop = {
@@ -29,7 +37,9 @@ export type AccessibleMcpShop = {
   name: string;
   timeZone: string;
   staffRole: StaffPrincipal["staffRole"];
+  isOwner: boolean;
   canWrite: boolean;
+  permissions: ShopPermission[];
 };
 
 export type McpAuthorizedShopView = {
@@ -93,28 +103,30 @@ type AuthorizationRow = {
 export function computeEffectiveStaffRole(
   userRole: AuthUser["role"],
   memberRole: string | null | undefined,
-  staffRole: StaffPrincipal["staffRole"] | null | undefined,
-  staffStatus: string | null | undefined,
+  permissionsJson?: string | null,
 ): McpStaffRoleResult {
-  if (!memberRole && userRole !== "admin") {
-    return { staffRole: null, canWrite: false };
-  }
-  if (staffStatus === "active" && staffRole) {
-    const effectiveRole: StaffPrincipal["staffRole"] =
-      staffRole === "owner" &&
-      memberRole !== "owner" &&
-      userRole !== "admin"
-        ? "manager"
-        : staffRole;
+  if (userRole === "admin" || memberRole === "owner") {
     return {
-      staffRole: effectiveRole,
-      canWrite: effectiveRole !== "viewer",
+      staffRole: "owner",
+      isOwner: true,
+      canWrite: true,
+      permissions: [...ALL_STAFF_PERMISSIONS],
     };
   }
-  if (memberRole !== "owner" && userRole !== "admin") {
-    return { staffRole: null, canWrite: false };
+  if (!memberRole) {
+    return { staffRole: null, isOwner: false, canWrite: false, permissions: [] };
   }
-  return { staffRole: "owner", canWrite: true };
+  const permissions = parseShopPermissionsJson(permissionsJson);
+  if (permissions.length === 0) {
+    return { staffRole: null, isOwner: false, canWrite: false, permissions: [] };
+  }
+  const derived = deriveLegacyBillingRole(false, permissions);
+  return {
+    staffRole: derived,
+    isOwner: false,
+    canWrite: derived === "manager",
+    permissions,
+  };
 }
 
 export function parseStoredShopIds(
@@ -159,31 +171,12 @@ export async function resolveUserShopStaffRole(
   user: Pick<AuthUser, "id" | "role">,
   shopId: string,
 ): Promise<McpStaffRoleResult> {
-  const [mapping, member] = await Promise.all([
-    db
-      .prepare(
-        `SELECT s.id, s.role, s.status FROM shop_staff_accounts a
-         JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
-         WHERE a.shop_id = ? AND a.user_id = ?`,
-      )
-      .bind(shopId, user.id)
-      .first<{
-        id: string;
-        role: StaffPrincipal["staffRole"];
-        status: string;
-      }>(),
-    db
-      .prepare("SELECT role FROM shop_members WHERE shop_id = ? AND user_id = ?")
-      .bind(shopId, user.id)
-      .first<{ role: string }>(),
-  ]);
+  const member = await db
+    .prepare("SELECT role, permissions_json FROM shop_members WHERE shop_id = ? AND user_id = ?")
+    .bind(shopId, user.id)
+    .first<{ role: string; permissions_json: string | null }>();
 
-  return computeEffectiveStaffRole(
-    user.role,
-    member?.role,
-    mapping?.role,
-    mapping?.status,
-  );
+  return computeEffectiveStaffRole(user.role, member?.role, member?.permissions_json);
 }
 
 export async function listAccessibleShopsForUser(
@@ -202,23 +195,19 @@ export async function listAccessibleShopsForUser(
          s.name AS name,
          COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS timeZone,
          m.role AS memberRole,
-         st.role AS staffRole,
-         st.status AS staffStatus
+         m.permissions_json AS permissionsJson
        FROM shops s
        ${joinMembers}
-       LEFT JOIN shop_staff_accounts a ON a.shop_id = s.id AND a.user_id = ?
-       LEFT JOIN staff_users st ON st.shop_id = a.shop_id AND st.id = a.staff_id
        ORDER BY s.created_at DESC, s.id ASC`,
     )
-    .bind(user.id, user.id)
+    .bind(user.id)
     .all<{
       id: string;
       publicId: string | null;
       name: string;
       timeZone: string | null;
       memberRole: string | null;
-      staffRole: StaffPrincipal["staffRole"] | null;
-      staffStatus: string | null;
+      permissionsJson: string | null;
     }>();
 
   const accessible: AccessibleMcpShop[] = [];
@@ -226,8 +215,7 @@ export async function listAccessibleShopsForUser(
     const effective = computeEffectiveStaffRole(
       user.role,
       row.memberRole,
-      row.staffRole,
-      row.staffStatus,
+      row.permissionsJson,
     );
     if (!effective.staffRole) continue;
     accessible.push({
@@ -236,7 +224,9 @@ export async function listAccessibleShopsForUser(
       name: row.name,
       timeZone: row.timeZone || "Asia/Shanghai",
       staffRole: effective.staffRole,
+      isOwner: effective.isOwner,
       canWrite: effective.canWrite,
+      permissions: effective.permissions,
     });
   }
   return accessible;

@@ -1,4 +1,5 @@
 import { DoorManagement } from "./DoorManagement";
+import { useMerchant } from "./shared";
 import { useCallback, useEffect, useState } from "react";
 import {
   Battery,
@@ -97,6 +98,8 @@ export function DoorControls({
   onChanged: () => void;
 }) {
   const { t } = useI18n();
+  const { can } = useMerchant();
+  const canManageDoor = can("resources.manage");
   const [advancedPassage, setAdvancedPassage] = useState(false);
   const [copyState, copy] = useCopy();
 
@@ -699,11 +702,13 @@ export function DoorControls({
         </div>
       </details>
       {(advancedPassage || summary?.passageMode?.advanced) && <p className="text-xs text-ink/55">{t("门锁已设置多个常开时段或自动开锁，请在更多远程功能中查询和修改。")}</p>}
+      {canManageDoor && (
       <DoorManagement key={device.id} deviceId={device.id} disabled={disabled || !!busy} onChanged={(command) => {
         if (command === "passage.set") setAdvancedPassage(true);
         onChanged();
         if (command === "passage.set" || command.startsWith("lock.") || command.startsWith("setting.")) void handleRefresh("cloud");
       }} />
+      )}
     </div>
   );
 }

@@ -31,7 +31,7 @@ import {
 import {
   ALL_MCP_PERMISSIONS,
   hasWritePermission,
-  MCP_WRITE_PERMISSIONS,
+  mcpPermissionAllowedForShop,
   parseStoredPermissions,
   type McpPermission,
 } from "../mcp-permissions.js";
@@ -206,13 +206,10 @@ mcpRouter.all("/", async (c) => {
     parseStoredPermissions(
       grant.permissions_json,
       grant.auth_scope ?? grant.scope,
+    ).filter((mcpPerm) =>
+      authorizedShops.some((item) => mcpPermissionAllowedForShop(mcpPerm, item)),
     ),
   );
-  if (!authorizedShops.some((item) => item.canWrite)) {
-    for (const writePermission of MCP_WRITE_PERMISSIONS) {
-      effectivePermissions.delete(writePermission);
-    }
-  }
   if (grant.auth_id) {
     await touchMcpAuthorizationLastUsed(c.env.DB, grant.auth_id);
   }

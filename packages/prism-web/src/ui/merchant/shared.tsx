@@ -1,4 +1,4 @@
-import { formatApiDateTime } from "@prism/core";
+import { formatApiDateTime, type ShopPermission } from "@prism/core";
 import {
   createContext,
   useCallback,
@@ -21,13 +21,33 @@ import {
 } from "./number-input";
 import { TourModalBanner, useRegisterTourModal } from "./tour-context";
 
-export const MerchantContext = createContext({
+export type MerchantContextValue = {
+  shopCode: string;
+  shopId: string;
+  cashierEnabled: boolean;
+  privacyModeEnabled: boolean;
+  canWrite: boolean;
+  owner: boolean;
+  isOwner: boolean;
+  permissions: ReadonlySet<ShopPermission>;
+  can: (permission: ShopPermission) => boolean;
+  canAny: (...permissions: ShopPermission[]) => boolean;
+  timeZone: string;
+};
+
+const EMPTY_PERMISSIONS: ReadonlySet<ShopPermission> = new Set();
+
+export const MerchantContext = createContext<MerchantContextValue>({
   shopCode: "",
   shopId: "",
   cashierEnabled: false,
   privacyModeEnabled: false,
   canWrite: false,
   owner: false,
+  isOwner: false,
+  permissions: EMPTY_PERMISSIONS,
+  can: () => false,
+  canAny: () => false,
   timeZone: "",
 });
 export const useMerchant = () => useContext(MerchantContext);

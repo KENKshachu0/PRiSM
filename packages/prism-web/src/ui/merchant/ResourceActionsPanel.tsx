@@ -35,6 +35,7 @@ import {
   buttonQuiet,
   input,
   staffMessage,
+  useMerchant,
   useResource,
   type Player,
 } from "./shared";
@@ -236,11 +237,14 @@ export function ResourceActions({
   onChanged: () => void;
 }) {
   const { t } = useI18n();
+  const { can } = useMerchant();
+  const canManageResources = can("resources.manage");
+  const canReadPlayers = can("players.read");
   const caps = resourceCapabilities(device);
   const groups = deviceActionGroups(device);
   const layout = resolveResourceActionsLayout(device);
   const players = useResource<{ players: Player[] }>(
-    caps.table ? "players" : null,
+    caps.table && canReadPlayers ? "players" : null,
   );
   const [selectedPlayer, setSelectedPlayer] = useState("");
   const [cardNumber, setCardNumber] = useState("");
@@ -683,6 +687,7 @@ export function ResourceActions({
             {feedbackBanners}
           </div>
         </section>
+        {canManageResources && (
         <section
           aria-label={t("PRiSM Launcher")}
           className="flex min-w-0 flex-col lg:max-h-[calc(90dvh-4.75rem)] lg:overflow-y-auto lg:overscroll-contain"
@@ -694,11 +699,13 @@ export function ResourceActions({
             embedded
           />
         </section>
+        )}
       </div>
     );
   }
 
   if (layout.mode === "host-only") {
+    if (!canManageResources) return null;
     return (
       <div className="-m-5 flex min-w-0 flex-col lg:max-h-[calc(90dvh-4.75rem)] lg:overflow-y-auto lg:overscroll-contain">
         {disabledBanner && <div className="mx-5 mt-4">{disabledBanner}</div>}

@@ -176,7 +176,8 @@ export function GiftStoreEditor({
   const { t } = useI18n();
   const resource = useResource<{ offers: ApiOffer[]; proofVerificationEnabled?: boolean; modelConfigured?: boolean; purchaseChannels?: PurchaseChannel[]; paymentQrLinks?: string[] }>("gift-store");
   const request = useStaffApi();
-  const { canWrite, owner } = useMerchant();
+  const { can, owner } = useMerchant();
+  const canWrite = can("assets.manage");
 
   const [settingsPanel, setSettingsPanel] = useState<"channels" | "codes" | null>(null);
   const [paymentQrLinks, setPaymentQrLinks] = useState<string[]>([]);

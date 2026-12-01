@@ -20,6 +20,7 @@ import {
   allowedPermissionsForScope,
   deriveEffectiveScope,
   hasWritePermission,
+  mcpPermissionAllowedForShop,
   normalizePermissions,
   parseScopes,
   parseStoredPermissions,
@@ -453,7 +454,7 @@ mcpOAuthRouter.post("/oauth/mcp/consent", rateLimit(20), async (c) => {
         rawPerms,
         requestedScope,
         canWriteAny,
-      );
+      ).filter((perm) => selectedShops.some((item) => mcpPermissionAllowedForShop(perm, item)));
       if (selectedPermissions.length === 0) {
         return oauthError(c, 400, "invalid_scope", "NO_PERMISSIONS_SELECTED");
       }
@@ -465,7 +466,7 @@ mcpOAuthRouter.post("/oauth/mcp/consent", rateLimit(20), async (c) => {
         selectedPermissions,
         requestedScope,
         canWriteAny,
-      );
+      ).filter((perm) => selectedShops.some((item) => mcpPermissionAllowedForShop(perm, item)));
     }
 
     const wantWrite = hasWritePermission(selectedPermissions);

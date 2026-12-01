@@ -59,7 +59,7 @@ async function seedShop(sqlite: Database) {
     [now, now],
   );
   sqlite.run(
-    "INSERT INTO shop_members(id, shop_id, user_id, role, created_at) VALUES ('sm-1','shop-1','owner-1','owner',?),('sm-2','shop-1','staff-u1','manager',?)",
+    "INSERT INTO shop_members(id, shop_id, user_id, role, permissions_json, created_at) VALUES ('sm-1','shop-1','owner-1','owner','[]',?),('sm-2','shop-1','staff-u1','staff','[\"sessions.read\",\"sessions.operate\",\"sessions.override\",\"players.read\",\"players.manage\",\"players.balance\",\"orders.read\",\"orders.manage\",\"resources.read\",\"resources.operate\",\"resources.manage\",\"pricing.read\",\"pricing.manage\",\"assets.read\",\"assets.manage\",\"reports.read\",\"reports.manage\",\"audit.read\"]',?)",
     [now, now],
   );
   sqlite.run(

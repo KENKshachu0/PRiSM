@@ -42,6 +42,7 @@ const ROLE_LABELS: Record<
   owner: { zh: "店主", en: "Owner" },
   manager: { zh: "店员管理", en: "Manager" },
   viewer: { zh: "只读成员", en: "Read-only" },
+  none: { zh: "无权限", en: "No Access" },
 };
 
 const RISK_LABELS: Record<McpPermissionRisk, { zh: string; en: string }> = {

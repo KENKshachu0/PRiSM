@@ -54,6 +54,7 @@ import { rosterMessage } from "./roster.js";
 import { listKiosks, parseRestock, stockMessage } from "./bot-stock.js";
 import { commitStockAdjustment, readShopStock, SHOP_STOCK_LIMIT } from "./shop-stock.js";
 import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
+import type { ShopPermission } from "@prism/core";
 import { writableStaffOfAccount } from "../middleware/auth.js";
 import { eventPlayer } from "./shop-events.js";
 import { notifyBotsChanged } from "../durable-objects/shop-hub-client.js";
@@ -133,7 +134,7 @@ const isStaff = (view: BotView, identity: ChatIdentity) =>
   view.staff.some((staff) => staff.provider === identity.provider && staff.subject === identity.subject);
 
 /** The staff the sender's chat account may change the shop as. */
-async function botStaffId(ctx: BotCommandContext): Promise<string | null> {
+async function botStaffId(ctx: BotCommandContext, permission?: ShopPermission): Promise<string | null> {
   const account = await ctx.env.DB.prepare(
     `SELECT a.user_id AS id, p.display_name AS displayName
      FROM player_identities i
@@ -141,7 +142,7 @@ async function botStaffId(ctx: BotCommandContext): Promise<string | null> {
      JOIN players p ON p.shop_id = i.shop_id AND p.id = i.player_id
      WHERE i.shop_id = ? AND i.provider = ? AND i.subject = ?`,
   ).bind(ctx.shop.id, ctx.from.provider, ctx.from.subject).first<{ id: string; displayName: string }>();
-  return account ? writableStaffOfAccount(ctx.env.DB, ctx.shop.id, account) : null;
+  return account ? writableStaffOfAccount(ctx.env.DB, ctx.shop.id, account, permission) : null;
 }
 
 const runtime = (ctx: BotCommandContext) => ({ env: ctx.env, executionCtx: { waitUntil: ctx.waitUntil } });
@@ -435,8 +436,8 @@ export const botCommands: Record<string, BotCommand> = {
     staffOnly: true,
     async run(ctx, args) {
       // The chat account is staff; what it may change is what its web account may.
-      const staffId = await botStaffId(ctx);
-      if (!staffId) return notice(ctx, "权限不足：只读员工不能补货");
+      const staffId = await botStaffId(ctx, "orders.manage");
+      if (!staffId) return notice(ctx, "权限不足：没有商品补货权限");
       const kiosks = await listKiosks(ctx.env.DB, ctx.shop.id, ctx.env.URL_ENCRYPTION_KEY);
       const asked = parseRestock(kiosks, args.join(" "));
       if ("problem" in asked) return notice(ctx, asked.problem);

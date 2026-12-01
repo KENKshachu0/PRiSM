@@ -1,8 +1,8 @@
 import type { LegacyD1Database } from "./compat.js";
 import { registerShopDataJobRoutes } from "./shop-data-jobs.js";
 import type { Context, Hono } from "hono";
-import { requireUser } from "../../../middleware/auth.js";
-import { getBillingShop, staffPrincipal, enforceRateLimits, type BillingShop, type AppBindings } from "./compat.js";
+import { requireShopOwner, requireUser } from "../../../middleware/auth.js";
+import { getBillingShop, enforceRateLimits, type BillingShop, type AppBindings } from "./compat.js";
 import { jsonError } from "../../../http.js";
 import { businessTables } from "./shop-data-format.js";
 import { addedInV8 } from "./shop-data-v2-format.js";
@@ -31,8 +31,7 @@ export async function targetState(c: C, shopId: string) {
 }
 export async function owner(c: C, rate = true) {
   const shop = await getBillingShop(c, c.req.param("shopCode")!);
-  const principal = await staffPrincipal(c, shop, true);
-  if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以导入和导出数据", "FORBIDDEN");
+  await requireShopOwner(c, shop, "只有店铺负责人可以导入和导出数据");
   if (rate) await enforceRateLimits(c, [{ key: `shop-data:${shop.id}:${requireUser(c).id}`, limit: 10, windowSeconds: 60 }]);
   return shop;
 }

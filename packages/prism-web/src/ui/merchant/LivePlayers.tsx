@@ -13,7 +13,10 @@ export function LivePlayers({ players: basePlayers, visibleIds, billingSnapshot,
   players: LivePlayer[]; visibleIds: Set<string>; billingSnapshot?: unknown; refresh: () => void; onManage: (id: string) => void;
 }) {
   const { t } = useI18n();
-  const { timeZone, canWrite, shopCode, cashierEnabled } = useMerchant();
+  const { timeZone, can, shopCode, cashierEnabled } = useMerchant();
+  const canReadPlayers = can("players.read");
+  const canOperateSessions = can("sessions.operate");
+  const canOverrideSessions = can("sessions.override");
   const request = useStaffApi();
   const billPanel = useRef<HTMLElement>(null);
   const quoteRequest = useRef<AbortController | null>(null);
@@ -84,7 +87,7 @@ export function LivePlayers({ players: basePlayers, visibleIds, billingSnapshot,
       {selected && <section ref={billPanel} key={selected.playerId} className="min-w-0 overflow-hidden rounded-xl border border-ink/10 bg-panel" aria-label={t("账单")}>
         <header className="flex items-center justify-between gap-3 border-b border-ink/10 p-4">
           <h3 className="font-semibold">{selected.displayName} · {t("账单")}</h3>
-          <button className={button} onClick={() => onManage(selected.playerId)}>{t("玩家资料")}</button>
+          {canReadPlayers && <button className={button} onClick={() => onManage(selected.playerId)}>{t("玩家资料")}</button>}
         </header>
         <dl className="grid grid-cols-3 gap-3 border-b border-ink/10 p-4">
           <div><dt className="text-xs text-ink/60">{t("入场时间")}</dt><dd className="mt-1 text-2xl font-semibold leading-tight tabular-nums">{selected.sessions[0] ? <time dateTime={selected.sessions[0].startedAt}>{clockAt(selected.sessions[0].startedAt)}</time> : "—"}</dd><dd className="mt-1 text-xs text-ink/50">{selected.sessions[0] && dayAt(selected.sessions[0].startedAt)}</dd></div>
@@ -101,19 +104,19 @@ export function LivePlayers({ players: basePlayers, visibleIds, billingSnapshot,
             <div className="-mt-3 mb-5"><BillLegend timeline={selected.timeline} /></div>
             <BillTimeline timeZone={timeZone || undefined} preview={{ settlementPreview: { total: selected.estimatedTotal ?? 0 }, timeline: selected.timeline, chargeItems: [], adjustments: [] }} />
           </>}
-          {canWrite && selected.sessions.filter(session => session.status === "active").map(session => <div key={session.id} className="flex items-center justify-between gap-3 border-t border-ink/10 py-3 text-sm">
+          {canOperateSessions && selected.sessions.filter(session => session.status === "active").map(session => <div key={session.id} className="flex items-center justify-between gap-3 border-t border-ink/10 py-3 text-sm">
             <span>{[...new Set(session.pricingCharges.map(charge => charge.planName))].join(" + ") || title(session)}</span>
             <button className={button} onClick={() => setStop({ playerId: selected.playerId, session })}>{t("停止计费")}</button>
           </div>)}
         </div>
-        {(canWrite || error) && <footer className="p-4">
+        {(canOperateSessions || canOverrideSessions || error) && <footer className="p-4">
           {error && <p role="alert" className="mb-3 text-sm text-coral">{error}</p>}
-          {canWrite && selected.paymentMode === "cashier"
-            ? cashierEnabled && <Link className={`${primary} w-full`} to={`/merchant/${segment(shopCode)}/dashboard?cashierPlayer=${segment(selected.playerId)}`}>{t("前台收款")}</Link>
-            : canWrite && <div className="grid gap-2 sm:grid-cols-3">
-                <button className={primary} disabled={busy} onClick={() => void previewCheckout("normal")}>{t("结账")}</button>
-                <button className={button} disabled={busy} onClick={() => void previewCheckout("override")}>{t("改价结账")}</button>
-                <button className={button} disabled={busy} onClick={() => void previewCheckout("recharge")}>{t("充值结账")}</button>
+          {selected.paymentMode === "cashier"
+            ? canOperateSessions && cashierEnabled && <Link className={`${primary} w-full`} to={`/merchant/${segment(shopCode)}/dashboard?cashierPlayer=${segment(selected.playerId)}`}>{t("前台收款")}</Link>
+            : (canOperateSessions || canOverrideSessions) && <div className="flex flex-wrap gap-2">
+                {canOperateSessions && <button className={`${primary} flex-1`} disabled={busy} onClick={() => void previewCheckout("normal")}>{t("结账")}</button>}
+                {canOverrideSessions && <button className={`${button} flex-1`} disabled={busy} onClick={() => void previewCheckout("override")}>{t("改价结账")}</button>}
+                {canOverrideSessions && <button className={`${button} flex-1`} disabled={busy} onClick={() => void previewCheckout("recharge")}>{t("充值结账")}</button>}
               </div>}
         </footer>}
       </section>}

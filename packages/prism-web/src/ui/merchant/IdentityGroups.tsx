@@ -19,7 +19,8 @@ export function IdentityGroupsTab({ assets, creating, onCreate, onCloseCreate }:
   assets: Asset[]; creating: boolean; onCreate: () => void; onCloseCreate: () => void;
 }) {
   const { t } = useI18n();
-  const { canWrite } = useMerchant();
+  const { can } = useMerchant();
+  const canWrite = can("assets.manage");
   const request = useStaffApi();
   const groups = useResource<{ identityGroups: IdentityGroup[] }>("identity-groups");
   const [editing, setEditing] = useState<IdentityGroup | null>(null);

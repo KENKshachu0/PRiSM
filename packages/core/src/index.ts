@@ -24,6 +24,7 @@ export * from "./session-transition";
 export * from "./settlement";
 export * from "./shop-event-effects";
 export * from "./shop-events";
+export * from "./shop-permissions";
 export * from "./storage-ports";
 
 export * from "./utc-pricing-migration";

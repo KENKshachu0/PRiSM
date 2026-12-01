@@ -110,11 +110,11 @@ export function ResourceEditor({
   /** Widens the dialog to `xl` when editing a Bot workbench resource. */
   onWideChange?: (wide: boolean | null) => void;
 }) {
-  const { shopId, shopCode, owner, privacyModeEnabled } = useMerchant();
+  const { shopId, shopCode, can, privacyModeEnabled } = useMerchant();
   const { t } = useI18n();
   const shopSettings = useResource<{
     settings: { ttLockConnection?: Record<string, string | undefined> | null };
-  }>(owner ? "settings" : null);
+  }>(can("resources.manage") ? "device-settings" : null);
   const lock = shopSettings.data?.settings.ttLockConnection;
   const ttLockMissing =
     !!shopSettings.data &&

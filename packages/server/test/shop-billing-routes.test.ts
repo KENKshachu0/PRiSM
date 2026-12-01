@@ -120,6 +120,7 @@ function createTestContext(): { db: D1DatabaseLike; sqlite: Database; env: Env }
       shop_id TEXT NOT NULL REFERENCES shops(id),
       user_id TEXT NOT NULL REFERENCES users(id),
       role TEXT NOT NULL DEFAULT 'owner',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(shop_id, user_id)
     );
@@ -564,15 +565,20 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
 
     const owner = await access(staffSessionToken);
     expect(owner.status).toBe(200);
-    expect(owner.body.data.staff).toEqual({
+    expect(owner.body.data.staff).toMatchObject({
       id: `account:${staffUserId}`,
       displayName: "Staff Alice",
       role: "owner",
+      isOwner: true,
       canWrite: true,
     });
+    expect(owner.body.data.staff.permissions.length).toBeGreaterThan(0);
 
-    // The authenticated account can also be a mapped shop staff user: only
-    // the shop-scoped role, not the internal principal discriminator, controls UI.
+    // A non-owner member derives role, canWrite, and permissions from shop_members.permissions_json.
+    sqlite.run(
+      "UPDATE shop_members SET role='staff', permissions_json='[\"players.read\",\"players.manage\"]' WHERE shop_id=? AND user_id=?",
+      [shopId, staffUserId],
+    );
     sqlite.run(
       "INSERT INTO staff_users(shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES (?, 'managed', 'managed', 'Managed', 'hash', 'salt', 'manager', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
       [shopId],
@@ -583,14 +589,28 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     );
     const manager = await access(staffSessionToken);
     expect(manager.body.data.staff).toEqual({
-      id: "managed", displayName: "Managed", role: "manager", canWrite: true,
+      id: "managed",
+      displayName: "Managed",
+      role: "manager",
+      isOwner: false,
+      canWrite: true,
+      permissions: ["players.read", "players.manage"],
     });
 
+    sqlite.run(
+      "UPDATE shop_members SET permissions_json='[\"players.read\"]' WHERE shop_id=? AND user_id=?",
+      [shopId, staffUserId],
+    );
     sqlite.run("UPDATE staff_users SET role='viewer' WHERE shop_id=? AND id='managed'", [shopId]);
     const viewer = await access(staffSessionToken);
     expect(viewer.status).toBe(200);
     expect(viewer.body.data.staff).toEqual({
-      id: "managed", displayName: "Managed", role: "viewer", canWrite: false,
+      id: "managed",
+      displayName: "Managed",
+      role: "viewer",
+      isOwner: false,
+      canWrite: false,
+      permissions: ["players.read"],
     });
 
     const anonymous = await access();
@@ -1788,7 +1808,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       [viewerUserId, await sha256(viewerToken)],
     );
     sqlite.run(
-      "INSERT INTO shop_members (id, shop_id, user_id, role) VALUES ('sm_viewer', ?, ?, 'staff')",
+      "INSERT INTO shop_members (id, shop_id, user_id, role, permissions_json) VALUES ('sm_viewer', ?, ?, 'staff', '[\"reports.read\",\"players.read\"]')",
       [shopId, viewerUserId],
     );
     sqlite.run(

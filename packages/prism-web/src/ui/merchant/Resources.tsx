@@ -91,7 +91,10 @@ const capabilityLabels: Record<CapabilityId, string> = {
 const machineCache = new Map<string, Resource[]>();
 
 export function ResourcesPage() {
-  const { shopId, shopCode, canWrite } = useMerchant();
+  const { shopId, shopCode, can } = useMerchant();
+  const canManage = can("resources.manage");
+  const canOperate = can("resources.operate");
+  const canAudit = can("audit.read");
   const { user } = useAuth();
   const plans = useBillablePlans(shopCode);
   const { t } = useI18n();
@@ -114,11 +117,11 @@ export function ResourcesPage() {
   // The setup guide links here with `?add=1` to open the editor directly.
   useEffect(() => {
     if (params.get("add") !== "1") return;
-    if (canWrite) setEditing({ groupId: "default" });
+    if (canManage) setEditing({ groupId: "default" });
     const next = new URLSearchParams(params);
     next.delete("add");
     setParams(next, { replace: true });
-  }, [params, setParams, canWrite]);
+  }, [params, setParams, canManage]);
   const [states, setStates] = useState<BoardStates | null>(null);
   // Who is watching Home Assistant, as the hub last said. Not part of any device's state.
   const [watchers, setWatchers] = useState<BoardWatchers | null>(null);
@@ -280,6 +283,7 @@ export function ResourcesPage() {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <h2 className="text-xl font-semibold">{t("店内资源")}</h2>
         <div className="flex flex-wrap items-center gap-2">
+          {canAudit && (
           <button
             type="button"
             className={button}
@@ -288,6 +292,7 @@ export function ResourcesPage() {
             <History size={16} aria-hidden="true" />
             {t("操作记录")}
           </button>
+          )}
           {(hasStateDevices || hasConnections) && (
             <button
               type="button"
@@ -299,7 +304,7 @@ export function ResourcesPage() {
               {t("刷新设备状态")}
             </button>
           )}
-          {canWrite && (
+          {canManage && (
             <button data-tour="resources-add-group" className={primary} onClick={() => setGroupEditing("new")}>
               <Plus size={17} />
               {t("添加资源组")}
@@ -307,7 +312,7 @@ export function ResourcesPage() {
           )}
         </div>
       </header>
-      {canWrite && relayed.length > 0 && (
+      {canManage && relayed.length > 0 && (
         <section className="grid gap-2 rounded-xl border border-mint/30 bg-mint/5 p-4 text-sm" aria-label={t("建议改为直连")}>
           <p className="font-medium">{t("这些刷卡机台还在用外部中继，建议改为直连本平台")}</p>
           <p className="text-ink/60">
@@ -390,7 +395,7 @@ export function ResourcesPage() {
                     <span>{t("{count} 个资源", { count: group.resourceCount })}</span>
                     {!group.enabled && <span className="text-coral">{t("已停用")}</span>}
                   </span>}
-                  {canWrite && (
+                  {canManage && (
                     <span className="ml-auto flex items-center gap-1">
                       {!resourceGroups.error && <button type="button" className={`${buttonQuiet} min-h-9 px-2 text-xs`} onClick={() => setGroupEditing(group)}>
                         <Pencil size={14} aria-hidden="true" />
@@ -414,7 +419,8 @@ export function ResourcesPage() {
                       <ResourceCard
                         key={device.id}
                         device={device}
-                        canWrite={canWrite}
+                        canManage={canManage}
+                        canOperate={canOperate}
                         state={states?.[device.id] ?? null}
                         occupancy={occupancy[device.id]}
                         powerOffAt={powerOffAt[device.id]}
@@ -666,7 +672,8 @@ function TileMenu({ name, canWrite, onHistory, onEdit }: {
  */
 function ResourceCard({
   device,
-  canWrite,
+  canManage,
+  canOperate,
   state,
   occupancy,
   powerOffAt,
@@ -678,7 +685,8 @@ function ResourceCard({
   onEdit,
 }: {
   device: Resource;
-  canWrite: boolean;
+  canManage: boolean;
+  canOperate: boolean;
   /** What the board knows of this device's power and air conditioner; null until it is read. */
   state: BoardState | null;
   /** Who is on it now; absent for a resource nobody occupies (capacity 0). */
@@ -700,7 +708,7 @@ function ResourceCard({
   const enabled = !!device.enabled;
   const configured = Object.values(caps).some(Boolean);
   // Seating a player is a table operation even though the catalog lists no device action for it.
-  const hasControls = deviceActions(device).length > 0 || !!caps.table || !!caps.host;
+  const hasControls = deviceActions(device).length > 0 || !!caps.table || (!!caps.host && canManage);
   const view = tileView(device, state, occupancy, powerOffAt, stateFailed);
   const TypeIcon = caps.bot
     ? Bot
@@ -721,7 +729,7 @@ function ResourceCard({
                   : caps.keys
                     ? Keyboard
                     : QrCode;
-  const open = canWrite && hasControls && enabled ? onAct : onHistory;
+  const open = canOperate && hasControls && enabled ? onAct : onHistory;
   const first = view.seats?.occupants[0];
   const stay = first ? stayLength(first.startedAt, now) : null;
   const ClimateIcon = (view.climate?.mode && climateModeIcon(view.climate.mode)) || AirVent;
@@ -744,7 +752,7 @@ function ResourceCard({
       <button
         type="button"
         className="focus-ring absolute inset-0 rounded-2xl"
-        aria-label={`${device.name} · ${t(canWrite && hasControls && enabled ? "操作" : "操作记录")}`}
+        aria-label={`${device.name} · ${t(canOperate && hasControls && enabled ? "操作" : "操作记录")}`}
         onClick={open}
       />
       <div className="pointer-events-none relative flex items-start justify-between gap-2">
@@ -836,7 +844,7 @@ function ResourceCard({
           ))}
         </div>
       )}
-      {!configured && canWrite && (
+      {!configured && canManage && (
         <button type="button" className={`${primary} relative z-10 min-h-8 justify-self-start px-3 py-1 text-xs`} onClick={onEdit}>
           {t("配置能力")}
         </button>
@@ -872,7 +880,7 @@ function ResourceCard({
               {t("二维码")}
             </button>
           )}
-          <TileMenu name={device.name} canWrite={canWrite} onHistory={onHistory} onEdit={onEdit} />
+          <TileMenu name={device.name} canWrite={canManage} onHistory={onHistory} onEdit={onEdit} />
         </span>
       </div>
     </article>

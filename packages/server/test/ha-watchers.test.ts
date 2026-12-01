@@ -32,12 +32,12 @@ function fixture() {
   sqlite.exec(`
     CREATE TABLE shops(id TEXT PRIMARY KEY, public_id TEXT NOT NULL, name TEXT NOT NULL);
     CREATE TABLE app_settings(shop_id TEXT,key TEXT,value_json TEXT,updated_at TEXT,PRIMARY KEY(shop_id,key));
-    CREATE TABLE shop_members(shop_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(shop_id,user_id));
+    CREATE TABLE shop_members(shop_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, permissions_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(shop_id,user_id));
     CREATE TABLE staff_users(shop_id TEXT, id TEXT, role TEXT, status TEXT);
     CREATE TABLE shop_staff_accounts(shop_id TEXT, staff_id TEXT, user_id TEXT);
     CREATE TABLE players(shop_id TEXT NOT NULL, id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', PRIMARY KEY(shop_id, id));
     INSERT INTO shops VALUES ('shop-1','code-1','One'),('shop-2','code-2','Two');
-    INSERT INTO shop_members VALUES ('shop-1','owner-1','owner');
+    INSERT INTO shop_members(shop_id, user_id, role) VALUES ('shop-1','owner-1','owner');
   `);
   for (const statement of deviceEventSchema) sqlite.exec(statement);
   const db = new SqliteD1(sqlite);

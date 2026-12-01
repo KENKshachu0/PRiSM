@@ -1360,6 +1360,7 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "member.added": { label: "添加成员", logCategory: "shop" },
   "member.updated": { label: "修改成员", logCategory: "shop" },
   "member.removed": { label: "移除成员", logCategory: "shop" },
+  "member.permissions_updated": { label: "修改成员权限", logCategory: "shop" },
   "member.billing_access_changed": { label: "修改账务权限", logCategory: "shop" },
   "identity_group.created": { label: "添加身份组", logCategory: "shop" },
   "identity_group.updated": { label: "修改身份组", logCategory: "shop" },

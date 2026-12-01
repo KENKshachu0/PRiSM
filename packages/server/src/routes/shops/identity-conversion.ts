@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { withOperationLease } from "@prism/application";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
-import { staffPrincipal } from "../../middleware/auth.js";
+import { requireShopOwner } from "../../middleware/auth.js";
 import { sha256 } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { runPlayerOperation } from "./player-operation.js";
@@ -36,14 +36,13 @@ async function snapshot(c: C, shopId: string, source: string, target: string) {
 export const identityConversionRouter = new Hono<AppBindings>();
 identityConversionRouter.post("/preview",async c => {
     const shop = getShop(c);
-    if ((await staffPrincipal(c,shop)).staffRole !== "owner") jsonError(403,"只有店铺负责人可以转换身份","FORBIDDEN");
+    await requireShopOwner(c, shop, "只有店铺负责人可以转换身份");
     const body = conversionSchema.parse(await c.req.json());
     return c.json(await snapshot(c,shop.id,body.sourceProvider,body.targetProvider));
   });
   identityConversionRouter.post("/apply",async c => {
     const shop = getShop(c);
-    const staff = await staffPrincipal(c,shop);
-    if (staff.staffRole !== "owner") jsonError(403,"只有店铺负责人可以转换身份","FORBIDDEN");
+    const staff = await requireShopOwner(c, shop, "只有店铺负责人可以转换身份", { ensureStaffRow: true });
     const body = conversionSchema.and(z.object({ fingerprint:z.string().regex(/^[A-Za-z0-9_-]{43}$/),operationId:z.string().uuid() })).parse(await c.req.json());
     return runPlayerOperation(c,shop.id,"identity-conversion",body,async()=>{
       const repos = getShopDeps(c).repositories;

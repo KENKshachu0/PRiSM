@@ -10,7 +10,7 @@ import { commitConfig, configEffect, settingEffect } from "../../events/config-e
 import type { StaffRedeemCodeUsageFilter, StaffRedeemCodeValidityFilter } from "@prism/application";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { staffPrincipal } from "../../middleware/auth.js";
+import { requireShopPermission } from "../../middleware/auth.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
 import {
   toPresentManagementView,
@@ -53,26 +53,26 @@ export function createRedeemRouter(redeemCodesBase = "/codes") {
 // List Presents
 redeemRouter.get("/presents", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "assets.read", "没有查看资产与礼物的权限");
   const deps = getShopDeps(c);
   const presents = await deps.staffRedeemCommands.listPresents();
   return c.json({ presents: presents.map(toPresentManagementView) });
 });
 
 redeemRouter.get("/gift-store", async (c) => {
- const shop = getShop(c); await staffPrincipal(c, shop, true);
+ const shop = getShop(c); await requireShopPermission(c, shop, "assets.read", "没有查看充值商店的权限");
  const config = await readShopModel(c.env.DB, shop.id);
  const offers = await c.env.DB.prepare("SELECT present_id AS presentId,enabled,price,section,sort_order AS sortOrder FROM self_service_gift_offers WHERE shop_id=? ORDER BY sort_order,present_id")
  .bind(shop.id).all<{ presentId: string; enabled: number; price: number; section: string; sortOrder: number }>();
  return c.json({ modelConfigured: Boolean(config), proofVerificationEnabled: await proofVerificationEnabled(c.env.DB, shop.id, Boolean(config)), offers: offers.results ?? [], paymentQrLinks: await readStorePaymentQrLinks(c.env.DB, shop.id), purchaseChannels: await readRechargeChannels(c.env.DB, shop.id) });
 });
 redeemRouter.get("/gift-store/orders/:orderId/proofs", async (c) => {
- const shop = getShop(c); await staffPrincipal(c, shop, true);
+ const shop = getShop(c); await requireShopPermission(c, shop, "orders.read", "没有查看订单凭证的权限");
  return c.json({ proofs: await readGiftOrderProofs(c.env.DB, shop.id, c.req.param("orderId")) });
 });
 const paymentQrLinksSchema = z.array(z.string().trim().url().max(2048).regex(/^(?:https?|wxp|weixin|alipay|alipays):\/\//i).refine(value => new TextEncoder().encode(value).length <= 2048)).max(4);
 redeemRouter.post("/gift-store", async (c) => {
- const shop = getShop(c); const { staffId } = await staffPrincipal(c, shop);
+ const shop = getShop(c); const { staffId } = await requireShopPermission(c, shop, "assets.manage", "没有管理充值商店的权限");
  const body = z.object({ proofVerificationEnabled: z.boolean().optional(), purchaseChannels: rechargeChannelsSchema.optional(), paymentQrLinks: paymentQrLinksSchema.optional(), offers: z.array(z.object({ presentId: z.string().min(1).max(200), enabled: z.boolean(), price: z.number().int().positive().max(100000000), section: z.string().max(100), sortOrder: z.number().int().min(0).max(10000) })).max(100).optional() }).refine(body => body.offers !== undefined || body.purchaseChannels !== undefined || body.paymentQrLinks !== undefined || body.proofVerificationEnabled !== undefined, "缺少要保存的商店配置").parse(await c.req.json());
  const presents = await getShopDeps(c).staffRedeemCommands.listPresents();
  if (new Set(body.offers?.map(o => o.presentId)).size !== (body.offers?.length ?? 0) || body.offers?.some(o => !presents.some(p => p.id === o.presentId))) jsonError(400,"礼物不存在或重复上架");
@@ -94,7 +94,7 @@ redeemRouter.post("/gift-store", async (c) => {
 // Create Present
 redeemRouter.post("/presents", async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage", "没有管理资产与礼物的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const present = await deps.staffRedeemCommands.createPresent({
@@ -115,7 +115,7 @@ redeemRouter.post("/presents", async (c) => {
 // Archive Present
 redeemRouter.post("/presents/:presentId/archive", async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage", "没有管理资产与礼物的权限");
   const deps = getShopDeps(c);
   const present = await deps.staffRedeemCommands.archivePresent({
     presentId: c.req.param("presentId"),
@@ -127,7 +127,7 @@ redeemRouter.post("/presents/:presentId/archive", async (c) => {
 // Restore Present
 redeemRouter.post("/presents/:presentId/restore", async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage", "没有管理资产与礼物的权限");
   const deps = getShopDeps(c);
   const present = await deps.staffRedeemCommands.restorePresent({
     presentId: c.req.param("presentId"),
@@ -139,7 +139,7 @@ redeemRouter.post("/presents/:presentId/restore", async (c) => {
 // List Redeem Codes
 redeemRouter.get(`${redeemCodesBase}`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop, true);
+  await requireShopPermission(c, shop, "assets.read", "没有查看兑换码的权限");
   const deps = getShopDeps(c);
 
   const limitRaw = c.req.query("limit");
@@ -207,7 +207,7 @@ redeemRouter.get(`${redeemCodesBase}`, async (c) => {
 // Create Redeem Code
 redeemRouter.post(`${redeemCodesBase}`, async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage", "没有管理资产与礼物的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const code = await deps.staffRedeemCommands.createRedeemCode({
@@ -224,7 +224,7 @@ redeemRouter.post(`${redeemCodesBase}`, async (c) => {
 // Create Batch Redeem Codes
 redeemRouter.post(`${redeemCodesBase}/batch`, async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage", "没有管理资产与礼物的权限");
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const codes = await deps.staffRedeemCommands.createRedeemCodeBatch({
@@ -244,7 +244,7 @@ redeemRouter.post(`${redeemCodesBase}/batch`, async (c) => {
 // Revoke Redeem Code
 redeemRouter.post(`${redeemCodesBase}/:codeId/revoke`, async (c) => {
   const shop = getShop(c);
-  const { staffId } = await staffPrincipal(c, shop);
+  const { staffId } = await requireShopPermission(c, shop, "assets.manage", "没有管理资产与礼物的权限");
   const deps = getShopDeps(c);
   const code = await deps.staffRedeemCommands.revokeRedeemCode({ codeId: c.req.param("codeId"), staffId });
   return c.json({ redeemCode: toRedeemCodeManagementView(code) });

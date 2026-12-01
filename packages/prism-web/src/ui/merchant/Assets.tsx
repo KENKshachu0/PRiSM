@@ -74,7 +74,8 @@ function StatusPill({
 
 export function AssetsPage() {
   const { t } = useI18n();
-  const { canWrite, timeZone } = useMerchant();
+  const { can, timeZone } = useMerchant();
+  const canWrite = can("assets.manage");
   const request = useStaffApi();
   const assets = useResource<{ assetDefinitions: Asset[] }>(
     "asset-definitions",

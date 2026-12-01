@@ -52,7 +52,9 @@ function Choices<Value extends string>({ label, options, value, onChange }: {
 
 function OrderRow({ order, onMark }: { order: Order; onMark(): void }) {
   const { t } = useI18n();
-  const { shopCode, timeZone, canWrite } = useMerchant();
+  const { shopCode, timeZone, can, canAny } = useMerchant();
+  const canManageOrders = can("orders.manage");
+  const canSeePlayers = canAny("players.read", "sessions.read");
   const [showProofs, setShowProofs] = useState(false);
   const at = billTime(order.at, timeZone || undefined);
   const orderNumber = order.type === "purchase" ? text(order.payload.orderId) : null;
@@ -62,9 +64,13 @@ function OrderRow({ order, onMark }: { order: Order; onMark(): void }) {
         <p className="flex flex-wrap items-center gap-1.5">
           <span className="rounded-full bg-ink/[0.05] px-2 py-0.5 text-[11px] font-medium text-ink/70">{t(TYPE_LABELS[order.type])}</span>
           {order.player && (
-            <Link to={`/merchant/${segment(shopCode)}/players?player=${segment(order.player.id)}`} className="font-medium text-ink underline-offset-2 hover:underline">
-              {order.player.name ?? order.player.id}
-            </Link>
+            canSeePlayers ? (
+              <Link to={`/merchant/${segment(shopCode)}/players?player=${segment(order.player.id)}`} className="font-medium text-ink underline-offset-2 hover:underline">
+                {order.player.name ?? order.player.id}
+              </Link>
+            ) : (
+              <span className="font-medium text-ink">{order.player.name ?? order.player.id}</span>
+            )
           )}
           {order.voided && <span className="rounded-full bg-coral/10 px-2 py-0.5 text-[11px] font-medium text-coral">{t("已否决")}</span>}
         </p>
@@ -86,7 +92,7 @@ function OrderRow({ order, onMark }: { order: Order; onMark(): void }) {
             {t(showProofs ? "收起凭证" : "查看凭证")}
           </button>
         )}
-        {canWrite && <button type="button" className={button} onClick={onMark}>{t(order.voided ? "撤销否决" : "否决")}</button>}
+        {canManageOrders && <button type="button" className={button} onClick={onMark}>{t(order.voided ? "撤销否决" : "否决")}</button>}
       </div>
     </li>
   );

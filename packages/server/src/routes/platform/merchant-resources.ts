@@ -93,7 +93,12 @@ import {
 import { afterHaChange, scheduleReadAccess } from "./merchant-ha.js";
 import { z } from "zod";
 import { jsonError } from "../../http.js";
-import { requireUser } from "../../middleware/auth.js";
+import {
+  requireShopAnyPermission,
+  requireShopPermission,
+  requireUser,
+  resolveUserShopAccess,
+} from "../../middleware/auth.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
@@ -107,24 +112,13 @@ type C = Context<AppBindings>;
 /** Sentinel value allowing a newly created resource to bind keys/coin/location to its own new `iot` node in one save. */
 const SELF_IOT_REF = "__self__";
 
-export async function assertResourceShop(c: C, user: AuthUser, shopId: string) {
-  if (user.role === "admin") return;
-  const member = await c.env.DB.prepare(
-    "SELECT 1 FROM shop_members WHERE shop_id=? AND user_id=?",
-  ).bind(shopId, user.id).first();
-  if (!member) jsonError(403, "你没有这个店铺的管理权限", "FORBIDDEN");
+export async function assertResourceShop(c: C, _user: AuthUser, shopId: string) {
+  await requireShopPermission(c, shopId, "resources.read", "没有查看资源的权限");
 }
 
 export async function canConfigureResource(c: C, user: AuthUser, shopId: string) {
-  if (user.role === "admin") return true;
-  const row = await c.env.DB.prepare(
-    "SELECT s.role FROM shop_staff_accounts a JOIN staff_users s ON s.shop_id=a.shop_id AND s.id=a.staff_id WHERE a.shop_id=? AND a.user_id=? AND s.status='active'",
-  ).bind(shopId, user.id).first<{ role: string }>();
-  if (row) return row.role === "owner" || row.role === "manager";
-  const owner = await c.env.DB.prepare(
-    "SELECT 1 FROM shop_members WHERE shop_id=? AND user_id=? AND role='owner'",
-  ).bind(shopId, user.id).first();
-  return Boolean(owner);
+  const access = await resolveUserShopAccess(c.env.DB, shopId, user);
+  return access.isOwner || access.permissions.has("resources.manage");
 }
 
 export function encryptionKey(c: C): string {
@@ -455,7 +449,7 @@ merchantResourceRouter.get("/machines", async (c) => {
   const user = requireUser(c);
   const shopId = c.req.query("shopId");
   if (!shopId) jsonError(400, "请选择店铺", "SHOP_REQUIRED");
-  await assertResourceShop(c, user, shopId);
+  await requireShopAnyPermission(c, shopId, ["resources.read", "pricing.read", "reports.read", "orders.read"], "没有查看资源的权限");
   const canConfigure = await canConfigureResource(c, user, shopId);
   const devices = await loadResources(c.env.DB, shopId, c.env.URL_ENCRYPTION_KEY);
   // Doors first, as the board has always listed them.
@@ -464,10 +458,10 @@ merchantResourceRouter.get("/machines", async (c) => {
 });
 
 merchantResourceRouter.get("/events", async (c) => {
-  const user = requireUser(c);
+  requireUser(c);
   const shopId = c.req.query("shopId");
   if (!shopId) jsonError(400, "请选择店铺", "SHOP_REQUIRED");
-  await assertResourceShop(c, user, shopId);
+  await requireShopPermission(c, shopId, "audit.read", "没有查看操作日志的权限");
   await shopTimes(c, shopId);
   return c.json(await listShopOperationEvents(c.env.DB, shopId, {
     scope: c.req.query("scope"),
@@ -514,11 +508,11 @@ merchantResourceRouter.get("/machines/:id/cabinet", async (c) => {
 });
 
 merchantResourceRouter.post("/machines/:id/cabinet/refresh", async (c) => {
-  const user = requireUser(c);
+  requireUser(c);
   const machine = await c.env.DB.prepare("SELECT shop_id FROM machines WHERE id=?")
     .bind(c.req.param("id")).first<{ shop_id: string }>();
   if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
-  await assertResourceShop(c, user, machine.shop_id);
+  await requireShopPermission(c, machine.shop_id, "resources.operate", "没有控制设备的权限");
   const device = await loadResource(c.env.DB, machine.shop_id, c.req.param("id"));
   const hinata = device ? hinataConfigOf(device) : null;
   const relay = machineRelayNamespace(c.env);
@@ -920,19 +914,19 @@ merchantResourceRouter.get("/login-events", async (c) => {
   const user = requireUser(c);
   const shopId = c.req.query("shopId");
   const machineId = c.req.query("machineId");
-  if (shopId) await assertResourceShop(c, user, shopId);
+  if (shopId) await requireShopPermission(c, shopId, "audit.read", "没有查看操作日志的权限");
   if (machineId) {
     const machine = await c.env.DB.prepare("SELECT shop_id FROM machines WHERE id=?")
       .bind(machineId).first<{ shop_id: string }>();
     if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
-    await assertResourceShop(c, user, machine.shop_id);
+    await requireShopPermission(c, machine.shop_id, "audit.read", "没有查看操作日志的权限");
   }
   const requestedLimit = Number(c.req.query("limit") ?? 50);
   const limit = Number.isFinite(requestedLimit) ? Math.min(100, Math.max(1, Math.floor(requestedLimit))) : 50;
   const where: string[] = [];
   const bindings: Array<string | number> = [];
   if (user.role !== "admin") {
-    where.push("EXISTS (SELECT 1 FROM shop_members sm WHERE sm.shop_id=shops.id AND sm.user_id=?)");
+    where.push("EXISTS (SELECT 1 FROM shop_members sm WHERE sm.shop_id=shops.id AND sm.user_id=? AND (sm.role='owner' OR sm.permissions_json LIKE '%\"audit.read\"%'))");
     bindings.push(user.id);
   }
   if (shopId) { where.push("shops.id=?"); bindings.push(shopId); }

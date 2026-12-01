@@ -77,11 +77,15 @@ ActivityKit/APNs testing.
 ## Staff identity and public DTO boundaries
 
 `GET /api/v1/shops/:shopCode/staff/me` and its historical standalone alias
-return exactly `{ staff: { id, displayName, role, canWrite } }` (inside the
+return `{ staff: { id, displayName, role, isOwner, canWrite, permissions } }` (inside the
 canonical API's `data` envelope). The public `staff.role` is one of
-`owner | manager | viewer` and never the internal authentication principal
-discriminator `"staff"`. `canWrite` is false for viewers, true for owners
-and managers. Display names come from the selected shop's staff record.
+`owner | manager | viewer | none` and never the internal authentication principal
+discriminator `"staff"`. `isOwner` is true for shop owners and platform admins;
+`permissions` lists the member's normalized fine-grained `ShopPermission` keys
+(owners receive all 18 staff permissions, zero-permission staff receive `[]` with
+`role: "none"` and `canWrite: false` instead of 403). `canWrite` is true for owners
+and staff holding any write permission, false for read-only viewers and zero-permission
+staff. Display names come from the selected shop's staff record or platform account.
 
 The interface `StaffMeView` is shared by the browser and server through
 `@prism/core`. Never serialize a `StaffPrincipal` directly, and do not add

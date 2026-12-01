@@ -106,6 +106,7 @@ export const platformSchema = [
     shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role TEXT NOT NULL DEFAULT 'owner',
+    permissions_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(shop_id, user_id)
   )`,
@@ -545,6 +546,29 @@ export function initializeLocalDatabase(
   // What each chat platform calls a player (migration 0057).
   const identityNamed = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'display_name'").get();
   if (!identityNamed) db.run("ALTER TABLE player_identities ADD COLUMN display_name TEXT");
+
+  // Fine-grained member permissions (migration 20261201171957).
+  const memberPermissions = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('shop_members') WHERE name = 'permissions_json'").get();
+  if (!memberPermissions) {
+    db.run("ALTER TABLE shop_members ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'");
+    db.run(`UPDATE staff_users SET role = 'viewer', status = 'disabled'
+      WHERE role = 'owner' AND status = 'active' AND EXISTS (
+        SELECT 1 FROM shop_staff_accounts a JOIN shop_members m ON m.shop_id = a.shop_id AND m.user_id = a.user_id
+        WHERE a.shop_id = staff_users.shop_id AND a.staff_id = staff_users.id AND m.role = 'staff'
+      )`);
+    db.run(`UPDATE shop_members
+      SET permissions_json = '["sessions.read","sessions.operate","sessions.override","players.read","players.manage","players.balance","orders.read","orders.manage","resources.read","resources.operate","resources.manage","pricing.read","pricing.manage","assets.read","assets.manage","reports.read","reports.manage","audit.read"]'
+      WHERE role = 'staff' AND EXISTS (
+        SELECT 1 FROM shop_staff_accounts a JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
+        WHERE a.shop_id = shop_members.shop_id AND a.user_id = shop_members.user_id AND s.status = 'active' AND s.role = 'manager'
+      )`);
+    db.run(`UPDATE shop_members
+      SET permissions_json = '["sessions.read","players.read","orders.read","resources.read","pricing.read","assets.read","reports.read","audit.read"]'
+      WHERE role = 'staff' AND EXISTS (
+        SELECT 1 FROM shop_staff_accounts a JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
+        WHERE a.shop_id = shop_members.shop_id AND a.user_id = shop_members.user_id AND s.status = 'active' AND s.role = 'viewer'
+      )`);
+  }
 
   // Every profile identity lives in player_identities, the web account
   // included (migration 0063).

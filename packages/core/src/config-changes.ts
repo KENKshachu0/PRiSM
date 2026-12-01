@@ -210,6 +210,7 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
       // The member is named by what the log calls them; the account is kept for telling two of a name apart.
       user_id: { label: "账号", log: "show", ref: true },
       role: { label: "身份", log: "show", words: { owner: "负责人", staff: "店员" } },
+      permissions_json: { label: "权限", log: "show", json: 0, contents: "public" },
     },
   },
   shop_setting: {

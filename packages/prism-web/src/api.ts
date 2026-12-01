@@ -1,3 +1,4 @@
+import type { ShopPermission } from "@prism/core";
 import { activeLocale, rememberPlayerText } from "./i18n";
 import { PlayerReadCache, subscribeRead } from "./player-read-cache";
 import { pageReport } from "./ui/page-report";
@@ -629,6 +630,7 @@ export type ShopMember = {
   username: string;
   displayName: string;
   role: "owner" | "staff";
+  permissions: ShopPermission[];
   createdAt: string;
 };
 
@@ -1115,11 +1117,20 @@ export const Api = {
     shopId: string;
     user: string;
     role: "owner" | "staff";
+    permissions?: ShopPermission[];
   }) =>
     api<{ ok: true }>("/api/v1/merchant/shop-members", {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  updateShopMemberPermissions: (id: string, permissions: ShopPermission[]) =>
+    api<{ permissions: ShopPermission[] }>(
+      `/api/v1/merchant/shop-members/${encodeURIComponent(id)}/permissions`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ permissions }),
+      },
+    ),
   removeShopMember: (id: string) =>
     api<{ ok: true }>(`/api/v1/merchant/shop-members/${id}`, {
       method: "DELETE",

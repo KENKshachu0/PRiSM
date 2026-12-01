@@ -22,7 +22,7 @@ import type {
   SettlePlayerCheckoutResult,
   PricingSessionOrchestrator,
 } from "@prism/application";
-import type { LiveBillingSnapshot } from "@prism/core";
+import type { LiveBillingSnapshot, ShopPermission } from "@prism/core";
 import type { SqlRepositories } from "@prism/storage-sql";
 
 export type SettingsService = ReturnType<typeof createSettingsService>;
@@ -39,7 +39,9 @@ export type AuthUser = {
 export type StaffPrincipal = {
   role: "staff";
   staffId: string;
-  staffRole: "owner" | "manager" | "viewer";
+  staffRole: "owner" | "manager" | "viewer" | "none";
+  isOwner: boolean;
+  permissions: ReadonlySet<ShopPermission>;
 };
 
 export type TenantShop = {
