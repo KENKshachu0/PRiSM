@@ -2,7 +2,10 @@
 import {
   centsOfInteger,
   type EventEffect,
+  type Player,
   type PlayerCheckout,
+  type PlayerIdentity,
+  type PlayerStatus,
   type PricingCapHistoryEntry,
   type PricingHistoryEntry,
   type Session,
@@ -12,8 +15,14 @@ import {
 import type { SqlRepositories } from "./repositories";
 
 let seeded = 0;
-const seed = (repositories: SqlRepositories, effects: EventEffect[]) => repositories.events.commit(
-  { id: `seed-${++seeded}`, name: "test.seeded", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} }, effects);
+const seed = (repositories: SqlRepositories, effects: EventEffect[], playerId = "player-1") => repositories.events.commit(
+  { id: `seed-${++seeded}`, name: "test.seeded", playerId, occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} }, effects);
+
+export const seedPlayer = (repositories: SqlRepositories, player: Player) => seed(repositories, [{ kind: "player", player }], player.id);
+export const seedPlayerStatus = (repositories: SqlRepositories, playerId: string, status: PlayerStatus) =>
+  seed(repositories, [{ kind: "player_update", status }], playerId);
+export const seedIdentity = (repositories: SqlRepositories, { playerId, provider, subject, createdAt }: PlayerIdentity) =>
+  seed(repositories, [{ kind: "player_identity", action: "bind", provider, subject, createdAt }], playerId);
 
 /** A transition as the orchestrator commits one. */
 export const commitTransition = (repositories: SqlRepositories, { close, create }: SessionTransitionWrite) =>

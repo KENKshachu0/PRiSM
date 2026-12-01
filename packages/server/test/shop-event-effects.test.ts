@@ -1,3 +1,4 @@
+import { seedPlayer } from "@prism/storage-sql/testing";
 import { fromOrigin } from "../src/events/event-origin.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -43,11 +44,12 @@ async function fixture() {
   await repos.redeems.savePresent({ id: "gift", name: "开业礼包", oncePerPlayer: false, status: "active",
     grants: [{ assetType: "item", assetCode: "ticket", amount: 3, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
   await repos.redeems.saveRedeemCode({ id: "code", code: "OPEN-1", presentId: "gift", activeAt: null, expiresAt: null, maxUseCount: 1 });
-  for (const id of ["p1", "p2"]) await repos.players.save({ id, displayName: id, status: "active", createdAt: new Date(NOW) });
+  for (const id of ["p1", "p2"]) await seedPlayer(repos, { id, displayName: id, status: "active", createdAt: new Date(NOW) });
   const shop = (await readTenantShop(db, "shop-pub"))!;
   const deps = withOrigin(getOrCreateShopDependencies(db, shop, env.URL_ENCRYPTION_KEY, env), { db, env, shopId: "shop" },
     { via: { channel: "page", resourceId: null } });
-  const events = async () => repos.deviceEvents.listShopEvents!({ limit: 50 });
+  // What the test put there to start with is not what it looks for.
+  const events = async () => (await repos.deviceEvents.listShopEvents!({ limit: 50 })).filter((event) => event.name !== "test.seeded");
   return { sqlite, db, env, repos, deps, events, announced };
 }
 
@@ -252,6 +254,6 @@ test("listShopOperationEvents returns self-declared effect descriptions with res
   ]);
 
   const onlyEffects = await listShopOperationEvents(db, "shop", { onlyEffects: "1" });
-  expect(onlyEffects.events.map((e) => e.name)).toEqual(["gift.redeemed"]);
+  expect(onlyEffects.events.map((e) => e.name).filter((name) => name !== "test.seeded")).toEqual(["gift.redeemed"]);
   sqlite.close();
 });

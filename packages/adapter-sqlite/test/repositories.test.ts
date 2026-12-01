@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
-import { seedCapHistory, seedCheckout, seedPricingHistory, seedSession, seedSettlement } from "@prism/storage-sql/testing";
+import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement } from "@prism/storage-sql/testing";
 
 function createDb() {
   const db = new Database(":memory:");
@@ -616,13 +616,13 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.players.save({
+    await seedPlayer(repositories, {
       id: "player-2",
       displayName: "Guest",
       status: "active",
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.players.updateStatus("player-2", "disabled");
+    await seedPlayerStatus(repositories, "player-2", "disabled");
 
     await expect(repositories.players.findById("player-2")).resolves.toEqual({
       id: "player-2",
@@ -653,13 +653,13 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.playerIdentities.save({
+    await seedIdentity(repositories, {
       playerId: "player-1",
       provider: "qq",
       subject: "10001",
       createdAt: new Date("2026-06-07T10:01:00.000Z"),
     });
-    await repositories.playerIdentities.save({
+    await seedIdentity(repositories, {
       playerId: "player-1",
       provider: "aime",
       subject: "card-1",
@@ -1095,7 +1095,7 @@ it("resolves cashier external identities with the original payment mode", async 
   try {
     db.run("INSERT INTO cashier_profiles(player_id,card_kind,card_uid,created_at) VALUES ('player-1','type-a','AABBCCDD','2026-01-01')");
     const repos = createSqliteRepositories({ db, id: () => "unused", now: () => new Date() });
-    await repos.playerIdentities.save({ playerId: "player-1", provider: "onebot", subject: "114514", createdAt: new Date() });
+    await seedIdentity(repos, { playerId: "player-1", provider: "onebot", subject: "114514", createdAt: new Date() });
     expect(await repos.playerIdentities.findPlayerByIdentity("onebot", "114514"))
       .toMatchObject({ id: "player-1", paymentMode: "cashier" });
   } finally { db.close(); }

@@ -1,3 +1,4 @@
+import { playerEvents } from "./memory-players";
 import { centsOf as moneyFixture, centsOfInteger as integerFixture } from "@prism/core";
 import { describe, expect, it } from "bun:test";
 import {
@@ -141,6 +142,7 @@ describe("createIntegrationService", () => {
       metadata?: Record<string, unknown>;
     }> = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -183,6 +185,7 @@ describe("createIntegrationService", () => {
     const identities = new MemoryPlayerIdentityRepository(players);
     const registeredNames: string[] = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       registerPlayer: async ({ displayName }) => {
@@ -257,6 +260,7 @@ describe("createIntegrationService", () => {
     ]);
     const starts: Array<{ playerId: string; pricingConfigIds?: string[]; label?: string; metadata?: Record<string, unknown> }> = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -322,6 +326,7 @@ describe("createIntegrationService", () => {
     ]);
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -367,6 +372,7 @@ describe("createIntegrationService", () => {
     const sessions = new MemorySessionRepository();
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -397,6 +403,7 @@ describe("createIntegrationService", () => {
     const identities = new MemoryPlayerIdentityRepository(players);
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -425,6 +432,7 @@ describe("createIntegrationService", () => {
     const sessions = new MemorySessionRepository();
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -478,6 +486,7 @@ describe("createIntegrationService", () => {
       quantity: centsOf(120),
     } satisfies AssetHolding;
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -636,6 +645,7 @@ describe("createIntegrationService", () => {
   it("rejects missing identity when autoRegister is false", async () => {
     const players = new MemoryPlayerRepository();
     const service = createIntegrationService({
+      events: playerEvents(players),
       players,
       playerIdentities: new MemoryPlayerIdentityRepository(players),
       playerCommands: {
@@ -687,6 +697,7 @@ describe("createIntegrationService", () => {
     ]);
     const sessions = new MemorySessionRepository([session]);
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -770,6 +781,7 @@ describe("createIntegrationService", () => {
     ]);
     const stopped: Array<{ playerId: string; sessionId: string }> = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -825,6 +837,7 @@ describe("createIntegrationService", () => {
       return {
         players, identities,
         integration: createIntegrationService({
+          events: playerEvents(players, identities),
           players,
           playerIdentities: identities,
           playerCommands: { async startSession() { throw new Error("not used"); } },

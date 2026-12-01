@@ -98,9 +98,12 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       ? {
           records: [{ kind: "player_identity", action, provider, subject }],
           statements: [{
+            // Bound to this player already, nothing changes. Someone else's, the row is made
+            // impossible and the whole commit fails: an event never says a binding that is not there.
             sql: `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
                   VALUES (${shop}, ?, ?, ?, ?)
-                  ON CONFLICT(shop_id, provider, subject) DO NOTHING`,
+                  ON CONFLICT(shop_id, provider, subject) DO UPDATE SET
+                    player_id = CASE WHEN player_identities.player_id = excluded.player_id THEN player_identities.player_id END`,
             params: [playerOf(event), provider, subject, (createdAt ?? event.occurredAt).toISOString()],
           }],
         }
@@ -253,6 +256,8 @@ export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShop
     try {
       await input.executor.batch(statements);
     } catch (error) {
+      if (String((error as Error)?.message ?? error).includes("NOT NULL constraint failed: player_identities.player_id"))
+        throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
       if (String((error as Error)?.message ?? error).includes("resource_shop_stock_not_negative"))
         throw new PrismDomainError("库存不足，请重新选购", "SHOP_OUT_OF_STOCK");
       throw sessionWriteError(error);

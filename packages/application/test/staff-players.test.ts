@@ -1,3 +1,4 @@
+import { playerEvents } from "./memory-players";
 import { describe, expect, it } from "bun:test";
 import {
   AssetDefinitionRepository,
@@ -81,6 +82,7 @@ describe("createStaffPlayerService", () => {
   it("creates a player with active status", async () => {
     const players = new MemoryPlayerRepository();
     const service = createStaffPlayerService({
+      events: playerEvents(players),
       players,
       id: () => "player-1",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -252,6 +254,7 @@ describe("createStaffPlayerService", () => {
       },
     ]);
     const service = createStaffPlayerService({
+      events: playerEvents(players),
       players,
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -281,6 +284,7 @@ describe("createStaffPlayerService", () => {
     ]);
     const playerIdentities = new MemoryPlayerIdentityRepository(players);
     const service = createStaffPlayerService({
+      events: playerEvents(players, playerIdentities),
       players,
       playerIdentities,
       id: () => "unused",
@@ -329,7 +333,7 @@ it("allows cashier external identities without changing payment mode and reserve
   const player: Player = { id: "cashier", displayName: "前台玩家", status: "active", paymentMode: "cashier", createdAt: new Date() };
   const players = new MemoryPlayerRepository([player]);
   const playerIdentities = new MemoryPlayerIdentityRepository(players);
-  const service = createStaffPlayerService({ players, playerIdentities, id: () => "unused", now: () => new Date() });
+  const service = createStaffPlayerService({ events: playerEvents(players, playerIdentities), players, playerIdentities, id: () => "unused", now: () => new Date() });
   expect(await service.bindPlayerIdentity({ playerId: player.id, provider: " OneBot ", subject: " 114514 " }))
     .toMatchObject({ playerId: player.id, provider: "onebot", subject: "114514" });
   expect(await service.resolvePlayerIdentity({ provider: "onebot", subject: "114514" })).toEqual(player);

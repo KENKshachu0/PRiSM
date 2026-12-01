@@ -57,7 +57,7 @@ export type ResolvePlayerIdentityInput = {
 export type StaffPlayerServiceDependencies = {
   players: PlayerRepository;
   assets?: AssetRepository;
-  events?: ShopEventStore;
+  events: ShopEventStore;
   assetDefinitions?: AssetDefinitionRepository;
   redeems?: Pick<RedeemRepository, "findPresentById">;
   playerIdentities?: PlayerIdentityRepository;
@@ -98,21 +98,17 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
           };
 
       if (!grantPlan.grants.length) {
-        if (dependencies.events) {
-          await dependencies.events.commit({
-            id: `player.created:${player.id}`,
-            name: "player.changed",
-            playerId: player.id,
-            staffId: input.staffId ?? null,
-            occurredAt: player.createdAt,
-            payload: { displayName: player.displayName },
-          }, [{ kind: "player", player }]);
-        } else {
-          await dependencies.players.save(player);
-        }
+        await dependencies.events.commit({
+          id: `player.created:${player.id}`,
+          name: "player.changed",
+          playerId: player.id,
+          staffId: input.staffId ?? null,
+          occurredAt: player.createdAt,
+          payload: { displayName: player.displayName },
+        }, [{ kind: "player", player }]);
         return player;
       }
-      if (!dependencies.assets || !dependencies.events) {
+      if (!dependencies.assets) {
         throw new PrismDomainError("Asset repository is required for register-time grants.", "REGISTER_GRANTS_NOT_CONFIGURED");
       }
 
@@ -147,19 +143,15 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
         throw new PrismDomainError("Player not found.", "PLAYER_NOT_FOUND");
       }
 
-      if (dependencies.events) {
-        if (player.status !== input.status) {
-          await dependencies.events.commit({
-            id: dependencies.id(),
-            name: "player.changed",
-            playerId: input.playerId,
-            staffId: input.staffId ?? null,
-            occurredAt: dependencies.now(),
-            payload: { status: input.status, previousStatus: player.status },
-          }, [{ kind: "player_update", status: input.status }]);
-        }
-      } else {
-        await dependencies.players.updateStatus(input.playerId, input.status);
+      if (player.status !== input.status) {
+        await dependencies.events.commit({
+          id: dependencies.id(),
+          name: "player.changed",
+          playerId: input.playerId,
+          staffId: input.staffId ?? null,
+          occurredAt: dependencies.now(),
+          payload: { status: input.status, previousStatus: player.status },
+        }, [{ kind: "player_update", status: input.status }]);
       }
       return {
         ...player,
@@ -182,23 +174,19 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
         ...bindableIdentity(input),
         createdAt: dependencies.now(),
       };
-      if (dependencies.events) {
-        const existingOwner = await dependencies.playerIdentities.findPlayerByIdentity(identity.provider, identity.subject);
-        if (existingOwner && existingOwner.id !== input.playerId) {
-          throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
-        }
-        if (!existingOwner) {
-          await dependencies.events.commit({
-            id: dependencies.id(),
-            name: "player.changed",
-            playerId: input.playerId,
-            staffId: input.staffId ?? null,
-            occurredAt: identity.createdAt,
-            payload: { provider: identity.provider, subject: identity.subject },
-          }, [{ kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: identity.createdAt }]);
-        }
-      } else {
-        await dependencies.playerIdentities.save(identity);
+      const existingOwner = await dependencies.playerIdentities.findPlayerByIdentity(identity.provider, identity.subject);
+      if (existingOwner && existingOwner.id !== input.playerId) {
+        throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
+      }
+      if (!existingOwner) {
+        await dependencies.events.commit({
+          id: dependencies.id(),
+          name: "player.changed",
+          playerId: input.playerId,
+          staffId: input.staffId ?? null,
+          occurredAt: identity.createdAt,
+          payload: { provider: identity.provider, subject: identity.subject },
+        }, [{ kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: identity.createdAt }]);
       }
       return identity;
     },
@@ -214,18 +202,14 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
       }
 
       const identity = input.exact ? input : normalizeExternalIdentity(input);
-      if (dependencies.events) {
-        await dependencies.events.commit({
-          id: dependencies.id(),
-          name: "player.changed",
-          playerId: input.playerId,
-          staffId: input.staffId ?? null,
-          occurredAt: dependencies.now(),
-          payload: { provider: identity.provider, subject: identity.subject },
-        }, [{ kind: "player_identity", action: "unbind", provider: identity.provider, subject: identity.subject }]);
-      } else {
-        await dependencies.playerIdentities.delete(input.playerId, identity.provider, identity.subject);
-      }
+      await dependencies.events.commit({
+        id: dependencies.id(),
+        name: "player.changed",
+        playerId: input.playerId,
+        staffId: input.staffId ?? null,
+        occurredAt: dependencies.now(),
+        payload: { provider: identity.provider, subject: identity.subject },
+      }, [{ kind: "player_identity", action: "unbind", provider: identity.provider, subject: identity.subject }]);
     },
 
     async resolvePlayerIdentity(input) {

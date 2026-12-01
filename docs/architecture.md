@@ -138,6 +138,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
   - **只有一种仓储**：店铺的仓储只在 `events/shop-repositories.ts` 里创建（`shopRepositories`；只读或只拿锁的地方用没有 `events` 的 `shopReads`）。没有只写库、不通知的版本；唯一例外 `eventStoreForSubscriber` 给分发过程中的订阅者用，它写下的行随即用 `emit` 交回同一次分发。`server/test/event-heard.test.ts` 检查别处没有创建仓储、也没有别人用这个例外。
   - **来源在入口说一次**（`events/event-origin.ts`）：HTTP 请求在 `app.ts` 按路径声明（`/player`、扫码设备与机台接口为 `page`，`/integration` 为 `api`，其余为 `merchant`），Bot 命令在 ShopHub 里声明为 `bot` 并带上资源编号和发问的聊天窗口。提交时事件自己没写 `via` 就用它；定时任务等没有声明来源的，`via` 为空。桌游换桌按调用方指定的来源记录。
   - **经手员工写在事件上**：由提交事件的服务从调用参数里取（`staffId`，或开场时 `metadata.staffId`，见 `application/src/event-actor.ts`），不由外层猜。
+- **守卫**：`server/test/state-ownership.test.ts` 列出只能由事件写入器写的表（资产持有、礼物领取、场次、桌位、账单、付款单号、凭证图片、小卖铺库存等），别处直接写这些表测试就失败；例外要在清单里写明为什么它不算发生的事（本地旧库升级、导入旧备份、清理过期凭证、删除资源）。清单只增不减：每改完一批，就把对应的表加进去。玩家仓储（`players`、`playerIdentities`）是只读的，玩家建档、状态、身份绑定解绑只能提交事件；身份已被别人绑定时，整次提交失败（`IDENTITY_ALREADY_BOUND`）。
 - 不改变这些数据的业务事实（被拒绝、绑卡、玩家资格与店铺规则变化等）仍由 `publishShopFacts` 事后写入。
 - **读取**：玩家资产流水和报表的资产入账笔数直接从事件日志按副作用筛选（带 `effects_json` 的部分索引）；流水的原因取自事件本身（事件名、`payload.summary`／`presentName`、`payload.reason`）。当前持有量仍存于 `asset_holdings`，不靠重放事件计算。
 - **订单**就是从事件日志里筛出的充值购买、兑换码兑换和小卖铺兑换，否决是另一个事件，见 [orders.md](orders.md)。

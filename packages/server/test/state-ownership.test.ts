@@ -1,0 +1,70 @@
+import { expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
+import { relative, resolve } from "node:path";
+
+/**
+ * Every change of what a shop keeps is the effect of an event. A table listed
+ * here is written by the event writers alone; the list only grows, as more of
+ * what the platform keeps comes to be written that way. Anything else writing
+ * one needs a reason here for why it is not something that happened.
+ *
+ * Restoring a backup writes whole tables by their names, which this does not
+ * see: it puts back what events had written.
+ */
+const WRITERS = "storage-sql/src/";
+const OWNED: Record<string, { writers: string[]; except?: Record<string, string> }> = {
+  asset_holdings: { writers: [`${WRITERS}asset-holding-statements.ts`] },
+  present_claims: { writers: [`${WRITERS}shop-event-store.ts`] },
+  verified_payment_receipts: { writers: [`${WRITERS}shop-event-store.ts`] },
+  table_seats: { writers: [`${WRITERS}shop-event-store.ts`] },
+  sessions: {
+    writers: [`${WRITERS}visit-writes.ts`],
+    except: { "server/src/local-server.ts": "brings an older local database's rows up to the current shape" },
+  },
+  player_checkouts: {
+    writers: [`${WRITERS}bill-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
+      "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup from before cashier payments moved onto the checkout",
+    },
+  },
+  checkout_timelines: { writers: [`${WRITERS}bill-writes.ts`] },
+  settlements: { writers: [`${WRITERS}bill-writes.ts`] },
+  settlement_charge_items: { writers: [`${WRITERS}bill-writes.ts`] },
+  settlement_adjustments: { writers: [`${WRITERS}bill-writes.ts`] },
+  pricing_history_entries: { writers: [`${WRITERS}bill-writes.ts`] },
+  pricing_cap_history_entries: { writers: [`${WRITERS}bill-writes.ts`] },
+  self_service_gift_order_proofs: {
+    writers: [`${WRITERS}proof-writes.ts`],
+    except: { "server/src/resources/self-service-gifts.ts": "drops refused purchases' screenshots once they are past keeping" },
+  },
+  resource_shop_stock: {
+    writers: [`${WRITERS}shop-event-store.ts`],
+    except: { "server/src/routes/platform/merchant-resources.ts": "deleting a resource takes its rows with it; resources are not events yet" },
+  },
+};
+
+const packages = resolve(import.meta.dir, "../..");
+const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true })
+  .flatMap((entry) => (entry.isDirectory() ? files(resolve(dir, entry.name)) : entry.name.endsWith(".ts") ? [resolve(dir, entry.name)] : []));
+const sources = ["core", "application", "storage-sql", "adapter-d1", "adapter-sqlite", "server"]
+  .flatMap((name) => files(resolve(packages, name, "src")))
+  .map((file) => ({ path: relative(packages, file), text: readFileSync(file, "utf8") }));
+
+/** Whether this source writes the table: an `INSERT INTO`, `UPDATE … SET` or `DELETE FROM` naming it. */
+const writes = (text: string, table: string) =>
+  new RegExp(`(INSERT(\\s+OR\\s+\\w+)?\\s+INTO|DELETE\\s+FROM)\\s+${table}\\b|UPDATE\\s+${table}\\s+(AS\\s+\\w+\\s+)?SET\\b`, "i").test(text);
+
+test("what events own is written by their writers alone", () => {
+  const strays = Object.entries(OWNED).flatMap(([table, { writers, except }]) => sources
+    .filter(({ path, text }) => writes(text, table) && !writers.includes(path) && !except?.[path])
+    .map(({ path }) => `${table}: ${path}`));
+  expect(strays).toEqual([]);
+});
+
+test("every writer and exception listed still writes its table", () => {
+  const stale = Object.entries(OWNED).flatMap(([table, { writers, except }]) => [...writers, ...Object.keys(except ?? {})]
+    .filter((path) => !sources.some((source) => source.path === path && writes(source.text, table)))
+    .map((path) => `${table}: ${path}`));
+  expect(stale).toEqual([]);
+});

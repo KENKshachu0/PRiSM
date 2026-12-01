@@ -522,29 +522,6 @@ function createPlayerRepository(executor: SqlExecutor): PlayerRepository {
       );
       return rows.map(toPlayer);
     },
-
-    async save(player) {
-      await executor.run(
-        `INSERT INTO players (shop_id, id, display_name, status, created_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           display_name = excluded.display_name,
-           status = excluded.status`,
-        [
-          player.id,
-          player.displayName,
-          player.status,
-          player.createdAt.toISOString(),
-        ],
-      );
-    },
-
-    async updateStatus(playerId, status) {
-      await executor.run(`UPDATE players SET status = ? WHERE shop_id = ${sqlShop(executor)} AND id = ?`, [
-        status,
-        playerId,
-      ]);
-    },
   };
 }
 
@@ -552,35 +529,6 @@ function createPlayerIdentityRepository(
   executor: SqlExecutor,
 ): PlayerIdentityRepository {
   return {
-    async save(identity) {
-      await executor.run(
-        `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, provider, subject) DO NOTHING`,
-        [
-          identity.playerId,
-          identity.provider,
-          identity.subject,
-          identity.createdAt.toISOString(),
-        ],
-      );
-      const owner = await executor.first<{ player_id: string }>(
-        `SELECT player_id FROM player_identities WHERE shop_id = ${sqlShop(executor)} AND provider = ? AND subject = ?`,
-        [identity.provider, identity.subject],
-      );
-      if (owner?.player_id !== identity.playerId) {
-        throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
-      }
-    },
-
-    async delete(playerId, provider, subject) {
-      await executor.run(
-        `DELETE FROM player_identities
-         WHERE shop_id = ${sqlShop(executor)} AND player_id = ? AND provider = ? AND subject = ?`,
-        [playerId, provider, subject],
-      );
-    },
-
     async findPlayerByIdentity(provider, subject) {
       const row = await executor.first<PlayerRow>(
         `SELECT p.id, p.display_name, p.status, p.created_at,

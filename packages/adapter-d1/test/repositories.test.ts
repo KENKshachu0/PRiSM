@@ -9,7 +9,7 @@ import {
   type D1DatabaseLike,
   type SqlValue,
 } from "../src/index";
-import { commitTransition, seedCapHistory, seedPricingHistory, seedSession, seedSettlement } from "@prism/storage-sql/testing";
+import { commitTransition, seedCapHistory, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement } from "@prism/storage-sql/testing";
 
 class InMemoryD1Database implements D1DatabaseLike {
   constructor(private readonly db: Database) {}
@@ -364,13 +364,13 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.players.save({
+    await seedPlayer(repositories, {
       id: "player-2",
       displayName: "Guest",
       status: "active",
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.players.updateStatus("player-2", "banned");
+    await seedPlayerStatus(repositories, "player-2", "banned");
 
     await expect(repositories.players.findById("player-2")).resolves.toEqual({
       id: "player-2",
@@ -387,7 +387,7 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.playerIdentities.save({
+    await seedIdentity(repositories, {
       playerId: "player-1",
       provider: "qq",
       subject: "10001",

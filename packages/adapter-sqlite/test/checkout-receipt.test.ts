@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { centsOf, assetEffect } from "@prism/core";
 import { createSqlReadModels, sqliteSchema } from "@prism/storage-sql";
 import { createBunSqliteExecutor, createSqliteRepositories } from "../src";
-import { seedCheckout, seedSession } from "@prism/storage-sql/testing";
+import { seedCheckout, seedPlayer, seedSession } from "@prism/storage-sql/testing";
 
 test("latest receipt persists a complete checkout, isolates players and shops, and supports pre-snapshot bills", async () => {
   const db = new Database(":memory:");
@@ -12,7 +12,7 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   const now = () => new Date("2026-09-20T10:00:00Z");
   const queries = (shopId: string) => createSqlReadModels({ executor: createBunSqliteExecutor(db, shopId), now }).playerQueries;
   const repo = createSqliteRepositories({ db, shopId: "shop", now, id: () => crypto.randomUUID() });
-  await repo.players.save({ id: "player", displayName: "Player", status: "active", createdAt: now() });
+  await seedPlayer(repo, { id: "player", displayName: "Player", status: "active", createdAt: now() });
   expect(await queries("shop").getLatestPlayerCheckout!("player")).toBeNull();
   const records = [];
   const sessions = [];

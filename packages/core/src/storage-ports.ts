@@ -147,13 +147,9 @@ export type PlayerIdentity = {
 export type PlayerRepository = {
   findById(playerId: string): Promise<Player | null>;
   listPlayers(): Promise<Player[]>;
-  save(player: Player): Promise<void>;
-  updateStatus(playerId: string, status: PlayerStatus): Promise<void>;
 };
 
 export type PlayerIdentityRepository = {
-  save(identity: PlayerIdentity): Promise<void>;
-  delete(playerId: string, provider: string, subject: string): Promise<void>;
   findPlayerByIdentity(provider: string, subject: string): Promise<Player | null>;
   listByPlayerId(playerId: string): Promise<PlayerIdentity[]>;
   /** Keep what a platform calls the player on this identity. */
