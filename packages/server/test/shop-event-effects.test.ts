@@ -1,4 +1,4 @@
-import { seedPlayer } from "@prism/storage-sql/testing";
+import { seedPlayer, seedAssetDefinition, seedPresent, seedRedeemCode } from "@prism/storage-sql/testing";
 import { fromOrigin } from "../src/events/event-origin.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -40,10 +40,10 @@ async function fixture() {
   sqlite.run("INSERT INTO shop_members(id, shop_id, user_id, role, created_at) VALUES ('m1','shop','owner','owner',?)", [NOW]);
   const repos = createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() });
   for (const [type, code, name] of [["currency", "free", "余额"], ["currency", "paid", "充值余额"], ["item", "ticket", "兑换券"]] as const)
-    await repos.assetDefinitions.save({ type, code, name, stackable: true, status: "active", metadata: {} });
-  await repos.redeems.savePresent({ id: "gift", name: "开业礼包", oncePerPlayer: false, status: "active",
+    await seedAssetDefinition(repos, { type, code, name, stackable: true, status: "active", metadata: {} });
+  await seedPresent(repos, { id: "gift", name: "开业礼包", oncePerPlayer: false, status: "active",
     grants: [{ assetType: "item", assetCode: "ticket", amount: 3, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
-  await repos.redeems.saveRedeemCode({ id: "code", code: "OPEN-1", presentId: "gift", activeAt: null, expiresAt: null, maxUseCount: 1 });
+  await seedRedeemCode(repos, { id: "code", code: "OPEN-1", presentId: "gift", activeAt: null, expiresAt: null, maxUseCount: 1 });
   for (const id of ["p1", "p2"]) await seedPlayer(repos, { id, displayName: id, status: "active", createdAt: new Date(NOW) });
   const shop = (await readTenantShop(db, "shop-pub"))!;
   const deps = withOrigin(getOrCreateShopDependencies(db, shop, env.URL_ENCRYPTION_KEY, env), { db, env, shopId: "shop" },

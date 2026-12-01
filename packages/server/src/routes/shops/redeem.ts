@@ -4,7 +4,9 @@ import { readShopModel } from "../../resources/shop-model.js";
 import { readRechargeChannels, rechargeChannelsSchema, RECHARGE_CHANNELS_KEY } from "../../resources/recharge-channels.js";
 import { z } from "zod";
 import { Hono } from "hono";
-import { PrismDomainError } from "@prism/core";
+import type { D1DatabaseLike } from "@prism/adapter-d1";
+import { PrismDomainError, type ConfigRow } from "@prism/core";
+import { commitConfig, configEffect, configUpsert } from "../../events/config-events.js";
 import type { StaffRedeemCodeUsageFilter, StaffRedeemCodeValidityFilter } from "@prism/application";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
@@ -25,6 +27,24 @@ function parseOptionalRedeemDate(value: unknown): Date | null {
     throw new PrismDomainError("Invalid redeem code date.", "INVALID_REDEEM_CODE_WINDOW");
   }
   return date;
+}
+
+type Offer = { presentId: string; enabled: boolean; price: number; section: string; sortOrder: number };
+
+/** The effects making what the store sells exactly `offers`: each one added or edited, and the rest taken off. */
+async function offerEffects(db: D1DatabaseLike, shopId: string, offers: readonly Offer[], names: ReadonlyMap<string, string>) {
+  const stored = new Map((await db.prepare("SELECT present_id, enabled, price, section, sort_order FROM self_service_gift_offers WHERE shop_id = ?")
+    .bind(shopId).all<{ present_id: string; enabled: number; price: number; section: string; sort_order: number }>())
+    .results.map(({ present_id, ...row }) => [present_id, row]));
+  const effect = (presentId: string, after: ConfigRow | null) =>
+    configEffect("gift_offer", { present_id: presentId }, names.get(presentId) ?? presentId, stored.get(presentId) ?? null, after);
+  const kept = new Set(offers.map((offer) => offer.presentId));
+  return [
+    ...[...stored.keys()].filter((presentId) => !kept.has(presentId)).map((presentId) => effect(presentId, null)),
+    ...offers.map((offer) => effect(offer.presentId, {
+      enabled: offer.enabled ? 1 : 0, price: offer.price, section: offer.section, sort_order: offer.sortOrder,
+    })),
+  ];
 }
 
 export function createRedeemRouter(redeemCodesBase = "/codes") {
@@ -52,27 +72,29 @@ redeemRouter.get("/gift-store/orders/:orderId/proofs", async (c) => {
 });
 const paymentQrLinksSchema = z.array(z.string().trim().url().max(2048).regex(/^(?:https?|wxp|weixin|alipay|alipays):\/\//i).refine(value => new TextEncoder().encode(value).length <= 2048)).max(4);
 redeemRouter.post("/gift-store", async (c) => {
- const shop = getShop(c); await staffPrincipal(c, shop);
+ const shop = getShop(c); const { staffId } = await staffPrincipal(c, shop);
  const body = z.object({ proofVerificationEnabled: z.boolean().optional(), purchaseChannels: rechargeChannelsSchema.optional(), paymentQrLinks: paymentQrLinksSchema.optional(), offers: z.array(z.object({ presentId: z.string().min(1).max(200), enabled: z.boolean(), price: z.number().int().positive().max(100000000), section: z.string().max(100), sortOrder: z.number().int().min(0).max(10000) })).max(100).optional() }).refine(body => body.offers !== undefined || body.purchaseChannels !== undefined || body.paymentQrLinks !== undefined || body.proofVerificationEnabled !== undefined, "缺少要保存的商店配置").parse(await c.req.json());
  const presents = await getShopDeps(c).staffRedeemCommands.listPresents();
  if (new Set(body.offers?.map(o => o.presentId)).size !== (body.offers?.length ?? 0) || body.offers?.some(o => !presents.some(p => p.id === o.presentId))) jsonError(400,"礼物不存在或重复上架");
  if (body.proofVerificationEnabled && !await readShopModel(c.env.DB, shop.id)) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
- const setting = (key: string, value: unknown) => c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
- ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`).bind(shop.id,key,JSON.stringify(value),new Date().toISOString());
- await c.env.DB.batch([
- ...(body.proofVerificationEnabled === undefined ? [] : [setting(PROOF_VERIFICATION_KEY, body.proofVerificationEnabled)]),
- ...(body.purchaseChannels === undefined ? [] : [setting(RECHARGE_CHANNELS_KEY, body.purchaseChannels)]),
- ...(body.paymentQrLinks === undefined ? [] : [setting(STORE_PAYMENT_QR_KEY, [...new Set(body.paymentQrLinks)])]),
- ...(body.offers === undefined ? [] : [c.env.DB.prepare("DELETE FROM self_service_gift_offers WHERE shop_id=?").bind(shop.id)]),
- ...(body.offers ?? []).map(o => c.env.DB.prepare(`INSERT INTO self_service_gift_offers (shop_id,present_id,enabled,price,section,sort_order) VALUES (?,?,?,?,?,?)`)
- .bind(shop.id,o.presentId,o.enabled ? 1 : 0,o.price,o.section,o.sortOrder))]);
+ const setting = (key: string, name: string, value: unknown) =>
+   configUpsert(c.env.DB, shop.id, "store_setting", { key }, name, { value_json: JSON.stringify(value) });
+ await commitConfig({
+   db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId }, event: "gift_store.updated", name: "充值商店",
+   effects: [
+     body.proofVerificationEnabled === undefined ? null : await setting(PROOF_VERIFICATION_KEY, "付款凭证自动核验", body.proofVerificationEnabled),
+     body.purchaseChannels === undefined ? null : await setting(RECHARGE_CHANNELS_KEY, "购买渠道", body.purchaseChannels),
+     body.paymentQrLinks === undefined ? null : await setting(STORE_PAYMENT_QR_KEY, "收款码", [...new Set(body.paymentQrLinks)]),
+     ...(body.offers === undefined ? [] : await offerEffects(c.env.DB, shop.id, body.offers, new Map(presents.map(p => [p.id, p.name])))),
+   ],
+ });
  return c.json({ ok: true });
 });
 
 // Create Present
 redeemRouter.post("/presents", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const present = await deps.staffRedeemCommands.createPresent({
@@ -85,6 +107,7 @@ redeemRouter.post("/presents", async (c) => {
       activeAt: grant.activeAt ? new Date(grant.activeAt) : null,
       expiresAt: grant.expiresAt ? new Date(grant.expiresAt) : null,
     })),
+    staffId,
   });
   return c.json({ present: toPresentManagementView(present) }, 201);
 });
@@ -92,10 +115,11 @@ redeemRouter.post("/presents", async (c) => {
 // Archive Present
 redeemRouter.post("/presents/:presentId/archive", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const present = await deps.staffRedeemCommands.archivePresent({
     presentId: c.req.param("presentId"),
+    staffId,
   });
   return c.json({ present: toPresentManagementView(present) });
 });
@@ -103,10 +127,11 @@ redeemRouter.post("/presents/:presentId/archive", async (c) => {
 // Restore Present
 redeemRouter.post("/presents/:presentId/restore", async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const present = await deps.staffRedeemCommands.restorePresent({
     presentId: c.req.param("presentId"),
+    staffId,
   });
   return c.json({ present: toPresentManagementView(present) });
 });
@@ -182,7 +207,7 @@ redeemRouter.get(`${redeemCodesBase}`, async (c) => {
 // Create Redeem Code
 redeemRouter.post(`${redeemCodesBase}`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const code = await deps.staffRedeemCommands.createRedeemCode({
@@ -191,6 +216,7 @@ redeemRouter.post(`${redeemCodesBase}`, async (c) => {
     activeAt: parseOptionalRedeemDate(body.activeAt),
     expiresAt: parseOptionalRedeemDate(body.expiresAt),
     maxUseCount: Number(body.maxUseCount),
+    staffId,
   });
   return c.json({ redeemCode: toRedeemCodeManagementView(code) }, 201);
 });
@@ -198,7 +224,7 @@ redeemRouter.post(`${redeemCodesBase}`, async (c) => {
 // Create Batch Redeem Codes
 redeemRouter.post(`${redeemCodesBase}/batch`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const codes = await deps.staffRedeemCommands.createRedeemCodeBatch({
@@ -208,6 +234,7 @@ redeemRouter.post(`${redeemCodesBase}/batch`, async (c) => {
     expiresAt: parseOptionalRedeemDate(body.expiresAt),
     maxUseCount: Number(body.maxUseCount),
     count: Number(body.count),
+    staffId,
   });
   return c.json({
     redeemCodes: codes.map((code) => toRedeemCodeManagementView(code)),
@@ -217,9 +244,9 @@ redeemRouter.post(`${redeemCodesBase}/batch`, async (c) => {
 // Revoke Redeem Code
 redeemRouter.post(`${redeemCodesBase}/:codeId/revoke`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
-  const code = await deps.staffRedeemCommands.revokeRedeemCode({ codeId: c.req.param("codeId") });
+  const code = await deps.staffRedeemCommands.revokeRedeemCode({ codeId: c.req.param("codeId"), staffId });
   return c.json({ redeemCode: toRedeemCodeManagementView(code) });
 });
 

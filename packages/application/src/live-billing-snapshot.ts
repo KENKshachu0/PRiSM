@@ -68,7 +68,6 @@ export function createLiveBillingCalculator(
   const clock = snapshot.capturedAt;
   const now = () => clock;
   const definitions: AssetDefinitionRepository = {
-    save: readOnly,
     listAll: async () => snapshot.assetDefinitions,
     findByCode: async (type, code) =>
       snapshot.assetDefinitions.find(

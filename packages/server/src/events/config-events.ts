@@ -55,8 +55,8 @@ export async function commitConfig(input: {
   db: D1DatabaseLike;
   env: Env;
   shopId: string;
-  /** Who saved it, as their platform account. */
-  editor: ConfigEditor;
+  /** Who saved it: the shop's staff member, or else their platform account. */
+  editor: ConfigEditor | { staffId: string };
   event: string;
   /** What the log calls the thing edited. */
   name: string;
@@ -66,8 +66,10 @@ export async function commitConfig(input: {
 }): Promise<boolean> {
   const effects = input.effects.filter((effect): effect is ConfigEffect => !!effect);
   if (!effects.length) return false;
+  const { editor } = input;
   // A platform administrator who works at no shop is still told apart by their account.
-  const staffId = await writableStaffOfAccount(input.db, input.shopId, input.editor) ?? `user:${input.editor.id}`;
+  const staffId = "staffId" in editor ? editor.staffId
+    : await writableStaffOfAccount(input.db, input.shopId, editor) ?? `user:${editor.id}`;
   await shopRepositories({ db: input.db, env: input.env, shopId: input.shopId }).events.commit({
     id: crypto.randomUUID(),
     name: input.event,
@@ -76,7 +78,7 @@ export async function commitConfig(input: {
     playerId: null,
     staffId,
     ...(input.resourceId ? { resourceId: input.resourceId } : {}),
-    payload: { name: input.name, operatorName: input.editor.displayName },
+    payload: { name: input.name, ...("displayName" in editor ? { operatorName: editor.displayName } : {}) },
     occurredAt: new Date(),
   }, effects);
   return true;

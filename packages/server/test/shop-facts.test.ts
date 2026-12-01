@@ -195,22 +195,19 @@ describe("shop facts", () => {
     sqlite.close();
   });
 
-  it("says a player's standing and the shop's own rules changed, and nothing for a read", async () => {
+  it("says a player's standing changed, and nothing for a read", async () => {
     const { sqlite, runtime, origin, facts, commit } = fixture();
     const calls: string[] = [];
     const merchant = origin({ channel: "merchant", resourceId: null });
     const deps = reached(services(calls, commit), runtime, merchant);
     await deps.staffPlayerCommands.updatePlayerStatus({ playerId: "p4", status: "disabled" } as never);
     await deps.staffPlayerCommands.deletePlayerIdentity({ playerId: "p4", provider: "onebot", subject: "1" } as never);
-    await deps.staffAssetDefinitionCommands.saveAssetDefinition({} as never);
     await deps.staffPricingCommands.listPricingConfigs();
     await deps.staffAssetDefinitionCommands.listAssetDefinitions();
     expect(calls).toEqual(["plans", "definitions"]);
     expect(facts().map((row) => [row.name, row.player_id, row.via, JSON.parse(row.payload_json!)])).toEqual([
       ["player.changed", "p4", "merchant", { status: "disabled" }],
       ["player.changed", "p4", "merchant", {}],
-      // The shop's rules are nobody's in particular.
-      ["shop.changed", null, "merchant", { what: "assets" }],
     ]);
     await Promise.all(merchant.deferred);
     sqlite.close();

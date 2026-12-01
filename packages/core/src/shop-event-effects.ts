@@ -1,9 +1,9 @@
-import type { AssetHoldingChanges, AssetLedgerEntry, PricingEffect } from "./assets";
+import type { AssetDefinition, AssetHoldingChanges, AssetLedgerEntry, PricingEffect } from "./assets";
 import { describeConfigChange, type ConfigAction, type ConfigEntity, type ConfigFieldChange, type ConfigRow } from "./config-changes";
 import type { DeviceEvent, DeviceEventVia } from "./device-events";
 import { yuanOf, type Cents } from "./money";
 import type { PricingConfig } from "./pricing-config";
-import type { PresentClaim } from "./redeem";
+import type { Present, PresentClaim, RedeemCode } from "./redeem";
 import type { Session } from "./session";
 import type { PlayerCheckout, SettlementRecord } from "./settlement";
 import type { Player, PlayerStatus, PricingCapHistoryEntry, PricingHistoryEntry } from "./storage-ports";
@@ -89,6 +89,13 @@ export type EventEffect =
   /** A pricing plan is added (`before` is `null`) or edited. Plans are archived, never removed. */
   | { kind: "pricing_plan"; before: PricingConfig | null; after: PricingConfig }
   | { kind: "pricing_effect"; before: PricingEffect | null; after: PricingEffect }
+  /** An asset definition or a present is added (`before` is `null`) or edited. Both are archived, never removed. */
+  | { kind: "asset_definition"; before: AssetDefinition | null; after: AssetDefinition }
+  | { kind: "present"; before: Present | null; after: Present }
+  /** New redeem codes for a present. Codes are only ever added, and revoked by editing them. */
+  | { kind: "redeem_codes"; presentName: string; codes: readonly RedeemCode[] }
+  /** A redeem code is edited, as when it is revoked. */
+  | { kind: "redeem_code"; before: RedeemCode; after: RedeemCode }
   /** A scheduled price change moves on: see `PricingScheduleStep`. `name` is what the log calls it. */
   | { kind: "pricing_schedule"; changeId: string; name: string; step: PricingScheduleStep }
   /**
@@ -183,6 +190,8 @@ export type EventEffectRecord =
   /** Which fields differ; never a secret's value. `id` is the row's key, its parts joined by `/`. */
   | { kind: "config"; entity: ConfigEntity; id: string; name: string; action: ConfigAction; changes: readonly ConfigFieldChange[] }
   | { kind: "pricing_schedule"; changeId: string; name: string; action: PricingScheduleStep["action"] }
+  /** Never the codes themselves: whoever has one can redeem it. */
+  | { kind: "redeem_codes"; presentId: string; presentName: string; codeIds: readonly string[] }
   | { kind: "receipt_closed"; resourceId: string }
   | { kind: "kiosk_cart"; resourceId: string }
   | { kind: "occupancy"; resourceId: string; action: "started" | "ended" | "refreshed"; replacedCount?: number };
@@ -421,6 +430,13 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
   config: {
     label: "配置修改",
     describe: describeConfigChange,
+  },
+  redeem_codes: {
+    label: "兑换码",
+    describe: (record) => ({
+      template: "新增 {count} 个「{present}」的兑换码",
+      params: { count: String(record.codeIds.length), present: record.presentName },
+    }),
   },
   pricing_schedule: {
     label: "调价计划",

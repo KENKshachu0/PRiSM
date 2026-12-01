@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { AssetDefinition, AssetDefinitionRepository, PricingEffect, PricingEffectRepository } from "@prism/core";
 import { createStaffAssetDefinitionService } from "../src/index";
+import { setupEvents } from "./memory-setup";
 
 class MemoryAssetDefinitionRepository implements AssetDefinitionRepository {
   saved: AssetDefinition[] = [];
@@ -44,6 +45,7 @@ describe("createStaffAssetDefinitionService", () => {
     const assetDefinitions = new MemoryAssetDefinitionRepository();
     const service = createStaffAssetDefinitionService({
       assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => assetDefinitions.save(value) }),
     });
 
     const definition = await service.saveAssetDefinition({
@@ -74,6 +76,7 @@ describe("createStaffAssetDefinitionService", () => {
     const assetDefinitions = new MemoryAssetDefinitionRepository();
     const service = createStaffAssetDefinitionService({
       assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => assetDefinitions.save(value) }),
       pricingEffects: new MemoryPricingEffectRepository([
         {
           id: "effect-monthly-pass",
@@ -119,6 +122,7 @@ describe("createStaffAssetDefinitionService", () => {
     const assetDefinitions = new MemoryAssetDefinitionRepository();
     const service = createStaffAssetDefinitionService({
       assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => assetDefinitions.save(value) }),
       pricingEffects: new MemoryPricingEffectRepository([
         {
           id: "effect-old",
@@ -154,6 +158,7 @@ describe("createStaffAssetDefinitionService", () => {
     const assetDefinitions = new MemoryAssetDefinitionRepository();
     const service = createStaffAssetDefinitionService({
       assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => assetDefinitions.save(value) }),
     });
     await service.saveAssetDefinition({
       type: "title",
@@ -192,6 +197,7 @@ describe("createStaffAssetDefinitionService", () => {
     const assetDefinitions = new MemoryAssetDefinitionRepository();
     const service = createStaffAssetDefinitionService({
       assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => assetDefinitions.save(value) }),
     });
     await assetDefinitions.save({
       type: "coupon",
@@ -231,6 +237,7 @@ describe("createStaffAssetDefinitionService", () => {
     const assetDefinitions = new MemoryAssetDefinitionRepository();
     const service = createStaffAssetDefinitionService({
       assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => assetDefinitions.save(value) }),
     });
     const archived: AssetDefinition = {
       type: "coupon",
@@ -261,6 +268,7 @@ describe("createStaffAssetDefinitionService", () => {
     const assetDefinitions = new MemoryAssetDefinitionRepository();
     const service = createStaffAssetDefinitionService({
       assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => assetDefinitions.save(value) }),
     });
     await service.saveAssetDefinition({
       type: "currency",

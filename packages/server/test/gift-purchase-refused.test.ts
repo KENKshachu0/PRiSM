@@ -10,6 +10,7 @@ import type { Env } from "../src/bindings.js";
 import { sha256 } from "../src/crypto.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { giftCartLines, giftCartQuote, listSelfServiceGiftOffers, readGiftOrderProofs } from "../src/resources/self-service-gifts.js";
+import { seedAssetDefinition, seedPresent } from "@prism/storage-sql/testing";
 
 const NOW = "2026-11-20T06:00:00.000Z";
 const PROOF = "data:image/png;base64,YQ==";
@@ -36,8 +37,8 @@ async function fixture() {
   sqlite.run("INSERT INTO players(shop_id, id, display_name, status, created_at) VALUES ('shop','p1','小明','active',?)", [NOW]);
   sqlite.run("INSERT INTO player_identities(shop_id, player_id, provider, subject, created_at) VALUES ('shop','p1','web-account','u1',?)", [NOW]);
   const repos = createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() });
-  await repos.assetDefinitions.save({ type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
-  await repos.redeems.savePresent({ id: "gift", name: "充值", oncePerPlayer: false, status: "active",
+  await seedAssetDefinition(repos, { type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
+  await seedPresent(repos, { id: "gift", name: "充值", oncePerPlayer: false, status: "active",
     grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
   sqlite.run("INSERT INTO self_service_gift_offers (shop_id,present_id,enabled,price) VALUES ('shop','gift',1,1000)");
   sqlite.run(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','store.payment_qr_links','["https://example.com/pay"]',?)`, [NOW]);
@@ -60,7 +61,7 @@ async function fixture() {
         quote: quote ?? await giftCartQuote(giftCartLines(await listSelfServiceGiftOffers(db, "shop", "p1"), items)) }),
     }), env);
   };
-  const events = () => (sqlite.query("SELECT name, player_id, payload_json FROM shop_events WHERE capability='shop' ORDER BY rowid").all() as
+  const events = () => (sqlite.query("SELECT name, player_id, payload_json FROM shop_events WHERE capability='shop' AND name<>'test.seeded' ORDER BY rowid").all() as
     Array<{ name: string; player_id: string; payload_json: string }>)
     .map((row) => ({ name: row.name, playerId: row.player_id, payload: JSON.parse(row.payload_json) }));
   return { sqlite, db, buy, events, announced, app, env };

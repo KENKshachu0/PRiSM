@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { PricingConfig, PricingConfigRepository } from "@prism/core";
 import { createStaffPricingService } from "../src/index";
-import { pricingEvents } from "./memory-pricing";
+import { setupEvents } from "./memory-setup";
 
 class MemoryPricingConfigRepository implements PricingConfigRepository {
   saved: PricingConfig[] = [];
@@ -30,7 +30,7 @@ describe("createStaffPricingService", () => {
     const pricingConfigs = new MemoryPricingConfigRepository();
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "pricing-1",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -130,7 +130,7 @@ describe("createStaffPricingService", () => {
     ];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "unused",
       now: () => new Date("2026-06-07T12:00:00.000Z"),
     });
@@ -198,7 +198,7 @@ describe("createStaffPricingService", () => {
     const pricingConfigs = new MemoryPricingConfigRepository();
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "pricing-1",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -242,7 +242,7 @@ describe("createStaffPricingService", () => {
     const pricingConfigs = new MemoryPricingConfigRepository();
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "pricing-fixed-1",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -320,7 +320,7 @@ describe("createStaffPricingService", () => {
     ];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -386,7 +386,7 @@ describe("createStaffPricingService", () => {
     ];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "cap-config",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -434,7 +434,7 @@ describe("createStaffPricingService", () => {
     const pricingConfigs = new MemoryPricingConfigRepository();
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "cap-config",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -489,7 +489,7 @@ describe("createStaffPricingService", () => {
     ];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -550,7 +550,7 @@ describe("createStaffPricingService", () => {
     ];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       getDefaultTimeZone: async () => "Asia/Shanghai",
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -569,7 +569,7 @@ describe("createStaffPricingService", () => {
   it("builds a visual timeline from an unsaved staff pricing draft through the same engine", async () => {
     const service = createStaffPricingService({
       pricingConfigs: new MemoryPricingConfigRepository(),
-      events: pricingEvents(new MemoryPricingConfigRepository()),
+      events: setupEvents({}),
       getDefaultTimeZone: async () => "Asia/Tokyo",
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -624,7 +624,7 @@ describe("createStaffPricingService", () => {
   it("builds a visual timeline from an unsaved global cap pricing draft", async () => {
     const service = createStaffPricingService({
       pricingConfigs: new MemoryPricingConfigRepository(),
-      events: pricingEvents(new MemoryPricingConfigRepository()),
+      events: setupEvents({}),
       getDefaultTimeZone: async () => "Asia/Shanghai",
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -670,7 +670,7 @@ describe("createStaffPricingService", () => {
   it("keeps archived draft rules in staff pricing configs while excluding them from timeline output", async () => {
     const service = createStaffPricingService({
       pricingConfigs: new MemoryPricingConfigRepository(),
-      events: pricingEvents(new MemoryPricingConfigRepository()),
+      events: setupEvents({}),
       getDefaultTimeZone: async () => "Asia/Tokyo",
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -751,7 +751,7 @@ describe("createStaffPricingService", () => {
     ];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "unused",
       now: () => new Date("2026-06-07T12:00:00.000Z"),
     });
@@ -785,7 +785,7 @@ describe("createStaffPricingService", () => {
     pricingConfigs.saved = [archived];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "unused",
       now: () => new Date("2026-06-07T12:00:00.000Z"),
     });
@@ -836,7 +836,7 @@ describe("createStaffPricingService", () => {
     ];
     const service = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => "unused",
       now: () => new Date("2026-06-07T12:00:00.000Z"),
     });
@@ -868,7 +868,7 @@ describe("pricing relations on save", () => {
     let n = 0;
     const commands = createStaffPricingService({
       pricingConfigs,
-      events: pricingEvents(pricingConfigs),
+      events: setupEvents({ pricingPlan: (value) => pricingConfigs.save(value) }),
       id: () => `plan-${++n}`,
       now: () => new Date("2026-10-24T00:00:00.000Z"),
     });

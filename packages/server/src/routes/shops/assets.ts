@@ -24,7 +24,7 @@ assetsRouter.get(definitionsBase || "/", async (c) => {
 // Save Asset Definition
 assetsRouter.put(`${definitionsBase}/:assetType/:assetCode`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const definition = await deps.staffAssetDefinitionCommands.saveAssetDefinition({
@@ -36,6 +36,7 @@ assetsRouter.put(`${definitionsBase}/:assetType/:assetCode`, async (c) => {
     activeAt: body.activeAt ? new Date(body.activeAt) : undefined,
     expiresAt: body.expiresAt ? new Date(body.expiresAt) : undefined,
     metadata: body.metadata,
+    staffId,
   });
   return c.json({
     assetDefinition: toAssetDefinitionManagementView(definition),
@@ -45,11 +46,12 @@ assetsRouter.put(`${definitionsBase}/:assetType/:assetCode`, async (c) => {
 // Archive Asset Definition
 assetsRouter.post(`${definitionsBase}/:assetType/:assetCode/archive`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const definition = await deps.staffAssetDefinitionCommands.archiveAssetDefinition({
     type: c.req.param("assetType"),
     code: c.req.param("assetCode"),
+    staffId,
   });
   return c.json({
     assetDefinition: toAssetDefinitionManagementView(definition),
@@ -59,11 +61,12 @@ assetsRouter.post(`${definitionsBase}/:assetType/:assetCode/archive`, async (c) 
 // Restore Asset Definition
 assetsRouter.post(`${definitionsBase}/:assetType/:assetCode/restore`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const definition = await deps.staffAssetDefinitionCommands.restoreAssetDefinition({
     type: c.req.param("assetType"),
     code: c.req.param("assetCode"),
+    staffId,
   });
   return c.json({
     assetDefinition: toAssetDefinitionManagementView(definition),

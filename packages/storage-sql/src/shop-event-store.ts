@@ -1,5 +1,6 @@
 import { PrismDomainError, configAction, configChanges, type DeviceEvent, type EventEffect, type EventEffectRecord, type ShopEvent } from "@prism/core";
 import { billStatements } from "./bill-writes";
+import { assetDefinitionRow, maskedRedeemCode, presentRow, redeemCodeInserts, redeemCodeRow } from "./catalog-writes";
 import { configStatements } from "./config-writes";
 import { pricingEffectRow, pricingPlanRow, pricingScheduleStatements } from "./pricing-writes";
 import { insertEvent } from "./device-event-repository";
@@ -252,6 +253,24 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
     kind: "config", entity: "pricing_effect", key: { id: after.id }, name: after.name,
     before: before && pricingEffectRow(before), after: pricingEffectRow(after),
   }, event, input),
+  asset_definition: ({ before, after }, event, input) => writeConfig({
+    kind: "config", entity: "asset_definition", key: { type: after.type, code: after.code }, name: after.name,
+    before: before && assetDefinitionRow(before), after: assetDefinitionRow(after),
+  }, event, input),
+  present: ({ before, after }, event, input) => writeConfig({
+    kind: "config", entity: "present", key: { id: after.id }, name: after.name,
+    before: before && presentRow(before), after: presentRow(after),
+  }, event, input),
+  redeem_code: ({ before, after }, event, input) => writeConfig({
+    kind: "config", entity: "redeem_code", key: { id: after.id }, name: maskedRedeemCode(after.code),
+    before: redeemCodeRow(before), after: redeemCodeRow(after),
+  }, event, input),
+  redeem_codes: ({ presentName, codes }, _event, input) => ({
+    records: codes.length
+      ? [{ kind: "redeem_codes", presentId: codes[0]!.presentId, presentName, codeIds: codes.map((code) => code.id) }]
+      : [],
+    statements: redeemCodeInserts(sqlShop(input.executor), codes),
+  }),
   pricing_schedule: (effect, event, input) => ({
     records: [{ kind: "pricing_schedule", changeId: effect.changeId, name: effect.name, action: effect.step.action }],
     statements: pricingScheduleStatements(sqlShop(input.executor), effect, event.occurredAt),
@@ -317,6 +336,9 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
 const write = (effect: EventEffect, event: ShopEvent, input: CreateSqlRepositoriesInput) =>
   (effectWriters[effect.kind] as EffectWriter<EventEffect["kind"]>)(effect, event, input);
 
+/** The effects that edit a row someone else may have changed meanwhile. */
+const ROW_EDITS: ReadonlySet<EventEffect["kind"]> = new Set(["config", "pricing_plan", "pricing_effect", "asset_definition", "present", "redeem_code"]);
+
 export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShopEventStore {
   async function commitAll(commits: readonly ShopEventCommit[]): Promise<DeviceEvent[]> {
     const rows: DeviceEvent[] = [];
@@ -353,7 +375,7 @@ export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShop
         throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
       if (String((error as Error)?.message ?? error).includes("resource_shop_stock_not_negative"))
         throw new PrismDomainError("库存不足，请重新选购", "SHOP_OUT_OF_STOCK");
-      if (commits.some(({ effects }) => effects.some((effect) => effect.kind === "config" || effect.kind === "pricing_plan" || effect.kind === "pricing_effect"))
+      if (commits.some(({ effects }) => effects.some((effect) => ROW_EDITS.has(effect.kind)))
         && String((error as Error)?.message ?? error).includes("UNIQUE constraint failed"))
         throw new PrismDomainError("刚刚有人改过这项设置，请刷新后重试", "CONFIG_CHANGED_MEANWHILE");
       throw sessionWriteError(error);

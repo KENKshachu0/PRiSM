@@ -294,9 +294,13 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const url = `https://prism.test/api/v1/shops/${publicId}`;
     const headers = { authorization: `Bearer ${staffSessionToken}`, "content-type": "application/json" };
     try {
-      for (const path of ["assets/currency/paid", "staff/asset-definitions/currency/paid"]) {
+      // Through either path an edit refreshes the bill; saving what is already there is nothing happening.
+      for (const [path, name] of [
+        ["assets/currency/paid", "Updated balance"], ["staff/asset-definitions/currency/paid", "Balance"],
+        ["staff/asset-definitions/currency/paid", "Balance"],
+      ]) {
         const response = await app.fetch(new Request(`${url}/${path}`, {
-          method: "PUT", headers, body: JSON.stringify({ name: "Updated balance", stackable: true }),
+          method: "PUT", headers, body: JSON.stringify({ name, stackable: true }),
         }), env, ctx);
         expect(response.status).toBe(200);
         await Promise.all(tasks.splice(0));

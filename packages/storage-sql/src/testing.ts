@@ -1,7 +1,10 @@
 /** Puts what a test wants stored there the way the platform does: as the effects of events. */
 import {
   centsOfInteger,
+  type AssetDefinition,
   type EventEffect,
+  type Present,
+  type RedeemCode,
   type Player,
   type PlayerCheckout,
   type PlayerIdentity,
@@ -31,6 +34,15 @@ export const seedPricingConfig = async (repositories: SqlRepositories, config: P
   seed(repositories, [{ kind: "pricing_plan", before: await repositories.pricingConfigs.findById(config.id), after: config }]);
 export const seedPricingEffect = async (repositories: SqlRepositories, effect: PricingEffect) =>
   seed(repositories, [{ kind: "pricing_effect", before: await repositories.pricingEffects.findById(effect.id), after: effect }]);
+
+export const seedAssetDefinition = async (repositories: SqlRepositories, definition: AssetDefinition) =>
+  seed(repositories, [{ kind: "asset_definition", before: await repositories.assetDefinitions.findByCode(definition.type, definition.code), after: definition }]);
+export const seedPresent = async (repositories: SqlRepositories, present: Present) =>
+  seed(repositories, [{ kind: "present", before: await repositories.redeems.findPresentById(present.id), after: present }]);
+export const seedRedeemCode = async (repositories: SqlRepositories, code: RedeemCode) => {
+  const before = await repositories.redeems.findRedeemCodeById(code.id);
+  return seed(repositories, [before ? { kind: "redeem_code", before, after: code } : { kind: "redeem_codes", presentName: code.presentId, codes: [code] }]);
+};
 
 /** A transition as the orchestrator commits one. */
 export const commitTransition = (repositories: SqlRepositories, { close, create }: SessionTransitionWrite) =>

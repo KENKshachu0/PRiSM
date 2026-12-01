@@ -1,4 +1,4 @@
-import { seedIdentity, seedPlayer, seedPlayerStatus } from "@prism/storage-sql/testing";
+import { seedIdentity, seedPlayer, seedPlayerStatus, seedAssetDefinition } from "@prism/storage-sql/testing";
 import { centsOf, centsOfInteger, yuanOf, assetEffect } from "@prism/core";
 import { readdirSync, readFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
@@ -36,7 +36,7 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
       subject: "12345",
       createdAt: now(),
     });
-    await r.assetDefinitions.save({
+    await seedAssetDefinition(r, {
       type: "currency",
       code: "balance",
       name: "Balance",

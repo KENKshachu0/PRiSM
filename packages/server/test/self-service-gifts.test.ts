@@ -11,6 +11,7 @@ import {
   giftCartFrom, readGiftOrderProofs, purgeRefusedProofsStatement, REFUSED_PROOF_DAYS, giftCartLines, giftCartQuote, listSelfServiceGiftOffers, purchaseGiftCart,
 } from "../src/resources/self-service-gifts.js";
 import { botMessage, botMessageText, maskBotMessagePlayers } from "@prism/core";
+import { seedAssetDefinition, seedPresent } from "@prism/storage-sql/testing";
 
 /** The bindings these need of a Worker's: its database. */
 const envOf = (DB: unknown) => ({ DB }) as unknown as Env;
@@ -42,8 +43,8 @@ function fixture() {
 
 test("purchase commits receipt, redemption and assets together; duplicate order cannot grant twice", async () => {
   const { sqlite, db, repos } = fixture();
-  await repos.assetDefinitions.save({ type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
-  await repos.redeems.savePresent({ id: "gift", name: "充值", oncePerPlayer: false, status: "active",
+  await seedAssetDefinition(repos, { type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
+  await seedPresent(repos, { id: "gift", name: "充值", oncePerPlayer: false, status: "active",
     grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
   sell(sqlite);
   const input = await order(db, "player");
@@ -94,8 +95,8 @@ test("verified purchases read payment times in the shop's zone and reject duplic
   const { sqlite, db, repos } = fixture();
   const fetchMock = spyOn(globalThis, "fetch");
   try {
-    await repos.assetDefinitions.save({ type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
-    await repos.redeems.savePresent({ id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
+    await seedAssetDefinition(repos, { type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
+    await seedPresent(repos, { id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
     sell(sqlite);
     sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','ai.model',?,?)", [JSON.stringify({ endpoint: "https://model.example/v1/chat/completions", model: "vision", apiKey: "secret" }), new Date().toISOString()]);
     // How long before now the screenshot says the payment was made, on the shop's clock.
@@ -144,10 +145,10 @@ test("verified purchases read payment times in the shop's zone and reject duplic
 
 test("one order buys several items by the unit and holds once-only items to one", async () => {
   const { sqlite, db, repos } = fixture();
-  await repos.assetDefinitions.save({ type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
+  await seedAssetDefinition(repos, { type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
   const grants = [{ assetType: "currency" as const, assetCode: "balance", amount: 10, mergeStrategy: "stack" as const, activeAt: null, expiresAt: null }];
-  await repos.redeems.savePresent({ id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants });
-  await repos.redeems.savePresent({ id: "once", name: "新手礼包", oncePerPlayer: true, status: "active", grants });
+  await seedPresent(repos, { id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants });
+  await seedPresent(repos, { id: "once", name: "新手礼包", oncePerPlayer: true, status: "active", grants });
   sell(sqlite);
   sqlite.run("INSERT INTO self_service_gift_offers (shop_id,present_id,enabled,price,sort_order) VALUES ('shop','once',1,500,1)");
   // What a page sends for its quantities: the ones holding nothing, and anything else, are left out.
@@ -173,8 +174,8 @@ test("several transfers pay one cart only when each passes and together they mat
   const { sqlite, db, repos } = fixture();
   const fetchMock = spyOn(globalThis, "fetch");
   try {
-    await repos.assetDefinitions.save({ type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
-    await repos.redeems.savePresent({ id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
+    await seedAssetDefinition(repos, { type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
+    await seedPresent(repos, { id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
     sell(sqlite);
     sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','ai.model',?,?)", [JSON.stringify({ endpoint: "https://model.example/v1/chat/completions", model: "vision", apiKey: "secret" }), new Date().toISOString()]);
     // Each picture's data says which transfer it shows.
@@ -216,8 +217,8 @@ test("several transfers pay one cart only when each passes and together they mat
 
 test("receipts larger than a database row come back whole and in order", async () => {
   const { sqlite, db, repos } = fixture();
-  await repos.assetDefinitions.save({ type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
-  await repos.redeems.savePresent({ id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
+  await seedAssetDefinition(repos, { type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });
+  await seedPresent(repos, { id: "gift", name: "充值", oncePerPlayer: false, status: "active", grants: [{ assetType: "currency", assetCode: "balance", amount: 10, mergeStrategy: "stack", activeAt: null, expiresAt: null }] });
   sell(sqlite);
   const large = (letter: string) => `data:image/png;base64,${letter.repeat(2_796_204)}`;
   const input = await order(db, "p1", [large("A"), "data:image/png;base64,YQ==", large("B")]);

@@ -209,15 +209,6 @@ const NOT_REFUSALS = new Set([
  */
 export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, origin: FactOrigin): PrismAppDependencies {
   const publish = (...facts: ShopFact[]) => publishShopFacts(runtime, origin, facts);
-  /** Run a service call, then say what it did. What it answers is untouched. */
-  const after = <Args extends unknown[], Result>(
-    call: (...args: Args) => Promise<Result>,
-    facts: (result: Result, ...args: Args) => ShopFact[] | Promise<ShopFact[]>,
-  ) => async (...args: Args): Promise<Result> => {
-    const result = await call(...args);
-    await publish(...await facts(result, ...args));
-    return result;
-  };
   /**
    * A call someone makes of the shop that its rules may turn away: an
    * attempt. What the rules refused (a domain error) is said as
@@ -281,9 +272,7 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     };
   };
   const { integrationCommands: integration, staffAssetCommands: assets, playerRedeemCommands: redeem, resourceBilling } = deps;
-  const { staffAssetDefinitionCommands: definitions } = deps;
   /** The shop's rules changed, as every page shows them and every running bill is priced by them. */
-  const shopChanged = (what: string): ShopFact[] => [{ name: "shop.changed", payload: { what } }];
 
   const wrapped: PrismAppDependencies = {
     ...deps,
@@ -300,12 +289,6 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     playerRedeemCommands: {
       ...redeem,
       redeemCode: attempting("redeem", redeem.redeemCode.bind(redeem), (input) => input.playerId),
-    },
-    staffAssetDefinitionCommands: {
-      ...definitions,
-      saveAssetDefinition: after(definitions.saveAssetDefinition.bind(definitions), (_saved) => shopChanged("assets")),
-      archiveAssetDefinition: after(definitions.archiveAssetDefinition.bind(definitions), (_saved) => shopChanged("assets")),
-      restoreAssetDefinition: after(definitions.restoreAssetDefinition.bind(definitions), (_saved) => shopChanged("assets")),
     },
     // Named by a chat identity: the player is whoever that identity is.
     integrationCommands: {

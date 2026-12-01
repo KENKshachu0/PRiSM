@@ -181,7 +181,6 @@ describe("createStaffPlayerService", () => {
       ],
     } satisfies Present;
     const assetDefinitions: AssetDefinitionRepository = {
-      async save() {},
       async findByCode() {
         return null;
       },

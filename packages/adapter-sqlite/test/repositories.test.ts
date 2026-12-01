@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
-import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig, seedPricingEffect } from "@prism/storage-sql/testing";
+import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig, seedPricingEffect, seedAssetDefinition, seedPresent, seedRedeemCode } from "@prism/storage-sql/testing";
 
 function createDb() {
   const db = new Database(":memory:");
@@ -158,7 +158,7 @@ describe("createSqliteRepositories", () => {
         applicableSessionLabels: ["music"],
       },
     });
-    await repositories.assetDefinitions.save({
+    await seedAssetDefinition(repositories, {
       type: "pass",
       code: "pass.monthly",
       name: "Monthly pass",
@@ -171,7 +171,7 @@ describe("createSqliteRepositories", () => {
         settlementEffect: "time.free",
       },
     });
-    await repositories.assetDefinitions.save({
+    await seedAssetDefinition(repositories, {
       type: "title",
       code: "title.special",
       name: "Special title",
@@ -818,7 +818,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.redeems.savePresent({
+    await seedPresent(repositories, {
       id: "present-1",
       name: "Top up",
       oncePerPlayer: true,
@@ -833,7 +833,7 @@ describe("createSqliteRepositories", () => {
         },
       ],
     });
-    await repositories.redeems.saveRedeemCode({
+    await seedRedeemCode(repositories, {
       id: "code-1",
       code: "PRISM-2026",
       presentId: "present-1",
@@ -896,7 +896,7 @@ describe("createSqliteRepositories", () => {
         },
       ],
     });
-    await repositories.redeems.savePresent({
+    await seedPresent(repositories, {
       id: "present-1",
       name: "Top up",
       oncePerPlayer: true,

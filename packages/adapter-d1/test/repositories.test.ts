@@ -9,7 +9,7 @@ import {
   type D1DatabaseLike,
   type SqlValue,
 } from "../src/index";
-import { commitTransition, seedCapHistory, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig } from "@prism/storage-sql/testing";
+import { commitTransition, seedCapHistory, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig, seedAssetDefinition, seedPresent, seedRedeemCode } from "@prism/storage-sql/testing";
 
 class InMemoryD1Database implements D1DatabaseLike {
   constructor(private readonly db: Database) {}
@@ -123,7 +123,7 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.assetDefinitions.save({
+    await seedAssetDefinition(repositories, {
       type: "achievement",
       code: "achievement.first-play",
       name: "First play",
@@ -531,7 +531,7 @@ describe("createD1Repositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.redeems.savePresent({
+    await seedPresent(repositories, {
       id: "present-1",
       name: "Top up",
       oncePerPlayer: true,
@@ -546,7 +546,7 @@ describe("createD1Repositories", () => {
         },
       ],
     });
-    await repositories.redeems.saveRedeemCode({
+    await seedRedeemCode(repositories, {
       id: "code-1",
       code: "PRISM-2026",
       presentId: "present-1",

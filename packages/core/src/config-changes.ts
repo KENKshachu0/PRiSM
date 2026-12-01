@@ -4,7 +4,7 @@
  */
 
 export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings"
-  | "pricing_plan" | "pricing_effect";
+  | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "store_setting";
 
 /** A row's columns as stored. A column left out of `after` is not touched. */
 export type ConfigRow = Readonly<Record<string, string | number | null>>;
@@ -117,6 +117,53 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
       status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
       config_json: { label: "条件", json: 1 },
     },
+  },
+  asset_definition: {
+    label: "资产定义",
+    fields: {
+      name: { label: "名称" },
+      stackable: { label: "可叠加", flag: true },
+      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
+      pricing_effect_id: { label: "计费效果", ref: true },
+      active_at: { label: "生效时间" },
+      expires_at: { label: "失效时间" },
+      metadata_json: { label: "附加设置", json: 1 },
+    },
+  },
+  present: {
+    label: "礼物",
+    fields: {
+      name: { label: "名称" },
+      once_per_player: { label: "每人限领一次", flag: true },
+      active_at: { label: "生效时间" },
+      expires_at: { label: "失效时间" },
+      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
+      grants_json: { label: "内容", json: 0 },
+    },
+  },
+  redeem_code: {
+    label: "兑换码",
+    fields: {
+      // Whoever has the code can redeem it.
+      code: { label: "兑换码", secret: true },
+      present_id: { label: "礼物", ref: true },
+      active_at: { label: "生效时间" },
+      expires_at: { label: "失效时间" },
+      max_use_count: { label: "可用次数" },
+    },
+  },
+  gift_offer: {
+    label: "充值商品",
+    fields: {
+      enabled: { label: "上架", flag: true },
+      price: { label: "价格", money: true },
+      section: { label: "分区" },
+      sort_order: { label: "排序" },
+    },
+  },
+  store_setting: {
+    label: "充值商店设置",
+    fields: { value_json: { label: "内容", json: 0 } },
   },
 };
 

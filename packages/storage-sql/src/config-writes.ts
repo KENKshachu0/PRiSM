@@ -44,6 +44,11 @@ export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   // A plan keeps its own times, and each change that matters to billing makes a version of it (the table's triggers).
   pricing_plan: { table: "pricing_configs", keys: ["id"] },
   pricing_effect: { table: "pricing_effects", keys: ["id"] },
+  asset_definition: { table: "asset_definitions", keys: ["type", "code"] },
+  present: { table: "presents", keys: ["id"] },
+  redeem_code: { table: "redeem_codes", keys: ["id"] },
+  gift_offer: { table: "self_service_gift_offers", keys: ["present_id"] },
+  store_setting: settings,
 };
 
 /** The statements that take a row from `before` to `after`. `differs` says which columns the writer must set. */

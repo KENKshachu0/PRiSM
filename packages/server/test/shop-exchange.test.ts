@@ -9,6 +9,7 @@ import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createD1Repositories } from "@prism/adapter-d1";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { exchangeShopProduct, exchangeShopCart } from "../src/resources/shop-exchange.js";
+import { seedAssetDefinition } from "@prism/storage-sql/testing";
 
 /** The bindings these need of a Worker's: its database. */
 const envOf = (DB: unknown) => ({ DB }) as unknown as Env;
@@ -26,7 +27,7 @@ function fixture() {
 
 test("exchange atomically spends selected assets, grants delivery, and rejects duplicate and insufficient purchases", async () => {
   const { sqlite, db, repos } = fixture();
-  for (const code of ["ticket", "gift"]) await repos.assetDefinitions.save({ type: "item", code, name: code, stackable: true, status: "active", metadata: {} });
+  for (const code of ["ticket", "gift"]) await seedAssetDefinition(repos, { type: "item", code, name: code, stackable: true, status: "active", metadata: {} });
   await repos.events.commit({ id: "seed", name: "test", playerId: "p", occurredAt: new Date(), payload: {} },
       [assetEffect({ upserts: [{ id: "h", assetType: "item", assetCode: "ticket", quantity: 5 }], deleteIds: [] }, [])]);
   const product = { id: "gift", name: "礼物", costs: [{ assetType: "item", assetCode: "ticket", quantity: 2 }], delivery: { kind: "virtual" as const, assets: [{ assetType: "item", assetCode: "gift", quantity: 1 }] } };
@@ -40,7 +41,7 @@ test("exchange atomically spends selected assets, grants delivery, and rejects d
   const physical = { ...product, delivery: { kind: "physical" as const, instructions: "自行取货" } };
   await exchangeShopProduct(envOf(db), "shop", "p", "physical", "resource", physical);
   expect(await balances()).toEqual({ ticket: 1, gift: 1 });
-  await repos.assetDefinitions.save({ type: "item", code: "gift", name: "礼物", stackable: true, status: "archived", metadata: {} });
+  await seedAssetDefinition(repos, { type: "item", code: "gift", name: "礼物", stackable: true, status: "archived", metadata: {} });
   await expect(exchangeShopProduct(envOf(db), "shop", "p", "archived", "resource", { ...product, costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }] })).rejects.toThrow();
   expect(await balances()).toEqual({ ticket: 1, gift: 1 });
   sqlite.close();
@@ -48,7 +49,7 @@ test("exchange atomically spends selected assets, grants delivery, and rejects d
 
 test("cart checks out mixed goods atomically with its receipt, keeps inventory on failure, and rejects a stale quote", async () => {
   const { sqlite, db, repos } = fixture();
-  for (const code of ["ticket", "gift"]) await repos.assetDefinitions.save({ type: "item", code, name: code, stackable: true, status: "active", metadata: {} });
+  for (const code of ["ticket", "gift"]) await seedAssetDefinition(repos, { type: "item", code, name: code, stackable: true, status: "active", metadata: {} });
   await repos.events.commit({ id: "seed", name: "test", playerId: "p", occurredAt: new Date(), payload: {} },
       [assetEffect({ upserts: [{ id: "h", assetType: "item", assetCode: "ticket", quantity: 10 }], deleteIds: [] }, [])]);
   const config = { products: [
@@ -77,7 +78,7 @@ test("cart checks out mixed goods atomically with its receipt, keeps inventory o
 
 test("counted stock goes down with an exchange and is never oversold; what is not counted never runs out", async () => {
   const { sqlite, db, repos } = fixture();
-  await repos.assetDefinitions.save({ type: "item", code: "ticket", name: "ticket", stackable: true, status: "active", metadata: {} });
+  await seedAssetDefinition(repos, { type: "item", code: "ticket", name: "ticket", stackable: true, status: "active", metadata: {} });
   await repos.events.commit({ id: "seed", name: "test", playerId: "p", occurredAt: new Date(), payload: {} },
     [assetEffect({ upserts: [{ id: "h", assetType: "item", assetCode: "ticket", quantity: 10 }], deleteIds: [] }, [])]);
   const goods = (id: string) => ({ id, name: id, costs: [{ assetType: "item", assetCode: "ticket", quantity: 1 }], delivery: { kind: "physical" as const, instructions: "" } });

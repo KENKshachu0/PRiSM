@@ -30,7 +30,8 @@ async function fixture() {
   const env = { DB: createD1DatabaseFromSqlite(sqlite), SESSION_SECRET: "session-secret", URL_ENCRYPTION_KEY: "unit-test-key" } as unknown as Env;
   const app = createApp();
   const call = async (method: string, path: string, body?: unknown) => {
-    const response = await app.fetch(new Request(`https://prism.test/api/v1/merchant${path}`, {
+    // A path is the merchant API's unless it says otherwise.
+    const response = await app.fetch(new Request(`https://prism.test${path.startsWith("/api/") ? path : `/api/v1/merchant${path}`}`, {
       method,
       headers: { authorization: `Bearer ${OWNER}`, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -149,6 +150,57 @@ describe("editing a shop's setup is an event", () => {
       .toEqual(["resource_group.created", "添加资源组", ["新增资源组「街机区」"]]);
     expect(event!.staff).not.toBeNull();
     expect(await listed("device")).toEqual([]);
+  });
+
+  it("keeps what the shop gives out and sells, without the codes themselves", async () => {
+    const { call, told, one, lines, sqlite } = await fixture();
+    const staff = "/api/v1/shops/shop-code/staff";
+    const ticket = { name: "游玩券", stackable: true };
+    expect((await call("PUT", `${staff}/asset-definitions/ticket/play`, ticket)).status).toBe(200);
+    const added = one();
+    expect([added.name, added.staffId, added.via, lines(added)])
+      .toEqual(["asset_definition.created", "account:owner-user", "merchant", ["新增资产定义「游玩券」"]]);
+    expect((await call("PUT", `${staff}/asset-definitions/ticket/play`, ticket)).status).toBe(200);
+    expect(told()).toEqual([]);
+    expect((await call("PUT", `${staff}/asset-definitions/ticket/play`, { ...ticket, name: "单次券" })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改资产定义「单次券」：名称 游玩券 → 单次券"]);
+
+    const made = await call("POST", `${staff}/presents`, {
+      name: "开业礼包", grants: [{ assetType: "ticket", assetCode: "play", amount: 2, mergeStrategy: "stack" }],
+    });
+    expect(made.status).toBe(201);
+    const presentId = made.body.present.id as string;
+    expect(one().name).toBe("present.created");
+
+    const window = { activeAt: null, expiresAt: null, maxUseCount: 5 };
+    expect((await call("POST", `${staff}/redeem-codes`, { presentId, code: "OPENING-2026", ...window })).status).toBe(201);
+    expect(lines(one())).toEqual(["新增 1 个「开业礼包」的兑换码"]);
+    // A code already in use is refused, and nothing happens.
+    expect((await call("POST", `${staff}/redeem-codes`, { presentId, code: "OPENING-2026", ...window })).body.error.code)
+      .toBe("REDEEM_CODE_ALREADY_EXISTS");
+    expect(told()).toEqual([]);
+    const batch = await call("POST", `${staff}/redeem-codes/batch`, { presentId, count: 40, ...window });
+    expect(batch.status).toBe(200);
+    expect(lines(one())).toEqual(["新增 40 个「开业礼包」的兑换码"]);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM redeem_codes").get()).toEqual({ n: 41 });
+    const first = sqlite.query("SELECT id, code FROM redeem_codes WHERE code='OPENING-2026'").get() as { id: string; code: string };
+    expect((await call("POST", `${staff}/redeem-codes/${first.id}/revoke`)).status).toBe(200);
+    expect(lines(one())).toEqual(["修改兑换码「…2026」：可用次数 5 → 0"]);
+    const kept = JSON.stringify(sqlite.query("SELECT effects_json, payload_json FROM shop_events").all());
+    for (const { code } of sqlite.query("SELECT code FROM redeem_codes").all() as { code: string }[]) expect(kept).not.toContain(code);
+
+    const store = { offers: [{ presentId, enabled: true, price: 1000, section: "充值", sortOrder: 0 }], paymentQrLinks: ["https://pay.example/shop"] };
+    expect((await call("POST", `${staff}/gift-store`, store)).status).toBe(200);
+    const stocked = one();
+    expect([stocked.name, stocked.staffId, lines(stocked)])
+      .toEqual(["gift_store.updated", "account:owner-user", ["新增充值商店设置「收款码」", "新增充值商品「开业礼包」"]]);
+    expect((await call("POST", `${staff}/gift-store`, store)).status).toBe(200);
+    expect(told()).toEqual([]);
+    expect((await call("POST", `${staff}/gift-store`, { offers: [{ ...store.offers[0]!, price: 1500 }] })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改充值商品「开业礼包」：价格 10 → 15"]);
+    expect((await call("POST", `${staff}/gift-store`, { offers: [] })).status).toBe(200);
+    expect(lines(one())).toEqual(["删除充值商品「开业礼包」"]);
+    expect(sqlite.query("SELECT 1 FROM self_service_gift_offers").all()).toEqual([]);
   });
 
   it("keeps groups and hardware nodes the same way", async () => {

@@ -1,4 +1,4 @@
-import { PrismDomainError, type ApiToken, type ApiTokenRole, type AssetDefinitionRepository, type StaffUser, type SystemRepository } from "@prism/core";
+import { PrismDomainError, type ApiToken, type ApiTokenRole, type AssetDefinitionRepository, type ShopEventStore, type StaffUser, type SystemRepository } from "@prism/core";
 
 export type SecretMaterial = {
   token: string;
@@ -9,6 +9,7 @@ export type SecretMaterial = {
 export type SetupServiceDependencies = {
   system: SystemRepository;
   assetDefinitions: AssetDefinitionRepository;
+  events: ShopEventStore;
   id: () => string;
   now: () => Date;
   hashPassword(password: string): Promise<{ hash: string; salt: string }>;
@@ -74,11 +75,20 @@ export function createSetupService(dependencies: SetupServiceDependencies) {
         createBaseCurrencyDefinition("paid", input.baseAssets?.paid, "余额"),
         createBaseCurrencyDefinition("free", input.baseAssets?.free, "赠送余额"),
       ];
-      if (dependencies.assetDefinitions.saveMany) {
-        await dependencies.assetDefinitions.saveMany(baseDefinitions);
-      } else {
-        for (const definition of baseDefinitions) await dependencies.assetDefinitions.save(definition);
-      }
+      // The currencies every shop starts with, as its owner names them.
+      await dependencies.events.commit({
+        id: crypto.randomUUID(),
+        name: "asset_definition.created",
+        capability: "config",
+        playerId: null,
+        staffId: staffUser.id,
+        payload: { name: baseDefinitions.map((definition) => definition.name).join("、") },
+        occurredAt: now,
+      }, await Promise.all(baseDefinitions.map(async (definition) => ({
+        kind: "asset_definition" as const,
+        before: await dependencies.assetDefinitions.findByCode(definition.type, definition.code),
+        after: definition,
+      }))));
       const settings = [
         { key: "store.profile", value: { name: input.storeName.trim(), timeZone: input.timeZone } },
         { key: "venue.operations", value: { coinCooldownMs: input.coinCooldownMs } },

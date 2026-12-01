@@ -1,23 +1,37 @@
 import { PrismDomainError } from "@prism/core";
-import type { AssetDefinition, AssetDefinitionRepository, PricingEffectRepository } from "@prism/core";
+import type { AssetDefinition, AssetDefinitionRepository, PricingEffectRepository, ShopEventStore } from "@prism/core";
+import { commitSetupEdit, unchanged } from "./config-commit";
 
-export type StaffSaveAssetDefinitionInput = AssetDefinition;
+/** Who asked, for the event. */
+type Asked = { staffId?: string | null };
+
+export type StaffSaveAssetDefinitionInput = AssetDefinition & Asked;
 
 export type StaffAssetDefinitionServiceDependencies = {
   assetDefinitions: AssetDefinitionRepository;
   pricingEffects?: PricingEffectRepository;
+  events: ShopEventStore;
+  now?: () => Date;
 };
 
 export type StaffAssetDefinitionService = {
   saveAssetDefinition(input: StaffSaveAssetDefinitionInput): Promise<AssetDefinition>;
-  archiveAssetDefinition(input: { type: string; code: string }): Promise<AssetDefinition>;
-  restoreAssetDefinition(input: { type: string; code: string }): Promise<AssetDefinition>;
+  archiveAssetDefinition(input: Asked & { type: string; code: string }): Promise<AssetDefinition>;
+  restoreAssetDefinition(input: Asked & { type: string; code: string }): Promise<AssetDefinition>;
   listAssetDefinitions(): Promise<AssetDefinition[]>;
 };
 
 export function createStaffAssetDefinitionService(
   dependencies: StaffAssetDefinitionServiceDependencies,
 ): StaffAssetDefinitionService {
+  async function save(event: string, before: AssetDefinition | null, after: AssetDefinition, staffId?: string | null) {
+    // The billing effect read along with a definition is not part of it.
+    if (!before || !unchanged(before, after, ["pricingEffect"])) {
+      await commitSetupEdit(dependencies, { name: event, title: after.name, staffId }, { kind: "asset_definition", before, after });
+    }
+    return after;
+  }
+
   return {
     async saveAssetDefinition(input) {
       const existing = await dependencies.assetDefinitions.findByCode(input.type, input.code);
@@ -46,8 +60,7 @@ export function createStaffAssetDefinitionService(
         metadata: input.metadata,
       };
 
-      await dependencies.assetDefinitions.save(definition);
-      return definition;
+      return save(existing ? "asset_definition.updated" : "asset_definition.created", existing, definition, input.staffId);
     },
 
     async archiveAssetDefinition(input) {
@@ -65,8 +78,7 @@ export function createStaffAssetDefinitionService(
         ...existing,
         status: "archived",
       };
-      await dependencies.assetDefinitions.save(archived);
-      return archived;
+      return save("asset_definition.archived", existing, archived, input.staffId);
     },
 
     async restoreAssetDefinition(input) {
@@ -78,8 +90,7 @@ export function createStaffAssetDefinitionService(
         ...existing,
         status: "active",
       };
-      await dependencies.assetDefinitions.save(restored);
-      return restored;
+      return save("asset_definition.restored", existing, restored, input.staffId);
     },
 
     async listAssetDefinitions() {

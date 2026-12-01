@@ -187,9 +187,8 @@ export type AssetRepository = {
   listAssetHoldings(playerId: string): Promise<AssetHolding[]>;
 };
 
+/** Read only: an asset definition is written by the event that edits it. */
 export type AssetDefinitionRepository = {
-  save(definition: AssetDefinition): Promise<void>;
-  saveMany?(definitions: readonly AssetDefinition[]): Promise<void>;
   findByCode(type: string, code: string): Promise<AssetDefinition | null>;
   listAll(): Promise<AssetDefinition[]>;
 };
@@ -200,14 +199,12 @@ export type PricingEffectRepository = {
   listAll(): Promise<PricingEffect[]>;
 };
 
+/** Read only: presents and redeem codes are written by the events that add or edit them. */
 export type RedeemRepository = {
   findRedeemCodeByCode(code: string): Promise<RedeemCode | null>;
   findRedeemCodeById(codeId: string): Promise<RedeemCode | null>;
   findPresentById(presentId: string): Promise<Present | null>;
-  savePresent(present: Present): Promise<void>;
   listPresents(): Promise<Present[]>;
-  saveRedeemCode(code: RedeemCode): Promise<void>;
-  saveRedeemCodes?(codes: readonly RedeemCode[]): Promise<void>;
   listRedeemCodes(): Promise<RedeemCode[]>;
   listPresentClaims(): Promise<PresentClaim[]>;
   getRedemptionCounts(codeId: string, playerId: string, presentId: string): Promise<{ codeUses: number; playerPresentUses: number }>;

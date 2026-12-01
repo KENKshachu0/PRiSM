@@ -8,6 +8,7 @@ import type {
   RedeemRepository,
 } from "@prism/core";
 import { createStaffRedeemService } from "../src/index";
+import { setupEvents } from "./memory-setup";
 
 class MemoryRedeemRepository implements RedeemRepository {
   savedPresents: Present[] = [];
@@ -112,6 +113,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => (redeems.savedPresents.length === 0 ? "present-1" : "code-1"),
     });
 
@@ -170,6 +172,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => "present-1",
       now: () => new Date("2026-07-05T10:00:00.000Z"),
     });
@@ -197,6 +200,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       assetDefinitions: new MemoryAssetDefinitionRepository([
         {
           type: "coupon",
@@ -241,6 +245,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => "unused",
     });
     await redeems.savePresent({
@@ -277,6 +282,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => "unused",
     });
     await redeems.savePresent({
@@ -314,6 +320,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => "code-1",
     });
     await redeems.savePresent({
@@ -342,6 +349,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       assetDefinitions: new MemoryAssetDefinitionRepository([
         {
           type: "coupon",
@@ -380,6 +388,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => "unused",
     });
     await redeems.saveRedeemCode({
@@ -423,6 +432,7 @@ describe("createStaffRedeemService", () => {
     const tokens = ["ABCD-EFGH-JKLM", "NPQR-STUV-WXYZ", "2345-6789-ABCD", "EFGH-JKLM-NPQR"];
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => ids.shift() ?? "unexpected",
       generateCode: () => tokens.shift() ?? "Z9Z9-Z9Z9-Z9Z9",
     });
@@ -478,6 +488,7 @@ describe("createStaffRedeemService", () => {
     const redeems = new MemoryRedeemRepository();
     const service = createStaffRedeemService({
       redeems,
+      events: setupEvents({ present: (value) => redeems.savePresent(value), redeemCode: (value) => redeems.saveRedeemCode(value) }),
       id: () => `id-${redeems.savedCodes.length + 1}`,
     });
     await redeems.savePresent({

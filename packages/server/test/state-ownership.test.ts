@@ -74,6 +74,16 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     },
   },
   pricing_effects: { writers: [`${WRITERS}config-writes.ts`] },
+  asset_definitions: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "gives a new local database its currencies",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet, as does setting up billing for it; deleting a shop takes its rows with it",
+    },
+  },
+  presents: { writers: [`${WRITERS}config-writes.ts`] },
+  redeem_codes: { writers: [`${WRITERS}config-writes.ts`, `${WRITERS}catalog-writes.ts`] },
+  self_service_gift_offers: { writers: [`${WRITERS}config-writes.ts`] },
   pricing_changes: {
     writers: [`${WRITERS}pricing-writes.ts`],
     except: {

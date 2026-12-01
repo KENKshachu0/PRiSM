@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { PrismDomainError, type AssetDefinition, type StaffUser, type AdminSession, type ApiToken } from "@prism/core";
 import { createSetupService } from "../src/setup";
+import { setupEvents } from "./memory-setup";
 
 describe("createSetupService", () => {
   it("installs a store once with owner login, base assets, settings, and generated API tokens", async () => {
@@ -8,6 +9,7 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => store.assetDefinitions.save(value) }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),
@@ -96,6 +98,7 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => store.assetDefinitions.save(value) }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),
@@ -152,6 +155,7 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
+      events: setupEvents({ assetDefinition: (value) => store.assetDefinitions.save(value) }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),

@@ -399,42 +399,7 @@ function createSystemRepository(
 function createAssetDefinitionRepository(
   executor: SqlExecutor,
 ): AssetDefinitionRepository {
-  const saveMany = async (definitions: readonly AssetDefinition[]) => {
-    await runSqlValuesInBatches(
-      executor,
-      definitions.map((definition) => [
-        definition.type,
-        definition.code,
-        definition.name,
-        definition.stackable ? 1 : 0,
-        definition.status ?? "active",
-        definition.pricingEffectId ?? null,
-        definition.activeAt?.toISOString() ?? null,
-        definition.expiresAt?.toISOString() ?? null,
-        definition.metadata ? JSON.stringify(definition.metadata) : null,
-      ]),
-      (values) => `INSERT INTO asset_definitions (shop_id, type, code, name, stackable, status, pricing_effect_id, active_at, expires_at, metadata_json)
-                   VALUES ${shopValues(executor, values)}
-                   ON CONFLICT(shop_id, type, code) DO UPDATE SET
-                     name = excluded.name,
-                     stackable = excluded.stackable,
-                     status = excluded.status,
-                     pricing_effect_id = excluded.pricing_effect_id,
-                     active_at = excluded.active_at,
-                     expires_at = excluded.expires_at,
-                     metadata_json = excluded.metadata_json`,
-    );
-  };
-
   return {
-    async save(definition) {
-      await saveMany([definition]);
-    },
-
-    async saveMany(definitions) {
-      await saveMany(definitions);
-    },
-
     async findByCode(type, code) {
       const row = await executor.first<AssetDefinitionRow>(
         `${assetDefinitionSelectSql(executor)} WHERE ad.type = ? AND ad.code = ? LIMIT 1`,
@@ -642,28 +607,6 @@ LEFT JOIN (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(executor)}) rr
 function createRedeemRepository(
   input: CreateSqlRepositoriesInput,
 ): RedeemRepository {
-  const saveRedeemCodes = async (codes: readonly RedeemCode[]) => {
-    await runSqlValuesInBatches(
-      input.executor,
-      codes.map((code) => [
-        code.id,
-        code.code,
-        code.presentId,
-        code.activeAt?.toISOString() ?? null,
-        code.expiresAt?.toISOString() ?? null,
-        code.maxUseCount,
-      ]),
-      (values) => `INSERT INTO redeem_codes (shop_id, id, code, present_id, active_at, expires_at, max_use_count)
-                   VALUES ${shopValues(input.executor, values)}
-                   ON CONFLICT(shop_id, id) DO UPDATE SET
-                     code = excluded.code,
-                     present_id = excluded.present_id,
-                     active_at = excluded.active_at,
-                     expires_at = excluded.expires_at,
-                     max_use_count = excluded.max_use_count`,
-    );
-  };
-
   return {
     async findRedeemCodeByCode(code) {
       const row = await input.executor.first<RedeemCodeRow>(
@@ -693,42 +636,11 @@ function createRedeemRepository(
       return row ? toPresent(row) : null;
     },
 
-    async savePresent(present) {
-      await input.executor.run(
-        `INSERT INTO presents (shop_id, id, name, once_per_player, active_at, expires_at, status, grants_json)
-         VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           name = excluded.name,
-           once_per_player = excluded.once_per_player,
-           active_at = excluded.active_at,
-           expires_at = excluded.expires_at,
-           status = excluded.status,
-           grants_json = excluded.grants_json`,
-        [
-          present.id,
-          present.name,
-          present.oncePerPlayer ? 1 : 0,
-          present.activeAt?.toISOString() ?? null,
-          present.expiresAt?.toISOString() ?? null,
-          present.status ?? "active",
-          JSON.stringify(serializePresentGrants(present.grants)),
-        ],
-      );
-    },
-
     async listPresents() {
       const rows = await input.executor.all<PresentRow>(
         `SELECT id, name, once_per_player, active_at, expires_at, status, grants_json FROM (SELECT * FROM presents WHERE shop_id = ${sqlShop(input.executor)}) ORDER BY id`,
       );
       return rows.map(toPresent);
-    },
-
-    async saveRedeemCode(code) {
-      await saveRedeemCodes([code]);
-    },
-
-    async saveRedeemCodes(codes) {
-      await saveRedeemCodes(codes);
     },
 
     async listRedeemCodes() {

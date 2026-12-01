@@ -467,10 +467,13 @@ export function createShopDependencies(input: {
   const staffAssetDefinitionCommands = createStaffAssetDefinitionService({
     assetDefinitions: repos.assetDefinitions,
     pricingEffects: repos.pricingEffects,
+    events: repos.events,
+    now,
   });
 
   const staffRedeemCommands = createStaffRedeemService({
     redeems: repos.redeems,
+    events: repos.events,
     assetDefinitions: repos.assetDefinitions,
     id,
     now,
@@ -515,6 +518,7 @@ export function createShopDependencies(input: {
   });
 
   const setupCommands = createSetupService({
+    events: repos.events,
     system: repos.system,
     assetDefinitions: repos.assetDefinitions,
     id,

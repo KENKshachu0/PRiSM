@@ -1,4 +1,4 @@
-import type { AssetDefinitionRepository, Present, PresentGrant, RedeemCode, RedeemRepository } from "@prism/core";
+import type { AssetDefinitionRepository, EventEffect, Present, PresentGrant, RedeemCode, RedeemRepository, ShopEventStore } from "@prism/core";
 import {
   formatGeneratedRedeemCode,
   generateRedeemCodeToken,
@@ -6,9 +6,13 @@ import {
   normalizeRedeemCodePrefix,
   PrismDomainError,
 } from "@prism/core";
+import { commitSetupEdit, unchanged } from "./config-commit";
 import { assertPresentGrantAssetDefinitionsActive } from "./redeem-service";
 
-export type StaffCreatePresentInput = {
+/** Who asked, for the event. */
+type Asked = { staffId?: string | null };
+
+export type StaffCreatePresentInput = Asked & {
   name: string;
   oncePerPlayer: boolean;
   activeAt?: Date | null;
@@ -16,7 +20,7 @@ export type StaffCreatePresentInput = {
   grants: readonly PresentGrant[];
 };
 
-export type StaffCreateRedeemCodeInput = {
+export type StaffCreateRedeemCodeInput = Asked & {
   code: string;
   presentId: string;
   activeAt: Date | null;
@@ -31,6 +35,7 @@ export type StaffCreateRedeemCodeBatchInput = Omit<StaffCreateRedeemCodeInput, "
 
 export type StaffRedeemServiceDependencies = {
   redeems: RedeemRepository;
+  events: ShopEventStore;
   assetDefinitions?: AssetDefinitionRepository;
   id: () => string;
   now?: () => Date;
@@ -40,15 +45,35 @@ export type StaffRedeemServiceDependencies = {
 export type StaffRedeemService = {
   createPresent(input: StaffCreatePresentInput): Promise<Present>;
   listPresents(): Promise<Present[]>;
-  archivePresent(input: { presentId: string }): Promise<Present>;
-  restorePresent(input: { presentId: string }): Promise<Present>;
+  archivePresent(input: Asked & { presentId: string }): Promise<Present>;
+  restorePresent(input: Asked & { presentId: string }): Promise<Present>;
   createRedeemCode(input: StaffCreateRedeemCodeInput): Promise<RedeemCode>;
   createRedeemCodeBatch(input: StaffCreateRedeemCodeBatchInput): Promise<RedeemCode[]>;
   listRedeemCodes(): Promise<RedeemCode[]>;
-  revokeRedeemCode(input: { codeId: string }): Promise<RedeemCode>;
+  revokeRedeemCode(input: Asked & { codeId: string }): Promise<RedeemCode>;
 };
 
 export function createStaffRedeemService(dependencies: StaffRedeemServiceDependencies): StaffRedeemService {
+  const commit = (name: string, title: string, staffId: string | null | undefined, effect: EventEffect) =>
+    commitSetupEdit(dependencies, { name, title, staffId }, effect);
+
+  async function savePresent(event: string, before: Present | null, after: Present, staffId?: string | null): Promise<Present> {
+    if (!before || !unchanged(before, after)) await commit(event, after.name, staffId, { kind: "present", before, after });
+    return after;
+  }
+
+  async function addCodes(present: Present, codes: readonly RedeemCode[], staffId?: string | null): Promise<void> {
+    try {
+      await commit("redeem_code.created", present.name, staffId, { kind: "redeem_codes", presentName: present.name, codes });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/UNIQUE constraint failed/i.test(message)) {
+        throw new PrismDomainError("Redeem code already exists.", "REDEEM_CODE_ALREADY_EXISTS");
+      }
+      throw error;
+    }
+  }
+
   return {
     async createPresent(input) {
       for (const grant of input.grants) {
@@ -73,8 +98,7 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
         grants: input.grants.map((grant) => ({ ...grant })),
       };
 
-      await dependencies.redeems.savePresent(present);
-      return present;
+      return savePresent("present.created", null, present, input.staffId);
     },
 
     async listPresents() {
@@ -90,8 +114,7 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
         ...present,
         status: "archived",
       };
-      await dependencies.redeems.savePresent(archived);
-      return archived;
+      return savePresent("present.archived", present, archived, input.staffId);
     },
 
     async restorePresent(input) {
@@ -103,14 +126,13 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
         ...present,
         status: "active",
       };
-      await dependencies.redeems.savePresent(restored);
-      return restored;
+      return savePresent("present.restored", present, restored, input.staffId);
     },
 
     async createRedeemCode(input) {
       assertValidRedeemCodeParams(input);
       const normalizedCode = normalizeCustomRedeemCode(input.code);
-      await assertPresentCanReceiveNewCodes(dependencies, input.presentId);
+      const present = await assertPresentCanReceiveNewCodes(dependencies, input.presentId);
       if (await dependencies.redeems.findRedeemCodeByCode(normalizedCode)) {
         throw new PrismDomainError("Redeem code already exists.", "REDEEM_CODE_ALREADY_EXISTS");
       }
@@ -123,7 +145,7 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
         maxUseCount: input.maxUseCount,
       };
 
-      await persistRedeemCodes(dependencies.redeems, [code]);
+      await addCodes(present, [code], input.staffId);
       return code;
     },
 
@@ -133,7 +155,7 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
       }
       assertValidRedeemCodeParams(input);
       const cleanPrefix = normalizeRedeemCodePrefix(input.prefix);
-      await assertPresentCanReceiveNewCodes(dependencies, input.presentId);
+      const present = await assertPresentCanReceiveNewCodes(dependencies, input.presentId);
       const nextToken = dependencies.generateCode ?? generateRedeemCodeToken;
       const seen = new Set<string>();
       const codes: RedeemCode[] = [];
@@ -159,7 +181,7 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
           maxUseCount: input.maxUseCount,
         });
       }
-      await persistRedeemCodes(dependencies.redeems, codes);
+      await addCodes(present, codes, input.staffId);
       return codes;
     },
 
@@ -176,29 +198,16 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
         ...code,
         maxUseCount: 0,
       };
-      await dependencies.redeems.saveRedeemCode(revoked);
+      if (code.maxUseCount !== 0) {
+        await commit("redeem_code.revoked", maskedCode(code.code), input.staffId, { kind: "redeem_code", before: code, after: revoked });
+      }
       return revoked;
     },
   };
 }
 
-async function persistRedeemCodes(redeems: RedeemRepository, codes: readonly RedeemCode[]): Promise<void> {
-  try {
-    if (redeems.saveRedeemCodes) {
-      await redeems.saveRedeemCodes(codes);
-    } else {
-      for (const code of codes) {
-        await redeems.saveRedeemCode(code);
-      }
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/UNIQUE constraint failed/i.test(message)) {
-      throw new PrismDomainError("Redeem code already exists.", "REDEEM_CODE_ALREADY_EXISTS");
-    }
-    throw error;
-  }
-}
+/** What the log calls a redeem code: enough of it to tell it apart, not enough to redeem it. */
+const maskedCode = (code: string) => `兑换码 …${code.slice(-Math.min(4, Math.floor(code.length / 2)))}`;
 
 function assertValidRedeemCodeParams(input: {
   maxUseCount: number;
@@ -222,7 +231,7 @@ function assertValidRedeemCodeParams(input: {
 async function assertPresentCanReceiveNewCodes(
   dependencies: StaffRedeemServiceDependencies,
   presentId: string,
-): Promise<void> {
+): Promise<Present> {
   const present = await dependencies.redeems.findPresentById(presentId);
   if (!present) {
     throw new PrismDomainError("Present not found.", "PRESENT_NOT_FOUND");
@@ -230,4 +239,5 @@ async function assertPresentCanReceiveNewCodes(
   if (present.status === "archived") {
     throw new PrismDomainError("Present has been archived.", "PRESENT_ARCHIVED");
   }
+  return present;
 }

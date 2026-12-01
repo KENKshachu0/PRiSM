@@ -324,7 +324,7 @@ export const shopChangedSubscriber: AfterSubscriber<EventContext> = {
     "shop.changed",
     // Scheduling a price change moves no price; one taking effect does.
     "pricing_change.applied",
-    ...(["pricing_plan", "pricing_effect"] as const).flatMap((kind) =>
+    ...(["pricing_plan", "pricing_effect", "asset_definition"] as const).flatMap((kind) =>
       (["created", "updated", "archived", "restored"] as const).map((what) => `${kind}.${what}` as const)),
   ],
   async run(context) {
