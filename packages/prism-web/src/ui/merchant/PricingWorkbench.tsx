@@ -545,7 +545,7 @@ export function PricingPage() {
           busy={busy}
           dirty={dirty || Boolean(edit)}
           onEditTime={() => setDialog("time")}
-          onApplyNow={() => entry && versionAction(
+          onApplyNow={() => entry && window.confirm(t("让这份未来计划现在就生效？在店的玩家仍按原计划计费。")) && versionAction(
             () => request(`pricing-configs/changes/${segment(entry.id)}/apply-now`, "POST", {}),
             () => setVersion({ kind: "now" }),
           )}

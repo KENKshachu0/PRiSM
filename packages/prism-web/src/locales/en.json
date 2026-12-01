@@ -2758,6 +2758,7 @@
   "资源专属方案": "Resource's own plan",
   "放弃当前方案的未保存编辑？": "Discard unsaved edits to this plan?",
   "删除这份未来计划？": "Delete this scheduled plan?",
+  "让这份未来计划现在就生效？在店的玩家仍按原计划计费。": "Apply this scheduled plan now? Players already in the shop stay on the current schedule.",
   "用这份历史计划覆盖现在的计划？会立即生效。": "Replace the current schedule with this past schedule? It takes effect immediately.",
   "全部改完后点右侧统一保存，只生成一条历史计划。": "Save all changes at once to record a single historical schedule.",
   "点击保存后一并写入这份未来计划。": "Save to write all changes into this future schedule.",

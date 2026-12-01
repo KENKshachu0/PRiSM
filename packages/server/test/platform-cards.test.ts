@@ -187,8 +187,8 @@ describe("manual card addition disabled & reader/MuNET flows preserved", () => {
     // Adding it is an event, which says its type and never the card.
     const added = (await db.prepare("SELECT name, payload_json AS payload, effects_json AS effects FROM shop_events WHERE name='card.bound'")
       .bind().all<{ name: string; payload: string; effects: string }>()).results;
-    expect(added.map((row) => [JSON.parse(row.payload), JSON.parse(row.effects).map((effect: { kind: string; action: string }) => [effect.kind, effect.action])]))
-      .toContainEqual([{ type: "aime" }, [["player_card", "bind"]]]);
+    expect(added.map((row) => [JSON.parse(row.payload), JSON.parse(row.effects).map((effect: { kind: string }) => effect.kind)]))
+      .toContainEqual([{ type: "aime" }, ["player_card"]]);
     expect(JSON.stringify(added)).not.toContain(readerCard);
 
     const listRes = await app.request("/cards", { method: "GET" }, env);

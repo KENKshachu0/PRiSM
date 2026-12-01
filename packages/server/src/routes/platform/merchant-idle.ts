@@ -40,7 +40,7 @@ async function write(c: C, shopId: string, settings: IdleSettings) {
   // The hub keeps the rules its timers run by: told they changed, it reads them again and starts over.
   await commitConfig({
     db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "idle.settings.changed", name: appSettingName(IDLE_SETTINGS_KEY),
-    effects: [await settingEffect(c.env.DB, shopId, IDLE_SETTINGS_KEY, settings)],
+    effects: [await settingEffect(c.env.DB, shopId, IDLE_SETTINGS_KEY, settings, parseIdleSettings(null))],
   });
 }
 

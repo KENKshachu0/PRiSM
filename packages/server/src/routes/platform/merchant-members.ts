@@ -6,6 +6,8 @@ import { requireUser } from "../../middleware/auth.js";
 import { canAccessShop } from "./shops.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import { commitConfig, configEffect, configRemoval, configUpsert } from "../../events/config-events.js";
+import { billingAccessRevocation } from "../../events/billing-access.js";
+import { accountName } from "../../resources/account-name.js";
 
 export const merchantMembersRouter = new Hono<AppBindings>();
 const memberInput = z.object({
@@ -26,15 +28,6 @@ async function assertShopOwner(c: import("hono").Context<AppBindings>, user: Aut
     "SELECT 1 FROM shop_members WHERE shop_id=? AND user_id=? AND role='owner'",
   ).bind(shopId, user.id).first();
   if (!owner) jsonError(403, "只有店铺负责人可以管理成员", "FORBIDDEN");
-}
-
-/** What the log calls an account: its name on the platform it signs in with. */
-async function accountName(db: AppBindings["Bindings"]["DB"], userId: string): Promise<string> {
-  const identity = await db.prepare(
-    `SELECT display_name AS displayName, username FROM auth_identities WHERE user_id=?
-     ORDER BY CASE WHEN provider='munet' THEN 0 ELSE 1 END, created_at LIMIT 1`,
-  ).bind(userId).first<{ displayName: string | null; username: string | null }>();
-  return identity?.displayName || identity?.username || userId;
 }
 
 merchantMembersRouter.get("/shop-members", async (c) => {
@@ -69,9 +62,11 @@ merchantMembersRouter.post("/shop-members", async (c) => {
   // Taking the last owner's ownership away is refused by the commit itself.
   const changed = await commitConfig({
     db: c.env.DB, env: c.env, shopId: body.shopId, editor: user, event: existing ? "member.updated" : "member.added", name,
-    effects: [existing
-      ? await configUpsert(c.env.DB, body.shopId, "member", { id: existing.id }, name, row)
-      : configEffect("member", { id: crypto.randomUUID() }, name, null, row)],
+    effects: existing
+      ? [await configUpsert(c.env.DB, body.shopId, "member", { id: existing.id }, name, row)]
+      // Someone new starts with no billing access, whatever they held when they were a member before.
+      : [configEffect("member", { id: crypto.randomUUID() }, name, null, row),
+         await billingAccessRevocation(c.env.DB, body.shopId, target.id, name)],
   });
   if (changed) notifyBotsChangedAfter(c, body.shopId);
   return c.json({ ok: true });
@@ -87,7 +82,10 @@ merchantMembersRouter.delete("/shop-members/:id", async (c) => {
   const name = await accountName(c.env.DB, member.user_id);
   await commitConfig({
     db: c.env.DB, env: c.env, shopId: member.shop_id, editor: user, event: "member.removed", name,
-    effects: [await configRemoval(c.env.DB, member.shop_id, "member", { id: member.id }, name)],
+    effects: [
+      await configRemoval(c.env.DB, member.shop_id, "member", { id: member.id }, name),
+      await billingAccessRevocation(c.env.DB, member.shop_id, member.user_id, name),
+    ],
   });
   notifyBotsChangedAfter(c, member.shop_id);
   return c.json({ ok:true });

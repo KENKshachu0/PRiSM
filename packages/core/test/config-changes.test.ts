@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { configChanges, describeEventEffect } from "../src/index.js";
+import { configChanges, describeEventEffect, type ConfigEntity } from "../src/index.js";
+import { describeConfigChange } from "../src/config-changes.js";
+import { capabilityShapes, haConnectionRule, locationRule, nodeShape, settingRules } from "../src/config-shapes.js";
 
 describe("config changes", () => {
   test("tells which fields differ, and reads JSON whatever order its keys were written in", () => {
@@ -76,5 +78,25 @@ describe("config changes", () => {
       changes: [{ field: "value_json.apiKey", secret: true, from: "***", to: "***" }, { field: "value_json.clientSecret", secret: true, to: "***" }],
     })).toBe("修改设置「大模型」：接口密钥 *** → ***、应用密钥 空 → ***");
     expect(text({ kind: "config", entity: "node", id: "n", name: "控制器", action: "deleted", changes: [] })).toBe("删除硬件节点「控制器」");
+  });
+});
+
+describe("every key the log can show has a name", () => {
+  test("never calls a setting by the key it is stored under", () => {
+    const columns: Array<[ConfigEntity, Record<string, string> | undefined, string, object]> = [
+      ...Object.entries(settingRules).flatMap(([key, rule]): Array<[ConfigEntity, Record<string, string>, string, object]> =>
+        "fields" in rule ? [["shop_setting", { key }, "value_json", rule.fields]] : []),
+      ...Object.entries(capabilityShapes).map(([capability, fields]): [ConfigEntity, Record<string, string>, string, object] =>
+        ["capability", { capability }, "config_json", fields]),
+      ["node", undefined, "config_json", nodeShape],
+      ["ha_connection", undefined, "value_json", haConnectionRule.fields],
+      ["location_settings", undefined, "value_json", locationRule.fields],
+    ];
+    const unnamed = columns.flatMap(([entity, , column, fields]) => Object.entries(fields as Record<string, { log: string }>)
+      .filter(([, rule]) => rule.log !== "omit")
+      .filter(([field]) => describeConfigChange({ entity, name: "x", action: "updated", changes: [{ field: `${column}.${field}`, big: true }] })
+        .params.fields === field)
+      .map(([field]) => `${entity}.${field}`));
+    expect(unnamed).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { BUSINESS_DAY_START } from "@prism/core";
 import { PricingRing } from "./PricingRing";
 import { pricingInZone, toggleWeekday, WEEKDAY_ORDER, weekdayKey } from "./pricing-clock";
 import { billTime, displayDateTime } from "../bill-time";
@@ -72,7 +73,7 @@ export const newRule = (): Rule => ({
   id: crypto.randomUUID(),
   label: "",
   priority: 0,
-  timeRange: { start: "00:00", end: "00:00" },
+  timeRange: { start: BUSINESS_DAY_START, end: BUSINESS_DAY_START },
   pricing: {
     unitMinutes: 60,
     unitPrice: 10,
@@ -90,7 +91,7 @@ const newCapRule = (): Rule => ({
   id: crypto.randomUUID(),
   label: "",
   priority: 0,
-  timeRange: { start: "00:00", end: "00:00" },
+  timeRange: { start: BUSINESS_DAY_START, end: BUSINESS_DAY_START },
   priceCap: 10,
 });
 

@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { z } from "zod";
 import { yuanOf } from "@prism/core";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { sha256Hex } from "../../crypto.js";
@@ -136,6 +137,11 @@ export function botRequest<T extends Record<string, any>>(c: Context<AppBindings
     autoRegister: !!getShop(c).auto_register,
   } as T & { identity?: { provider: string; subject: string }; autoRegister: boolean };
 }
+
+/** What a bot has to say of each holding it changes; the rest is checked where it is applied. */
+const assetAdjustmentsBody = z.object({
+  adjustments: z.array(z.object({ assetType: z.string().min(1), assetCode: z.string().min(1), quantityDelta: z.number() }).passthrough()).min(1).max(100),
+});
 
 // Accept the nested { identity: { provider, subject } } envelope used by
 // koishi-plugin-prism as well as the historical flat { provider, subject }
@@ -299,9 +305,10 @@ integrationRouter.post("/players/by-identity/redeem", async (c) => {
 integrationRouter.post("/players/by-identity/assets/adjustments", async (c) => {
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
+  const { adjustments } = assetAdjustmentsBody.parse(body);
   const result = await deps.integrationCommands.adjustAssetsByIdentity({
     ...botRequest(c, body),
-    adjustments: body.adjustments,
+    adjustments: adjustments as unknown as Parameters<typeof deps.integrationCommands.adjustAssetsByIdentity>[0]["adjustments"],
   });
   return c.json(result);
 });

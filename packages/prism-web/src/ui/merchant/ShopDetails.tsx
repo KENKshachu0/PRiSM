@@ -6,6 +6,7 @@ import { Plus, Save, Trash2 } from "lucide-react";
 import { api, Api, type Shop, type ShopMember } from "../../api";
 import { input, button, primary, useMerchant, segment } from "./shared";
 import { MapPicker } from "../MapPicker";
+import { CoordinateInput } from "./CoordinateInput";
 import { ShopHeroEditor } from "../ShopHeroEditor";
 
 export function ShopForm({
@@ -162,25 +163,11 @@ export function ShopForm({
           <div className="mt-2 grid grid-cols-2 gap-3">
             <label className="grid gap-1 text-xs text-ink/70">
               {t("纬度 (Latitude)")}
-              <input
-                className={`${input} font-mono`}
-                value={latitude ?? ""}
-                onChange={(event) =>
-                  setLatitude(parseCoordinate(event.target.value))
-                }
-                required
-              />
+              <CoordinateInput className={`${input} font-mono`} value={latitude} onValue={setLatitude} required />
             </label>
             <label className="grid gap-1 text-xs text-ink/70">
               {t("经度 (Longitude)")}
-              <input
-                className={`${input} font-mono`}
-                value={longitude ?? ""}
-                onChange={(event) =>
-                  setLongitude(parseCoordinate(event.target.value))
-                }
-                required
-              />
+              <CoordinateInput className={`${input} font-mono`} value={longitude} onValue={setLongitude} required />
             </label>
           </div>
           <div className="mt-3 grid gap-1.5 text-sm">
@@ -238,12 +225,6 @@ export function ShopForm({
       </div>
     </form>
   );
-}
-
-function parseCoordinate(value: string): number | null {
-  if (value.trim() === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export function MembersPanel({

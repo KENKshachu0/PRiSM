@@ -47,8 +47,7 @@ export type EventEffect =
    * A physical card becomes the event's player's at this shop, or stops being theirs. The shop
    * keeps a keyed hash of it and the card encrypted, never the number.
    */
-  | { kind: "player_card"; action: "bind"; cardId: string; cardHash: string; cardEncrypted: string; cardType: string; source: "scan" | "reader" }
-  | { kind: "player_card"; action: "unbind"; cardId: string; cardType: string }
+  | { kind: "player_card"; cardId: string; cardHash: string; cardEncrypted: string; cardType: string; source: "scan" | "reader" }
   /** The counter's card that finds this player's cashier profile. */
   | { kind: "cashier_card"; cardKind: string; cardUid: string }
   /** The player the event is about was created. */

@@ -392,7 +392,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 - **玩家页面**：计数商品剩余不超过 5 件时，价格后面写「仅剩 N 件」，为 0 时写「已售罄」；加减器的 `max` 是剩余数（最多 99），售罄时加号禁用。都是服务端用现有组件给出的，客户端不用改。库存变化后会通知正开着这台小卖铺页面的客户端重读，客户端把超出 `max` 的数量压回去。
 - **兑换**：超过剩余数时整单拒绝（`SHOP_OUT_OF_STOCK`，如「「可乐」只剩 1 件」），不扣任何资产；回答带最新页面，提示以 toast 显示。扣库存是兑换事件的 `stock` 副作用，与扣资产在同一事务里。两人同时抢最后一件时，表上的约束 `resource_shop_stock_not_negative` 让后到的整笔回滚。旧版单商品兑换 `shop.exchange` 同样扣库存。
-- **补货与盘点**：商家后台「小卖铺」的商品编辑器里，每件已保存的商品有「库存」一栏：「补货」在现有数量上增加，「按盘点改为」直接设为清点到的数量，「改为不限量」停止计数。改动立即生效，与保存资源无关。接口是 `POST /api/v1/shops/:shopCode/staff/resources/:resourceId/stock`，请求体 `{ operationId, productId, add }` 或 `{ operationId, productId, set }`（`set: null` 表示不限量），返回这台小卖铺全部计数商品的 `{ stock }`。除只读员工外都可以调用；`add` 只能用于已在计数的商品，结果不能为负；同一个 `operationId` 只生效一次。每次调整记一条 `stock.adjusted` 事件（带员工、不带玩家），可在事件记录里查到，也可以订阅播报。商家资源列表里小卖铺带 `shopStock`。
+- **补货与盘点**：商家后台「小卖铺」的商品编辑器里，每件已保存的商品有「库存」一栏：「补货」在现有数量上增加，「按盘点改为」直接设为清点到的数量，「改为不限量」停止计数。改动立即生效，与保存资源无关。接口是 `POST /api/v1/shops/:shopCode/staff/resources/:resourceId/stock`，请求体 `{ operationId, productId, add }` 或 `{ operationId, productId, set }`（`set: null` 表示不限量），返回这台小卖铺全部计数商品的 `{ stock }`。除只读员工外都可以调用；`add` 只能用于已在计数的商品，结果不能为负；同一个 `operationId` 只生效一次。`set` 和已记的数量一样时什么都不写。每次改变数量记一条 `stock.adjusted` 事件（带员工、不带玩家），可在事件记录里查到，也可以订阅播报。商家资源列表里小卖铺带 `shopStock`。
 - **Bot**：`库存` 查看各台小卖铺的剩余数量，店员用 `补货` 加库存，见 [integrations-and-machines.md](integrations-and-machines.md) 的 Bot 命令协议。
 - **订单作废不回补库存**：作废本来就不收回任何东西（见 [orders.md](orders.md)），货是否回到货架由店员清点后用「补货」或「按盘点改为」记。
 - 删除资源时一并删除它的库存。业务备份带库存（见 [shop-data-transfer.md](shop-data-transfer.md)）。上线须应用 `20261201072658_kiosk_product_stock.sql`。

@@ -160,13 +160,15 @@ staffRouter.put("/model/receipt-settings", async c => {
   const principal = await staffPrincipal(c, shop);
   if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
   const { enabled, ...recipients } = proofRecipientsSchema.extend({ enabled: z.boolean().optional() }).parse(await c.req.json());
-  if (enabled && !await readShopModel(c.env.DB, shop.id)) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
+  const modelConfigured = Boolean(await readShopModel(c.env.DB, shop.id));
+  if (enabled && !modelConfigured) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
   await commitConfig({
     db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId },
     event: "model_settings.updated", name: "付款凭证设置",
     effects: [
-      await settingEffect(c.env.DB, shop.id, PROOF_RECIPIENTS_KEY, recipients),
-      enabled === undefined ? null : await settingEffect(c.env.DB, shop.id, PROOF_VERIFICATION_KEY, enabled),
+      await settingEffect(c.env.DB, shop.id, PROOF_RECIPIENTS_KEY, recipients, { keywords: [] }),
+      // A shop with a model that never said checks receipts. Without one, whatever is said is kept for when it has one.
+      enabled === undefined ? null : await settingEffect(c.env.DB, shop.id, PROOF_VERIFICATION_KEY, enabled, modelConfigured || undefined),
     ],
   });
   return c.json({ ok: true });
@@ -782,7 +784,7 @@ staffRouter.put("/reports/settings", async (c) => {
   await commitConfig({
     db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId },
     event: "report_settings.updated", name: appSettingName(REPORT_SETTINGS_KEY),
-    effects: [await settingEffect(c.env.DB, shop.id, REPORT_SETTINGS_KEY, settings)],
+    effects: [await settingEffect(c.env.DB, shop.id, REPORT_SETTINGS_KEY, settings, { stayCapHours: normalizeStayCapHours(undefined) })],
   });
   return c.json({ settings });
 });
@@ -1047,8 +1049,9 @@ staffRouter.post("/resources/:resourceId/stock", async (c) => {
   if (!resource || !product) jsonError(404, "没有找到这件商品", "NOT_FOUND");
   // Sent again after its answer was lost, it has already happened.
   const done = await c.env.DB.prepare("SELECT 1 FROM shop_events WHERE shop_id=? AND id=?").bind(shop.id, `stock:${body.operationId}`).first();
-  if (!done) {
-    const stock = await readShopStock(c.env.DB, shop.id, resourceId);
+  const stock = done ? null : await readShopStock(c.env.DB, shop.id, resourceId);
+  // A count that finds what is already recorded changes nothing.
+  if (stock && !("set" in adjustment && (stock[product.id] ?? null) === adjustment.set)) {
     if ("add" in adjustment) {
       const left = stock[product.id];
       if (left === undefined) jsonError(409, "这件商品不限量，请先设置库存数量", "SHOP_STOCK_UNCOUNTED");

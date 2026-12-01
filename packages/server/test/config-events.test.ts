@@ -212,7 +212,8 @@ describe("editing a shop's setup is an event", () => {
     expect((await call("PUT", `${shop}/settings`, page)).status).toBe(200);
     const first = one();
     expect([first.name, first.staffId, first.via]).toEqual(["settings.updated", "account:owner-user", "merchant"]);
-    expect(names(first)).toEqual(["营业设置", "前台收银", "玩家隐私模式"]);
+    // The front desk was never on, so saving that it is off changes nothing.
+    expect(names(first)).toEqual(["营业设置", "玩家隐私模式"]);
     expect((await call("PUT", `${shop}/settings`, page)).status).toBe(200);
     expect(told()).toEqual([]);
     expect((await call("PUT", `${shop}/settings`, { ...page, autoRegister: false })).status).toBe(200);
@@ -254,6 +255,30 @@ describe("editing a shop's setup is an event", () => {
 
     const kept = JSON.stringify(sqlite.query("SELECT effects_json, payload_json FROM shop_events").all());
     expect(kept).not.toMatch(/sk-very-secret|sk-another-secret|lock-password|lock-client-secret|lock-access/);
+  });
+
+  it("records nothing for a setting saved as the shop already reads it, before it ever had a row", async () => {
+    const { call, told, one, lines, sqlite } = await fixture();
+    const staff = "/api/v1/shops/shop-code/staff";
+    const settings = (await call("GET", `${staff}/settings`)).body.settings;
+    // Only what was changed is said, not every default the page sent back with it.
+    expect((await call("PUT", `${staff}/settings`, { ...settings, privacyModeEnabled: true })).status).toBe(200);
+    expect(lines(one())).toEqual(["新增设置「玩家隐私模式」"]);
+    expect((await call("PUT", "/api/v1/merchant/idle-power?shopId=shop", {})).status).toBe(200);
+    expect((await call("PUT", `${staff}/reports/settings`, { stayCapHours: 12 })).status).toBe(200);
+    expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: [] })).status).toBe(200);
+    expect(told()).toEqual([]);
+
+    expect((await call("PUT", `${staff}/model`, { model: { endpoint: "https://ai.example/v1", model: "reader", apiKey: "sk-secret" } })).status).toBe(200);
+    one();
+    // A shop with a model checks receipts without having said so: turning that off is the one change.
+    expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: [], enabled: false })).status).toBe(200);
+    expect(lines(one())).toEqual(["新增设置「付款凭证自动核验」"]);
+    expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: ["本店"], enabled: true })).status).toBe(200);
+    expect(lines(one())).toEqual(["新增设置「收款方信息」", "修改设置「付款凭证自动核验」：开关 关 → 开"]);
+    expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: ["本店", "老板"], enabled: true })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改设置「收款方信息」：收款方关键词"]);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM app_settings WHERE shop_id='shop' AND key IN ('venue.operations','devices.ttlock_connection','devices.idle_power','reports.settings')").get()).toEqual({ n: 0 });
   });
 
   it("keeps identity groups, and turning billing on as the one thing it is", async () => {
@@ -355,5 +380,28 @@ describe("editing a shop's setup is an event", () => {
     const removed = one();
     expect([removed.name, lines(removed)]).toEqual(["member.removed", ["删除成员「小林」"]]);
     expect(members()).toEqual([{ user_id: "owner-user", role: "owner" }]);
+
+    // Billing access leaves with the member, in the same commit, and does not come back with them.
+    const join = () => call("POST", "/shop-members", { shopId: "shop", user: "lin", role: "staff" });
+    const linStaff = () => sqlite.query("SELECT display_name, status FROM staff_users WHERE id='account:lin-user'").get();
+    const memberId = () => (sqlite.query("SELECT id FROM shop_members WHERE user_id='lin-user'").get() as { id: string }).id;
+    await join();
+    one();
+    await call("PUT", `${staff}/billing-members/lin-user`, { role: "manager" });
+    expect(lines(one())).toEqual(["「小林」的账务权限 无 → 账务管理"]);
+    // Named for the person, which is what the history calls whoever acts under this record.
+    expect(linStaff()).toEqual({ display_name: "小林", status: "active" });
+    expect((await call("DELETE", `/shop-members/${memberId()}`)).status).toBe(200);
+    expect(lines(one())).toEqual(["删除成员「小林」", "「小林」的账务权限 账务管理 → 无"]);
+    expect(linStaff()).toEqual({ display_name: "小林", status: "disabled" });
+    await join();
+    expect(lines(one())).toEqual(["新增成员「小林」"]);
+    expect(linStaff()).toEqual({ display_name: "小林", status: "disabled" });
+
+    // Access left behind by an earlier removal is taken back as its holder is added again.
+    sqlite.run("DELETE FROM shop_members WHERE user_id='lin-user'");
+    sqlite.run("UPDATE staff_users SET status='active', role='manager' WHERE id='account:lin-user'");
+    await join();
+    expect(lines(one())).toEqual(["新增成员「小林」", "「小林」的账务权限 账务管理 → 无"]);
   });
 });

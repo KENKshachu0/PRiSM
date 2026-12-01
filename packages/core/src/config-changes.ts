@@ -295,6 +295,30 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   count: "数量",
   wechat: "微信收款方",
   alipay: "支付宝收款方",
+  keywords: "收款方关键词",
+  transport: "连接方式",
+  keys: "按键",
+  nodeId: "硬件节点",
+  channel: "通道",
+  keyId: "投币按键",
+  cap: "投币上限",
+  afterSwipe: "自动投币",
+  feedbackNodeId: "投币回报节点",
+  feedbackPin: "投币回报引脚",
+  feedbackEdge: "投币回报触发沿",
+  feedbackDebounceMs: "投币回报防抖（毫秒）",
+  feedbackSignal: "投币回报信号",
+  haWatch: "监听 Home Assistant",
+  pricingConfigIds: "对局方案",
+  startWhen: "开始对局计费",
+  tokenId: "接入密钥",
+  readOnlyNotice: "只读提示",
+  powerOffStaffOnly: "仅店员可关机",
+  doorPasswordOnEntry: "入场发送门锁密码",
+  internalUrl: "内网地址",
+  readUserId: "只读账号",
+  readAccess: "只读权限",
+  readError: "读取错误",
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -403,7 +427,9 @@ function readable(value: unknown, field: ConfigField | undefined): string | null
 function said(entity: ConfigEntity, change: ConfigFieldChange, action: ConfigAction): string {
   const [column = "", ...keys] = change.field.split(".");
   const field = configEntities[entity].fields[column];
-  const label = keys.length ? KEY_LABELS[keys[0]!] ?? keys[0]! : field?.label ?? column;
+  // A setting that is one yes or no has no key of its own to be named by.
+  const label = keys.length ? KEY_LABELS[keys[0]!] ?? keys[0]!
+    : entity === "shop_setting" && typeof (change.to ?? change.from) === "boolean" ? "开关" : field?.label ?? column;
   // A secret says whether one was there and is now, never what it was.
   if (change.secret) return change.from === undefined && change.to === undefined ? `${label}改过` : `${label} ${change.from ?? "空"} → ${change.to ?? "空"}`;
   if (action !== "updated" || change.big || field?.ref || keys.at(-1)?.endsWith("Id")) return label;

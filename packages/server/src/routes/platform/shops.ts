@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { quantizeMoney, resolveLocationTimeZone } from "@prism/core";
+import { allDayInUtc, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
 import { serializePricingProviderConfig } from "@prism/storage-sql";
 import type { AppBindings, AuthUser } from "../../bindings.js";
 import { commitConfig, configEffect, configUpsert, readConfigRow, settingEffect, type ConfigEffect } from "../../events/config-events.js";
@@ -106,14 +106,14 @@ const FRONT_DESK_NAME = "前台";
 const frontDeskId = (shopId: string) => `desk-${shopId}`;
 
 /** The one plan a shop starts billing by: by the hour, all day, up to its daily cap. */
-function startingPlanProvider(ruleId: string, setup: z.infer<typeof billingSetupSchema>): string {
+function startingPlanProvider(ruleId: string, setup: z.infer<typeof billingSetupSchema>, timeZone: string): string {
   return JSON.stringify(serializePricingProviderConfig({
     id: ruleId,
     rules: [{
       id: crypto.randomUUID(),
       label: "全天",
       priority: 0,
-      timeRange: { start: "00:00", end: "00:00" },
+      timeRange: allDayInUtc(timeZone),
       pricing: {
         unitMinutes: 60,
         unitPrice: setup.hourlyPrice,
@@ -128,6 +128,7 @@ export function billingSetupStatements(
   db: D1DatabaseLike,
   shopId: string,
   setup: z.infer<typeof billingSetupSchema> & { cashierEnabled?: boolean },
+  timeZone: string,
 ) {
   const ruleId = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -146,7 +147,7 @@ export function billingSetupStatements(
         `INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
       VALUES (?,?,'time.priority','${STARTING_PLAN_NAME}',1,'active',?,?,?)`,
       )
-      .bind(shopId, ruleId, startingPlanProvider(ruleId, setup), now, now),
+      .bind(shopId, ruleId, startingPlanProvider(ruleId, setup, timeZone), now, now),
     db
       .prepare(
         `INSERT INTO shop_billing_settings(shop_id,auto_register,bot_contact)
@@ -174,6 +175,7 @@ export async function billingSetupEffects(
   db: D1DatabaseLike,
   shopId: string,
   setup: z.infer<typeof billingSetupSchema> & { cashierEnabled?: boolean },
+  timeZone: string,
 ) {
   const ruleId = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -185,7 +187,7 @@ export async function billingSetupEffects(
   }
   effects.push(configEffect("pricing_plan", { id: ruleId }, STARTING_PLAN_NAME, null, {
     kind: "time.priority", name: STARTING_PLAN_NAME, enabled: 1, status: "active",
-    provider_json: startingPlanProvider(ruleId, setup), created_at: now, updated_at: now,
+    provider_json: startingPlanProvider(ruleId, setup, timeZone), created_at: now, updated_at: now,
   }));
   const billing = await readConfigRow(db, shopId, "billing_settings", {});
   effects.push(configEffect("billing_settings", {}, "营业设置", billing, { auto_register: +setup.autoRegister, bot_contact: setup.botContact }));
@@ -335,7 +337,7 @@ shopsRouter.post("/", async (c) => {
 
   if (setup) {
     statements.push(
-      ...billingSetupStatements(c.env.DB, shopId, setup).statements,
+      ...billingSetupStatements(c.env.DB, shopId, setup, timeZone).statements,
     );
   } else {
     // New shops require a bound platform identity and let a first binding create

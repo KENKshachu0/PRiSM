@@ -1292,7 +1292,6 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "signup.granted": { label: "新玩家赠礼", logCategory: "wallet" },
   // Kept in the record and not announced: nobody did anything the shop would be told of.
   "card.linked": { label: "记住刷过的卡", logCategory: "shop" },
-  "card.removed": { label: "移除卡片", logCategory: "shop" },
   "player.renamed": { label: "聊天昵称更新", logCategory: "shop" },
   // A table seat's own event tells of sitting down; stays ending are not news.
   "occupancy.held": { label: "入座占用", logCategory: "session" },

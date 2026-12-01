@@ -911,6 +911,13 @@ it("scanned shop shows what is left, holds the cart to it, and staff restock thr
 
   expect((await adjust({ productId: "cola", set: null })).json.data).toEqual({ stock: {} });
   expect(find((await page()).page, "qty:cola").max).toBe(99);
+  // A count finding what is already recorded is no event.
+  const counts = () => sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='stock.adjusted'").get();
+  const before = counts();
+  expect((await adjust({ productId: "cola", set: null })).json.data).toEqual({ stock: {} });
+  expect((await adjust({ productId: "cola", set: 4 })).json.data).toEqual({ stock: { cola: 4 } });
+  expect((await adjust({ productId: "cola", set: 4 })).json.data).toEqual({ stock: { cola: 4 } });
+  expect(counts()).toEqual({ n: (before as { n: number }).n + 1 });
   sqlite.close();
   clearShopDependenciesCache();
 });

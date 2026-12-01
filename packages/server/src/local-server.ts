@@ -1,3 +1,4 @@
+import { allDayInUtc } from "@prism/core";
 import { Database } from "bun:sqlite";
 import { mcpSchema } from "./mcp-schema.js";
 import { applyAllDuePricingChanges } from "./pricing-changes.js";
@@ -652,7 +653,7 @@ export function initializeLocalDatabase(
                 id: crypto.randomUUID(),
                 label: "全天",
                 priority: 0,
-                timeRange: { start: "00:00", end: "00:00" },
+                timeRange: allDayInUtc("Asia/Shanghai"),
                 pricing: {
                   unitMinutes: 60,
                   unitPrice: 3000,

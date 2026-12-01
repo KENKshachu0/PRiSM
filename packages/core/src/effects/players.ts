@@ -93,7 +93,6 @@ export const binding_code = effect<"binding_code">()({
 
 export const player_card = effect<"player_card">()({
   fields: {
-    action: { log: "show" },
     cardId: { log: "show" },
     cardType: { log: "show" },
     source: { log: "omit" },
@@ -106,7 +105,7 @@ export const player_card = effect<"player_card">()({
 }).saying({
   label: "实体卡",
   describe: (record) => ({
-    template: record.action === "bind" ? "绑定一张 {card} 卡" : "移除一张 {card} 卡",
+    template: "绑定一张 {card} 卡",
     params: { card: record.cardType, cardId: record.cardId },
   }),
 });

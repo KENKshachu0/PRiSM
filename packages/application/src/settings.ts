@@ -42,6 +42,10 @@ export type SettingsServiceDependencies = {
   now?: () => Date;
 };
 
+/** What these settings read while the shop keeps no row for them. */
+const UNSET_STORE = { name: "PRiSM", timeZone: "Asia/Shanghai" };
+const UNSET_OPERATIONS = { coinCooldownMs: 60_000 };
+
 export function createSettingsService(dependencies: SettingsServiceDependencies) {
   return {
     async getSettings(): Promise<StoreSettings> {
@@ -57,11 +61,11 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
 
       return {
         store: {
-          name: typeof store?.name === "string" && store.name.trim() ? store.name : "PRiSM",
-          timeZone: typeof store?.timeZone === "string" && store.timeZone.trim() ? store.timeZone : "Asia/Shanghai",
+          name: typeof store?.name === "string" && store.name.trim() ? store.name : UNSET_STORE.name,
+          timeZone: typeof store?.timeZone === "string" && store.timeZone.trim() ? store.timeZone : UNSET_STORE.timeZone,
         },
         operations: {
-          coinCooldownMs: normalizeNonNegativeInteger(operations?.coinCooldownMs, 60_000),
+          coinCooldownMs: normalizeNonNegativeInteger(operations?.coinCooldownMs, UNSET_OPERATIONS.coinCooldownMs),
         },
         homeAssistantConnection: {
           url: typeof haConnection?.url === "string" ? haConnection.url : "",
@@ -97,12 +101,12 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
         : input.privacyModeEnabled;
 
       const settings = [
-        { key: "store.profile", value: next.store },
-        { key: "venue.operations", value: next.operations },
-        { key: "devices.homeassistant_connection", value: haConnection },
-        { key: "devices.ttlock_connection", value: ttLockConnection },
-        { key: "player.registration", value: registration },
-        { key: "player.privacy", value: { enabled: privacyModeEnabled } },
+        { key: "store.profile", value: next.store, unset: UNSET_STORE },
+        { key: "venue.operations", value: next.operations, unset: UNSET_OPERATIONS },
+        { key: "devices.homeassistant_connection", value: haConnection, unset: { url: "", token: "" } },
+        { key: "devices.ttlock_connection", value: ttLockConnection, unset: normalizeTTLockConnectionConfig(undefined) },
+        { key: "player.registration", value: registration, unset: normalizeRegistrationSettings(undefined) },
+        { key: "player.privacy", value: { enabled: privacyModeEnabled }, unset: { enabled: false } },
       ];
       const effects = await appSettingEffects(dependencies.system, settings);
       if (effects.length) {

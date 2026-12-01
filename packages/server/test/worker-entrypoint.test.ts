@@ -460,7 +460,7 @@ describe("Worker Entrypoint & Root Application Suite", () => {
         dailyCap: 10000,
         botContact: "@wonder_bot",
         autoRegister: true,
-      });
+      }, "UTC");
       await db.batch(statements);
 
       // Access tenant overview

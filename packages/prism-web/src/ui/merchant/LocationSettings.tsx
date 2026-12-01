@@ -12,6 +12,7 @@ import {
 import { useI18n } from "../../i18n";
 import { shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { MapPicker } from "../MapPicker";
+import { CoordinateInput } from "./CoordinateInput";
 import { State, buttonQuiet, input, primary, segment, useMerchant } from "./shared";
 
 const RSSI_PRESETS = [
@@ -25,12 +26,6 @@ function rssiPresetLabel(rssi: number | null | undefined): string | null {
   if (rssi >= -70) return "近";
   if (rssi <= -80) return "远";
   return "标准";
-}
-
-function parseCoordinate(value: string): number | null {
-  if (value.trim() === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export function LocationSettings({
@@ -377,11 +372,11 @@ export function LocationSettings({
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid gap-1 text-xs text-ink/70">
             {t("纬度 (Latitude)")}
-            <input
+            <CoordinateInput
               className={`${input} font-mono`}
-              value={latitude ?? ""}
-              onChange={(event) => {
-                setLatitude(parseCoordinate(event.target.value));
+              value={latitude}
+              onValue={(value) => {
+                setLatitude(value);
                 setGeoSaved(false);
               }}
               required
@@ -389,11 +384,11 @@ export function LocationSettings({
           </label>
           <label className="grid gap-1 text-xs text-ink/70">
             {t("经度 (Longitude)")}
-            <input
+            <CoordinateInput
               className={`${input} font-mono`}
-              value={longitude ?? ""}
-              onChange={(event) => {
-                setLongitude(parseCoordinate(event.target.value));
+              value={longitude}
+              onValue={(value) => {
+                setLongitude(value);
                 setGeoSaved(false);
               }}
               required

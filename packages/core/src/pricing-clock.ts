@@ -1,4 +1,4 @@
-import { parseLocalDateTime } from "./pricing-time";
+import { formatLocalDate, parseLocalDateTime } from "./pricing-time";
 import { PrismDomainError } from "./errors";
 import { formatOffsetTimestamp, timestampDisplayParts } from "./api-time";
 type ClockRule = {
@@ -6,6 +6,18 @@ type ClockRule = {
   weekdays?: readonly number[];
   specificDates?: readonly string[];
 };
+
+/**
+ * When a shop's day turns over, on its own clock: where a new all-day rule starts, and so when its daily cap starts again.
+ * Late enough that a night out is one day, as in games that reset at four.
+ */
+export const BUSINESS_DAY_START = "04:00";
+
+/** A whole business day of a shop in that zone, as the UTC clock range a rule keeps. */
+export function allDayInUtc(timeZone: string, now = new Date()): { start: string; end: string } {
+  const local = { timeRange: { start: BUSINESS_DAY_START, end: BUSINESS_DAY_START } };
+  return convertPricingRuleClock(local, timeZone, "UTC", formatLocalDate(now, timeZone)).timeRange;
+}
 
 /** Boundary conversion only: persisted schedules and billing use UTC. */
 export function convertPricingRuleClock<T extends ClockRule>(

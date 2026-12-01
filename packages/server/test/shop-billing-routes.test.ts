@@ -235,7 +235,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       dailyCap: 18000,
       botContact: "bot-contact",
       autoRegister: true,
-    });
+    }, "UTC");
     await db.batch(statements);
 
     // 3. Enable cashier and bypass identity binding for tests
@@ -392,7 +392,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       // The bill dates the fill at the unit it stopped; the plan is capped until its period ends.
       const capped = await activityBill(env, shopId, "events", new Date(at(7)));
       expect(capped?.bill.previousEvent).toEqual({ atUnix: at(4) / 1000, label: "已封顶" });
-      expect(capped?.bill.nextEvent).toEqual({ atUnix: Date.parse("2026-10-16T00:00:00.000Z") / 1000, label: "封顶结束" });
+      expect(capped?.bill.nextEvent).toEqual({ atUnix: Date.parse("2026-10-16T04:00:00.000Z") / 1000, label: "封顶结束" });
       expect(Number(capped?.bill.remainingToCapCents)).toBe(0);
     } finally { sqlite.close(); }
   });

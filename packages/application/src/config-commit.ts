@@ -12,15 +12,19 @@ export function unchanged(before: object, after: object, bookkeeping: readonly s
   return told(before) === told(after);
 }
 
-/** The effects writing each of these settings, leaving out those already reading that way. */
+/**
+ * The effects writing each of these settings, leaving out those already reading that way. `unset` is what a setting reads
+ * while no row is kept.
+ */
 export async function appSettingEffects(
   system: Pick<SystemRepository, "getAppSetting">,
-  settings: readonly { key: string; value: unknown }[],
+  settings: readonly { key: string; value: unknown; unset?: unknown }[],
 ): Promise<EventEffect[]> {
-  const effects = await Promise.all(settings.map(async ({ key, value }): Promise<EventEffect | null> => {
+  const effects = await Promise.all(settings.map(async ({ key, value, unset }): Promise<EventEffect | null> => {
     const stored = await system.getAppSetting(key) ?? undefined;
     const row = (each: unknown) => ({ value_json: JSON.stringify(each) });
-    return configChanges("shop_setting", stored === undefined ? null : row(stored), row(value)).length
+    const read = stored ?? unset;
+    return configChanges("shop_setting", read === undefined ? null : row(read), row(value)).length
       ? { kind: "app_setting", key, ...(stored === undefined ? {} : { before: stored }), after: value }
       : null;
   }));

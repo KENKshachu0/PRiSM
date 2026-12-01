@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { MachineRelay } from "../src/durable-objects/machine-relay.js";
-import { createCardStore } from "../src/resources/cards.js";
+import { createCardStore, withoutCardNumber } from "../src/resources/cards.js";
 import { createOccupancy } from "../src/resources/occupancy/service.js";
 import { planObservation, type OpenOccupancy } from "../src/resources/occupancy/rules.js";
 
@@ -75,10 +75,19 @@ describe("cards at a shop", () => {
     expect(await cards.bind({ playerId: "p2", card: { type: "aime", accessCode: CARD_A }, source: "scan" })).toBe("taken");
     expect(await cards.playerOf(CARD_A)).toBe("p1");
     expect(await cards.playerOf(CARD_C)).toBeNull();
-    expect((await cards.listOf("p1")).length).toBe(2);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM player_cards WHERE shop_id='shop' AND player_id='p1'").get()).toEqual({ n: 2 });
     expect(JSON.stringify(sqlite.query("SELECT * FROM player_cards").all())).not.toContain(CARD_A);
     // Another shop cannot match the same card by its hash.
     expect(await createCardStore(cardEnv(db), "other-shop", KEY).hashOf(CARD_A)).not.toBe(await cards.hashOf(CARD_A));
+  });
+
+  it("keeps nothing of a card's numbers in the log, whatever shape a device reports it in", () => {
+    const numbers = { accessCode: CARD_A, cardNumber: CARD_B, id: "04A1B2C3" };
+    const nested = { source: "op", card: { type: "aime", ...numbers }, duration: null, disposable: null };
+    expect(withoutCardNumber(nested)).toEqual({ source: "op", duration: null, disposable: null, type: "aime" });
+    expect(withoutCardNumber({ type: "aime", value: CARD_A, source: "op", ...numbers })).toEqual({ source: "op", type: "aime" });
+    expect(withoutCardNumber(CARD_A)).toEqual({});
+    expect(withoutCardNumber(null)).toBeNull();
   });
 
   it("keeps an aime identity independent of card lookups and explicit bindings", async () => {

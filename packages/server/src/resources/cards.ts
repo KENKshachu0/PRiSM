@@ -9,10 +9,12 @@
  *
  * A card is bound when its player swipes it through one of the shop's QR pages
  * or adds it at one of the shop's readers. A player may have several cards; a
- * card belongs to at most one player per shop. Binding and removing one are
- * events (`card.bound` for a card its player added at a reader, `card.linked`
- * for one the shop learned from a swipe, `card.removed`); when a card was last
- * used is read off its swipes and is not an event.
+ * card belongs to at most one player per shop. Binding one is an event
+ * (`card.bound` for a card its player added at a reader, `card.linked` for one
+ * the shop learned from a swipe); when a card was last used is read off its
+ * swipes and is not an event. A shop has no way to remove one: cards are
+ * managed on the platform, and deleting an account's card takes it off every
+ * shop.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { Env } from "../bindings.js";
@@ -37,12 +39,22 @@ export function reportedCard(snapshot: unknown): ReportedCard | null {
   return /^\d{20}$/.test(value) ? { type, accessCode: value } : null;
 }
 
-/** An IO card snapshot without its numbers: what may be kept in the device log. */
+/** What of an IO's card snapshot says nothing of the card's numbers. */
+const KEPT_CARD_FIELDS = ["source", "duration", "disposable"] as const;
+
+/**
+ * An IO card snapshot without its numbers: what may be kept in the device log. Only what is named here is kept, whatever
+ * shape a device reports: its type, and what says where it came from.
+ */
 export function withoutCardNumber(snapshot: unknown): unknown {
-  if (!snapshot || typeof snapshot !== "object") return snapshot;
-  const { card, ...rest } = snapshot as { card?: unknown };
-  const type = card && typeof card === "object" ? (card as { type?: unknown }).type : undefined;
-  return { ...rest, ...(typeof type === "string" ? { type } : {}) };
+  if (snapshot === null || snapshot === undefined) return snapshot;
+  if (typeof snapshot !== "object") return {};
+  const told = snapshot as Record<string, unknown>;
+  const inner = told.card && typeof told.card === "object" ? told.card as Record<string, unknown> : told;
+  return {
+    ...Object.fromEntries(KEPT_CARD_FIELDS.filter((field) => told[field] !== undefined).map((field) => [field, told[field]])),
+    ...(typeof inner.type === "string" ? { type: inner.type } : {}),
+  };
 }
 
 const encoder = new TextEncoder();
@@ -58,16 +70,10 @@ async function hashOf(key: string, shopId: string, accessCode: string): Promise<
   return toBase64Url(await crypto.subtle.sign("HMAC", hmac, encoder.encode(`${shopId}:${accessCode}`)));
 }
 
-/** Takes a card off a player at one shop. */
-const removeCard = (env: Env, shopId: string, playerId: string, card: { id: string; type: string }) =>
-  shopRepositories({ db: env.DB, env, shopId }).events.commit(
-    { id: crypto.randomUUID(), name: "card.removed", playerId, occurredAt: new Date(), payload: { type: card.type } },
-    [{ kind: "player_card", action: "unbind", cardId: card.id, cardType: card.type }]);
-
 /**
  * Revoke an account card and its bindings in the account's own shop profiles. This takes back a
- * credential across every shop at once, all or nothing, so unlike a card removed at one shop it is
- * not an event: events belong to one shop.
+ * credential across every shop at once, all or nothing, so it is not an event: events belong to one
+ * shop.
  */
 export async function deleteAccountCard(db: D1DatabaseLike, userId: string, cardId: string, key: string | undefined): Promise<void> {
   const card = await db.prepare("SELECT access_code FROM cards WHERE id = ? AND user_id = ?")
@@ -103,9 +109,6 @@ export type CardStore = {
   bind(input: { playerId: string; card: ReportedCard; source: "scan" | "reader"; resourceId?: string | null }): Promise<"bound" | "exists" | "taken">;
   /** The card most recently used by a player here, decrypted, for sending to a machine. */
   latestOf(playerId: string): Promise<string | null>;
-  /** How many cards a player has here, and when each was bound and last used. Never the numbers. */
-  listOf(playerId: string): Promise<Array<{ id: string; type: string; source: string; createdAt: string; lastUsedAt: string | null }>>;
-  remove(playerId: string, cardId: string): Promise<boolean>;
 };
 
 export function createCardStore(env: Env, shopId: string, key = env.URL_ENCRYPTION_KEY): CardStore {
@@ -147,7 +150,7 @@ export function createCardStore(env: Env, shopId: string, key = env.URL_ENCRYPTI
           ...(input.resourceId ? { resourceId: input.resourceId } : {}),
           occurredAt: new Date(now),
           payload: { type: input.card.type },
-        }, [{ kind: "player_card", action: "bind", cardId: crypto.randomUUID(), cardHash: hash,
+        }, [{ kind: "player_card", cardId: crypto.randomUUID(), cardHash: hash,
           cardEncrypted: await encryptSecret(input.card.accessCode, secret), cardType: input.card.type, source: input.source }]);
       } catch (error) {
         // Someone bound the same card while this was being written.
@@ -165,24 +168,6 @@ export function createCardStore(env: Env, shopId: string, key = env.URL_ENCRYPTI
          ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1`,
       ).bind(shopId, playerId).first<{ card_encrypted: string }>();
       return row ? decryptSecret(row.card_encrypted, key) : null;
-    },
-
-    async listOf(playerId) {
-      const rows = await db.prepare(
-        `SELECT id, card_type, source, created_at, last_used_at FROM player_cards
-         WHERE shop_id = ? AND player_id = ? ORDER BY created_at`,
-      ).bind(shopId, playerId).all<{ id: string; card_type: string; source: string; created_at: string; last_used_at: string | null }>();
-      return rows.results.map((row) => ({
-        id: row.id, type: row.card_type, source: row.source, createdAt: row.created_at, lastUsedAt: row.last_used_at,
-      }));
-    },
-
-    async remove(playerId, cardId) {
-      const card = await db.prepare("SELECT id, card_type AS type FROM player_cards WHERE shop_id = ? AND player_id = ? AND id = ?")
-        .bind(shopId, playerId, cardId).first<{ id: string; type: string }>();
-      if (!card) return false;
-      await removeCard(env, shopId, playerId, card);
-      return true;
     },
   };
 }

@@ -19,7 +19,7 @@ import {
   type StoredHaConnection,
 } from "../../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../../resources/capabilities/ha-read-access.js";
-import { HA_WATCHER_LIMIT_KEY, MAX_WATCHERS } from "../../resources/capabilities/ha-watchers.js";
+import { DEFAULT_WATCHERS, HA_WATCHER_LIMIT_KEY, MAX_WATCHERS } from "../../resources/capabilities/ha-watchers.js";
 import { refreshShopHub } from "../../durable-objects/shop-hub-client.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
@@ -167,7 +167,7 @@ merchantHaRouter.put("/ha-watchers", async (c) => {
   if (!(await c.env.DB.prepare("SELECT 1 FROM shops WHERE id = ?").bind(shopId).first())) jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
   await commitConfig({
     db: c.env.DB, env: c.env, shopId, editor: user, event: "ha_watchers.updated", name: appSettingName(HA_WATCHER_LIMIT_KEY),
-    effects: [await settingEffect(c.env.DB, shopId, HA_WATCHER_LIMIT_KEY, { count: body.count })],
+    effects: [await settingEffect(c.env.DB, shopId, HA_WATCHER_LIMIT_KEY, { count: body.count }, { count: DEFAULT_WATCHERS })],
   });
   // The shop hub picks the new number up, and the board is told who watches now.
   afterHaChange(c, shopId);

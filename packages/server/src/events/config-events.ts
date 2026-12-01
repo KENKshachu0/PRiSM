@@ -41,9 +41,17 @@ export async function configUpsert(
   return configEffect(entity, key, name, before, before ? after : { ...created, ...after });
 }
 
-/** The effect writing one of the settings the shop keeps under a key, or `null` when it already reads that way. */
-export const settingEffect = (db: D1DatabaseLike, shopId: string, key: string, value: unknown): Promise<ConfigEffect | null> =>
-  configUpsert(db, shopId, "shop_setting", { key }, appSettingName(key), { value_json: JSON.stringify(value) });
+/**
+ * The effect writing one of the settings the shop keeps under a key, or `null` when it already reads that way. `unset` is
+ * what the shop reads while no row is kept: saving that, or nothing but blanks, changes nothing.
+ */
+export async function settingEffect(db: D1DatabaseLike, shopId: string, key: string, value: unknown, unset?: unknown): Promise<ConfigEffect | null> {
+  const before = await readConfigRow(db, shopId, "shop_setting", { key });
+  const after = { value_json: JSON.stringify(value) };
+  const read = unset === undefined ? null : { value_json: JSON.stringify(unset) };
+  if (!before && !configChanges("shop_setting", read, after, { key }).length) return null;
+  return configEffect("shop_setting", { key }, appSettingName(key), before, after);
+}
 
 /** The effect removing a stored row, or `null` when there is none. */
 export async function configRemoval(db: D1DatabaseLike, shopId: string, entity: ConfigEntity, key: ConfigKey, name: string): Promise<ConfigEffect | null> {

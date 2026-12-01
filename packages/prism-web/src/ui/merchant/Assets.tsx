@@ -828,7 +828,7 @@ function GiftForm({ assets, done }: { assets: Asset[]; done: () => void }) {
             <select
               className={input}
               required
-              value={`${g.assetType}|${g.assetCode}`}
+              value={g.assetCode ? `${g.assetType}|${g.assetCode}` : ""}
               onChange={(e) => {
                 const [assetType, assetCode] = e.target.value.split("|");
                 setGrants(
@@ -840,7 +840,7 @@ function GiftForm({ assets, done }: { assets: Asset[]; done: () => void }) {
                 );
               }}
             >
-              <option value="|" disabled>
+              <option value="" disabled>
                 {t("请选择")}
               </option>
               {assets

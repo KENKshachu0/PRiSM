@@ -3,8 +3,6 @@ import type { CustomWrites } from "./types";
 export const playerWrites: CustomWrites<"player_card" | "player_identity" | "identity_conversion"> = {
   player_card: {
     statements: (effect, { shop, event, playerId }) => {
-      if (effect.action === "unbind")
-        return [{ sql: `DELETE FROM player_cards WHERE shop_id = ${shop} AND player_id = ? AND id = ?`, params: [playerId(), effect.cardId] }];
       // Someone binding the same card meanwhile breaks its uniqueness here, and with it the whole commit.
       return [{
         sql: `INSERT INTO player_cards(shop_id, id, player_id, card_hash, card_encrypted, card_type, source, created_at, last_used_at)

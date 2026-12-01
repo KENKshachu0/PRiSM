@@ -94,8 +94,9 @@ export const bill = effect<"bill">()({
       "pricing_history_entries", "pricing_cap_history_entries"],
   },
 }).saying({
-  label: "生成账单",
-  describe: (record) => ({ template: "账单 {checkoutId}", params: { checkoutId: record.checkoutId } }),
+  label: "账单",
+  // The checkout's id is the platform's own; nobody reading the log knows a bill by it.
+  describe: (record) => ({ template: "生成账单", params: { checkoutId: record.checkoutId } }),
 });
 
 const PRICING_SCHEDULE_TEXT: Record<PricingScheduleStep["action"], string> = {

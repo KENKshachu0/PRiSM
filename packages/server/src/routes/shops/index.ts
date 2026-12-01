@@ -291,12 +291,12 @@ shopRouter.put("/settings", async (c) => {
           configEffect("billing_settings", {}, "营业设置",
             await readConfigRow(c.env.DB, initialShop.id, "billing_settings", {}), billing),
           await settingEffect(c.env.DB, initialShop.id, "cashier.settings",
-            { enabled: cashierEnabled, ...(cashierResource ? { resourceId: cashierResource } : {}) }),
+            { enabled: cashierEnabled, ...(cashierResource ? { resourceId: cashierResource } : {}) }, { enabled: false }),
           locationChanged
             ? await locationSettingsEffect(c.env.DB, initialShop.id, existingLocation, nextLocationSettings, "定位验证设置")
             : null,
           body.privacyModeEnabled !== undefined
-            ? await settingEffect(c.env.DB, initialShop.id, "player.privacy", { enabled: privacyModeEnabled })
+            ? await settingEffect(c.env.DB, initialShop.id, "player.privacy", { enabled: privacyModeEnabled }, { enabled: false })
             : null,
         ],
       });

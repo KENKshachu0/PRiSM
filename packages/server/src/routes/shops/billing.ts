@@ -1,7 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { withOperationLease } from "@prism/application";
-import type { BillingRole } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { sha256 } from "../../crypto.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
@@ -9,6 +8,8 @@ import { jsonError } from "../../http.js";
 import { requireUser, staffPrincipal } from "../../middleware/auth.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
 import { commitConfig } from "../../events/config-events.js";
+import { readBillingAccess } from "../../events/billing-access.js";
+import { accountName } from "../../resources/account-name.js";
 import { billingSetupEffects, billingSetupSchema } from "../platform/shops.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { publicSettings } from "./index.js";
@@ -46,20 +47,16 @@ billingRouter.put("/billing-members/:userId", async (c) => {
   if (principal.staffRole !== "owner") jsonError(403, "此操作需要店主权限", "FORBIDDEN");
   const userId = c.req.param("userId");
   const body = z.object({ role: z.enum(["manager", "viewer", "none"]) }).parse(await c.req.json());
-  const member = await c.env.DB.prepare(
-    `SELECT m.role, i.display_name AS name, a.staff_id AS staffId, CASE WHEN s.status='active' THEN s.role ELSE 'none' END AS billingRole
-      FROM shop_members m LEFT JOIN auth_identities i ON i.user_id=m.user_id AND i.provider='munet'
-      LEFT JOIN shop_staff_accounts a ON a.shop_id=m.shop_id AND a.user_id=m.user_id
-      LEFT JOIN staff_users s ON s.shop_id=a.shop_id AND s.id=a.staff_id WHERE m.shop_id=? AND m.user_id=?`,
-  ).bind(shop.id, userId).first<{ role: string; name: string | null; staffId: string | null; billingRole: BillingRole | null }>();
+  const member = await c.env.DB.prepare("SELECT role FROM shop_members WHERE shop_id=? AND user_id=?")
+    .bind(shop.id, userId).first<{ role: string }>();
   if (!member) jsonError(404, "请先把账号添加为店铺成员", "MEMBER_NOT_FOUND");
   if (member.role === "owner") jsonError(409, "店主的账务权限由店铺身份决定", "OWNER_ROLE_IMMUTABLE");
-  const from = member.billingRole ?? "none";
-  if (from !== body.role) {
-    const name = member.name || userId;
+  const access = await readBillingAccess(c.env.DB, shop.id, userId);
+  if (access.role !== body.role) {
+    const name = await accountName(c.env.DB, userId);
     await commitConfig({
       db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId }, event: "member.billing_access_changed", name,
-      effects: [{ kind: "staff_access", userId, staffId: member.staffId ?? `account:${userId}`, name, from, to: body.role }],
+      effects: [{ kind: "staff_access", userId, staffId: access.staffId ?? `account:${userId}`, name, from: access.role, to: body.role }],
     });
   }
   return c.json({ role: body.role });
@@ -125,7 +122,7 @@ billingRouter.post("/billing/setup", async (c) => {
       // Turning the front desk on also makes it a resource.
       const setup = await billingSetupEffects(c.env.DB, shop.id, {
         ...body, autoRegister: !!current.auto_register, botContact: current.bot_contact,
-      });
+      }, shop.time_zone);
       const result = {
         ...publicSettings(shop), cashierEnabled: body.cashierEnabled || !!shop.cashier_enabled,
         ...(body.cashierEnabled ? { cashierResourceId: `desk-${shop.id}` } : {}),
