@@ -723,6 +723,8 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.download.captcha"
     | "host.download.cancel"
     | "host.archive.extract"
+    | "host.archive.smartApply"
+    | "host.archive.smartDiscard"
     | "host.archive.status"
     | "host.archive.cancel";
   let payload: Record<string, unknown> = {};
@@ -803,8 +805,21 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
         path: cmd.path,
         ...(cmd.destDir ? { destDir: cmd.destDir } : {}),
         conflict: cmd.conflict,
+        ...(cmd.smart ? { smart: true } : {}),
+        ...(cmd.autoPlace ? { autoPlace: true } : {}),
       };
       if (cmd.password) transient = { password: cmd.password };
+      break;
+    case "archive.smartApply":
+      payload = {
+        taskId: cmd.taskId,
+        placements: cmd.placements,
+        conflict: cmd.conflict,
+        cleanup: cmd.cleanup,
+      };
+      break;
+    case "archive.smartDiscard":
+      payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
       break;
     case "archive.status":
       payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };

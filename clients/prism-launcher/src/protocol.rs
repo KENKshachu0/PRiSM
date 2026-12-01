@@ -100,6 +100,13 @@ pub enum DownloadConflict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmartPlacement {
+    pub package_id: String,
+    pub dest_dir: String,
+    pub folder_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostAction {
     Stop,
     Switch { name: String },
@@ -161,6 +168,17 @@ pub enum HostAction {
         dest_dir: Option<String>,
         conflict: DownloadConflict,
         password: Option<String>,
+        smart: bool,
+        auto_place: bool,
+    },
+    ArchiveSmartApply {
+        task_id: String,
+        placements: Vec<SmartPlacement>,
+        conflict: DownloadConflict,
+        cleanup: bool,
+    },
+    ArchiveSmartDiscard {
+        task_id: Option<String>,
     },
     ArchiveStatus {
         task_id: Option<String>,
@@ -391,6 +409,7 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
             let dest_dir = match params.get("destDir") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                Some(Value::String(_)) => None,
                 Some(_) => return Err("无效的目标目录".to_string()),
             };
             let conflict = match params.get("conflict").and_then(Value::as_str) {
@@ -404,12 +423,74 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
                 Some(Value::String(_)) => None,
                 Some(_) => return Err("无效的解压密码".to_string()),
             };
+            let smart = params
+                .get("smart")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let auto_place = params
+                .get("autoPlace")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             HostAction::ArchiveExtract {
                 path,
                 dest_dir,
                 conflict,
                 password,
+                smart,
+                auto_place,
             }
+        }
+        "host.archive.smartApply" => {
+            let task_id = required_str(params, "taskId", "缺少解包任务 ID")?.to_string();
+            let arr = params
+                .get("placements")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty() && a.len() <= 256)
+                .ok_or_else(|| "缺少有效的放置列表".to_string())?;
+            let mut placements = Vec::with_capacity(arr.len());
+            for item in arr {
+                let package_id = required_str(item, "packageId", "缺少数据包 ID")?.to_string();
+                let dest_dir = required_str(item, "destDir", "缺少目标游戏数据包目录")?
+                    .trim()
+                    .to_string();
+                if dest_dir.is_empty() {
+                    return Err("目标游戏数据包目录不能为空".to_string());
+                }
+                let folder_name = match item.get("folderName") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                    Some(Value::String(_)) => None,
+                    Some(_) => return Err("无效的文件夹名称".to_string()),
+                };
+                placements.push(SmartPlacement {
+                    package_id,
+                    dest_dir,
+                    folder_name,
+                });
+            }
+            let conflict = match params.get("conflict").and_then(Value::as_str) {
+                None | Some("skip") => DownloadConflict::Skip,
+                Some("overwrite") => DownloadConflict::Overwrite,
+                Some(_) => return Err("无效的同名文件处理策略".to_string()),
+            };
+            let cleanup = params
+                .get("cleanup")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            HostAction::ArchiveSmartApply {
+                task_id,
+                placements,
+                conflict,
+                cleanup,
+            }
+        }
+        "host.archive.smartDiscard" => {
+            let task_id = match params.get("taskId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return Err("无效的任务 ID".to_string()),
+            };
+            HostAction::ArchiveSmartDiscard { task_id }
         }
         "host.archive.status" => {
             let task_id = match params.get("taskId") {
@@ -686,6 +767,67 @@ mod tests {
                 dest_dir: Some("D:\\Games\\out".into()),
                 conflict: DownloadConflict::Overwrite,
                 password: Some("secret".into()),
+                smart: false,
+                auto_place: false,
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.archive.extract",
+                &serde_json::json!({
+                    "path": "D:\\Games\\pack.zip",
+                    "destDir": "D:\\Games\\maimai\\option",
+                    "smart": true,
+                    "autoPlace": true,
+                    "expires_at": 5
+                })
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveExtract {
+                path: "D:\\Games\\pack.zip".into(),
+                dest_dir: Some("D:\\Games\\maimai\\option".into()),
+                conflict: DownloadConflict::Skip,
+                password: None,
+                smart: true,
+                auto_place: true,
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.archive.smartApply",
+                &serde_json::json!({
+                    "taskId": "arc_1",
+                    "placements": [
+                        { "packageId": "pkg_0", "destDir": "D:\\Games\\maimai\\option", "folderName": "A001" }
+                    ],
+                    "conflict": "overwrite",
+                    "cleanup": true,
+                    "expires_at": 5
+                })
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveSmartApply {
+                task_id: "arc_1".into(),
+                placements: vec![SmartPlacement {
+                    package_id: "pkg_0".into(),
+                    dest_dir: "D:\\Games\\maimai\\option".into(),
+                    folder_name: Some("A001".into()),
+                }],
+                conflict: DownloadConflict::Overwrite,
+                cleanup: true,
+            }
+        );
+        assert_eq!(
+            parse_host_action(
+                "host.archive.smartDiscard",
+                &serde_json::json!({"taskId": "arc_1", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::ArchiveSmartDiscard {
+                task_id: Some("arc_1".into()),
             }
         );
         assert_eq!(

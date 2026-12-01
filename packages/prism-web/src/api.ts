@@ -362,6 +362,8 @@ export type HostProgram = {
   controls?: GameControls;
   /** Absent is `none`. */
   access?: GameAccess;
+  /** Game data pack directories for smart unpack. */
+  dataDirs?: string[];
 };
 
 export type HostConfig = {
@@ -482,6 +484,22 @@ export type HostDownloadTask = {
   files: HostDownloadTaskFile[];
 };
 
+export type HostSmartPackage = {
+  id: string;
+  name: string;
+  relPath: string;
+  marker: string;
+  fileCount: number;
+  totalBytes: number;
+};
+
+export type HostSmartPlacedPackage = {
+  packageId: string;
+  name: string;
+  destPath: string;
+  status: "placed" | "skipped";
+};
+
 export type HostArchiveTask = {
   taskId: string;
   format: "opt" | "app" | "zip" | "7z";
@@ -489,13 +507,20 @@ export type HostArchiveTask = {
   sourcePath: string;
   destDir: string;
   conflict: "skip" | "overwrite";
-  status: "extracting" | "completed" | "failed" | "cancelled";
+  status: "extracting" | "awaiting_confirm" | "placing" | "completed" | "failed" | "cancelled";
   extractedFiles: number;
   skippedFiles: number;
   totalBytes: number;
   extractedBytes: number;
   currentFile?: string | null;
   error?: string | null;
+  smart?: boolean;
+  autoPlace?: boolean;
+  stagingDir?: string | null;
+  packages?: HostSmartPackage[];
+  placedPackages?: HostSmartPlacedPackage[];
+  placedCount?: number;
+  skippedPackages?: number;
 };
 
 export type HostTaskEntry = {
@@ -546,7 +571,17 @@ export type HostCommandInput =
       destDir?: string;
       conflict: "skip" | "overwrite";
       password?: string;
+      smart?: boolean;
+      autoPlace?: boolean;
     }
+  | {
+      action: "archive.smartApply";
+      taskId: string;
+      placements: Array<{ packageId: string; destDir: string; folderName?: string }>;
+      conflict: "skip" | "overwrite";
+      cleanup?: boolean;
+    }
+  | { action: "archive.smartDiscard"; taskId?: string }
   | { action: "archive.status"; taskId?: string }
   | { action: "archive.cancel"; taskId?: string };
 

@@ -131,6 +131,8 @@ export const launcherProgramSchema = z.object({
   controls: gameControlsSchema.optional(),
   /** Absent is `none`. */
   access: gameAccessSchema.optional(),
+  /** Game data pack directories (each holds folders with DataConfig.xml or data.conf). */
+  dataDirs: z.array(launcherRootSchema).max(16).optional(),
 });
 export type LauncherProgram = z.infer<typeof launcherProgramSchema>;
 
@@ -257,6 +259,23 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
     destDir: z.string().min(1).max(1024).optional(),
     conflict: z.enum(["skip", "overwrite"]).default("skip"),
     password: z.string().max(256).optional(),
+    smart: z.boolean().optional(),
+    autoPlace: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal("archive.smartApply"),
+    taskId: z.string().min(1).max(128),
+    placements: z.array(z.object({
+      packageId: z.string().min(1).max(64),
+      destDir: z.string().trim().min(1).max(1024),
+      folderName: z.string().trim().min(1).max(255).optional(),
+    })).min(1).max(256),
+    conflict: z.enum(["skip", "overwrite"]).default("skip"),
+    cleanup: z.boolean().default(true),
+  }),
+  z.object({
+    action: z.literal("archive.smartDiscard"),
+    taskId: z.string().min(1).max(128).optional(),
   }),
   z.object({
     action: z.literal("archive.status"),

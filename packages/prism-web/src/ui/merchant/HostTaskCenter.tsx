@@ -6,19 +6,19 @@ import { useI18n } from "../../i18n";
 import { buttonQuiet } from "./shared";
 
 const labels: Record<string, string> = {
-  downloading: "下载中", extracting: "解包中", checking: "检查更新中…",
-  captcha_required: "需要验证", completed: "已完成", failed: "失败", cancelled: "已取消",
+  downloading: "下载中", extracting: "解包中", awaiting_confirm: "待确认放置", placing: "正在放置",
+  checking: "检查更新中…", captcha_required: "需要验证", completed: "已完成", failed: "失败", cancelled: "已取消",
   current: "已是最新版本", pending: "新版已下载，下次启动生效",
 };
-const active = (status: string) => ["downloading", "extracting", "checking", "captcha_required"].includes(status);
+const active = (status: string) => ["downloading", "extracting", "awaiting_confirm", "placing", "checking", "captcha_required"].includes(status);
 function bytes(value: number) {
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
   if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
   return `${Math.round(value / 1024)} KB`;
 }
 
-export function HostTaskCenter({ machineId, visible, disabled, embedded = false, entryTarget, program, programLabel = (name) => name, onStopped, onDownload }: {
-  machineId: string; visible: boolean; disabled: boolean; embedded?: boolean; entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void;
+export function HostTaskCenter({ machineId, visible, disabled, embedded = false, entryTarget, program, programLabel = (name) => name, onStopped, onDownload, onArchive }: {
+  machineId: string; visible: boolean; disabled: boolean; embedded?: boolean; entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void; onArchive?: () => void;
 }) {
   const { t } = useI18n();
   const samples = useRef(new Map<string, { bytes: number; at: number }>());
@@ -130,7 +130,9 @@ export function HostTaskCenter({ machineId, visible, disabled, embedded = false,
           const running = active(task.status);
           const percent = total > 0 ? Math.max(0, Math.min(100, done / total * 100)) : null;
           const failed = task.status === "failed";
-          const waiting = task.status === "captcha_required";
+          const waitingCaptcha = task.status === "captcha_required";
+          const waitingConfirm = task.status === "awaiting_confirm";
+          const waiting = waitingCaptcha || waitingConfirm;
           const title = task.title || task.name || "Launcher";
           const tone = failed ? "bg-coral/[0.07] text-coral" : waiting ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
             : running ? "bg-mint/[0.07] text-mint" : "bg-ink/[0.04] text-ink/50";
@@ -172,7 +174,8 @@ export function HostTaskCenter({ machineId, visible, disabled, embedded = false,
                       onClick={() => void command({ action: "tasks.remove", taskId: task.taskId })}><Trash2 size={12} aria-hidden="true" />{t("删除记录")}</button>}
                     {entry.canRetry && <button type="button" className={`${smallButton} bg-mint/[0.06] text-mint hover:bg-mint/10`} disabled={busy || disabled}
                       onClick={() => void command({ action: "tasks.retry", taskId: task.taskId })}><RotateCcw size={12} aria-hidden="true" />{t("重试")}</button>}
-                    {waiting && <button type="button" className={`${smallButton} text-mint`} onClick={onDownload}>{t("前往验证")}</button>}
+                    {waitingCaptcha && <button type="button" className={`${smallButton} text-mint`} onClick={onDownload}>{t("前往验证")}</button>}
+                    {waitingConfirm && onArchive && <button type="button" className={`${smallButton} text-mint`} onClick={onArchive}>{t("前往确认")}</button>}
                   </div>
                 </div>
                 {(task.destDir || (task.currentFile && task.currentFile !== title)) && <details className="group mt-1 text-[11px] text-ink/40">

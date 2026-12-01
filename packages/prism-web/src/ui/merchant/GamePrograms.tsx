@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Check, ChevronDown, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronDown, FolderOpen, Plus, Trash2, X } from "lucide-react";
 import type { GameAccess, GameControls, HostProgram } from "../../api";
 import { useI18n } from "../../i18n";
 import type { IdentityGroup } from "./IdentityGroups";
@@ -113,6 +113,57 @@ function Editor({ program, groups, onChange, onRemove }: {
         <input className={`${input} !font-mono !text-xs`} placeholder="D:\Games\maimai\start.bat" maxLength={512} value={program.path}
           onChange={(event) => onChange({ ...program, path: event.target.value })} />
       </Field>
+
+      <div className="grid gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium">
+            <FolderOpen size={14} className="text-ink/50" aria-hidden="true" />
+            {t("游戏数据包目录")}
+          </span>
+          <button
+            type="button"
+            className={`${buttonQuiet} !min-h-8 !rounded-lg !px-2.5 !text-xs`}
+            disabled={(program.dataDirs?.length ?? 0) >= 16}
+            onClick={() => onChange({ ...program, dataDirs: [...(program.dataDirs ?? []), ""] })}
+          >
+            <Plus size={13} aria-hidden="true" />
+            {t("添加数据包目录")}
+          </button>
+        </div>
+        {(program.dataDirs ?? []).length > 0 && (
+          <div className="grid gap-1.5">
+            {(program.dataDirs ?? []).map((dir, dirIndex) => (
+              <div key={dirIndex} className="flex items-center gap-1.5">
+                <input
+                  className={`${input} min-w-0 flex-1 !font-mono !text-xs`}
+                  placeholder="D:\Games\maimai\option"
+                  maxLength={512}
+                  value={dir}
+                  onChange={(event) => {
+                    const next = [...(program.dataDirs ?? [])];
+                    next[dirIndex] = event.target.value;
+                    onChange({ ...program, dataDirs: next });
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-label={t("移除目录")}
+                  className="focus-ring grid size-9 shrink-0 place-items-center rounded-lg text-ink/45 hover:bg-coral/10 hover:text-coral"
+                  onClick={() => {
+                    const next = (program.dataDirs ?? []).filter((_, at) => at !== dirIndex);
+                    onChange({ ...program, dataDirs: next.length ? next : undefined });
+                  }}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="text-[11px] leading-relaxed text-ink/50">
+          {t("用于智能解包自动识别放置，目录内可存放多个包含 DataConfig.xml 或 data.conf 的文件夹。")}
+        </p>
+      </div>
 
       <Choice label="玩家可启动">
         <Segments options={ACCESS} value={access.mode}

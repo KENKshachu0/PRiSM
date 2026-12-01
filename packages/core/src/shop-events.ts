@@ -1239,6 +1239,8 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "host.download.captcha": { label: "提交下载滑块验证" },
   "host.download.cancel": { label: "取消远程下载" },
   "host.archive.extract": { label: "解包压缩文件" },
+  "host.archive.smartApply": { label: "确认放置智能解包" },
+  "host.archive.smartDiscard": { label: "放弃智能解包" },
   "host.archive.status": { label: "查询解包状态" },
   "host.archive.cancel": { label: "取消解包" },
   "checkout.archived": {

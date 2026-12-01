@@ -6,7 +6,7 @@ const LIMIT: usize = 30;
 static TASKS: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
 struct Entry { id: String, snapshot: Value, retry: Option<HostAction> }
 fn entries() -> &'static Mutex<Vec<Entry>> { TASKS.get_or_init(|| Mutex::new(Vec::new())) }
-fn active(status: &str) -> bool { matches!(status, "downloading" | "extracting" | "checking" | "captcha_required") }
+fn active(status: &str) -> bool { matches!(status, "downloading" | "extracting" | "awaiting_confirm" | "placing" | "checking" | "captcha_required") }
 pub fn record(kind: &str, mut task: Value) {
     let Some(id) = task["taskId"].as_str().map(str::to_string) else { return };
     if let Some(obj) = task.as_object_mut() { obj.remove("files"); }

@@ -582,3 +582,104 @@ describe("Launcher task center and maintenance", () => {
     expect(invalid.status).toBe(422);
   });
 });
+
+describe("Launcher smart unpack and game dataDirs", () => {
+  it("persists per-game dataDirs and relays smart unpack commands", async () => {
+    const { app, env, callLogs, setReply } = fixture();
+    const putRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          defaultProgram: "maimai",
+          programs: [
+            {
+              name: "maimai",
+              title: "舞萌 DX",
+              path: "D:\\Games\\maimai\\start.bat",
+              dataDirs: ["D:\\Games\\maimai\\option", "D:\\Games\\maimai\\custom"],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(putRes.status).toBe(200);
+
+    const statusRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host"),
+      env,
+    );
+    expect(statusRes.status).toBe(200);
+    const statusJson = (await statusRes.json()) as { config: { programs: Array<{ name: string; dataDirs?: string[] }> } };
+    expect(statusJson.config.programs[0]?.dataDirs).toEqual([
+      "D:\\Games\\maimai\\option",
+      "D:\\Games\\maimai\\custom",
+    ]);
+
+    setReply({ ok: true, result: { task: { taskId: "arc_smart_1", status: "extracting", smart: true } } });
+    const extractRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "archive.extract",
+          path: "D:\\Downloads\\SDEZ_A001.opt",
+          destDir: "D:\\Games\\maimai\\option",
+          conflict: "overwrite",
+          smart: true,
+          autoPlace: true,
+        }),
+      }),
+      env,
+    );
+    expect(extractRes.status).toBe(200);
+    expect(callLogs[0]?.method).toBe("host.archive.extract");
+    expect(callLogs[0]?.params).toEqual({
+      path: "D:\\Downloads\\SDEZ_A001.opt",
+      destDir: "D:\\Games\\maimai\\option",
+      conflict: "overwrite",
+      smart: true,
+      autoPlace: true,
+    });
+
+    setReply({ ok: true, result: { task: { taskId: "arc_smart_1", status: "placing" } } });
+    const applyRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "archive.smartApply",
+          taskId: "arc_smart_1",
+          placements: [
+            { packageId: "pkg_0", destDir: "D:\\Games\\maimai\\option", folderName: "A001" },
+          ],
+          conflict: "skip",
+          cleanup: true,
+        }),
+      }),
+      env,
+    );
+    expect(applyRes.status).toBe(200);
+    expect(callLogs[1]?.method).toBe("host.archive.smartApply");
+    expect(callLogs[1]?.params).toEqual({
+      taskId: "arc_smart_1",
+      placements: [{ packageId: "pkg_0", destDir: "D:\\Games\\maimai\\option", folderName: "A001" }],
+      conflict: "skip",
+      cleanup: true,
+    });
+
+    setReply({ ok: true, result: { task: { taskId: "arc_smart_1", status: "cancelled" } } });
+    const discardRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "archive.smartDiscard", taskId: "arc_smart_1" }),
+      }),
+      env,
+    );
+    expect(discardRes.status).toBe(200);
+    expect(callLogs[2]?.method).toBe("host.archive.smartDiscard");
+    expect(callLogs[2]?.params).toEqual({ taskId: "arc_smart_1" });
+  });
+});

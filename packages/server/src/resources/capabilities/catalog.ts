@@ -76,6 +76,8 @@ export type ActionName =
   | "host.download.captcha"
   | "host.download.cancel"
   | "host.archive.extract"
+  | "host.archive.smartApply"
+  | "host.archive.smartDiscard"
   | "host.archive.status"
   | "host.archive.cancel"
   | "door.open"
@@ -498,6 +500,8 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.download.captcha": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.download.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.archive.extract": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.smartApply": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.archive.smartDiscard": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.archive.status": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.archive.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },

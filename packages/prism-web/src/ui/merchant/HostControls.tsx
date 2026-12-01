@@ -1,29 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
-  ArrowUp,
   Camera,
   CloudDownload,
   Download,
-  FileText,
   Folder,
-  FolderPlus,
   Gamepad2,
   Keyboard,
   ListTodo,
   Monitor,
   PackageOpen,
-  Pencil,
   Play,
   Power,
   RefreshCw,
   RotateCcw,
-  Save,
   Send,
   ShieldCheck,
   Terminal,
-  Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import {
@@ -32,16 +25,15 @@ import {
   type HostCommandInput,
   type HostDownloadInspectResult,
   type HostDownloadTask,
-  type HostFsEntry,
   type HostPowerShellResult,
   type HostStatus,
   type Resource,
 } from "../../api";
 import { useI18n } from "../../i18n";
+import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary } from "./shared";
 
-const MAX_UPLOAD_BYTES = 512 * 1024;
 const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
 type HostTab = "tasks" | "control" | "files" | "downloads" | "terminal";
@@ -96,17 +88,6 @@ function loadTencentCaptcha(): Promise<NonNullable<TencentCaptchaWindow["Tencent
   return tcaptchaPromise;
 }
 
-function parentDirOf(raw: string): string | null {
-  const trimmed = raw.trim().replace(/[\\/]+$/, "");
-  if (!trimmed) return null;
-  if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}\\`;
-  const idx = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-  if (idx < 0) return null;
-  const prefix = trimmed.slice(0, idx);
-  if (/^[A-Za-z]:$/.test(prefix)) return `${prefix}\\`;
-  return prefix || null;
-}
-
 function joinChildPath(dir: string, name: string): string {
   const clean = dir.trim().replace(/[\\/]+$/, "");
   const sep = clean.includes("/") && !clean.includes("\\") ? "/" : "\\";
@@ -117,14 +98,6 @@ function isExtractableArchive(name: string): boolean {
   return /\.(opt|app|zip|7z)$/i.test(name.trim());
 }
 
-function defaultExtractDir(filePath: string): string {
-  return filePath.replace(/\.(opt|app|zip|7z)$/i, "");
-}
-
-function needsArchivePasswordField(filePath: string): boolean {
-  return /\.(zip|7z)$/i.test(filePath.trim());
-}
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -132,14 +105,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
 
 /**
  * Remote host operations for a resource bound to a PRiSM Launcher node:
@@ -171,18 +136,12 @@ export function HostControls({
   const [screenshot, setScreenshot] = useState<{ src: string; at: string } | null>(null);
   const [confirmPower, setConfirmPower] = useState<"reboot" | "shutdown" | null>(null);
 
-  // File manager state
+  // File manager shared state (managed by HostFileManager)
   const allowedRoots = status?.config?.allowedRoots ?? [];
   const defaultRoot = allowedRoots[0] ?? "C:\\";
   const [fsPath, setFsPath] = useState("");
-  const [fsEntries, setFsEntries] = useState<HostFsEntry[]>([]);
-  const [fsLoaded, setFsLoaded] = useState(false);
-  const [fsTruncated, setFsTruncated] = useState(false);
-  const [newDirName, setNewDirName] = useState("");
-  const [renaming, setRenaming] = useState<{ from: string; to: string } | null>(null);
-  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
-  const [openFile, setOpenFile] = useState<{ path: string; content: string; dirty: boolean } | null>(null);
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [fileIndicator, setFileIndicator] = useState({ dirty: false, arcActive: false, arcAwaitingConfirm: false });
+  const [pendingExtractPath, setPendingExtractPath] = useState<string | null>(null);
 
   // PowerShell terminal state
   const [psScript, setPsScript] = useState("");
@@ -201,13 +160,6 @@ export function HostControls({
   const [dlTask, setDlTask] = useState<HostDownloadTask | null>(null);
   const [dlCaptchaLoading, setDlCaptchaLoading] = useState(false);
 
-  // Archive / .opt / .app / .zip / .7z extraction state
-  const [arcForm, setArcForm] = useState<{
-    path: string;
-    destDir: string;
-    conflict: "skip" | "overwrite";
-    password: string;
-  } | null>(null);
   const [arcTask, setArcTask] = useState<HostArchiveTask | null>(null);
 
   const loadStatus = useCallback(async () => {
@@ -297,129 +249,6 @@ export function HostControls({
     }
   }
 
-  async function listDirectory(targetPath: string) {
-    const trimmed = targetPath.trim();
-    if (!trimmed) return;
-    const result = await run("fs.list", { action: "fs.list", path: trimmed });
-    if (!result) return;
-    const resolved = typeof result.path === "string" ? result.path : trimmed;
-    setFsPath(resolved);
-    setFsEntries(Array.isArray(result.entries) ? (result.entries as HostFsEntry[]) : []);
-    setFsLoaded(true);
-    setFsTruncated(result.truncated === true);
-    setConfirmDeletePath(null);
-    setRenaming(null);
-  }
-
-  async function openTextFile(targetPath: string) {
-    const result = await run("fs.read", { action: "fs.read", path: targetPath, encoding: "utf8" });
-    if (!result) return;
-    setOpenFile({
-      path: typeof result.path === "string" ? result.path : targetPath,
-      content: typeof result.content === "string" ? result.content : "",
-      dirty: false,
-    });
-  }
-
-  async function downloadFile(targetPath: string, filename: string) {
-    const result = await run("fs.download", { action: "fs.read", path: targetPath, encoding: "base64" });
-    if (!result || typeof result.content !== "string") return;
-    const bin = atob(result.content);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const blob = new Blob([bytes]);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setMessage(t("文件已下载"));
-  }
-
-  async function handleUpload(file: File | undefined) {
-    if (!file) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setError(t("文件大小不能超过 512 KB"));
-      return;
-    }
-    const dir = fsPath.trim() || defaultRoot;
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const targetPath = joinChildPath(dir, file.name);
-    const res = await run("fs.upload", {
-      action: "fs.write",
-      path: targetPath,
-      content: bytesToBase64(buf),
-      encoding: "base64",
-    });
-    if (res) {
-      setMessage(t("文件已上传"));
-      await listDirectory(dir);
-    }
-  }
-
-  async function saveOpenFile() {
-    if (!openFile) return;
-    const res = await run("fs.write", {
-      action: "fs.write",
-      path: openFile.path,
-      content: openFile.content,
-      encoding: "utf8",
-    });
-    if (res) {
-      setOpenFile({ ...openFile, dirty: false });
-      setMessage(t("文件已保存"));
-      if (fsPath.trim()) await listDirectory(fsPath);
-    }
-  }
-
-  async function createDirectory() {
-    const name = newDirName.trim();
-    const dir = fsPath.trim() || defaultRoot;
-    if (!name) return;
-    const res = await run("fs.mkdir", {
-      action: "fs.mkdir",
-      path: joinChildPath(dir, name),
-      recursive: true,
-    });
-    if (res) {
-      setNewDirName("");
-      setMessage(t("目录已创建"));
-      await listDirectory(dir);
-    }
-  }
-
-  async function confirmRename() {
-    if (!renaming || !renaming.to.trim()) return;
-    const res = await run("fs.rename", {
-      action: "fs.rename",
-      from: renaming.from,
-      to: renaming.to.trim(),
-      overwrite: false,
-    });
-    if (res) {
-      setRenaming(null);
-      setMessage(t("已重命名"));
-      if (fsPath.trim()) await listDirectory(fsPath);
-    }
-  }
-
-  async function deleteEntry(entry: HostFsEntry) {
-    const res = await run("fs.delete", {
-      action: "fs.delete",
-      path: entry.path,
-      recursive: entry.isDir,
-    });
-    if (res) {
-      setConfirmDeletePath(null);
-      if (openFile?.path === entry.path) setOpenFile(null);
-      setMessage(t("已删除"));
-      if (fsPath.trim()) await listDirectory(fsPath);
-    }
-  }
-
   async function executePowerShell() {
     const script = psScript.trim();
     if (!script) return;
@@ -444,75 +273,13 @@ export function HostControls({
   }
 
   const dlActive = dlTask?.status === "downloading" || dlTask?.status === "captcha_required";
-  const arcActive = arcTask?.status === "extracting";
-
-  useEffect(() => {
-    if (!arcActive || !arcTask?.taskId || offline) return;
-    let cancelled = false;
-    const timer = window.setInterval(async () => {
-      try {
-        const res = await Api.hostArchiveStatus(device.id, arcTask.taskId);
-        if (cancelled || !res.ok || !res.task) return;
-        setArcTask(res.task);
-        if (res.task.status === "completed" && fsLoaded && fsPath.trim()) {
-          void listDirectory(fsPath);
-        }
-      } catch {
-        // Keep polling while transient errors clear.
-      }
-    }, 1500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [arcActive, arcTask?.taskId, device.id, fsLoaded, fsPath, offline]);
+  const arcActive = fileIndicator.arcActive;
+  const arcAwaitingConfirm = fileIndicator.arcAwaitingConfirm;
 
   function openArchiveExtract(filePath: string) {
-    setArcForm({
-      path: filePath,
-      destDir: defaultExtractDir(filePath),
-      conflict: "skip",
-      password: "",
-    });
+    setPendingExtractPath(filePath);
     setTab("files");
   }
-
-  async function startArchiveExtract() {
-    if (!arcForm || !arcForm.path.trim()) return;
-    const result = await run("archive.extract", {
-      action: "archive.extract",
-      path: arcForm.path.trim(),
-      ...(arcForm.destDir.trim() ? { destDir: arcForm.destDir.trim() } : {}),
-      conflict: arcForm.conflict,
-      ...(arcForm.password ? { password: arcForm.password } : {}),
-    });
-    if (!result) return;
-    const task = (result.task ?? null) as HostArchiveTask | null;
-    if (task) {
-      setArcTask(task);
-      setArcForm(null);
-      setMessage(t("解包任务已启动"));
-    }
-  }
-
-  async function cancelArchiveExtract() {
-    if (!arcTask) return;
-    const result = await run("archive.cancel", {
-      action: "archive.cancel",
-      taskId: arcTask.taskId,
-    });
-    if (result) {
-      setArcTask((result.task ?? null) as HostArchiveTask | null);
-      setMessage(t("解包任务已取消"));
-    }
-  }
-
-  const arcPercent =
-    arcTask && arcTask.totalBytes > 0
-      ? Math.min(100, Math.round((arcTask.extractedBytes / arcTask.totalBytes) * 100))
-      : arcTask?.status === "completed"
-        ? 100
-        : 0;
 
   useEffect(() => {
     if (!dlActive || !dlTask?.taskId || offline) return;
@@ -522,9 +289,6 @@ export function HostControls({
         const res = await Api.hostDownloadStatus(device.id, dlTask.taskId);
         if (cancelled || !res.ok || !res.task) return;
         setDlTask(res.task);
-        if (res.task.status === "completed" && fsLoaded && fsPath.trim()) {
-          void listDirectory(fsPath);
-        }
       } catch {
         // Keep polling while transient errors clear.
       }
@@ -533,7 +297,7 @@ export function HostControls({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [device.id, dlActive, dlTask?.taskId, fsLoaded, fsPath, offline]);
+  }, [device.id, dlActive, dlTask?.taskId, offline]);
 
   async function inspectDownload() {
     const source = dlSource.trim();
@@ -632,7 +396,6 @@ export function HostControls({
         ? Math.min(100, Math.round(((dlTask.completedFiles + dlTask.skippedFiles) / dlTask.totalFiles) * 100))
         : 0;
 
-  const parentDir = parentDirOf(fsPath);
   const padX = embedded ? "px-5" : "px-4";
   const bodyPad = embedded ? "p-5 pt-3.5" : "p-4 pt-3.5";
 
@@ -718,10 +481,12 @@ export function HostControls({
           >
             <Folder size={14} aria-hidden="true" />
             {t("文件管理")}
-            {(openFile?.dirty || arcActive) && (
+            {(fileIndicator.dirty || arcActive || arcAwaitingConfirm) && (
               <span
-                className={`size-1.5 rounded-full ${arcActive ? "animate-pulse bg-sky-500" : "bg-amber-500"}`}
-                aria-label={t(arcActive ? "解包中" : "未保存")}
+                className={`size-1.5 rounded-full ${
+                  arcAwaitingConfirm ? "animate-pulse bg-amber-500" : arcActive ? "animate-pulse bg-sky-500" : "bg-amber-500"
+                }`}
+                aria-label={t(arcAwaitingConfirm ? "待确认放置" : arcActive ? "解包中" : "未保存")}
               />
             )}
           </button>
@@ -785,7 +550,8 @@ export function HostControls({
       </div>
 
       <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} embedded={embedded} machineId={device.id} visible={tab === "tasks"} disabled={disabled || offline}
-        onDownload={() => { setTab("downloads"); void loadStatus(); }} />
+        onDownload={() => { setTab("downloads"); void loadStatus(); }}
+        onArchive={() => { setTab("files"); void loadStatus(); }} />
 
       {/* Persistent feedback strip */}
       {(error || message) && (
@@ -1009,454 +775,25 @@ export function HostControls({
         </div>
       )}
 
-      {/* Tab 2: File Management */}
+      {/* Tab 2: File Management (MT-Manager-style dual-pane) */}
       {tab === "files" && (
-        <div className={`grid gap-3 ${bodyPad}`}>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              className={`${buttonQuiet} min-h-8 px-2 text-xs`}
-              disabled={disabled || offline || !!busy || !parentDir}
-              title={t("上级目录")}
-              onClick={() => parentDir && void listDirectory(parentDir)}
-            >
-              <ArrowUp size={13} aria-hidden="true" />
-            </button>
-            <input
-              className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
-              placeholder="C:\\"
-              value={fsPath}
-              disabled={disabled || offline}
-              onChange={(e) => setFsPath(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && fsPath.trim()) {
-                  e.preventDefault();
-                  void listDirectory(fsPath);
-                }
-              }}
-            />
-            <button
-              type="button"
-              className={`${button} min-h-8 px-2.5 text-xs`}
-              disabled={disabled || offline || !fsPath.trim() || !!busy}
-              onClick={() => void listDirectory(fsPath)}
-            >
-              <RefreshCw size={13} className={busy === "fs.list" ? "animate-spin" : ""} aria-hidden="true" />
-              {t("打开")}
-            </button>
-            <input
-              ref={uploadInputRef}
-              type="file"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                void handleUpload(file);
-              }}
-            />
-            <button
-              type="button"
-              className={`${button} min-h-8 px-2.5 text-xs`}
-              disabled={disabled || offline || !!busy}
-              onClick={() => uploadInputRef.current?.click()}
-            >
-              <Upload size={13} aria-hidden="true" />
-              {t("上传")}
-            </button>
-          </div>
-
-          {allowedRoots.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {allowedRoots.map((root) => (
-                <button
-                  key={root}
-                  type="button"
-                  className={`rounded-lg border px-2 py-0.5 font-mono text-[11px] transition-colors ${
-                    fsPath === root
-                      ? "border-mint/40 bg-mint/10 text-ink"
-                      : "border-ink/10 text-ink/60 hover:bg-ink/5 hover:text-ink"
-                  }`}
-                  disabled={disabled || offline || !!busy}
-                  onClick={() => void listDirectory(root)}
-                >
-                  {root}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              <input
-                className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
-                placeholder={t("新建文件夹名称")}
-                value={newDirName}
-                disabled={disabled || offline}
-                onChange={(e) => setNewDirName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && newDirName.trim()) {
-                    e.preventDefault();
-                    void createDirectory();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className={`${buttonQuiet} min-h-8 shrink-0 px-2.5 text-xs`}
-                disabled={disabled || offline || !newDirName.trim() || !!busy}
-                onClick={() => void createDirectory()}
-              >
-                <FolderPlus size={13} aria-hidden="true" />
-                {t("新建目录")}
-              </button>
-            </div>
-            <span className="text-[11px] text-ink/45">
-              {t("支持解包 .opt / .app / .zip / .7z · 单文件上传上限 512 KB")}
-            </span>
-          </div>
-
-          {arcForm && (
-            <div className="grid gap-2.5 rounded-xl border border-mint/30 bg-mint/[0.04] p-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-                  <PackageOpen size={14} className="text-mint" aria-hidden="true" />
-                  {t("解包文件")}
-                </span>
-                <button
-                  type="button"
-                  className="rounded p-1 text-ink/55 hover:text-ink"
-                  onClick={() => setArcForm(null)}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <p className="truncate font-mono text-[11px] text-ink/65">{arcForm.path}</p>
-              <label className="grid gap-1">
-                <span className="text-[11px] text-ink/60">{t("解包输出目录")}</span>
-                <input
-                  className={`${input} min-h-8 font-mono text-xs`}
-                  value={arcForm.destDir}
-                  disabled={disabled || offline || arcActive}
-                  onChange={(e) => setArcForm({ ...arcForm, destDir: e.target.value })}
-                />
-              </label>
-              {needsArchivePasswordField(arcForm.path) && (
-                <label className="grid gap-1">
-                  <span className="text-[11px] text-ink/60">{t("解压密码（无密码留空）")}</span>
-                  <input
-                    type="password"
-                    className={`${input} min-h-8 font-mono text-xs`}
-                    placeholder={t("可选")}
-                    value={arcForm.password}
-                    disabled={disabled || offline || arcActive}
-                    onChange={(e) => setArcForm({ ...arcForm, password: e.target.value })}
-                  />
-                </label>
-              )}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5">
-                    <input
-                      type="radio"
-                      name={`arc-conflict-${device.id}`}
-                      checked={arcForm.conflict === "skip"}
-                      onChange={() => setArcForm({ ...arcForm, conflict: "skip" })}
-                    />
-                    <span>{t("跳过同名文件")}</span>
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5">
-                    <input
-                      type="radio"
-                      name={`arc-conflict-${device.id}`}
-                      checked={arcForm.conflict === "overwrite"}
-                      onChange={() => setArcForm({ ...arcForm, conflict: "overwrite" })}
-                    />
-                    <span>{t("覆盖同名文件")}</span>
-                  </label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    className={`${buttonQuiet} min-h-8 px-2.5 text-xs`}
-                    onClick={() => setArcForm(null)}
-                  >
-                    {t("取消")}
-                  </button>
-                  <button
-                    type="button"
-                    className={`${primary} min-h-8 px-3 text-xs`}
-                    disabled={disabled || offline || !!busy || arcActive || !arcForm.destDir.trim()}
-                    onClick={() => void startArchiveExtract()}
-                  >
-                    <PackageOpen size={13} aria-hidden="true" />
-                    {busy === "archive.extract" ? t("启动中…") : t("开始解包")}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {arcTask && (
-            <div className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                      arcTask.status === "completed"
-                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : arcTask.status === "failed" || arcTask.status === "cancelled"
-                          ? "bg-coral/10 text-coral"
-                          : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                    }`}
-                  >
-                    {t(
-                      arcTask.status === "extracting"
-                        ? "解包中"
-                        : arcTask.status === "completed"
-                          ? "已完成"
-                          : arcTask.status === "cancelled"
-                            ? "已取消"
-                            : "已失败",
-                    )}
-                  </span>
-                  <span className="font-mono font-medium text-ink">{arcTask.name}</span>
-                </div>
-                {arcActive ? (
-                  <button
-                    type="button"
-                    className={`${buttonQuiet} min-h-7 px-2 text-[11px] text-coral`}
-                    disabled={disabled || offline || !!busy}
-                    onClick={() => void cancelArchiveExtract()}
-                  >
-                    {t("取消解包")}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={`${buttonQuiet} min-h-7 px-2 text-[11px]`}
-                    onClick={() => setArcTask(null)}
-                  >
-                    {t("清除记录")}
-                  </button>
-                )}
-              </div>
-              <div className="grid gap-1">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/10">
-                  <div
-                    className={`h-full transition-all ${
-                      arcTask.status === "failed" ? "bg-coral" : "bg-emerald-500"
-                    }`}
-                    style={{ width: `${arcPercent}%` }}
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink/55 tabular-nums">
-                  <span>
-                    {t("已解压 {done} 个文件 · 跳过 {skipped} 个", {
-                      done: arcTask.extractedFiles,
-                      skipped: arcTask.skippedFiles,
-                    })}
-                  </span>
-                  <span>
-                    {`${formatBytes(arcTask.extractedBytes)}${
-                      arcTask.totalBytes > 0 ? ` / ${formatBytes(arcTask.totalBytes)}` : ""
-                    }`}
-                  </span>
-                </div>
-                {arcTask.currentFile && arcTask.status === "extracting" && (
-                  <p className="truncate font-mono text-[11px] text-ink/65">
-                    {t("正在解包：{name}", { name: arcTask.currentFile })}
-                  </p>
-                )}
-                {arcTask.status === "completed" && (
-                  <p className="truncate font-mono text-[11px] text-ink/60">
-                    {t("输出目录：{path}", { path: arcTask.destDir })}
-                  </p>
-                )}
-                {arcTask.error && <p className="text-[11px] text-coral">{arcTask.error}</p>}
-              </div>
-            </div>
-          )}
-
-          <div className={openFile ? "grid gap-3 xl:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.15fr)] xl:items-start" : "grid gap-2"}>
-            <div className="grid gap-1.5">
-              <div className="max-h-[24rem] overflow-y-auto rounded-xl border border-ink/10 bg-panel">
-                {fsEntries.length > 0 ? (
-                  fsEntries.map((entry) => (
-                    <div
-                      key={entry.path}
-                      className={`flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.06] px-3 py-2 text-xs last:border-b-0 ${
-                        openFile?.path === entry.path ? "bg-mint/[0.06]" : ""
-                      }`}
-                    >
-                      {renaming?.from === entry.path ? (
-                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <input
-                            className={`${input} min-h-7 min-w-0 flex-1 font-mono text-xs`}
-                            value={renaming.to}
-                            onChange={(e) => setRenaming({ ...renaming, to: e.target.value })}
-                          />
-                          <button
-                            type="button"
-                            className="rounded bg-ink px-2 py-1 text-[11px] text-white"
-                            disabled={!!busy}
-                            onClick={() => void confirmRename()}
-                          >
-                            {t("保存")}
-                          </button>
-                          <button
-                            type="button"
-                            className="text-[11px] text-ink/55 hover:text-ink"
-                            onClick={() => setRenaming(null)}
-                          >
-                            {t("取消")}
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:underline"
-                            disabled={disabled || offline || !!busy}
-                            onClick={() =>
-                              entry.isDir ? void listDirectory(entry.path) : void openTextFile(entry.path)
-                            }
-                          >
-                            {entry.isDir ? (
-                              <Folder size={13} className="shrink-0 text-amber-600" aria-hidden="true" />
-                            ) : (
-                              <FileText size={13} className="shrink-0 text-ink/55" aria-hidden="true" />
-                            )}
-                            <span className="truncate font-mono">{entry.name}</span>
-                          </button>
-                          <div className="flex shrink-0 items-center gap-1.5 text-ink/50">
-                            {!entry.isDir && <span className="tabular-nums">{formatBytes(entry.size)}</span>}
-                            {!entry.isDir && isExtractableArchive(entry.name) && (
-                              <button
-                                type="button"
-                                className="rounded p-1 text-mint hover:bg-mint/10"
-                                title={t("解包 / 解压")}
-                                disabled={disabled || offline || !!busy || arcActive}
-                                onClick={() => openArchiveExtract(entry.path)}
-                              >
-                                <PackageOpen size={12} aria-hidden="true" />
-                              </button>
-                            )}
-                            {!entry.isDir && (
-                              <button
-                                type="button"
-                                className="rounded p-1 hover:bg-ink/5 hover:text-ink"
-                                title={t("下载")}
-                                disabled={disabled || offline || !!busy}
-                                onClick={() => void downloadFile(entry.path, entry.name)}
-                              >
-                                <Download size={12} aria-hidden="true" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="rounded p-1 hover:bg-ink/5 hover:text-ink"
-                              title={t("重命名")}
-                              disabled={disabled || offline || !!busy}
-                              onClick={() => setRenaming({ from: entry.path, to: entry.path })}
-                            >
-                              <Pencil size={12} aria-hidden="true" />
-                            </button>
-                            {confirmDeletePath === entry.path ? (
-                              <span className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  className="rounded bg-coral px-1.5 py-0.5 text-[11px] text-white"
-                                  disabled={!!busy}
-                                  onClick={() => void deleteEntry(entry)}
-                                >
-                                  {t("删除")}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="text-[11px] text-ink/55 hover:text-ink"
-                                  onClick={() => setConfirmDeletePath(null)}
-                                >
-                                  {t("取消")}
-                                </button>
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                className="rounded p-1 text-coral/80 hover:bg-coral/10 hover:text-coral"
-                                title={t("删除")}
-                                disabled={disabled || offline || !!busy}
-                                onClick={() => setConfirmDeletePath(entry.path)}
-                              >
-                                <Trash2 size={12} aria-hidden="true" />
-                              </button>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  ))
-                ) : !fsLoaded ? (
-                  <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-8 text-center">
-                    <p className="text-xs text-ink/55">{t("浏览、读写与上传（单文件上限 512 KB）")}</p>
-                    <button
-                      type="button"
-                      className={`${button} min-h-8 px-3 text-xs`}
-                      disabled={disabled || offline || !fsPath.trim() || !!busy}
-                      onClick={() => void listDirectory(fsPath || defaultRoot)}
-                    >
-                      <Folder size={13} aria-hidden="true" />
-                      {t("浏览目录")}
-                    </button>
-                  </div>
-                ) : (
-                  <p className="px-4 py-6 text-center text-xs text-ink/50">{t("目录为空")}</p>
-                )}
-              </div>
-              {fsTruncated && (
-                <p className="text-[11px] text-ink/50">{t("目录条目较多，仅显示前 1000 项")}</p>
-              )}
-            </div>
-
-            {openFile && (
-              <div className="grid gap-2 rounded-xl border border-ink/10 bg-ink/[0.02] p-3">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate font-mono text-ink/80">{openFile.path}</span>
-                    {openFile.dirty && (
-                      <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                        {t("未保存")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      className={`${primary} min-h-7 px-2.5 text-xs`}
-                      disabled={disabled || offline || !!busy || !openFile.dirty}
-                      onClick={() => void saveOpenFile()}
-                    >
-                      <Save size={12} aria-hidden="true" />
-                      {t("保存")}
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded p-1 text-ink/55 hover:text-ink"
-                      aria-label={t("关闭")}
-                      onClick={() => setOpenFile(null)}
-                    >
-                      <X size={13} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-                <textarea
-                  rows={14}
-                  className={`${input} w-full font-mono text-xs`}
-                  value={openFile.content}
-                  onChange={(e) => setOpenFile({ ...openFile, content: e.target.value, dirty: true })}
-                />
-              </div>
-            )}
-          </div>
+        <div className={bodyPad}>
+          <HostFileManager
+            deviceId={device.id}
+            disabled={disabled}
+            offline={offline}
+            busy={busy}
+            allowedRoots={allowedRoots}
+            programs={programs}
+            initialArchiveTask={arcTask}
+            pendingExtractPath={pendingExtractPath}
+            onPendingExtractConsumed={() => setPendingExtractPath(null)}
+            onActivePathChange={setFsPath}
+            run={run}
+            setMessage={setMessage}
+            setError={setError}
+            onIndicatorChange={setFileIndicator}
+          />
         </div>
       )}
 

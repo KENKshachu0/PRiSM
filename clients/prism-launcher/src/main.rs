@@ -226,6 +226,8 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
         | HostAction::DownloadCaptcha { .. }
         | HostAction::DownloadCancel { .. }
         | HostAction::ArchiveExtract { .. }
+        | HostAction::ArchiveSmartApply { .. }
+        | HostAction::ArchiveSmartDiscard { .. }
         | HostAction::ArchiveStatus { .. }
         | HostAction::ArchiveCancel { .. } => unreachable!("async download/archive command"),
         HostAction::Screenshot => desktop::screenshot(),
@@ -559,6 +561,8 @@ fn handle_inbound(
             dest_dir,
             conflict,
             password,
+            smart,
+            auto_place,
         } => {
             let roots = state
                 .lock()
@@ -572,6 +576,8 @@ fn handle_inbound(
                     dest_dir.as_deref(),
                     conflict,
                     password,
+                    smart,
+                    auto_place,
                     local_roots,
                     remote_roots,
                     app_dir,
@@ -580,6 +586,44 @@ fn handle_inbound(
             };
             let reply = match res {
                 Ok(result) => { tasks::remember(&result["task"], retry_action); rpc_ok_frame(&id, result) },
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
+        HostAction::ArchiveSmartApply {
+            task_id,
+            placements,
+            conflict,
+            cleanup,
+        } => {
+            let roots = state
+                .lock()
+                .map(|g| g.allowed_roots())
+                .map_err(|_| "内部状态锁定失败".to_string());
+            let tx = out_tx.clone();
+            let res = match roots {
+                Ok((local_roots, remote_roots)) => archive::smart_apply(
+                    &task_id,
+                    placements,
+                    conflict,
+                    cleanup,
+                    local_roots,
+                    remote_roots,
+                ),
+                Err(e) => Err(e),
+            };
+            let reply = match res {
+                Ok(result) => rpc_ok_frame(&id, result),
+                Err(e) => rpc_err_frame(&id, &e),
+            };
+            let _ = tx.try_send(reply);
+            return;
+        }
+        HostAction::ArchiveSmartDiscard { task_id } => {
+            let tx = out_tx.clone();
+            let reply = match archive::smart_discard(task_id.as_deref()) {
+                Ok(result) => rpc_ok_frame(&id, result),
                 Err(e) => rpc_err_frame(&id, &e),
             };
             let _ = tx.try_send(reply);

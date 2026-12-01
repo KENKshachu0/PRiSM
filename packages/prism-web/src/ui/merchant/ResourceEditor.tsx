@@ -732,7 +732,16 @@ export function ResourceEditor({
             host: caps.host
               ? {
                   defaultProgram: hostDefaultProgram || null,
-                  programs: hostPrograms.map((p) => ({ ...p, name: p.name.trim(), path: p.path.trim(), title: p.title?.trim() || undefined })),
+                  programs: hostPrograms.map((p) => {
+                    const dataDirs = [...new Set((p.dataDirs ?? []).map((d) => d.trim()).filter(Boolean))];
+                    return {
+                      ...p,
+                      name: p.name.trim(),
+                      path: p.path.trim(),
+                      title: p.title?.trim() || undefined,
+                      ...(dataDirs.length ? { dataDirs } : { dataDirs: undefined }),
+                    };
+                  }),
                 }
               : null,
             ...(caps.host && issuingHost ? { rotateHostToken: true } : {}),
