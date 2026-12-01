@@ -8,6 +8,7 @@ import { NoticeIcon } from "./notices";
 import { usePageContext } from "./page-context";
 import { StatusView } from "./StatusView";
 import { SwipeRow } from "./SwipeRow";
+import { useHeightMotion } from "./use-height-motion";
 
 const KV_ICONS: Record<PageKeyValueIcon, typeof Wallet> = {
   wallet: Wallet,
@@ -38,10 +39,13 @@ export function TextBlock({ block }: { block: PageText }) {
 }
 
 export function SectionBlock({ block, depth }: { block: PageSection; depth: number }) {
-  const { form } = usePageContext();
-  if (!isShown(block.when, form.values)) return null;
+  const { form, noticeAboveButton: inFooter } = usePageContext();
+  const shown = isShown(block.when, form.values);
+  // A card in the footer that stays while its blocks change is one bar changing shape.
+  const ref = useHeightMotion<HTMLElement>(!!inFooter && block.style === "card" && shown);
+  if (!shown) return null;
   return (
-    <section className={`page-section${block.style && block.style !== "plain" ? ` is-${block.style}` : ""}${block.titleSize === "large" ? " has-large-title" : ""}`}>
+    <section ref={ref} className={`page-section${block.style && block.style !== "plain" ? ` is-${block.style}` : ""}${block.titleSize === "large" ? " has-large-title" : ""}`}>
       {(block.title || block.subtitle) && (
         <header className="page-section-head">
           {block.title && <h2>{block.title}</h2>}

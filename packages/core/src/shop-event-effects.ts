@@ -67,7 +67,7 @@ export type EventEffect =
   }
   /** A purchase's transfer screenshots are kept under `orderId`, outside the event: they are too big for it. */
   | { kind: "proofs"; orderId: string; proofs: readonly string[] }
-  /** A kiosk exchange empties the account's cart there and leaves the receipt its screen shows. */
+  /** A kiosk exchange leaves the account the receipt that kiosk's screen shows. */
   | { kind: "kiosk_cart"; resourceId: string; userId: string; receipt: unknown; receiptExpiresAt: Date }
   /** A resource occupancy stay started, refreshed, or ended atomically with its event. */
   | {
@@ -306,7 +306,7 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
   kiosk_cart: {
     label: "小卖铺结算",
     describe: (record, ctx) => ({
-      template: "清空 {resource} 购物车",
+      template: "{resource} 显示兑换结果",
       params: { resource: ctx.resourceName?.(record.resourceId) ?? record.resourceId },
     }),
   },

@@ -130,14 +130,15 @@ POST /api/v1/shops/:shopCode/player/action   { view?, operationId, action, paylo
 ### 页签、复制与外链
 
 - `segments`: `{ kind: "segments", id, selected, items: Array<{ id, label, blocks: PageBlock[], footer?: PageBlock[] }> }` — 页签。**各页签的内容随页面一起下发**，点选只在客户端换内容，不请求服务器。控件下面画选中项的 `blocks`，选中项的 `footer` 接在页面自己的 `footer` 后面。选中项像表单值一样由客户端保存（重读、下钻返回都保留；选中的项消失时回到 `selected`）。
+- `segments` 的 `style: "screens"`：不画页签控件，各项是同一页面里的几屏，由带 `set` 的按钮在本地切换（如选购页与购物车页），不请求服务器。切换带过渡动画：第一屏从起始侧进出，之后的屏从末端进出；此时如果这一屏的开头已经滚出视口，滚回它的开头。**两屏页脚里 `id` 相同的块是同一个东西**：同一个 `id` 的 `card` 分区是同一条底栏，内容变化时从原高度连续长高或缩短，不是撤掉旧栏再放新栏。网页端对这张卡片做高度过渡、新内容淡入，减弱动态效果时不动；App Clip 的液态玻璃卡片随之变形，栏里 `id` 相同的 `tally` 与 `button` 从原来的位置和大小移到新的位置和大小（如小胶囊按钮拉成整宽按钮）。底栏从无到有时自下方升起。服务端靠给两屏的底栏、合计和按钮用同样的 `id` 来决定这件事，客户端不按内容猜。旧版 App Clip 不认识 `screens`，会把各屏画成带页签的 `segments`；它读不了字符串形式的 `set.value`，换屏按钮会被跳过，改用页签换屏，兑换照常。过渡动画要更新后才有。
 ### 在客户端计数：`stepper`、`tally` 与条件显示
 
-改数量、切页签都不需要服务器知道，客户端用这几个通用组件自己完成；只有进入需要服务器数据的下一步（结算、兑换）时才发请求。
+改数量、切页签、在选购页与购物车页之间来回都不需要服务器知道，客户端用这几个通用组件自己完成；只有进入需要服务器数据的下一步（结算、兑换）时才发请求。
 
 - `stepper`: `{ kind: "stepper", id, name?, value, max, addLabel, removeLabel, amounts?: Array<{ unit, value }> }` — 客户端保存的数量：圆形「＋」在非零时变成「− 数量 ＋」，到 `max` 时加号禁用。`value` 是初始值，客户端已经为这个 `id` 保存了数量时以自己的为准（超过 `max` 会压回去）。同一个 `id` 出现多次（如一个商品列在两个页签里）就是同一个数量。按钮的 `collect` 会把数量以 `name ?? id` 发出，零也照发。`amounts` 是每一件给某个单位加多少（整数最小单位）。
 - `tally`: `{ kind: "tally", id, units: Array<{ id, template, scale, decimals? }>, separator, emptyTitle, subtitle? }` — 页面上所有 `stepper` 的合计，画法同 `style: "item"` 的分区。标题按 `units` 顺序拼接：每个单位把各数量乘单价求和，除以 `scale` 填进 `template` 的 `{amount}`（给了 `decimals` 就固定小数位，否则去掉末尾的零），和为零的单位省略，全部为零时显示 `emptyTitle`。`subtitle` 里的 `{count}` 是总件数。每个 `id` 只算一次。
 - `section.when`: `{ any: string[] }` 或 `{ none: string[] }` — 列出的数量里有任一非零（或全部为零）时才显示整个分区。页脚里的分区全部被隐藏时视为没有页脚。
-- `button.set`: `{ field, value }` — 在本地把某个 `stepper` 设成 `value`，不发请求（如左滑删除一行），此时 `action` 固定为 `page.set`。
+- `button.set`: `{ field, value }` — 在本地改客户端为 `field` 保存的值，不发请求，此时 `action` 固定为 `page.set`。数字设置某个 `stepper`（如左滑删除一行）；字符串选中某个 `segments` 的一项（如「去结算」「继续选购」换屏）。
 - `button.confirm.tally`: 某个 `tally` 的 `id`；确认弹窗 `body` 里的 `{total}` 换成它当前的合计。
 - 带 `open` 的按钮同时带 `collect` 时，收集到的数量作为目标的 `values` 随读取发给服务端（`GET .../player/page?...&values=<JSON>`），服务端据此生成下一页。
 
@@ -283,7 +284,7 @@ WebSocket 不保证送达，所以页面在回到前台时、以及可见期间�
 | `card.swipe` | `POST /api/v1/machines/login` |
 | `checkout.confirm` | `POST /api/v1/shops/:code/player/checkout/confirm` |
 | `redeem.submit` | `POST /api/v1/shops/:code/player/redeem` |
-| `shop.cart` / `shop.catalog` / `shop.checkout` | 小卖铺换屏与兑换，`payload` 带 `qty:<商品编号>` 数量（`/session/action`） |
+| `shop.catalog` / `shop.checkout` | 小卖铺：兑换结果页回到选购页；兑换，`payload` 带 `qty:<商品编号>` 数量与 `quote`（`/session/action`） |
 | `gift.purchase` | `POST /api/v1/shops/:code/player/self-service-gifts`（被拒绝时返回结算页） |
 | `sheet.close` | 认识它的客户端不发请求，自己关闭账号面板；旧客户端发来时平台回答重新读取的当前视图 |
 | `page.refresh` | 重新读取当前 `view` |
@@ -377,19 +378,19 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 资源配置的 `shop` 能力包含 `products`；每个商品有唯一 `id`、`name`、非空 `costs`（`assetType`、`assetCode`、`quantity`），以及 `delivery`：实体商品为 `{kind:"physical", instructions:"自取说明"}`，虚拟商品为 `{kind:"virtual", assets:[{assetType,assetCode,quantity}]}`。数量使用资产自然单位（余额以元表示）。商家可在资源编辑器的「添加能力」中启用「小卖铺」，并从侧栏进入商品配置，添加商品并编辑消耗与发放资产。也可通过商家资源创建/更新接口设置 `shop`，设为 `null` 移除能力。
 
-小卖铺有三屏：选购页、购物车页和兑换结果页。数量用 `stepper` 在客户端保存和计算（单商品最多 99 件），合计用 `tally` 在本地算出；**只在换屏时请求服务器**：「去结算」（`shop.cart`）、「继续选购」与「完成」（`shop.catalog`）、「确认兑换」（`shop.checkout`）。前三屏之间的请求带上本屏全部数量（含零），服务端据此保存购物车、生成下一屏；兑换结果页的「完成」不带数量。取货和到账的说明只在兑换结果页出现一次：选购页、购物车页和确认弹窗只讲商品和价格。
+小卖铺有选购页、购物车页和兑换结果页。**选购页和购物车页是一次下发的同一个页面**（`style: "screens"` 的 `segments`），两者之间来回、改数量、删除都只在客户端完成；只有「确认兑换」（`shop.checkout`，带全部商品的数量，含零）和兑换结果页的「完成」（`shop.catalog`）请求服务器。数量用 `stepper` 在客户端保存和计算（单商品最多 99 件），合计用 `tally` 在本地算出。取货和到账的说明只在兑换结果页出现一次：选购页、购物车页和确认弹窗只讲商品和价格。
 
-- **选购页**：和自助购买商店是同一套组件（`page-blocks/cart-store.ts`）：两列商品卡片（`row` 的 `grid` 里放 `style: "tile"` 分区），卡片里是名称、单价和 `stepper`。有商品时底部栏（`section.when`）显示按资产合并的合计、件数和「去结算」；购物车为空时没有底部栏。
-- **购物车页**：卡片外左上方是带返回箭头的「继续选购」，卡片以大标题「购物车」开头。按商品上架顺序列出带到这一屏的商品（合计里的资产也按这个顺序）。每行可左滑删除（`row.swipe` 带 `set`，本地把数量设为 0）；数量为 0 的行连同它上方的分隔线在本地隐藏。底部栏是合计和「确认兑换」（经二次确认，弹窗里的金额取当前合计）。删空后本地换成空状态和「继续选购」。
+- **选购页**：和自助购买商店是同一套组件（`page-blocks/cart-store.ts`）：两列商品卡片（`row` 的 `grid` 里放 `style: "tile"` 分区），卡片里是名称、单价和 `stepper`。有商品时底部栏（`section.when`）是一行矮栏：按资产合并的合计、件数和小胶囊「去结算」；购物车为空时没有底部栏。
+- **购物车页**：卡片外左上方是带返回箭头的「继续选购」，卡片以大标题「购物车」开头。每件商品都有自己的一行（`section.when`，数量非零时才显示），按上架顺序排列（合计里的资产也按这个顺序）。每行可左滑删除（`row.swipe` 带 `set`，本地把数量设为 0）；数量为 0 的行连同它上方的分隔线在本地隐藏。底部栏和选购页是同一条（`shop-bar`，合计 `shop-bar-total`、按钮 `shop-bar-action` 两屏同名），进购物车时长高：合计下面换成整宽的「确认兑换」（经二次确认，弹窗里的金额取当前合计）。删空后本地换成空状态和「继续选购」。
 - **兑换结果页**：居中的成功状态写明已扣除的资产，下面按需分两张卡片：「请自取」逐个列出实体商品、取货说明和件数；「已放入背包」按资产合并列出到账数量。末尾的「完成」回到选购页；它排在内容里而不吸底，以免盖住取货清单。
 
-兑换结果存在服务端：自动刷新、回到前台或重新扫码仍停在这一页，直到点「完成」、再次进入购物车，或结算满 10 分钟后自动回到选购页（避免旧回执被当成刚买的凭据）。尚未发给服务器的数量只在当前页面里：页面自动重读时保留，刷新网页或重新扫码后回到服务器记着的那份。
+兑换结果存在服务端：自动刷新、回到前台或重新扫码仍停在这一页，直到点「完成」，或结算满 10 分钟后自动回到选购页（避免旧回执被当成刚买的凭据）。购物车只在当前页面里，服务器不保存：页面自动重读和兑换被拒绝时数量与所在的屏都保留，刷新网页或重新扫码后从空车的选购页开始。
 
 旧版 `shop.exchange` 单商品兑换接口保留兼容。
 
-换屏时购物车写入 `resource_shop_cart_items`（按店铺、资源和玩家账号隔离，整份替换），`resource_shop_cart_views` 保存当前在哪一屏，兑换结果页还存本次订单（`receipt_json`）和过期时间（`receipt_expires_at`）。结算以请求里的数量为准；结算凭据（`quote`）绑定当前全部商品的价格与发放配置，配置变化后旧凭据拒绝结算，请求里有已下架商品同样拒绝。扣除全部商品资产、虚拟商品发放、清空购物车以及写入兑换结果放在同一数据库事务中；任何一项失败均保持背包和购物车原状。操作编号防止重试重复扣款。上线须应用 `20261129200001_resource_shop_carts.sql`。
+兑换结果存在 `resource_shop_receipts`（按店铺、资源和玩家账号隔离，存本次订单 `receipt_json` 与过期时间 `expires_at`）。结算以请求里的数量为准；结算凭据（`quote`）绑定当前全部商品的价格与发放配置，配置变化后旧凭据拒绝结算，请求里有已下架商品同样拒绝。扣除全部商品资产、虚拟商品发放以及写入兑换结果放在同一数据库事务中；任何一项失败均保持背包原状。操作编号防止重试重复扣款。上线须应用 `20261201064528_keep_only_the_kiosk_receipt_not_carts_or_screens.sql`：它删除早先保存购物车与所在屏的两张表（未结算的购物车和 10 分钟内的兑换结果不保留），建立 `resource_shop_receipts`。
 
-界面完全由服务端（`page-blocks/shop.ts`）组合 section、row、divider、text、button、status、stepper、tally 和 footer 原语生成，客户端不含小卖铺业务逻辑；为此给通用的 `row` 增加了 `layout` 和 `swipe`、给 `button` 增加了 `size` 和 `answerAsToast`、给 `section` 和 `text` 分别增加了 `item` 和 `count` 样式（见上文），这几项需要更新 App Clip 后原生端才按新样式显示（旧版 App Clip 没有左滑删除，仍可用「−」减到 0）。商家商品编辑器使用资产名称下拉选择，分为「玩家支付」和「玩家获得」。
+界面完全由服务端（`page-blocks/shop.ts`）组合 segments、section、row、divider、text、button、status、stepper、tally 和 footer 原语生成，客户端不含小卖铺业务逻辑；为此给通用的 `row` 增加了 `layout` 和 `swipe`、给 `button` 增加了 `size` 和 `answerAsToast`、给 `section` 和 `text` 分别增加了 `item` 和 `count` 样式（见上文），这几项需要更新 App Clip 后原生端才按新样式显示（旧版 App Clip 没有左滑删除，仍可用「−」减到 0）。商家商品编辑器使用资产名称下拉选择，分为「玩家支付」和「玩家获得」。
 
 消费仅限当前有效背包资产，不接收法币或充值凭证；充值仍是法币换资产的独立流程。
 

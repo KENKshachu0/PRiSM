@@ -148,10 +148,9 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
     return {
       records: [{ kind: "kiosk_cart", resourceId }],
       statements: [
-        { sql: `DELETE FROM resource_shop_cart_items WHERE shop_id = ${shop} AND resource_id = ? AND user_id = ?`, params: [resourceId, userId] },
         {
-          sql: `INSERT INTO resource_shop_cart_views(shop_id, resource_id, user_id, view, receipt_json, receipt_expires_at) VALUES (${shop}, ?, ?, 'receipt', ?, ?)
-                ON CONFLICT(shop_id, resource_id, user_id) DO UPDATE SET view = 'receipt', receipt_json = excluded.receipt_json, receipt_expires_at = excluded.receipt_expires_at`,
+          sql: `INSERT INTO resource_shop_receipts(shop_id, resource_id, user_id, receipt_json, expires_at) VALUES (${shop}, ?, ?, ?, ?)
+                ON CONFLICT(shop_id, resource_id, user_id) DO UPDATE SET receipt_json = excluded.receipt_json, expires_at = excluded.expires_at`,
           params: [resourceId, userId, JSON.stringify(receipt), receiptExpiresAt.toISOString()],
         },
       ],

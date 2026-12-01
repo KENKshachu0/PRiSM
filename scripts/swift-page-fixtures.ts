@@ -76,11 +76,8 @@ const scenes: Record<string, Partial<PageInput>> = {
   powerOn: { capabilities: on("power"), power: "on" },
 };
 
-const shopCart = [{ productId: "water", quantity: 2 }, { productId: "coupon", quantity: 1 }];
-scenes.shopPicked = { ...scenes.shop, shopCart };
-scenes.shopCart = { ...scenes.shop, shopView: "cart", shopCart, shopQuote: "fixture-quote" };
-scenes.shopCartEmpty = { ...scenes.shop, shopView: "cart", shopCart: [] };
-scenes.shopReceipt = { ...scenes.shop, shopView: "receipt", shopOrder: [
+scenes.shop = { ...scenes.shop, shopQuote: "fixture-quote" };
+scenes.shopReceipt = { ...scenes.shop, shopOrder: [
   { quantity: 2, product: { id: "water", name: "水", costs: [{ assetType: "item", assetCode: "ticket", quantity: 2 }], delivery: { kind: "physical", instructions: "请从右侧冰箱自行取走" } } },
   { quantity: 1, product: { id: "coupon", name: "优惠券", costs: [{ assetType: "currency", assetCode: "paid", quantity: 10 }], delivery: { kind: "virtual", assets: [{ assetType: "item", assetCode: "coupon", quantity: 1 }] } } },
 ] };

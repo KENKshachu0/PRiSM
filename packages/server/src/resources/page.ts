@@ -1,5 +1,5 @@
 import { shopBlocks } from "./page-blocks/shop.js";
-import type { ShopCartItem, ShopCartView, ShopOrder } from "./shop-cart.js";
+import type { ShopOrder } from "./shop-cart.js";
 import type { ShopConfig } from "./capabilities/catalog.js";
 import type { ClimateState, Page, PageBlock, PageCode } from "@prism/page-protocol";
 import { clientNotices, type Locale } from "../notices.js";
@@ -32,8 +32,6 @@ export type PageInput = {
   capabilities: { power: boolean; climate: boolean; card: boolean; coin: boolean; door: boolean; table: boolean; shop?: boolean };
   shop?: ShopConfig;
   shopAssetNames?: Record<string, string>;
-  shopCart?: ShopCartItem[];
-  shopView?: ShopCartView;
   /** What `receipt` shows. */
   shopOrder?: ShopOrder;
   shopQuote?: string;

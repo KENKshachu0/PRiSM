@@ -141,19 +141,10 @@ export const sqliteSchema = [
     FOREIGN KEY (shop_id, asset_type, asset_code) REFERENCES asset_definitions(shop_id, type, code),
     PRIMARY KEY (shop_id, id)
   )`,
-  `CREATE TABLE IF NOT EXISTS resource_shop_cart_items (
-  shop_id TEXT NOT NULL,
-  resource_id TEXT NOT NULL,
-  user_id TEXT NOT NULL,
-  product_id TEXT NOT NULL,
-  quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99),
-  PRIMARY KEY(shop_id,resource_id,user_id,product_id)
-)`,
-  `CREATE TABLE IF NOT EXISTS resource_shop_cart_views (
+  `CREATE TABLE IF NOT EXISTS resource_shop_receipts (
     shop_id TEXT NOT NULL, resource_id TEXT NOT NULL, user_id TEXT NOT NULL,
-    view TEXT NOT NULL CHECK(view IN ('catalog','cart','receipt')),
-    receipt_json TEXT,
-    receipt_expires_at TEXT,
+    receipt_json TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
     PRIMARY KEY(shop_id,resource_id,user_id)
   )`,
     `CREATE TABLE IF NOT EXISTS self_service_gift_offers (shop_id TEXT NOT NULL, present_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, price INTEGER NOT NULL CHECK(price > 0), section TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(shop_id,present_id))`,

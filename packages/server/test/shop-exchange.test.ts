@@ -1,5 +1,5 @@
 import { assetEffect } from "@prism/core";
-import { readShopCart, saveShopCart, shopCartFrom, shopCartQuote } from "../src/resources/shop-cart.js";
+import { readShopReceipt, shopCartFrom, shopCartQuote } from "../src/resources/shop-cart.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -42,7 +42,7 @@ test("exchange atomically spends selected assets, grants delivery, and rejects d
   sqlite.close();
 });
 
-test("cart checks out mixed goods atomically, keeps inventory and cart on failure, and rejects a stale quote", async () => {
+test("cart checks out mixed goods atomically with its receipt, keeps inventory on failure, and rejects a stale quote", async () => {
   const { sqlite, db, repos } = fixture();
   for (const code of ["ticket", "gift"]) await repos.assetDefinitions.save({ type: "item", code, name: code, stackable: true, status: "active", metadata: {} });
   await repos.events.commit({ id: "seed", name: "test", playerId: "p", occurredAt: new Date(), payload: {} },
@@ -53,23 +53,20 @@ test("cart checks out mixed goods atomically, keeps inventory and cart on failur
   ] };
   const sent = shopCartFrom({ "qty:water": 2, "qty:gift": 1, "qty:none": 0, "qty:many": 100, quote: "q" });
   expect(sent).toEqual([{ productId: "water", quantity: 2 }, { productId: "gift", quantity: 1 }]);
-  await saveShopCart(db, "shop", "resource", "u", [{ productId: "stale", quantity: 5 }]);
-  await saveShopCart(db, "shop", "resource", "u", sent);
-  const cart = await readShopCart(db, "shop", "resource", "u");
-  expect(await readShopCart(db, "other", "resource", "u")).toEqual([]);
-  expect(await readShopCart(db, "shop", "resource", "other")).toEqual([]);
-  expect(cart).toEqual([{ productId: "gift", quantity: 1 }, { productId: "water", quantity: 2 }]);
+  const cart = sent;
   const quote = await shopCartQuote(config);
   const changed = { products: config.products.map(p => ({ ...p, costs: [{ assetType: "item", assetCode: "ticket", quantity: 99 }] })) };
   await expect(exchangeShopCart(db, "shop", "p", "stale", "resource", changed, "u", cart, quote)).rejects.toThrow();
-  sqlite.run("CREATE TRIGGER reject_clear BEFORE DELETE ON resource_shop_cart_items BEGIN SELECT RAISE(ABORT, 'clear failed'); END");
-  await expect(exchangeShopCart(db, "shop", "p", "failed", "resource", config, "u", cart, quote)).rejects.toThrow("clear failed");
+  sqlite.run("CREATE TRIGGER reject_receipt BEFORE INSERT ON resource_shop_receipts BEGIN SELECT RAISE(ABORT, 'receipt failed'); END");
+  await expect(exchangeShopCart(db, "shop", "p", "failed", "resource", config, "u", cart, quote)).rejects.toThrow("receipt failed");
   expect((await repos.assets.listAssetHoldings("p"))[0]?.quantity).toBe(10);
-  expect(await readShopCart(db, "shop", "resource", "u")).toEqual(cart);
-  sqlite.run("DROP TRIGGER reject_clear");
+  expect(await readShopReceipt(db, "shop", "resource", "u")).toBeUndefined();
+  sqlite.run("DROP TRIGGER reject_receipt");
   await exchangeShopCart(db, "shop", "p", "done", "resource", config, "u", cart, quote);
   expect(Object.fromEntries((await repos.assets.listAssetHoldings("p")).map(h => [h.assetCode,h.quantity]))).toEqual({ ticket: 3, gift: 1 });
-  expect(await readShopCart(db, "shop", "resource", "u")).toEqual([]);
+  expect((await readShopReceipt(db, "shop", "resource", "u"))?.map((line) => [line.product.id, line.quantity])).toEqual([["water", 2], ["gift", 1]]);
+  expect(await readShopReceipt(db, "other", "resource", "u")).toBeUndefined();
+  expect(await readShopReceipt(db, "shop", "resource", "other")).toBeUndefined();
   await expect(exchangeShopCart(db, "shop", "p", "done", "resource", config, "u", cart, quote)).rejects.toThrow();
   sqlite.close();
 });

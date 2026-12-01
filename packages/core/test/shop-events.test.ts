@@ -50,7 +50,7 @@ describe("self-declared event effect descriptors", () => {
       ["seat", "桌位变更", "换桌 1 号麻将桌 → 2 号麻将桌"],
       ["bill", "生成账单", "账单 chk-1"],
       ["proofs", "转账凭证", "保存 2 张凭证"],
-      ["kiosk_cart", "小卖铺结算", "清空 前台小卖铺 购物车"],
+      ["kiosk_cart", "小卖铺结算", "前台小卖铺 显示兑换结果"],
       ["occupancy", "上机占座", "在 m1 上机"],
     ]);
 

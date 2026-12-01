@@ -60,7 +60,7 @@ async function exchange(db: D1DatabaseLike, shopId: string, playerId: string, op
       holdings = result.holdings;
       entries.push(...result.assetLedgerEntries);
     }
-    // Exchanged from the kiosk's screen: its cart empties and the screen shows the receipt.
+    // Exchanged from the kiosk's screen: the screen shows the receipt.
     const kiosk: EventEffect[] = "config" in input
       ? [{ kind: "kiosk_cart", resourceId, userId: input.userId, receipt: products, receiptExpiresAt: shopReceiptExpiry(now) }]
       : [];

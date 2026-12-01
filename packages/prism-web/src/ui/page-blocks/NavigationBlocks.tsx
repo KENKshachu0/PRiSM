@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { pickedTab, type PageCopy, type PageLinks, type PageSegments } from "@prism/page-protocol";
 import { BlockList } from "./BlockView";
@@ -8,6 +8,7 @@ import { usePageContext } from "./page-context";
 export function SegmentsBlock({ block, depth }: { block: PageSegments; depth: number }) {
   const { form } = usePageContext();
   const shown = pickedTab(block, form.values);
+  if (block.style === "screens") return <ScreensBlock block={block} depth={depth} />;
   return (
     <div className="page-tabs">
       <div className="page-segments" role="tablist">
@@ -26,6 +27,31 @@ export function SegmentsBlock({ block, depth }: { block: PageSegments; depth: nu
         ))}
       </div>
       {shown && <BlockList blocks={shown.blocks} depth={depth + 1} />}
+    </div>
+  );
+}
+
+/**
+ * The screens of one page, moved between by buttons. The one coming in slides from its side: the
+ * first from the start, the others from the end. Reached part way down, it is brought to its top.
+ */
+function ScreensBlock({ block, depth }: { block: PageSegments; depth: number }) {
+  const { form } = usePageContext();
+  const shown = pickedTab(block, form.values);
+  const ref = useRef<HTMLDivElement>(null);
+  // Nothing slides until the player has moved: the first screen is simply there.
+  const [first] = useState(shown?.id);
+  const [moved, setMoved] = useState(false);
+  if (!moved && shown?.id !== first) setMoved(true);
+  useLayoutEffect(() => {
+    if (moved && (ref.current?.getBoundingClientRect().top ?? 0) < 0) ref.current?.scrollIntoView({ block: "start" });
+  }, [moved, shown?.id]);
+  if (!shown) return null;
+  return (
+    <div ref={ref} className="page-screens">
+      <div key={shown.id} className="page-screen" data-from={moved ? (block.items.indexOf(shown) ? "end" : "start") : undefined}>
+        <BlockList blocks={shown.blocks} depth={depth + 1} />
+      </div>
     </div>
   );
 }

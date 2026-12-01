@@ -740,36 +740,40 @@ it("scanned shop counts on the page and asks the server only to open the cart an
       [assetEffect({ upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, [])]);
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
 
+  /** What a screen's bar holds: the catalog's and the cart's go by the same ids. */
+  const inBar = (shown: any, screen: "catalog" | "cart", id: string) =>
+    walkPageBlocks(find(shown, "shop-screens").items.find((item: any) => item.id === screen).footer).find((b) => b.id === id) as any;
   const text = (shown: any, id: string, values: Record<string, number>) => {
     const whole = { blocks: shown.blocks, footer: shown.footer };
     return tallyOf(find(shown, id), whole, reconcileFieldValues(allPageBlocks(whole), values));
   };
+  /** The bar under the screen on show, with these quantities and that screen picked. */
+  const bar = (shown: any, values: Record<string, number | string>) =>
+    shownFooter(shown, reconcileFieldValues(allPageBlocks(shown), values));
 
   const first = (await page()).page;
   expect(find(first, "qty:water")).toMatchObject({ kind: "stepper", value: 0, max: 99, amounts: [{ unit: JSON.stringify(["currency", "paid"]), value: 200 }] });
-  // The bar is there once something is held, which the page works out by itself.
-  expect(shownFooter(first, reconcileFieldValues(allPageBlocks(first), {}))).toEqual([]);
-  expect(shownFooter(first, reconcileFieldValues(allPageBlocks(first), { "qty:water": 3 })).map((b) => b.id)).toEqual(["shop-cart-bar"]);
-  expect(text(first, "shop-cart-total", { "qty:water": 3 })).toMatchObject({ title: "6 猫粮", subtitle: "已选 3 件" });
-  expect(find(first, "view-cart")).toMatchObject({ action: "shop.cart", collect: ["qty:water"] });
+  // Both screens come with the page, and moving between them asks nothing: no tabs, only buttons that pick one.
+  expect(find(first, "shop-screens")).toMatchObject({ kind: "segments", style: "screens", selected: "catalog", items: [{ id: "catalog" }, { id: "cart" }] });
+  expect(inBar(first, "catalog", "shop-bar-action")).toMatchObject({ action: "page.set", set: { field: "shop-screens", value: "cart" } });
+  expect(find(first, "shop-back")).toMatchObject({ action: "page.set", set: { field: "shop-screens", value: "catalog" } });
+  expect(inBar(first, "catalog", "shop-bar-action").collect).toBeUndefined();
+  // The bar is there once something is held, which the page works out by itself. It is one bar, by its id,
+  // which the cart screen shows grown to hold the redeem button.
+  expect(bar(first, {})).toEqual([]);
+  expect(bar(first, { "qty:water": 3 })).toMatchObject([{ id: "shop-bar", blocks: [{ kind: "row" }] }]);
+  expect(bar(first, { "qty:water": 3, "shop-screens": "cart" })).toMatchObject([{ id: "shop-bar", blocks: [{ id: "shop-bar-total" }, { id: "shop-bar-action", action: "shop.checkout" }] }]);
+  expect(text(first, "shop-bar-total", { "qty:water": 3 })).toMatchObject({ title: "6 猫粮", subtitle: "已选 3 件" });
 
-  const cart = (await act("shop.cart", { "qty:water": 3 })).data.page;
-  expect(find(cart, "qty:water").value).toBe(3);
-  expect(find(cart, "cart-row-water").swipe).toMatchObject({ action: "page.set", set: { field: "qty:water", value: 0 }, icon: "trash", style: "destructive", answerAsToast: true });
-  expect(find(cart, "shop-basket")).toMatchObject({ title: "购物车", titleSize: "large" });
-  expect(find(cart, "cart-line-water").when).toEqual({ any: ["qty:water"] });
-  // Emptied on the phone, the cart shows what an empty one does, without a read.
-  expect(find(cart, "shop-cart-emptied").when).toEqual({ none: ["qty:water"] });
-  expect(shownFooter(cart, { "qty:water": 0 })).toEqual([]);
-  // The next read of the cart screen lists what was brought to it.
-  expect(find((await page()).page, "qty:water").value).toBe(3);
+  expect(find(first, "cart-row-water").swipe).toMatchObject({ action: "page.set", set: { field: "qty:water", value: 0 }, icon: "trash", style: "destructive", answerAsToast: true });
+  expect(find(first, "shop-basket")).toMatchObject({ title: "购物车", titleSize: "large" });
+  expect(find(first, "cart-line-water").when).toEqual({ any: ["qty:water"] });
+  // Emptied on the phone, the cart shows what an empty one does.
+  expect(find(first, "shop-cart-emptied").when).toEqual({ none: ["qty:water"] });
+  expect(bar(first, { "qty:water": 0, "shop-screens": "cart" })).toEqual([]);
 
-  // Going back takes the quantities as they stand to the catalog.
-  expect(find((await act("shop.catalog", { "qty:water": 1 })).data.page, "qty:water").value).toBe(1);
-  const reopened = (await act("shop.cart", { "qty:water": 3 })).data.page;
-
-  const checkout = find(reopened, "checkout-cart");
-  expect(checkout).toMatchObject({ collect: ["qty:water"], confirm: { body: "将从背包扣除 {total}。", tally: "shop-checkout-total" } });
+  const checkout = inBar(first, "cart", "shop-bar-action");
+  expect(checkout).toMatchObject({ collect: ["qty:water"], confirm: { body: "将从背包扣除 {total}。", tally: "shop-bar-total" } });
   const checkoutId = op();
   const paid = await act("shop.checkout", { ...checkout.payload, "qty:water": 3 }, checkoutId);
   expect(paid.status).toBe(200);
@@ -809,9 +813,9 @@ it("scanned shop receipt lists in the shop's order, then goes away by itself", a
   await repos.events.commit({ id: "seed-order", name: "test", playerId: "p1", occurredAt: new Date(), payload: {} },
       [assetEffect({ upserts: [{ id: "balance", assetType: "currency", assetCode: "paid", quantity: 1000 }], deleteIds: [] }, [])]);
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
+  const redeemButton = (shown: any) => walkPageBlocks(find(shown, "shop-screens").items[1].footer).find((b) => b.id === "shop-bar-action") as any;
   const all = Object.fromEntries(["single", "chips", "bundle", "water"].map((id) => [`qty:${id}`, 1]));
-  const cart = (await act("shop.cart", all)).data.page;
-  const paid = (await act("shop.checkout", { ...find(cart, "checkout-cart").payload, ...all })).data.page;
+  const paid = (await act("shop.checkout", { ...redeemButton((await page()).page).payload, ...all })).data.page;
   const rows = walkPageBlocks(paid.blocks).filter((b) => b.kind === "row").map((b) => b.id);
   expect(rows).toEqual(["receipt-pickup-water", "receipt-pickup-chips", "receipt-granted-0"]);
   expect(paid.footer ?? []).toEqual([]);
@@ -820,11 +824,11 @@ it("scanned shop receipt lists in the shop's order, then goes away by itself", a
   expect(find(paid, "receipt-summary-pickup-water").subtitle).toBeUndefined();
   expect(find(paid, "receipt-summary-granted-0").title).toBe("优惠券");
   expect(find(paid, "receipt-quantity-granted-0").text).toBe("+2");
-  const again = (await act("shop.cart", { "qty:water": 1 })).data.page;
+  const again = (await act("shop.catalog")).data.page;
   expect(find(again, "shop-receipt")).toBeUndefined();
-  await act("shop.checkout", { ...find(again, "checkout-cart").payload, "qty:water": 1 });
+  await act("shop.checkout", { ...redeemButton(again).payload, "qty:water": 1 });
   expect(find((await page()).page, "shop-receipt")).toBeDefined();
-  sqlite.run("UPDATE resource_shop_cart_views SET receipt_expires_at='2000-01-01T00:00:00.000Z'");
+  sqlite.run("UPDATE resource_shop_receipts SET expires_at='2000-01-01T00:00:00.000Z'");
   expect(find((await page()).page, "shop-receipt")).toBeUndefined();
   expect(find((await page()).page, "qty:water")).toBeDefined();
   sqlite.close();
@@ -839,14 +843,15 @@ it("scanned shop redeems nothing at a price the player was not shown", async () 
   const product = (id: string, quantity = 2) => ({ id, name: id, costs: [{ assetType: "currency", assetCode: "paid", quantity }], delivery: { kind: "physical", instructions: "" } });
   sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','cab','shop',?,'{}',?,?)", [JSON.stringify({ products: [product("water"), product("cola")] }), NOW, NOW]);
   const find = (shown: any, id: string) => walkPageBlocks([...shown.blocks, ...(shown.footer ?? [])]).find((b) => b.id === id) as any;
-  const cart = (await act("shop.cart", { "qty:water": 2 })).data.page;
-  const quote = find(cart, "checkout-cart").payload;
+  const redeemButton = (shown: any) => walkPageBlocks(find(shown, "shop-screens").items[1].footer).find((b) => b.id === "shop-bar-action") as any;
+  const quote = redeemButton((await page()).page).payload;
   // The water is taken off sale while the cart is open.
   sqlite.run("UPDATE device_capabilities SET config_json=? WHERE capability='shop'", [JSON.stringify({ products: [product("cola")] })]);
   expect((await act("shop.checkout", { ...quote, "qty:water": 2 })).status).toBe(400);
   const reread = (await page()).page;
-  expect(find(reread, "shop-cart-empty")).toBeDefined();
+  // Read again, the page counts only what is still on sale.
   expect(find(reread, "qty:water")).toBeUndefined();
+  expect(redeemButton(reread).collect).toEqual(["qty:cola"]);
   sqlite.close();
   clearShopDependenciesCache();
 });

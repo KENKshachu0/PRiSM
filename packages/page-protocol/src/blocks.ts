@@ -140,10 +140,11 @@ export type PageButton = {
    */
   open?: PageTarget;
   /**
-   * Pressing it sets a `stepper` on this page to `value` and sends nothing, such as taking a line out
-   * of a cart. `action` is then `page.set`.
+   * Pressing it changes what the client keeps for `field` and sends nothing; `action` is then `page.set`.
+   * A number sets a `stepper`, such as taking a line out of a cart. A string picks the item of that id in
+   * `segments`, such as going from a catalog to its cart.
    */
-  set?: { field: string; value: number };
+  set?: { field: string; value: number | string };
   /** Confirmation modal shown before dispatching the action. */
   confirm?: PageButtonConfirm;
   menu?: PageButtonMenu;
@@ -366,6 +367,12 @@ export type PageSegments = {
   kind: "segments";
   id: string;
   selected: string;
+  /**
+   * `screens` draws no tabs: the items are the screens of one page, moved between by buttons that `set`
+   * this block. The client animates the move by the items' order, a later one coming in from the end.
+   * Footer blocks of two screens with the same `id` are one block that changes shape.
+   */
+  style?: "screens";
   items: Array<{ id: string; label: string; blocks: PageBlock[]; footer?: PageBlock[] }>;
 };
 

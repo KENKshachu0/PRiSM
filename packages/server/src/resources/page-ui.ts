@@ -125,8 +125,8 @@ export const pageUi = {
     return compact({ kind: "links", id, items, ...opts });
   },
 
-  segments(id: string, selected: string, items: PageSegments["items"]): PageSegments {
-    return { kind: "segments", id, selected, items };
+  segments(id: string, selected: string, items: PageSegments["items"], style?: PageSegments["style"]): PageSegments {
+    return compact({ kind: "segments", id, selected, items, style });
   },
 
   consent(id: string, text: string): PageConsent {

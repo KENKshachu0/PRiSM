@@ -1569,10 +1569,23 @@ button.credential-row:not(:disabled):active {
   margin-bottom: -16px;
 }
 .resource-footer .page-section.is-card {
+  /* While it changes height its parts keep their own, rather than stretching to fill it. */
+  align-content: start;
   padding: 16px 20px;
+  animation: page-bar-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
   box-shadow:
     inset 0 0 0 1px rgb(var(--color-ink) / 0.07),
     0 10px 30px rgb(0 0 0 / 0.14);
+}
+/* What a bar holds fades in as it takes the place of what was there. */
+.resource-footer .page-section.is-card > .page-section-body > * {
+  animation: page-bar-content-in 0.28s ease backwards;
+}
+@keyframes page-bar-in { from { opacity: 0; transform: translateY(16px); } }
+@keyframes page-bar-content-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .resource-footer .page-section.is-card,
+  .resource-footer .page-section.is-card > .page-section-body > * { animation: none; }
 }
 .page-text-body {
   margin: 0;
@@ -2034,6 +2047,16 @@ button.credential-row:not(:disabled):active {
 .page-segments button { flex: 1 0 auto; min-height: 40px; padding: 0 14px; border: 0; border-radius: 9px; font-size: 14px; white-space: nowrap; color: rgb(var(--color-ink) / .55); }
 .page-segments button[aria-selected="true"] { background: var(--color-panel); color: rgb(var(--color-ink)); box-shadow: 0 1px 4px #0001; font-weight: 600; }
 .page-tabs { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: 24px; }
+/* The screens of one page: each slides in from its own side. */
+.page-screens { scroll-margin-top: 16px; }
+.page-screen { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: 24px; }
+.page-screen[data-from="start"] { animation: page-screen-from-start 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.page-screen[data-from="end"] { animation: page-screen-from-end 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+@keyframes page-screen-from-start { from { opacity: 0; transform: translateX(-24px); } }
+@keyframes page-screen-from-end { from { opacity: 0; transform: translateX(24px); } }
+@media (prefers-reduced-motion: reduce) {
+  .page-screen[data-from] { animation: none; }
+}
 .page-grid-list { display: grid; gap: 18px; }
 .page-grid-list section { display: grid; gap: 8px; }
 .page-grid-list h3 { padding: 0 4px; font-size: 12px; font-weight: 600; color: rgb(var(--color-ink) / .5); }

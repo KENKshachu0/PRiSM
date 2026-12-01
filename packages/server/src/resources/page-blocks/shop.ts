@@ -16,15 +16,23 @@ const quantityId = (productId: string) => `${SHOP_QUANTITY_PREFIX}${productId}`;
 const assetKey = (asset: Asset) => JSON.stringify([asset.assetType, asset.assetCode]);
 
 /**
- * The shop is the products, the cart that pays for them, and what was just redeemed. Quantities are
- * the client's: it counts them, adds up what they cost and drops the lines that reach nothing, and
- * sends them only on going to the cart, going back and redeeming. How a product reaches the player is
- * said once, on the receipt, where it is what to do next.
+ * The two screens a player moves between before redeeming, and the one bar both of them show. The bar,
+ * its total and its button go by the same ids on both, so a client carries them across as it grows.
+ */
+const SCREENS = "shop-screens";
+const BAR = "shop-bar";
+const BAR_TOTAL = `${BAR}-total`;
+const BAR_ACTION = `${BAR}-action`;
+
+/**
+ * The shop is the products and the cart that pays for them, then what was just redeemed. Choosing is
+ * the client's alone: both screens come with the page, it counts the quantities, adds up what they
+ * cost and drops the lines that reach nothing, and only redeeming sends them. How a product reaches the
+ * player is said once, on the receipt, where it is what to do next.
  */
 export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: PageBlock[] } {
   const t = translator(input.locale);
   const products = input.shop!.products;
-  const cart = input.shopCart ?? [];
   const nameOf = (asset: Asset) => input.shopAssetNames?.[assetKey(asset)] ?? asset.assetCode;
   /** Assets as text, each taken `times` over and added up by kind. */
   const amounts = (lines: Array<{ assets: Asset[]; times: number }>) => {
@@ -40,7 +48,7 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
   // In the order the products are listed.
   const listed = (id: string) => products.findIndex((p) => p.id === id);
 
-  if (input.shopView === "receipt" && input.shopOrder) {
+  if (input.shopOrder) {
     const order = [...input.shopOrder].sort((a, b) => listed(a.product.id) - listed(b.product.id));
     return receipt(order, { t, amounts, nameOf });
   }
@@ -53,7 +61,7 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
   const stepper = (product: Product): PageBlock => {
     const labelled = (template: string) => t(template).replace("{name}", product.name);
     return ui.stepper(quantityId(product.id), {
-      name: quantityId(product.id), value: cart.find((item) => item.productId === product.id)?.quantity ?? 0,
+      name: quantityId(product.id), value: 0,
       max: SHOP_CART_LIMIT, addLabel: labelled("添加 {name}"), removeLabel: labelled("减少 {name}"),
       amounts: product.costs.map((asset) => ({ unit: assetKey(asset), value: assetQuantityOf(asset.assetType, asset.quantity) })),
     });
@@ -63,53 +71,51 @@ export function shopBlocks(input: PageInput): { blocks: PageBlock[]; footer: Pag
     stepper(product),
   ], "trailing", swipe);
 
-  if ((input.shopView ?? "catalog") === "catalog") {
-    if (!products.length) return { blocks: [ui.status("shop-empty", "waiting", t("商品准备中"))], footer: [] };
-    const all = products.map((product) => quantityId(product.id));
-    return {
-      blocks: [ui.section("shop-catalog", productGrid(products.map((product) =>
-        productTile(`product-${product.id}`, product.name, priceOf(product), stepper(product)))))],
-      footer: [cartBar("shop-cart-bar", tally("shop-cart-total", "已选 {count} 件"),
-        ui.button("view-cart", t("去结算"), "shop.cart", { style: "primary", size: "compact", answerAsToast: true, collect: all }),
-        { any: all })],
-    };
-  }
-
-  const lines = [...cart].sort((a, b) => listed(a.productId) - listed(b.productId)).flatMap((item) => {
-    const product = products.find((p) => p.id === item.productId);
-    return product ? [product] : [];
-  });
-  const held = lines.map((product) => quantityId(product.id));
-  /** Going back takes the quantities along, so the catalog shows the cart as it was left. */
-  const back = (id: string, opts: { style?: "primary"; size?: "compact"; icon?: "back"; answerAsToast?: boolean }) =>
-    ui.button(id, t("继续选购"), "shop.catalog", { ...opts, ...(held.length ? { collect: held } : {}) });
+  if (!products.length) return { blocks: [ui.status("shop-empty", "waiting", t("商品准备中"))], footer: [] };
+  const all = products.map((product) => quantityId(product.id));
+  const show = (id: string, label: string, screen: "catalog" | "cart", opts: { style?: "primary"; size?: "compact"; icon?: "back" }) =>
+    ui.button(id, label, "page.set", { ...opts, set: { field: SCREENS, value: screen } });
   const emptyStatus = ui.status("shop-cart-empty", "empty", t("购物车还是空的"));
-  if (!lines.length) return { blocks: [emptyStatus], footer: [back("shop-back", { style: "primary" })] };
-
-  const rows = lines.map((product, index): PageBlock => ui.section(`cart-line-${product.id}`, [
+  // Every product has its line, there while the cart holds some of it.
+  const rows = products.map((product, index): PageBlock => ui.section(`cart-line-${product.id}`, [
     // The line over a row is there only while some row above it is.
-    ...(index ? [ui.section(`cart-rule-${product.id}`, [ui.divider(`cart-divider-${product.id}`)], { when: { any: held.slice(0, index) } })] : []),
+    ...(index ? [ui.section(`cart-rule-${product.id}`, [ui.divider(`cart-divider-${product.id}`)], { when: { any: all.slice(0, index) } })] : []),
     productRow(`cart-row-${product.id}`, product, ui.button(`swipe-${product.id}`, t("删除"), "page.set", {
       icon: "trash", style: "destructive", set: { field: quantityId(product.id), value: 0 },
     })),
   ], { when: { any: [quantityId(product.id)] } }));
+
   return {
-    blocks: [
-      // The way back sits above the cart and at the start, where going back is looked for.
-      ui.section("shop-cart-screen", [
-        ui.row("shop-cart-nav", [back("shop-back", { size: "compact", icon: "back", answerAsToast: true })], "inline"),
-        ui.section("shop-basket", rows, { style: "card", title: t("购物车"), titleSize: "large" }),
-      ], { when: { any: held } }),
-      // Every line removed: what an empty cart shows.
-      ui.section("shop-cart-emptied", [emptyStatus, back("shop-back-empty", { style: "primary" })], { when: { none: held } }),
-    ],
-    footer: [ui.section("shop-checkout-bar", [
-      tally("shop-checkout-total", "合计 · 共 {count} 件"),
-      ui.button("checkout-cart", t("确认兑换"), "shop.checkout", {
-        style: "primary", needsLocation: input.geo.machine, collect: held, payload: { quote: input.shopQuote },
-        confirm: { title: t("确认兑换这份订单？"), body: t("将从背包扣除 {total}。"), tally: "shop-checkout-total", confirmLabel: t("确认兑换"), cancelLabel: t("再想想") },
-      }),
-    ], { style: "card", when: { any: held } })],
+    blocks: [ui.segments(SCREENS, "catalog", [
+      {
+        id: "catalog", label: t("选购"),
+        blocks: [ui.section("shop-catalog", productGrid(products.map((product) =>
+          productTile(`product-${product.id}`, product.name, priceOf(product), stepper(product)))))],
+        footer: [cartBar(BAR, tally(BAR_TOTAL, "已选 {count} 件"),
+          show(BAR_ACTION, t("去结算"), "cart", { style: "primary", size: "compact" }), { any: all })],
+      },
+      {
+        id: "cart", label: t("购物车"),
+        blocks: [
+          // The way back sits above the cart and at the start, where going back is looked for.
+          ui.section("shop-cart-screen", [
+            ui.row("shop-cart-nav", [show("shop-back", t("继续选购"), "catalog", { size: "compact", icon: "back" })], "inline"),
+            ui.section("shop-basket", rows, { style: "card", title: t("购物车"), titleSize: "large" }),
+          ], { when: { any: all } }),
+          // Every line removed: what an empty cart shows.
+          ui.section("shop-cart-emptied", [emptyStatus, show("shop-back-empty", t("继续选购"), "catalog", { style: "primary" })], { when: { none: all } }),
+        ],
+        // The same bar as the catalog's, grown to hold the redeem button.
+        footer: [ui.section(BAR, [
+          tally(BAR_TOTAL, "合计 · 共 {count} 件"),
+          ui.button(BAR_ACTION, t("确认兑换"), "shop.checkout", {
+            style: "primary", needsLocation: input.geo.machine, collect: all, payload: { quote: input.shopQuote },
+            confirm: { title: t("确认兑换这份订单？"), body: t("将从背包扣除 {total}。"), tally: BAR_TOTAL, confirmLabel: t("确认兑换"), cancelLabel: t("再想想") },
+          }),
+        ], { style: "card", when: { any: all } })],
+      },
+    ], "screens")],
+    footer: [],
   };
 }
 
