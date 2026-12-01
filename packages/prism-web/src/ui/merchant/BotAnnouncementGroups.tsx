@@ -16,6 +16,7 @@ import {
 } from "@prism/core";
 import { useI18n } from "../../i18n";
 import { billTime } from "../bill-time";
+import { switchAllEvents } from "./bot-announcement-selection";
 import {
   SCHEDULE_DAY_LABELS,
   SCHEDULE_WEEKDAY_ORDER,
@@ -120,6 +121,7 @@ export function BotAnnouncementGroups({
   };
   const enabledEventCount = group ? items.filter((one) => one.keys.some((key) => group.events[key]?.on)).length : 0;
   const scheduleCount = group?.schedules?.length ?? 0;
+  const allOn = !!group && items.every((one) => one.keys.every((key) => group.events[key]?.on));
 
   return (
     <div className="grid gap-4">
@@ -216,7 +218,8 @@ export function BotAnnouncementGroups({
               </label>
             </div>
             <div className="flex min-w-0 flex-col sm:max-h-[calc(90dvh-14rem)]">
-              <div className="flex shrink-0 items-center gap-1 border-b border-ink/10 px-3" role="tablist" aria-label={t("播报设置")}>
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink/10 px-3">
+                <div className="flex items-center gap-1" role="tablist" aria-label={t("播报设置")}>
                 {([
                   ["events", "事件", enabledEventCount],
                   ["schedules", "定时播报", scheduleCount],
@@ -244,6 +247,13 @@ export function BotAnnouncementGroups({
                     </button>
                   );
                 })}
+                </div>
+                {section === "events" && (
+                  <button type="button" className={`${button} !min-h-8 shrink-0 whitespace-nowrap !rounded-lg !px-2.5 !py-1 !text-xs`}
+                    onClick={() => change({ events: switchAllEvents(group.events, !allOn) })}>
+                    {t(allOn ? "取消全选" : "全选所有事件")}
+                  </button>
+                )}
               </div>
               {section === "schedules" ? (
                 <ScheduleEditor

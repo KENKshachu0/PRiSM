@@ -1344,6 +1344,7 @@
   "已选": "Selected",
   "全选": "Select all",
   "取消全选": "Clear selection",
+  "全选所有事件": "Select all events",
   "每人应付金额": "Amount per player",
   "开启计费": "Start billing",
   "导入到空店铺，确认后恢复数据。不会覆盖已有玩家、余额或账单；目标店铺的名称、位置、时区和管理员保持不变。": "Import into an empty shop and restore after confirmation. Existing players, balances and bills cannot be overwritten. The target shop retains its name, location, time zone and administrators.",
