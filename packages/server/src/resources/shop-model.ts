@@ -301,7 +301,7 @@ export async function testShopModel(config: ShopModel): Promise<ShopModelTestRes
       },
       body: JSON.stringify({
         model: config.model,
-        max_tokens: 128,
+        max_tokens: 512,
         messages: [{ role: "user", content: "Reply with OK only." }],
       }),
     });

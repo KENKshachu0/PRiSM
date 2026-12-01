@@ -4,8 +4,13 @@ import {
   resolveModelsUrl,
   shopModelSchema,
 } from "../src/resources/shop-model.js";
-import { expect, test } from "bun:test";
-import { extractOrderNumberDate, validateReceipt } from "../src/resources/proof-verification.js";
+import { expect, spyOn, test } from "bun:test";
+import {
+  PROOF_MODEL_MAX_TOKENS,
+  extractOrderNumberDate,
+  reviewPaymentProofs,
+  validateReceipt,
+} from "../src/resources/proof-verification.js";
 const receipt = { status: "ok" as const, amountCents: 1000, platform: "wechat" as const, orderNumber: "12345678901234567890", paymentTime: "2026-11-28T23:55:00", tampering: "none" as const, orderNumberTime: "match" as const, synthid: "unavailable" as const };
 const now = new Date("2026-11-28T15:20:00Z"); // Tokyo November 29, 00:20
 
@@ -141,4 +146,37 @@ test("enforces Beijing-time order number date against shop-timezone paymentTime 
     paymentTime: "2026-11-29T23:55:00",
     orderNumberTime: "match",
   }, "Asia/Tokyo", new Date("2026-11-29T15:00:00Z"))).toThrow("staff");
+});
+
+test("extractProof gives reasoning models an 8192-token budget and reviewPaymentProofs surfaces errorDetail", async () => {
+  const sentBodies: Record<string, unknown>[] = [];
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (_input: string | URL | Request, init?: RequestInit) => {
+        sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return Response.json({
+          choices: [{ message: { content: "", reasoning_content: "thinking until capped..." } }],
+        });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  try {
+    const dummyDb = {} as Parameters<typeof reviewPaymentProofs>[0];
+    const reviewed = await reviewPaymentProofs(
+      dummyDb,
+      "shop-1",
+      { endpoint: "https://ai.example.com/v1", model: "deepseek-flash", apiKey: "sk-test" },
+      ["data:image/png;base64,iVBORw0KGgo="],
+      1000,
+      "Asia/Shanghai",
+    );
+    expect(sentBodies[0]?.max_tokens).toBe(PROOF_MODEL_MAX_TOKENS);
+    expect(PROOF_MODEL_MAX_TOKENS).toBe(8192);
+    expect(reviewed.passed).toBe(false);
+    expect(reviewed.reasons).toEqual(["模型请求失败或返回格式无效，请检查模型连接"]);
+    expect("errorDetail" in reviewed ? reviewed.errorDetail : undefined).toBe("模型思考内容占满了输出上限，未返回正文");
+  } finally {
+    fetchMock.mockRestore();
+  }
 });

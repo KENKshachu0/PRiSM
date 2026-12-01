@@ -182,8 +182,11 @@ staffRouter.post("/model/test-receipt", async c => {
   }).parse(await c.req.json());
   const config = await readShopModel(c.env.DB, shop.id);
   if (!config) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
-  const { extracted, ...reviewed } = await reviewPaymentProofs(c.env.DB, shop.id, config, [body.proof], body.expectedAmountCents, shop.time_zone);
-  const result = { ...reviewed, extracted: extracted[0] ?? null };
+  const reviewed = await reviewPaymentProofs(c.env.DB, shop.id, config, [body.proof], body.expectedAmountCents, shop.time_zone);
+  const errorDetail = "errorDetail" in reviewed ? reviewed.errorDetail : undefined;
+  const reasons = errorDetail ? [...reviewed.reasons, `模型返回详情：${errorDetail}`] : reviewed.reasons;
+  const { extracted, ...rest } = reviewed;
+  const result = { ...rest, reasons, extracted: extracted[0] ?? null };
   return c.json({ result: { ...result, checkedAt: new Date().toISOString(), timeZone: shop.time_zone } });
 });
 
