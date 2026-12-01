@@ -230,7 +230,7 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
         | HostAction::ArchiveSmartDiscard { .. }
         | HostAction::ArchiveStatus { .. }
         | HostAction::ArchiveCancel { .. } => unreachable!("async download/archive command"),
-        HostAction::Screenshot => desktop::screenshot(),
+        HostAction::Screenshot { monitor } => desktop::screenshot(monitor),
         HostAction::Reboot => {
             desktop::power(true)?;
             Ok(serde_json::json!({}))
@@ -665,6 +665,7 @@ fn handle_inbound(
 
 #[tokio::main]
 async fn main() {
+    desktop::enable_dpi_awareness();
     let dir = state_dir();
     log::init_logger(dir.join("launcher.log"));
 

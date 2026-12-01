@@ -144,7 +144,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.switch` | `{ "name": "music", "expires_at": ... }` | `{}` |
 | Launcher | `key.press` | `{ "key": 32, "count": 1, "expires_at": ... }` | `{}` |
 | Launcher | `host.text` | `{ "text": "玩家一号", "expires_at": ... }` | `{}` |
-| Launcher | `host.screenshot` | `{ "expires_at": ... }` | `{ "mime": "image/jpeg", "data": "<base64>" }` |
+| Launcher | `host.screenshot` | `{ "monitor"?: 0, "expires_at": ... }` | `{ "mime": "image/jpeg", "data": "<base64>", "width": 1920, "height": 1080, "monitor": 0 \| null, "monitors": [...] }` |
 | Launcher | `host.reboot` / `host.shutdown` | `{ "expires_at": ... }` | `{}` |
 | Launcher | `host.fs.list` | `{ "path": "D:\\Games", "expires_at": ... }` | `{ "path": "...", "entries": [...], "truncated": false }` |
 | Launcher | `host.fs.read` | `{ "path": "...", "encoding": "utf8" \| "base64", "expires_at": ... }` | `{ "path": "...", "encoding": "...", "content": "...", "size": 123 }` |

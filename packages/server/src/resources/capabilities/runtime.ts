@@ -450,7 +450,7 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "host.tasks.retry": hostRunner(runtime, "host.tasks.retry", p => typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : null, () => 90_000),
     "host.maintenance.set": hostRunner(runtime, "host.maintenance.set", p => typeof p.enabled === "boolean" ? { enabled: p.enabled } : null),
     "host.update.check": hostRunner(runtime, "host.update.check", () => ({}), () => 90_000),
-    "host.screenshot": hostRunner(runtime, "host.screenshot", () => ({})),
+    "host.screenshot": hostRunner(runtime, "host.screenshot", (p) => (typeof p.monitor === "number" ? { monitor: p.monitor } : {})),
     "host.reboot": hostRunner(runtime, "host.reboot", () => ({})),
     "host.shutdown": hostRunner(runtime, "host.shutdown", () => ({})),
     "host.fs.list": hostRunner(runtime, "host.fs.list", (p) =>

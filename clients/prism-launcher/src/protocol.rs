@@ -117,7 +117,7 @@ pub enum HostAction {
     TasksRemove { task_id: String },
     MaintenanceSet { enabled: bool },
     UpdateCheck,
-    Screenshot,
+    Screenshot { monitor: Option<usize> },
     Reboot,
     Shutdown,
     FsList { path: String },
@@ -253,7 +253,19 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
             }
         }
         "host.update.check" => HostAction::UpdateCheck,
-        "host.screenshot" => HostAction::Screenshot,
+        "host.screenshot" => {
+            let monitor = match params.get("monitor") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let idx = v
+                        .as_u64()
+                        .filter(|n| *n <= 15)
+                        .ok_or_else(|| "无效的显示器编号".to_string())?;
+                    Some(idx as usize)
+                }
+            };
+            HostAction::Screenshot { monitor }
+        }
         "host.reboot" => HostAction::Reboot,
         "host.shutdown" => HostAction::Shutdown,
         "host.fs.list" => HostAction::FsList {

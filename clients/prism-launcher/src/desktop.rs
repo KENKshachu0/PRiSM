@@ -121,16 +121,18 @@ pub fn encode_bounded_jpeg(rgb: &[u8], width: usize, height: usize) -> Result<St
             return Ok(BASE64.encode(&buf));
         }
     }
-    let (scaled, nw, nh) = downscale_rgb(rgb, width, height, 1920, 1080);
-    let mut buf = Vec::new();
-    let encoder = Encoder::new(&mut buf, 60);
-    encoder
-        .encode(&scaled, nw as u16, nh as u16, ColorType::Rgb)
-        .map_err(|e| format!("JPEG 编码失败: {e}"))?;
-    if buf.len() > MAX_SCREENSHOT_BYTES {
-        return Err("截图体积超出传输上限".to_string());
+    for (max_w, max_h, quality) in [(1920, 1080, 60u8), (1280, 720, 50u8)] {
+        let (scaled, nw, nh) = downscale_rgb(rgb, width, height, max_w, max_h);
+        let mut buf = Vec::new();
+        let encoder = Encoder::new(&mut buf, quality);
+        encoder
+            .encode(&scaled, nw as u16, nh as u16, ColorType::Rgb)
+            .map_err(|e| format!("JPEG 编码失败: {e}"))?;
+        if buf.len() <= MAX_SCREENSHOT_BYTES {
+            return Ok(BASE64.encode(&buf));
+        }
     }
-    Ok(BASE64.encode(&buf))
+    Err("截图体积超出传输上限".to_string())
 }
 
 #[cfg(windows)]
@@ -141,11 +143,16 @@ mod win {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
+    use std::sync::Once;
     use std::time::{Duration, Instant};
-    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+    use windows::Win32::Foundation::{
+        BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, RECT,
+    };
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
+        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
+        GetDIBits, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW, ROP_CODE, ReleaseDC, SRCCOPY,
+        SelectObject,
     };
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -158,15 +165,95 @@ mod win {
         CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateMutexW, CreateProcessW, PROCESS_INFORMATION,
         ResumeThread, STARTUPINFOW, TerminateProcess,
     };
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN,
+        GetSystemMetrics, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetProcessDPIAware,
     };
     use windows::core::{PCWSTR, PWSTR};
+
+    static DPI_INIT: Once = Once::new();
+
+    /// Switch the process to Per-Monitor DPI Awareness V2 so `GetSystemMetrics` and
+    /// `EnumDisplayMonitors` report true physical pixels instead of scaled logical sizes.
+    pub fn enable_dpi_awareness() {
+        DPI_INIT.call_once(|| unsafe {
+            if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_err() {
+                let _ = SetProcessDPIAware();
+            }
+        });
+    }
+
+    #[derive(Debug, Clone)]
+    struct MonitorRect {
+        name: String,
+        primary: bool,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    }
+
+    unsafe extern "system" fn enum_monitor_cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let list = unsafe { &mut *(data.0 as *mut Vec<MonitorRect>) };
+        let mut info: MONITORINFOEXW = unsafe { zeroed() };
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut _).as_bool() } {
+            let rc = info.monitorInfo.rcMonitor;
+            let w = rc.right - rc.left;
+            let h = rc.bottom - rc.top;
+            if w > 0 && h > 0 {
+                let nul = info
+                    .szDevice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szDevice.len());
+                let name = String::from_utf16_lossy(&info.szDevice[..nul]);
+                let primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                list.push(MonitorRect {
+                    name,
+                    primary,
+                    x: rc.left,
+                    y: rc.top,
+                    width: w,
+                    height: h,
+                });
+            }
+        }
+        BOOL(1)
+    }
+
+    fn enumerate_monitors() -> Vec<MonitorRect> {
+        enable_dpi_awareness();
+        let mut list: Vec<MonitorRect> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                HDC::default(),
+                None,
+                Some(enum_monitor_cb),
+                LPARAM(&mut list as *mut Vec<MonitorRect> as isize),
+            );
+        }
+        // Primary monitor first, then left-to-right, top-to-bottom.
+        list.sort_by(|a, b| {
+            b.primary
+                .cmp(&a.primary)
+                .then_with(|| a.x.cmp(&b.x))
+                .then_with(|| a.y.cmp(&b.y))
+        });
+        list
+    }
 
     fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
         s.as_ref().encode_wide().chain(Some(0)).collect()
@@ -428,17 +515,40 @@ mod win {
         Ok(())
     }
 
-    /// Capture the full virtual desktop (all monitors) as a base64 JPEG.
-    pub fn screenshot() -> Result<serde_json::Value, String> {
-        unsafe {
-            let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if w <= 0 || h <= 0 {
-                return Err("无法读取屏幕分辨率".to_string());
-            }
+    /// Capture either a specific monitor (`Some(index)`) or the full virtual desktop
+    /// across all monitors (`None`) in physical pixels as a base64 JPEG.
+    pub fn screenshot(monitor: Option<usize>) -> Result<serde_json::Value, String> {
+        enable_dpi_awareness();
+        let monitors = enumerate_monitors();
 
+        let (x, y, w, h, selected_index) = if let Some(idx) = monitor {
+            let m = monitors
+                .get(idx)
+                .ok_or_else(|| format!("显示器 #{} 不存在（当前共 {} 台显示器）", idx + 1, monitors.len()))?;
+            (m.x, m.y, m.width, m.height, Some(idx))
+        } else if !monitors.is_empty() {
+            let min_x = monitors.iter().map(|m| m.x).min().unwrap_or(0);
+            let min_y = monitors.iter().map(|m| m.y).min().unwrap_or(0);
+            let max_x = monitors.iter().map(|m| m.x + m.width).max().unwrap_or(0);
+            let max_y = monitors.iter().map(|m| m.y + m.height).max().unwrap_or(0);
+            (min_x, min_y, max_x - min_x, max_y - min_y, None)
+        } else {
+            unsafe {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                    None,
+                )
+            }
+        };
+
+        if w <= 0 || h <= 0 {
+            return Err("无法读取屏幕分辨率".to_string());
+        }
+
+        unsafe {
             let screen_dc = GetDC(None);
             if screen_dc.is_invalid() {
                 return Err("无法获取桌面 DC".to_string());
@@ -453,7 +563,8 @@ mod win {
             }
 
             let old = SelectObject(mem_dc, bmp);
-            let blt_ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY);
+            let rop = ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0);
+            let blt_ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, rop);
             SelectObject(mem_dc, old);
 
             let mut bmi = BITMAPINFO {
@@ -498,7 +609,29 @@ mod win {
                 rgb.push(px[0]); // B
             }
             let data = encode_bounded_jpeg(&rgb, w as usize, h as usize)?;
-            Ok(serde_json::json!({ "mime": "image/jpeg", "data": data }))
+            let monitor_list: Vec<serde_json::Value> = monitors
+                .iter()
+                .enumerate()
+                .map(|(idx, m)| {
+                    serde_json::json!({
+                        "index": idx,
+                        "name": m.name,
+                        "primary": m.primary,
+                        "x": m.x,
+                        "y": m.y,
+                        "width": m.width,
+                        "height": m.height,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "mime": "image/jpeg",
+                "data": data,
+                "width": w,
+                "height": h,
+                "monitor": selected_index,
+                "monitors": monitor_list,
+            }))
         }
     }
 
@@ -518,7 +651,7 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{Games, SingleInstance, power, press_key, screenshot, type_text};
+pub use win::{Games, SingleInstance, enable_dpi_awareness, power, press_key, screenshot, type_text};
 
 #[cfg(test)]
 mod tests {
