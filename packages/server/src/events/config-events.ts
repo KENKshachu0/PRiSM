@@ -28,7 +28,7 @@ export async function readConfigRow(db: D1DatabaseLike, shopId: string, entity: 
 /** The effect taking a row from `before` to `after`, or `null` when nothing an event tells of would differ. */
 export function configEffect(entity: ConfigEntity, key: ConfigKey, name: string, before: ConfigRow | null, after: ConfigRow | null): ConfigEffect | null {
   if (before === null && after === null) return null;
-  if (before && after && !configChanges(entity, before, after).length) return null;
+  if (before && after && !configChanges(entity, before, after, key).length) return null;
   return { kind: "config", entity, key, name, before, after };
 }
 

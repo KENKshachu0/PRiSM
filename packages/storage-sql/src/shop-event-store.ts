@@ -1,7 +1,8 @@
-import { PrismDomainError, appSettingName, configAction, configChanges, type DeviceEvent, type EventEffect, type EventEffectRecord, type ShopEvent } from "@prism/core";
+import { PrismDomainError, appSettingName, configAction, configChanges, isDeclaredEffect, type DeclaredKind, type DeviceEvent, type EventEffect, type EventEffectRecord, type ShopEvent } from "@prism/core";
 import { billStatements } from "./bill-writes";
 import { assetDefinitionRow, maskedRedeemCode, presentRow, redeemCodeInserts, redeemCodeRow } from "./catalog-writes";
 import { configStatements } from "./config-writes";
+import { declaredRefusal, writeDeclared } from "./declared-writes";
 import { pricingEffectRow, pricingPlanRow, pricingScheduleStatements } from "./pricing-writes";
 import { insertEvent } from "./device-event-repository";
 import { assetHoldingDeleteStatements, assetHoldingUpsertStatements } from "./asset-holding-statements";
@@ -31,7 +32,7 @@ function playerOf(event: ShopEvent): string {
 /** A row of the shop's setup added, edited or removed. */
 function writeConfig(effect: Extract<EventEffect, { kind: "config" }>, event: ShopEvent, input: CreateSqlRepositoriesInput): Written {
   const { entity, key, name, before, after } = effect;
-  const changes = configChanges(entity, before, after);
+  const changes = configChanges(entity, before, after, key);
   const action = configAction(before, after);
   // A row left as it was is not written, and the event says nothing of it.
   if (action === "updated" && !changes.length) return { records: [], statements: [] };
@@ -48,7 +49,8 @@ type EffectWriter<Kind extends EventEffect["kind"]> = (
   input: CreateSqlRepositoriesInput,
 ) => Written | Promise<Written>;
 
-const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
+// Every effect is either declared in `@prism/core` or still written here: one in both, or in neither, does not compile.
+const effectWriters: { [Kind in Exclude<EventEffect["kind"], DeclaredKind>]: EffectWriter<Kind> } = {
   asset: (effect, event, input) => ({
     records: effect.changes.map(({ assetType, assetCode, delta, reason }) => {
       // The column this replaced refused anything but whole stored units.
@@ -59,13 +61,6 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       ...assetHoldingUpsertStatements(input, playerOf(event), effect.holdings.upserts),
       ...assetHoldingDeleteStatements(input.executor, playerOf(event), effect.holdings.deleteIds),
     ],
-  }),
-  claim: ({ claim }, _event, input) => ({
-    records: [{ kind: "claim", presentId: claim.presentId, codeId: claim.codeId }],
-    statements: [{
-      sql: `INSERT INTO present_claims (shop_id, id, player_id, present_id, code_id, claimed_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?)`,
-      params: [input.id(), claim.playerId, claim.presentId, claim.codeId, claim.claimedAt.toISOString()],
-    }],
   }),
   player: ({ player }, _event, input) => ({
     records: [{ kind: "player" }],
@@ -226,24 +221,6 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       ],
     };
   },
-  stock: ({ resourceId, changes }, _event, input) => {
-    const shop = sqlShop(input.executor);
-    const where = `shop_id = ${shop} AND resource_id = ? AND product_id = ?`;
-    return {
-      records: changes.map((change) => ({ kind: "stock" as const, resourceId, ...change })),
-      statements: changes.map((change): SqlStatement => {
-        const key = [resourceId, change.productId];
-        // Taking more than is left breaks the table's constraint, and with it the whole commit.
-        if ("delta" in change) return { sql: `UPDATE resource_shop_stock SET quantity = quantity + ? WHERE ${where}`, params: [change.delta, ...key] };
-        if (change.quantity === null) return { sql: `DELETE FROM resource_shop_stock WHERE ${where}`, params: key };
-        return {
-          sql: `INSERT INTO resource_shop_stock(shop_id, resource_id, product_id, quantity) VALUES (${shop}, ?, ?, ?)
-                ON CONFLICT(shop_id, resource_id, product_id) DO UPDATE SET quantity = excluded.quantity`,
-          params: [...key, change.quantity],
-        };
-      }),
-    };
-  },
   config: (effect, event, input) => writeConfig(effect, event, input),
   pricing_plan: ({ before, after }, event, input) => writeConfig({
     kind: "config", entity: "pricing_plan", key: { id: after.id }, name: after.name,
@@ -337,8 +314,9 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
   },
 };
 
-const write = (effect: EventEffect, event: ShopEvent, input: CreateSqlRepositoriesInput) =>
-  (effectWriters[effect.kind] as EffectWriter<EventEffect["kind"]>)(effect, event, input);
+const write = (effect: EventEffect, event: ShopEvent, input: CreateSqlRepositoriesInput) => (isDeclaredEffect(effect)
+  ? writeDeclared(effect, event, input)
+  : (effectWriters[effect.kind] as EffectWriter<Exclude<EventEffect["kind"], DeclaredKind>>)(effect, event, input));
 
 /** The effects that edit a row someone else may have changed meanwhile. */
 const ROW_EDITS: ReadonlySet<EventEffect["kind"]> = new Set(["config", "pricing_plan", "pricing_effect", "asset_definition", "present", "redeem_code", "app_setting"]);
@@ -375,10 +353,10 @@ export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShop
     try {
       await input.executor.batch(statements);
     } catch (error) {
+      const refused = declaredRefusal(commits.flatMap(({ effects }) => effects), error);
+      if (refused) throw refused;
       if (String((error as Error)?.message ?? error).includes("NOT NULL constraint failed: player_identities.player_id"))
         throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
-      if (String((error as Error)?.message ?? error).includes("resource_shop_stock_not_negative"))
-        throw new PrismDomainError("库存不足，请重新选购", "SHOP_OUT_OF_STOCK");
       if (commits.some(({ effects }) => effects.some((effect) => ROW_EDITS.has(effect.kind)))
         && String((error as Error)?.message ?? error).includes("UNIQUE constraint failed"))
         throw new PrismDomainError("刚刚有人改过这项设置，请刷新后重试", "CONFIG_CHANGED_MEANWHILE");

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { effectDeclarations } from "@prism/core";
 
 /**
  * Every change of what a shop keeps is the effect of an event. A table listed
@@ -12,9 +13,11 @@ import { relative, resolve } from "node:path";
  * see: it puts back what events had written.
  */
 const WRITERS = "storage-sql/src/";
+/** Where effects declare themselves: a row one inserts is written from there. */
+const DECLARATIONS = "core/src/effect-declarations.ts";
 const OWNED: Record<string, { writers: string[]; except?: Record<string, string> }> = {
   asset_holdings: { writers: [`${WRITERS}asset-holding-statements.ts`] },
-  present_claims: { writers: [`${WRITERS}shop-event-store.ts`] },
+  present_claims: { writers: [DECLARATIONS] },
   players: { writers: [`${WRITERS}shop-event-store.ts`] },
   player_identities: {
     writers: [`${WRITERS}shop-event-store.ts`],
@@ -160,7 +163,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     writers: [`${WRITERS}proof-writes.ts`],
     except: { "server/src/resources/self-service-gifts.ts": "drops refused purchases' screenshots once they are past keeping" },
   },
-  resource_shop_stock: { writers: [`${WRITERS}shop-event-store.ts`, `${WRITERS}config-writes.ts`] },
+  resource_shop_stock: { writers: [`${WRITERS}declared-writes.ts`, `${WRITERS}config-writes.ts`] },
 };
 
 const packages = resolve(import.meta.dir, "../..");
@@ -176,7 +179,8 @@ const sources = ["core", "application", "storage-sql", "adapter-d1", "adapter-sq
  */
 const writes = ({ path, text }: { path: string; text: string }, table: string) =>
   new RegExp(`(INSERT(\\s+OR\\s+\\w+)?\\s+INTO|DELETE\\s+FROM)\\s+${table}\\b|UPDATE\\s+${table}\\s+(AS\\s+\\w+\\s+)?SET\\b`, "i").test(text)
-  || (path === `${WRITERS}config-writes.ts` && new RegExp(`\\btable: "${table}"`).test(text));
+  || (path === `${WRITERS}config-writes.ts` && new RegExp(`\\btable: "${table}"`).test(text))
+  || (path === DECLARATIONS && new RegExp(`\\binsert: "${table}"`).test(text));
 
 test("what events own is written by their writers alone", () => {
   const strays = Object.entries(OWNED).flatMap(([table, { writers, except }]) => sources
@@ -190,4 +194,12 @@ test("every writer and exception listed still writes its table", () => {
     .filter((path) => !sources.some((source) => source.path === path && writes(source, table)))
     .map((path) => `${table}: ${path}`));
   expect(stale).toEqual([]);
+});
+
+test("custom effect SQL writes the tables the effects declare, no more and no fewer", () => {
+  const declared = Object.values(effectDeclarations).flatMap((declaration) => ("tables" in declaration.write ? declaration.write.tables : []));
+  const text = sources.find((source) => source.path === `${WRITERS}declared-writes.ts`)!.text;
+  // Table names come from the declaration itself for an insert, so only the custom statements name one outright.
+  const written = [...text.matchAll(/(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM|UPDATE)\s+([a-z_]+)/g)].map((match) => match[1]!);
+  expect([...new Set(written)].sort()).toEqual([...new Set<string>(declared)].sort());
 });

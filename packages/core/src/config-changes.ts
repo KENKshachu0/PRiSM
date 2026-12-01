@@ -1,7 +1,9 @@
 /**
  * What of a shop's setup is changed through events: each entity is a row someone edits. A change is that row before and after;
- * what the event keeps saying of it is which fields differ. A secret is only ever said to have changed.
+ * what the event keeps saying of it is which fields differ. A secret is kept as `***`, whatever it was.
  */
+import { configShape, type LooseRule, type LooseShape } from "./config-shapes";
+import { MASKED } from "./effect-declarations";
 
 export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings"
   | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "shop" | "billing_settings" | "identity_group" | "shop_setting";
@@ -11,7 +13,10 @@ export type ConfigRow = Readonly<Record<string, string | number | null>>;
 
 export type ConfigAction = "created" | "updated" | "deleted";
 
-/** One field that differs. `from` and `to` are left out where the side does not exist or is too big (`big`); a secret has neither. */
+/**
+ * One field that differs. `from` and `to` are left out where the side does not exist or is too big (`big`). A secret's are
+ * `***`; one recorded before they were kept has neither.
+ */
 export type ConfigFieldChange = { field: string; from?: unknown; to?: unknown; secret?: true; big?: true };
 
 /** The longest value, as JSON, an event keeps of one side of a field: its row has to stay within what the database takes. */
@@ -313,6 +318,40 @@ function parsed(value: unknown): unknown {
 
 type Sides = { before: unknown; after: unknown };
 
+/** A secret that changed: which sides had one, and nothing of what it was. */
+const secretChange = (field: string, { before, after }: Sides): ConfigFieldChange =>
+  ({ field, secret: true, ...(empty(before) ? {} : { from: MASKED }), ...(empty(after) ? {} : { to: MASKED }) });
+
+/** A value as a declared rule lets the log keep it: a key with no rule is a secret. */
+function ruled(value: unknown, rule: LooseRule | undefined): unknown {
+  if (!rule || rule.log === "mask") return empty(value) ? value : MASKED;
+  const under = (item: unknown, shape: LooseShape) => (isObject(item)
+    ? Object.fromEntries(Object.entries(item).filter(([key]) => shape[key]?.log !== "omit").map(([key, each]) => [key, ruled(each, shape[key])]))
+    : MASKED);
+  if (rule.each) return Array.isArray(value) ? value.map((item) => under(item, rule.each!)) : MASKED;
+  return rule.fields && value !== undefined ? under(value, rule.fields) : value;
+}
+
+/** The keys of a JSON column that differ, told by its declared shape. */
+function shapedChanges(shape: LooseShape, sides: Sides): ConfigFieldChange[] {
+  const before = isObject(sides.before) ? sides.before : {};
+  const after = isObject(sides.after) ? sides.after : {};
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap((key): ConfigFieldChange[] => {
+    const rule = shape[key];
+    const raw = { before: before[key], after: after[key] };
+    // Compared as stored, so that a masked value changing is still a change.
+    if (rule?.log === "omit" || same(raw.before, raw.after) || (empty(raw.before) && empty(raw.after))) return [];
+    if (!rule || rule.log === "mask") return [secretChange(key, raw)];
+    return [{ field: key, ...told("from", ruled(raw.before, rule)), ...told("to", ruled(raw.after, rule)) }];
+  });
+}
+
+/** One side of a change as the record keeps it. */
+function told(side: "from" | "to", value: unknown): Partial<ConfigFieldChange> {
+  if (value === undefined || empty(value)) return {};
+  return JSON.stringify(value).length > MAX_KEPT_LENGTH ? { big: true } : { [side]: value };
+}
+
 function compare(entity: ConfigEntity, path: string, key: string, sides: Sides, depth: number, secret: boolean): ConfigFieldChange[] {
   const { before, after } = sides;
   if (SILENT_KEYS[entity]?.has(key)) return [];
@@ -324,13 +363,9 @@ function compare(entity: ConfigEntity, path: string, key: string, sides: Sides, 
       depth - 1, secret || SECRET_KEY.test(each)));
   }
   if (same(before, after) || (empty(before) && empty(after))) return [];
-  if (secret) return [{ field: path, secret: true }];
+  if (secret) return [secretChange(path, sides)];
   if (configEntities[entity].fields[key]?.opaque) return [{ field: path, big: true }];
-  const kept = (side: "from" | "to", value: unknown) => {
-    const told = empty(value) ? undefined : withoutSecrets(value);
-    if (told === undefined) return {};
-    return JSON.stringify(told).length > MAX_KEPT_LENGTH ? { big: true as const } : { [side]: told };
-  };
+  const kept = (side: "from" | "to", value: unknown) => (empty(value) ? {} : told(side, withoutSecrets(value)));
   return [{ field: path, ...kept("from", before), ...kept("to", after) }];
 }
 
@@ -338,7 +373,11 @@ function compare(entity: ConfigEntity, path: string, key: string, sides: Sides, 
  * The fields that differ between a row before and after a change, secrets without their values. Nothing differing means
  * nothing happened. A JSON column's keys are told apart as `column.key`.
  */
-export function configChanges(entity: ConfigEntity, before: ConfigRow | null, after: ConfigRow | null): ConfigFieldChange[] {
+export function configChanges(
+  entity: ConfigEntity, before: ConfigRow | null, after: ConfigRow | null,
+  /** The row's key, which says what shape its JSON goes by. */
+  key?: Readonly<Record<string, string>>,
+): ConfigFieldChange[] {
   return Object.entries(configEntities[entity].fields).flatMap(([column, field]) => {
     // A column left out of `after` is not being written.
     if (before && after && !(column in after)) return [];
@@ -348,7 +387,8 @@ export function configChanges(entity: ConfigEntity, before: ConfigRow | null, af
     if (field.json === undefined) {
       return compare(entity, column, column, sides, 0, !!field.secret);
     }
-    const changes = compare(entity, "", column, sides, field.json, !!field.secret);
+    const shape = configShape(entity, key, column);
+    const changes = shape ? shapedChanges(shape, sides) : compare(entity, "", column, sides, field.json, !!field.secret);
     return changes.map((change) => ({ ...change, field: change.field ? `${column}.${change.field}` : column }));
   });
 }
@@ -375,7 +415,8 @@ function said(entity: ConfigEntity, change: ConfigFieldChange, action: ConfigAct
   const [column = "", ...keys] = change.field.split(".");
   const field = configEntities[entity].fields[column];
   const label = keys.length ? KEY_LABELS[keys[0]!] ?? keys[0]! : field?.label ?? column;
-  if (change.secret) return `${label}改过`;
+  // A secret says whether one was there and is now, never what it was.
+  if (change.secret) return change.from === undefined && change.to === undefined ? `${label}改过` : `${label} ${change.from ?? "空"} → ${change.to ?? "空"}`;
   if (action !== "updated" || change.big || field?.ref || keys.at(-1)?.endsWith("Id")) return label;
   const from = readable(change.from, field);
   const to = readable(change.to, field);

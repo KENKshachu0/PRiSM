@@ -4,6 +4,7 @@ import type { DeviceEvent, DeviceEventVia } from "./device-events";
 import { yuanOf, type Cents } from "./money";
 import type { PricingConfig } from "./pricing-config";
 import type { Present, PresentClaim, RedeemCode } from "./redeem";
+import type { DeclaredEffectRecord } from "./effect-declarations";
 import type { Session } from "./session";
 import type { PlayerCheckout, SettlementRecord } from "./settlement";
 import type { Player, PlayerStatus, PricingCapHistoryEntry, PricingHistoryEntry } from "./storage-ports";
@@ -168,9 +169,10 @@ export type PaymentReceipt = {
 
 /** What an event keeps saying one of its effects did. One asset effect leaves a record per change. */
 export type EventEffectRecord =
+  /** The effects declared in `effect-declarations.ts`; theirs are made from the declaration. */
+  | DeclaredEffectRecord
   /** `delta` is in stored units; `reason` tells the changes of one event apart, such as a coupon from the payment. */
   | { kind: "asset"; assetType: string; assetCode: string; delta: number; reason: string }
-  | { kind: "claim"; presentId: string; codeId: string | null }
   | { kind: "player" }
   | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
   | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string }
@@ -187,8 +189,6 @@ export type EventEffectRecord =
   | { kind: "seat"; resourceId: string | null; leftResourceId: string | null }
   | { kind: "bill"; checkoutId: string }
   | { kind: "proofs"; orderId: string; count: number }
-  /** One stock effect leaves a record per product. */
-  | ({ kind: "stock"; resourceId: string } & StockChange)
   /** Which fields differ; never a secret's value. `id` is the row's key, its parts joined by `/`. */
   | { kind: "config"; entity: ConfigEntity; id: string; name: string; action: ConfigAction; changes: readonly ConfigFieldChange[] }
   | { kind: "pricing_schedule"; changeId: string; name: string; action: PricingScheduleStep["action"] }

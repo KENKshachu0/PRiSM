@@ -1,5 +1,12 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import type { DeviceEvent, EffectLabelContext } from "@prism/core";
+import { declaredRefs, type DeviceEvent, type EffectLabelContext, type EventEffectRecord } from "@prism/core";
+
+/** The resources an effect's record points at. The kinds named here are those not declared yet. */
+export function effectResourceIds(effect: EventEffectRecord): string[] {
+  if (effect.kind === "seat") return [effect.resourceId, effect.leftResourceId].filter((id): id is string => Boolean(id));
+  if (effect.kind === "receipt_closed" || effect.kind === "kiosk_cart" || effect.kind === "occupancy") return [effect.resourceId];
+  return declaredRefs(effect, "resource");
+}
 
 /**
  * Batch-resolves human-readable names (assets, presents, pricing plans, resources)
@@ -13,27 +20,14 @@ export async function resolveEffectLabelContext(
   existingResourceNames?: ReadonlyMap<string, string>,
 ): Promise<EffectLabelContext> {
   const hasAssetEffects = events.some((event) => event.effects?.some((effect) => effect.kind === "asset"));
-  const presentIds = [...new Set(
-    events.flatMap((event) =>
-      (event.effects ?? []).flatMap((effect) => (effect.kind === "claim" ? [effect.presentId] : [])),
-    ),
-  )];
+  const presentIds = [...new Set(events.flatMap((event) => (event.effects ?? []).flatMap((effect) => declaredRefs(effect, "present"))))];
   const planIds = [...new Set(
     events.flatMap((event) =>
       (event.effects ?? []).flatMap((effect) => (effect.kind === "visit" && effect.planId ? [effect.planId] : [])),
     ),
   )];
-  const missingResourceIds = [...new Set(
-    events.flatMap((event) =>
-      (event.effects ?? []).flatMap((effect) => {
-        if (effect.kind === "seat") {
-          return [effect.resourceId, effect.leftResourceId].filter((id): id is string => Boolean(id));
-        }
-        if (effect.kind === "stock" || effect.kind === "receipt_closed" || effect.kind === "kiosk_cart" || effect.kind === "occupancy") return [effect.resourceId];
-        return [];
-      }),
-    ),
-  )].filter((id) => !existingResourceNames?.has(id));
+  const missingResourceIds = [...new Set(events.flatMap((event) => (event.effects ?? []).flatMap(effectResourceIds)))]
+    .filter((id) => !existingResourceNames?.has(id));
 
   const [assetRows, presentRows, planRows, resourceRows] = await Promise.all([
     hasAssetEffects

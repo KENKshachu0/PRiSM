@@ -21,14 +21,29 @@ describe("config changes", () => {
       ...configChanges("capability", null, { config_json: '{"nested":[{"password":"p4ss","name":"kept"}]}' }),
     ];
     expect(changes).toEqual([
-      { field: "config_json.channel", secret: true },
-      { field: "secret_json", secret: true },
-      { field: "credential_hash", secret: true },
+      { field: "config_json.channel", secret: true, from: "***", to: "***" },
+      { field: "secret_json", secret: true, from: "***", to: "***" },
+      { field: "credential_hash", secret: true, from: "***", to: "***" },
       { field: "value_json.url", to: "http://ha" },
-      { field: "value_json.token", secret: true },
+      { field: "value_json.token", secret: true, to: "***" },
       { field: "config_json.nested", to: [{ name: "kept" }] },
     ]);
     expect(JSON.stringify(changes)).not.toMatch(/sealed|hash-|-channel|p4ss/);
+  });
+
+  test("keeps of a declared shape only what it says to, and masks a key it does not declare", () => {
+    const hinata = { device_id: "m1", capability: "hinata_io" };
+    const changes = configChanges("capability",
+      { config_json: JSON.stringify({ transport: "external", keys: [], channel: "m_old" }) },
+      { config_json: JSON.stringify({ transport: "embedded", keys: [{ id: "k", name: "开始", key: 13, pin: "9999" }], channel: "m_new", privateKey: "pk-never-declared" }) },
+      hinata);
+    expect(changes).toEqual([
+      { field: "config_json.transport", from: "external", to: "embedded" },
+      { field: "config_json.keys", to: [{ id: "k", name: "开始", key: 13, pin: "***" }] },
+      { field: "config_json.channel", secret: true, from: "***", to: "***" },
+      { field: "config_json.privateKey", secret: true, to: "***" },
+    ]);
+    expect(JSON.stringify(changes)).not.toMatch(/m_old|m_new|pk-never-declared|9999/);
   });
 
   test("names a field too big to keep without its values", () => {
@@ -53,6 +68,11 @@ describe("config changes", () => {
       kind: "config", entity: "capability", id: "r/hinata_io", name: "娃娃机 · 刷卡", action: "updated",
       changes: [{ field: "secret_json", secret: true }, { field: "config_json.products", from: [], to: [] }],
     })).toBe("修改能力「娃娃机 · 刷卡」：密钥改过、商品");
+    // Which side had one is said, never what it was. A record kept before that reads as above.
+    expect(text({
+      kind: "config", entity: "shop_setting", id: "ai.model", name: "大模型", action: "updated",
+      changes: [{ field: "value_json.apiKey", secret: true, from: "***", to: "***" }, { field: "value_json.clientSecret", secret: true, to: "***" }],
+    })).toBe("修改设置「大模型」：接口密钥 *** → ***、应用密钥 空 → ***");
     expect(text({ kind: "config", entity: "node", id: "n", name: "控制器", action: "deleted", changes: [] })).toBe("删除硬件节点「控制器」");
   });
 });

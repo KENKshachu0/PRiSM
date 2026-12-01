@@ -103,7 +103,7 @@ describe("editing a shop's setup is an event", () => {
     expect(lines(renamed)).toEqual(["修改资源「夹娃娃机」：名称 1 号机 → 夹娃娃机、启用 开 → 关"]);
 
     expect((await call("PATCH", `/machines/${id}`, { hinataPassword: "another" })).status).toBe(200);
-    expect(lines(one())).toEqual(["修改能力「夹娃娃机 · 刷卡 · HINATA IO」：密钥改过"]);
+    expect(lines(one())).toEqual(["修改能力「夹娃娃机 · 刷卡 · HINATA IO」：密钥 *** → ***"]);
 
     expect(keptSecrets()).toEqual([]);
     expect(JSON.stringify(sqlite.query("SELECT effects_json, payload_json FROM shop_events").all())).not.toMatch(/p@ss-word|ha-secret-token|another/);
@@ -233,7 +233,7 @@ describe("editing a shop's setup is an event", () => {
     expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "" } })).status).toBe(200);
     expect(told()).toEqual([]);
     expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "sk-another-secret" } })).status).toBe(200);
-    expect(lines(one())).toEqual(["修改设置「大模型」：接口密钥改过"]);
+    expect(lines(one())).toEqual(["修改设置「大模型」：接口密钥 *** → ***"]);
     expect((await call("PUT", `${shop}/staff/model`, { model: null })).status).toBe(200);
     expect(lines(one())).toEqual(["新增设置「付款凭证自动核验」", "删除设置「大模型」"]);
 
@@ -308,7 +308,7 @@ describe("editing a shop's setup is an event", () => {
     expect(one().name).toBe("node.created");
     const nodeId = node.body.node.id as string;
     expect((await call("PATCH", `/nodes/${nodeId}`, { shopId: "shop", rotateToken: true })).status).toBe(200);
-    expect(lines(one())).toEqual(["修改硬件节点「吧台控制器」：接入凭据改过"]);
+    expect(lines(one())).toEqual(["修改硬件节点「吧台控制器」：接入凭据 *** → ***"]);
     expect(keptSecrets()).toEqual([]);
     expect((await call("DELETE", `/nodes/${nodeId}?shopId=shop`)).status).toBe(200);
     expect(lines(one())).toEqual(["删除硬件节点「吧台控制器」"]);

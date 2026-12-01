@@ -8,7 +8,7 @@ import {
   type EventLogCategory,
 } from "@prism/core";
 import { createDeviceEventRepository, RECORDED_HISTORY_EVENT } from "@prism/storage-sql";
-import { resolveEffectLabelContext } from "./effect-context.js";
+import { effectResourceIds, resolveEffectLabelContext } from "./effect-context.js";
 import { jsonError } from "../http.js";
 
 export type OperationHistoryCategory = "all" | EventLogCategory;
@@ -136,19 +136,11 @@ export async function presentOperationEvents(
   currentDeviceId?: string,
 ) {
   const page = events.slice(0, limit);
-  const effectResourceIds = page.flatMap((event) =>
-    (event.effects ?? []).flatMap((effect) =>
-      effect.kind === "seat"
-        ? [effect.resourceId, effect.leftResourceId]
-        : effect.kind === "stock" || effect.kind === "receipt_closed" || effect.kind === "kiosk_cart" || effect.kind === "occupancy"
-          ? [effect.resourceId]
-          : [],
-    ),
-  );
+  const pointedAt = page.flatMap((event) => (event.effects ?? []).flatMap(effectResourceIds));
   const resourceIds = [...new Set(
     [
       ...page.flatMap((event) => [event.deviceId, event.via?.resourceId ?? null]),
-      ...effectResourceIds,
+      ...pointedAt,
     ].filter((id): id is string => !!id),
   )];
   const names = new Map(
