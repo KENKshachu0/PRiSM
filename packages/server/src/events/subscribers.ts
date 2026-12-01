@@ -320,7 +320,13 @@ export const kioskStockSubscriber: AfterSubscriber<EventContext> = {
 export const shopChangedSubscriber: AfterSubscriber<EventContext> = {
   name: "shop-pages",
   when: "after",
-  wants: ["shop.changed"],
+  wants: [
+    "shop.changed",
+    // Scheduling a price change moves no price; one taking effect does.
+    "pricing_change.applied",
+    ...(["pricing_plan", "pricing_effect"] as const).flatMap((kind) =>
+      (["created", "updated", "archived", "restored"] as const).map((what) => `${kind}.${what}` as const)),
+  ],
   async run(context) {
     const { db, env, shopId } = context;
     await pagesChanged(env, shopId, { shop: true }, "shop");

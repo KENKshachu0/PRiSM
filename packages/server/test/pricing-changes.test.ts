@@ -3,12 +3,13 @@ import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
+import { describeEventEffects } from "@prism/core";
 import { createApp } from "../src/app.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { clearShopDependenciesCache } from "../src/middleware/tenant.js";
 import { sha256 } from "../src/crypto.js";
 import { mintResourceTicket } from "../src/routes/platform/resource-ticket.js";
-import { applyAllDuePricingChanges } from "../src/pricing-changes.js";
+import { applyAllDuePricingChanges, applyPricingChange } from "../src/pricing-changes.js";
 import type { Env } from "../src/bindings.js";
 
 const NOW = new Date().toISOString();
@@ -81,7 +82,18 @@ async function fixture() {
     sqlite.run("UPDATE pricing_changes SET effective_at=? WHERE status='pending'", [new Date(Date.now() - 1000).toISOString()]);
     clearShopDependenciesCache();
   };
-  return { sqlite, env, call, enter, activePlan, editable, timePasses };
+  let seen = (sqlite.query("SELECT COALESCE(MAX(rowid),0) AS n FROM shop_events").get() as { n: number }).n;
+  /** What the price list's events written since the last look say, each as its name, who, from where and its effects. */
+  const told = () => {
+    const rows = sqlite.query<{ rowid: number; name: string; staff_id: string | null; via: string | null; effects_json: string | null }, [number]>(
+      "SELECT rowid, name, staff_id, via, effects_json FROM shop_events WHERE rowid > ? AND capability = 'config' ORDER BY rowid").all(seen);
+    if (rows.length) seen = rows.at(-1)!.rowid;
+    return rows.map((row) => ({
+      name: row.name, staffId: row.staff_id, via: row.via,
+      effects: describeEventEffects(JSON.parse(row.effects_json ?? "[]")).map((effect) => effect.text),
+    }));
+  };
+  return { sqlite, env, call, enter, activePlan, editable, timePasses, told };
 }
 
 const withPrice = (config: any, yuan: number) => ({
@@ -134,6 +146,99 @@ describe("price list history", () => {
   });
 });
 
+describe("price list events", () => {
+  beforeEach(() => clearShopDependenciesCache());
+  afterEach(() => clearShopDependenciesCache());
+
+  it("is one event per direct edit, by whoever made it, and none when a save changes nothing", async () => {
+    const { sqlite, call, editable, told } = await fixture();
+    try {
+      expect((await call("PATCH", `${BASE}/night`, await editable("night"))).status).toBe(200);
+      expect(told()).toEqual([]);
+      expect((await call("PATCH", `${BASE}/night`, { ...await editable("night"), name: "夜场" })).status).toBe(200);
+      const [edit, ...rest] = told();
+      expect(rest).toEqual([]);
+      expect([edit!.name, edit!.staffId, edit!.via]).toEqual(["pricing_plan.updated", "account:owner-user", "merchant"]);
+      expect(edit!.effects).toEqual(["修改计费方案「夜场」：名称 night → 夜场"]);
+      // The default group and the resources still bill the plans they did.
+      expect((await call("POST", `${BASE}/night/archive`)).status).toBe(200);
+      expect(told().map((event) => event.name)).toEqual(["pricing_plan.archived"]);
+      expect(sqlite.query("SELECT status FROM pricing_configs WHERE id='night'").get()).toEqual({ status: "archived" });
+    } finally { sqlite.close(); }
+  });
+
+  it("keeps billing effects the same way", async () => {
+    const { sqlite, call, told } = await fixture();
+    try {
+      const effect = { name: "会员减免", type: "discount", scope: "unified", value: 5, consumable: false, limitPerDay: null };
+      const path = "/api/v1/shops/shop-code/staff/pricing-effects/member";
+      expect((await call("PUT", path, effect)).status).toBe(200);
+      expect((await call("PUT", path, effect)).status).toBe(200);
+      expect(told().map((event) => [event.name, event.staffId, event.effects])).toEqual([
+        ["pricing_effect.created", "account:owner-user", ["新增计费效果「会员减免」"]],
+      ]);
+      expect((await call("PUT", path, { ...effect, value: 8 })).status).toBe(200);
+      expect((await call("POST", `${path}/archive`)).status).toBe(200);
+      expect(told().map((event) => [event.name, event.effects])).toEqual([
+        ["pricing_effect.updated", ["修改计费效果「会员减免」：数值 5 → 8"]],
+        ["pricing_effect.archived", ["修改计费效果「会员减免」：状态 使用中 → 已归档"]],
+      ]);
+      expect(sqlite.query("SELECT value, status FROM pricing_effects WHERE id='member'").get()).toEqual({ value: 800, status: "archived" });
+    } finally { sqlite.close(); }
+  });
+
+  it("keeps a schedule's life: set, edited, and taking effect once however many find it due", async () => {
+    const { sqlite, env, call, editable, timePasses, told } = await fixture();
+    try {
+      const saved = await call("POST", `${BASE}/changes`, {
+        effectiveAt: inAnHour(), plans: [withPrice(await editable("night"), 10)], bindings: { groups: { music: "night" } },
+      });
+      expect(saved.status).toBe(201);
+      const [scheduled] = told();
+      expect([scheduled!.name, scheduled!.staffId]).toEqual(["pricing_change.scheduled", "account:owner-user"]);
+      expect(scheduled!.effects[0]).toStartWith("排定「");
+
+      // An edit made meanwhile to a plan the schedule leaves alone is carried into it, as an event of its own.
+      expect((await call("PATCH", `${BASE}/base`, withPrice(await editable("base"), 13))).status).toBe(200);
+      expect(told().map((event) => [event.name, event.staffId])).toEqual([
+        ["pricing_plan.updated", "account:owner-user"], ["pricing_change.updated", "account:owner-user"],
+      ]);
+
+      timePasses();
+      await Promise.all([1, 2, 3].map(() => applyPricingChange({ db: env.DB, env, shopId: "shop" }, saved.body.id)));
+      await applyAllDuePricingChanges(env);
+      const applied = told();
+      expect(applied).toHaveLength(1);
+      // Nobody did it: it was due.
+      expect([applied[0]!.name, applied[0]!.staffId, applied[0]!.via]).toEqual(["pricing_change.applied", null, null]);
+      expect(applied[0]!.effects).toEqual([
+        "修改计费方案「night」：时间规则", "修改资源组「音游区」：默认计费方案", expect.stringMatching(/^生效「.*的调价计划」$/),
+      ]);
+      expect(sqlite.query("SELECT default_pricing_config_id AS plan FROM resource_groups WHERE id='music'").get()).toEqual({ plan: "night" });
+      expect(sqlite.query("SELECT status, release_id = (SELECT release_id FROM pricing_release_heads WHERE shop_id='shop') AS current FROM pricing_changes WHERE id=?").get(saved.body.id))
+        .toEqual({ status: "applied", current: 1 });
+    } finally { sqlite.close(); }
+  });
+
+  it("is one thing that happened when applied at once, and says when a schedule is called off", async () => {
+    const { sqlite, call, editable, told } = await fixture();
+    try {
+      const now = await call("POST", `${BASE}/changes`, { effectiveAt: null, plans: [withPrice(await editable("base"), 14)] });
+      expect(now.body.status).toBe("applied");
+      const [applied, ...rest] = told();
+      expect(rest).toEqual([]);
+      expect([applied!.name, applied!.staffId, applied!.via]).toEqual(["pricing_change.applied", "account:owner-user", "merchant"]);
+      expect(applied!.effects[0]).toBe("修改计费方案「base」：时间规则");
+
+      const later = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [withPrice(await editable("base"), 15)] });
+      told();
+      expect((await call("POST", `${BASE}/changes/${later.body.id}/cancel`)).status).toBe(200);
+      expect(told().map((event) => [event.name, event.staffId, event.effects[0]!.slice(0, 3)]))
+        .toEqual([["pricing_change.cancelled", "account:owner-user", "取消「"]]);
+    } finally { sqlite.close(); }
+  });
+});
+
 describe("scheduled price changes", () => {
   beforeEach(() => clearShopDependenciesCache());
   afterEach(() => clearShopDependenciesCache());
@@ -173,7 +278,7 @@ describe("scheduled price changes", () => {
     try {
       await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [withPrice(await editable("base"), 15)] });
       timePasses();
-      await applyAllDuePricingChanges(env.DB);
+      await applyAllDuePricingChanges(env);
       expect((sqlite.query("SELECT status FROM pricing_changes WHERE source='schedule'").get() as any).status).toBe("applied");
     } finally { sqlite.close(); }
   });

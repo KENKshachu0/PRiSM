@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { PricingEffect, PricingEffectRepository } from "@prism/core";
 import { createStaffPricingEffectService } from "../src/index";
+import { pricingEvents } from "./memory-pricing";
 
 class MemoryPricingEffectRepository implements PricingEffectRepository {
   saved: PricingEffect[] = [];
@@ -23,6 +24,7 @@ describe("createStaffPricingEffectService", () => {
     const pricingEffects = new MemoryPricingEffectRepository();
     const service = createStaffPricingEffectService({
       pricingEffects,
+      events: pricingEvents(pricingEffects),
       id: () => "effect-1",
     });
 
@@ -62,6 +64,7 @@ describe("createStaffPricingEffectService", () => {
     const pricingEffects = new MemoryPricingEffectRepository();
     const service = createStaffPricingEffectService({
       pricingEffects,
+      events: pricingEvents(pricingEffects),
       id: () => "unused",
     });
     await pricingEffects.save({

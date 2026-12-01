@@ -1,6 +1,7 @@
 import { PrismDomainError, configAction, configChanges, type DeviceEvent, type EventEffect, type EventEffectRecord, type ShopEvent } from "@prism/core";
 import { billStatements } from "./bill-writes";
 import { configStatements } from "./config-writes";
+import { pricingEffectRow, pricingPlanRow, pricingScheduleStatements } from "./pricing-writes";
 import { insertEvent } from "./device-event-repository";
 import { assetHoldingDeleteStatements, assetHoldingUpsertStatements } from "./asset-holding-statements";
 import { proofStatements } from "./proof-writes";
@@ -24,6 +25,19 @@ type Written = { records: EventEffectRecord[]; statements: SqlStatement[] };
 function playerOf(event: ShopEvent): string {
   if (!event.playerId) throw new Error(`Event ${event.name} changes a player but names none.`);
   return event.playerId;
+}
+
+/** A row of the shop's setup added, edited or removed. */
+function writeConfig(effect: Extract<EventEffect, { kind: "config" }>, event: ShopEvent, input: CreateSqlRepositoriesInput): Written {
+  const { entity, key, name, before, after } = effect;
+  const changes = configChanges(entity, before, after);
+  const action = configAction(before, after);
+  // A row left as it was is not written, and the event says nothing of it.
+  if (action === "updated" && !changes.length) return { records: [], statements: [] };
+  return {
+    records: [{ kind: "config", entity, id: Object.values(key).join("/"), name, action, changes }],
+    statements: configStatements(sqlShop(input.executor), effect, event.occurredAt),
+  };
 }
 
 /** How one kind of effect is carried out, and what its event keeps saying of it. */
@@ -229,17 +243,19 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       }),
     };
   },
-  config: (effect, event, input) => {
-    const { entity, key, name, before, after } = effect;
-    const changes = configChanges(entity, before, after);
-    const action = configAction(before, after);
-    // A row left as it was is not written, and the event says nothing of it.
-    if (action === "updated" && !changes.length) return { records: [], statements: [] };
-    return {
-      records: [{ kind: "config", entity, id: Object.values(key).join("/"), name, action, changes }],
-      statements: configStatements(sqlShop(input.executor), effect, event.occurredAt),
-    };
-  },
+  config: (effect, event, input) => writeConfig(effect, event, input),
+  pricing_plan: ({ before, after }, event, input) => writeConfig({
+    kind: "config", entity: "pricing_plan", key: { id: after.id }, name: after.name,
+    before: before && pricingPlanRow(before), after: pricingPlanRow(after),
+  }, event, input),
+  pricing_effect: ({ before, after }, event, input) => writeConfig({
+    kind: "config", entity: "pricing_effect", key: { id: after.id }, name: after.name,
+    before: before && pricingEffectRow(before), after: pricingEffectRow(after),
+  }, event, input),
+  pricing_schedule: (effect, event, input) => ({
+    records: [{ kind: "pricing_schedule", changeId: effect.changeId, name: effect.name, action: effect.step.action }],
+    statements: pricingScheduleStatements(sqlShop(input.executor), effect, event.occurredAt),
+  }),
   receipt_closed: ({ resourceId, userId }, _event, input) => ({
     records: [{ kind: "receipt_closed", resourceId }],
     statements: [{
@@ -337,7 +353,7 @@ export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShop
         throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
       if (String((error as Error)?.message ?? error).includes("resource_shop_stock_not_negative"))
         throw new PrismDomainError("库存不足，请重新选购", "SHOP_OUT_OF_STOCK");
-      if (commits.some(({ effects }) => effects.some((effect) => effect.kind === "config"))
+      if (commits.some(({ effects }) => effects.some((effect) => effect.kind === "config" || effect.kind === "pricing_plan" || effect.kind === "pricing_effect"))
         && String((error as Error)?.message ?? error).includes("UNIQUE constraint failed"))
         throw new PrismDomainError("刚刚有人改过这项设置，请刷新后重试", "CONFIG_CHANGED_MEANWHILE");
       throw sessionWriteError(error);

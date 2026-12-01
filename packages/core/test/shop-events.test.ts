@@ -38,6 +38,7 @@ describe("self-declared event effect descriptors", () => {
       { kind: "receipt_closed", resourceId: "k1" },
       { kind: "identity_conversion", sourceProvider: "qq", targetProvider: "onebot" },
       { kind: "config", entity: "resource", id: "m1", name: "1 号机", action: "updated", changes: [{ field: "name", from: "旧名", to: "1 号机" }] },
+      { kind: "pricing_schedule", changeId: "c1", name: "2026-12-05 10:00 的调价计划", action: "applied" },
     ];
 
     // Verify exhaustive coverage of all descriptor keys
@@ -66,6 +67,7 @@ describe("self-declared event effect descriptors", () => {
       ["receipt_closed", "兑换小票", "前台小卖铺 的小票已看过"],
       ["identity_conversion", "身份类型转换", "qq 身份改为 onebot"],
       ["config", "配置修改", "修改资源「1 号机」：名称 旧名 → 1 号机"],
+      ["pricing_schedule", "调价计划", "生效「2026-12-05 10:00 的调价计划」"],
     ]);
 
     expect(described[0]!.template).toBe("{asset} {delta}");

@@ -121,7 +121,7 @@ describe("editing a shop's setup is an event", () => {
     expect(rotated.effects.map((effect) => [effect.entity, effect.action])).toEqual([
       ["capability", "updated"], ["api_token", "updated"], ["api_token", "created"],
     ]);
-    expect(lines(rotated)).toContain("修改接入密钥「店铺 Bot」：状态 active → revoked");
+    expect(lines(rotated)).toContain("修改接入密钥「店铺 Bot」：状态 有效 → 已撤销");
     expect(keptSecrets()).toEqual([]);
 
     expect((await call("DELETE", `/machines/${id}`)).status).toBe(200);

@@ -744,7 +744,7 @@ export function createLocalServer(
 
   // No cron here: scheduled price changes are swept every minute instead.
   const sweep = setInterval(() => {
-    applyAllDuePricingChanges(d1).catch(() => undefined);
+    applyAllDuePricingChanges(env).catch(() => undefined);
   }, 60_000);
   (sweep as { unref?: () => void }).unref?.();
 

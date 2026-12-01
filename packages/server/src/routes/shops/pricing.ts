@@ -14,22 +14,20 @@ import { applyDuePricingChanges, ensurePricingBaseline, pricingActor, readCurren
  * the history, and into every scheduled change that had left it alone. The
  * response says which scheduled changes will override it instead.
  */
-async function directEdit<T>(c: Context<AppBindings>, staffId: string | null, edit: () => Promise<T>) {
+async function directEdit<T>(c: Context<AppBindings>, staffId: string, edit: () => Promise<T>) {
   const shop = getShop(c);
-  await applyDuePricingChanges(c.env.DB, shop.id);
+  const pricing = { db: c.env.DB, env: c.env, shopId: shop.id };
+  await applyDuePricingChanges(pricing);
   await ensurePricingBaseline(c.env.DB, shop.id);
   const before = await readCurrentSnapshot(c.env.DB, shop.id);
   const result = await edit();
-  const pendingConflicts = await syncDirectEdit(c.env.DB, shop.id, before);
+  const pendingConflicts = await syncDirectEdit(pricing, before, { staffId });
   await recordPricingChange(c.env.DB, shop.id, {
     source: "edit",
     actor: await pricingActor(c.env.DB, shop.id, { userId: c.get("user")?.id ?? null, staffId }),
   });
   return { result, pendingConflicts };
 }
-
-const staffIdOf = (principal: unknown) =>
-  (principal as { staffId?: string }).staffId ?? null;
 
 export const pricingRouter = new Hono<AppBindings>();
 
@@ -42,7 +40,7 @@ const relationsInput = z.object({
 pricingRouter.get("/", async (c) => {
   const shop = getShop(c);
   await staffPrincipal(c, shop, true);
-  await applyDuePricingChanges(c.env.DB, shop.id);
+  await applyDuePricingChanges({ db: c.env.DB, env: c.env, shopId: shop.id });
   const deps = getShopDeps(c);
   const configs = await deps.staffPricingCommands.listPricingConfigs();
   return c.json({ pricingConfigs: configs.map(toPricingConfigManagementView) });
@@ -100,12 +98,13 @@ pricingRouter.post("/", async (c) => {
   const principal = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
-  const { result: config, pendingConflicts } = await directEdit(c, staffIdOf(principal), () => deps.staffPricingCommands.createPricingConfig({
+  const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.createPricingConfig({
     kind: body.kind,
     name: body.name,
     enabled: body.enabled ?? true,
     provider: body.provider,
     relations: relationsInput.optional().parse(body.relations),
+    staffId: principal.staffId,
   }));
   return c.json({ pricingConfig: toPricingConfigManagementView(config), pendingConflicts }, 201);
 });
@@ -142,12 +141,13 @@ pricingRouter.patch("/:pricingConfigId", async (c) => {
   const principal = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
-  const { result: config, pendingConflicts } = await directEdit(c, staffIdOf(principal), () => deps.staffPricingCommands.updatePricingConfig({
+  const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.updatePricingConfig({
     pricingConfigId: c.req.param("pricingConfigId"),
     name: body.name,
     enabled: body.enabled,
     provider: body.provider,
     relations: relationsInput.optional().parse(body.relations),
+    staffId: principal.staffId,
   }));
   return c.json({ pricingConfig: toPricingConfigManagementView(config), pendingConflicts });
 });
@@ -157,8 +157,9 @@ pricingRouter.post("/:pricingConfigId/archive", async (c) => {
   const shop = getShop(c);
   const principal = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
-  const { result: config, pendingConflicts } = await directEdit(c, staffIdOf(principal), () => deps.staffPricingCommands.archivePricingConfig({
+  const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.archivePricingConfig({
     pricingConfigId: c.req.param("pricingConfigId"),
+    staffId: principal.staffId,
   }));
   return c.json({ pricingConfig: toPricingConfigManagementView(config), pendingConflicts });
 });
@@ -168,8 +169,9 @@ pricingRouter.post("/:pricingConfigId/restore", async (c) => {
   const shop = getShop(c);
   const principal = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
-  const { result: config, pendingConflicts } = await directEdit(c, staffIdOf(principal), () => deps.staffPricingCommands.restorePricingConfig({
+  const { result: config, pendingConflicts } = await directEdit(c, principal.staffId, () => deps.staffPricingCommands.restorePricingConfig({
     pricingConfigId: c.req.param("pricingConfigId"),
+    staffId: principal.staffId,
   }));
   return c.json({ pricingConfig: toPricingConfigManagementView(config), pendingConflicts });
 });

@@ -456,37 +456,6 @@ function createPricingEffectRepository(
   executor: SqlExecutor,
 ): PricingEffectRepository {
   return {
-    async save(effect) {
-      await executor.run(
-        `INSERT INTO pricing_effects (shop_id, id, name, type, scope, value, consumable, limit_per_day, active_at, expires_at, status, config_json)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           name = excluded.name,
-           type = excluded.type,
-           scope = excluded.scope,
-           value = excluded.value,
-           consumable = excluded.consumable,
-           limit_per_day = excluded.limit_per_day,
-           active_at = excluded.active_at,
-           expires_at = excluded.expires_at,
-           status = excluded.status,
-           config_json = excluded.config_json`,
-        [
-          effect.id,
-          effect.name,
-          effect.type,
-          effect.scope,
-          effect.value == null ? null : centsOf(effect.value),
-          effect.consumable ? 1 : 0,
-          effect.limitPerDay,
-          effect.activeAt?.toISOString() ?? null,
-          effect.expiresAt?.toISOString() ?? null,
-          effect.status ?? "active",
-          effect.config ? JSON.stringify(mapEffectConfigMoney(effect.config, centsOf)) : null,
-        ],
-      );
-    },
-
     async findById(effectId) {
       const row = await executor.first<PricingEffectRow>(
         `SELECT id, name, type, scope, value, consumable, limit_per_day, active_at, expires_at, status, config_json
@@ -883,30 +852,6 @@ function createPricingConfigRepository(
          AND v.version_id IN (SELECT value FROM json_each(r.version_ids_json)) ORDER BY v.config_id`, [releaseId]);
       return { id: release.id, timeZone: release.time_zone, configs: rows.map(toPricingConfig) };
     },
-    async save(config) {
-      await executor.run(
-        `INSERT INTO pricing_configs (shop_id, id, kind, name, enabled, status, provider_json, created_at, updated_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           kind = excluded.kind,
-           name = excluded.name,
-           enabled = excluded.enabled,
-           status = excluded.status,
-           provider_json = excluded.provider_json,
-           updated_at = excluded.updated_at`,
-        [
-          config.id,
-          config.kind,
-          config.name,
-          config.enabled ? 1 : 0,
-          config.status ?? "active",
-          JSON.stringify(serializePricingConfigProviderJson(config)),
-          config.createdAt.toISOString(),
-          config.updatedAt.toISOString(),
-        ],
-      );
-    },
-
     async findById(configId) {
       const row = await executor.first<PricingConfigRow>(
         `SELECT config_id AS id, kind, name, enabled, status, provider_json, created_at, updated_at, version_id, version FROM (SELECT v.* FROM pricing_config_versions v JOIN pricing_configs c ON c.shop_id=v.shop_id AND c.id=v.config_id WHERE v.shop_id = ${sqlShop(executor)} AND v.version=(SELECT MAX(x.version) FROM pricing_config_versions x WHERE x.shop_id=v.shop_id AND x.config_id=v.config_id)) WHERE config_id = ? LIMIT 1`,
@@ -1590,7 +1535,7 @@ function mapPricingProviderMoney(provider: PricingConfig["provider"], convert: (
   })) };
 }
 
-function mapEffectConfigMoney(config: Record<string, unknown>, convert: (value: number) => number): Record<string, unknown> {
+export function mapEffectConfigMoney(config: Record<string, unknown>, convert: (value: number) => number): Record<string, unknown> {
   return typeof config.minSubtotal === "number" ? { ...config, minSubtotal: convert(config.minSubtotal) } : config;
 }
 

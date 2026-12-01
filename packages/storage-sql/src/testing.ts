@@ -6,6 +6,8 @@ import {
   type PlayerCheckout,
   type PlayerIdentity,
   type PlayerStatus,
+  type PricingConfig,
+  type PricingEffect,
   type PricingCapHistoryEntry,
   type PricingHistoryEntry,
   type Session,
@@ -23,6 +25,12 @@ export const seedPlayerStatus = (repositories: SqlRepositories, playerId: string
   seed(repositories, [{ kind: "player_update", status }], playerId);
 export const seedIdentity = (repositories: SqlRepositories, { playerId, provider, subject, createdAt }: PlayerIdentity) =>
   seed(repositories, [{ kind: "player_identity", action: "bind", provider, subject, createdAt }], playerId);
+
+/** A plan as saving it leaves it: added, or edited into this. */
+export const seedPricingConfig = async (repositories: SqlRepositories, config: PricingConfig) =>
+  seed(repositories, [{ kind: "pricing_plan", before: await repositories.pricingConfigs.findById(config.id), after: config }]);
+export const seedPricingEffect = async (repositories: SqlRepositories, effect: PricingEffect) =>
+  seed(repositories, [{ kind: "pricing_effect", before: await repositories.pricingEffects.findById(effect.id), after: effect }]);
 
 /** A transition as the orchestrator commits one. */
 export const commitTransition = (repositories: SqlRepositories, { close, create }: SessionTransitionWrite) =>

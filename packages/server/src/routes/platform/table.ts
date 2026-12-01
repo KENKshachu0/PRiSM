@@ -29,7 +29,7 @@ export type { TableConfig } from "../../resources/capabilities/catalog.js";
 /** The table's plan and size; its size is the resource's capacity. */
 async function tableConfig(c: Pick<C, "env">, machine: ScannedResource, known?: Resource | null) {
   // A due scheduled price change may switch the table's plan: put it in place first.
-  await applyDuePricingChanges(c.env.DB, machine.shop_id);
+  await applyDuePricingChanges({ db: c.env.DB, env: c.env, shopId: machine.shop_id });
   const device = known ?? await loadResource(c.env.DB, machine.shop_id, machine.id);
   const config = device ? tableConfigOf(device) : null;
   return device && config ? { ...config, capacity: device.capacity } : null;

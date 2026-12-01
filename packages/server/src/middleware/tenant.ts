@@ -284,7 +284,7 @@ export function createShopDependencies(input: {
   // A scheduled price change that is due is put in place before anything reads
   // or starts a resource's billing, so entering after the moment always gets
   // the new prices, whether or not a timer has fired yet.
-  const dueChanges = () => applyDuePricingChanges(input.db, shopId, now());
+  const dueChanges = () => applyDuePricingChanges({ db: input.db, env: input.env ?? ({ DB: input.db } as Env), shopId }, now());
   const resourceBilling: typeof billingByResource = {
     ...billingByResource,
     planOf: async (resourceId) => (await dueChanges(), billingByResource.planOf(resourceId)),
@@ -478,11 +478,13 @@ export function createShopDependencies(input: {
 
   const staffPricingEffectCommands = createStaffPricingEffectService({
     pricingEffects: repos.pricingEffects,
+    events: repos.events,
     id,
   });
 
   const staffPricingCommands = createStaffPricingService({
     pricingConfigs: repos.pricingConfigs,
+    events: repos.events,
     planUsers: async (planId) => [
       ...(await resourcePlanUsers(input.db, shopId, planId)),
       ...(await pendingPlanUsers(input.db, shopId, planId, input.shop.time_zone || "UTC")),

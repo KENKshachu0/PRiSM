@@ -1,26 +1,37 @@
-import type { PricingEffect, PricingEffectRepository } from "@prism/core";
+import type { PricingEffect, PricingEffectRepository, ShopEventStore } from "@prism/core";
 import { PrismDomainError, quantizeMoney } from "@prism/core";
+import { commitSetupEdit, unchanged } from "./config-commit";
 
 export type StaffPricingEffectServiceDependencies = {
   pricingEffects: PricingEffectRepository;
+  events: ShopEventStore;
   id: () => string;
 };
 
 export type StaffSavePricingEffectInput = Omit<PricingEffect, "id" | "status"> & {
   id?: string;
   status?: PricingEffect["status"];
+  /** Who asked, for the event. */
+  staffId?: string | null;
 };
 
 export type StaffPricingEffectService = {
   savePricingEffect(input: StaffSavePricingEffectInput): Promise<PricingEffect>;
-  archivePricingEffect(input: { effectId: string }): Promise<PricingEffect>;
-  restorePricingEffect(input: { effectId: string }): Promise<PricingEffect>;
+  archivePricingEffect(input: { effectId: string; staffId?: string | null }): Promise<PricingEffect>;
+  restorePricingEffect(input: { effectId: string; staffId?: string | null }): Promise<PricingEffect>;
   listPricingEffects(): Promise<PricingEffect[]>;
 };
 
 export function createStaffPricingEffectService(
   dependencies: StaffPricingEffectServiceDependencies,
 ): StaffPricingEffectService {
+  async function save(event: string, before: PricingEffect | null, after: PricingEffect, staffId?: string | null) {
+    if (!before || !unchanged(before, after)) {
+      await commitSetupEdit(dependencies, { name: event, title: after.name, staffId }, { kind: "pricing_effect", before, after });
+    }
+    return after;
+  }
+
   return {
     async savePricingEffect(input) {
       const existing = input.id ? await dependencies.pricingEffects.findById(input.id) : null;
@@ -43,8 +54,7 @@ export function createStaffPricingEffectService(
           : input.config,
       };
 
-      await dependencies.pricingEffects.save(effect);
-      return effect;
+      return save(existing ? "pricing_effect.updated" : "pricing_effect.created", existing, effect, input.staffId);
     },
 
     async archivePricingEffect(input) {
@@ -53,8 +63,7 @@ export function createStaffPricingEffectService(
         throw new PrismDomainError("Pricing effect not found.", "PRICING_EFFECT_NOT_FOUND");
       }
       const archived: PricingEffect = { ...existing, status: "archived" };
-      await dependencies.pricingEffects.save(archived);
-      return archived;
+      return save("pricing_effect.archived", existing, archived, input.staffId);
     },
 
     async restorePricingEffect(input) {
@@ -63,8 +72,7 @@ export function createStaffPricingEffectService(
         throw new PrismDomainError("Pricing effect not found.", "PRICING_EFFECT_NOT_FOUND");
       }
       const restored: PricingEffect = { ...existing, status: "active" };
-      await dependencies.pricingEffects.save(restored);
-      return restored;
+      return save("pricing_effect.restored", existing, restored, input.staffId);
     },
 
     async listPricingEffects() {

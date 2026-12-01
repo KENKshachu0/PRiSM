@@ -1,4 +1,4 @@
-import type { D1BoundStatementLike, D1DatabaseLike } from "@prism/adapter-d1";
+import type { D1DatabaseLike } from "@prism/adapter-d1";
 import {
   diffPricingSnapshots,
   overlayPricingSnapshot,
@@ -6,13 +6,21 @@ import {
   reconcilePricingTarget,
   relationsOf,
   validatePricingSnapshot,
+  type EventEffect,
   type PricingBindings,
   type PricingChangeItem,
   type PricingConfig,
   type PricingReconcileNote,
+  type PricingScheduleOrigin,
+  type PricingScheduleStep,
   type PricingSnapshot,
 } from "@prism/core";
-import { serializePricingConfigProviderJson, toPricingConfig, type PricingConfigRow } from "@prism/storage-sql";
+import { pricingPlanRow, toPricingConfig, type PricingConfigRow } from "@prism/storage-sql";
+import type { Env } from "./bindings.js";
+import { configEffect, readConfigRow, type ConfigEditor } from "./events/config-events.js";
+import { currentOrigin, fromOrigin } from "./events/event-origin.js";
+import { shopRepositories } from "./events/shop-repositories.js";
+import { writableStaffOfAccount } from "./middleware/auth.js";
 import { liveSeatsSql } from "./resources/capabilities/table-occupancy.js";
 import { logger } from "./log.js";
 
@@ -21,9 +29,10 @@ import { logger } from "./log.js";
  * each resource group, resource and table uses, applied or scheduled. See
  * docs/pricing-changes.md.
  *
- * Plans are written to `pricing_configs` as before, so the version and release
- * triggers keep doing their work; this module records each change and holds
- * scheduled ones until they are due.
+ * What someone schedules, edits or calls off, and what a due change puts in
+ * place, is an event; plans are written to `pricing_configs` as its effects,
+ * so the version and release triggers keep doing their work. The list of what
+ * was applied is read off the plans and bindings afterwards and kept here.
  */
 
 const log = logger("pricing-changes");
@@ -31,6 +40,10 @@ const log = logger("pricing-changes");
 export type PricingChangeSource = "edit" | "schedule" | "restore" | "import" | "history";
 export type PricingChangeStatus = "pending" | "applied" | "cancelled" | "failed";
 export type PricingActor = { id: string; name: string | null } | null;
+/** A shop whose price list changes: where to write, and what hears of it. */
+export type PricingShop = { db: D1DatabaseLike; env: Env; shopId: string };
+/** Who a change is made by, for its event. A change taking effect on time is made by nobody. */
+export type PricingBy = { staffId?: string | null } | null;
 
 type ChangeRow = {
   shop_id: string;
@@ -101,16 +114,7 @@ export async function readBindingNames(db: D1DatabaseLike, shopId: string) {
 }
 
 function toRow(config: PricingConfig): PricingConfigRow {
-  return {
-    id: config.id,
-    kind: config.kind,
-    name: config.name,
-    enabled: config.enabled ? 1 : 0,
-    status: config.status ?? "active",
-    provider_json: JSON.stringify(serializePricingConfigProviderJson(config)),
-    created_at: config.createdAt.toISOString(),
-    updated_at: config.updatedAt.toISOString(),
-  };
+  return { id: config.id, ...pricingPlanRow(config) };
 }
 
 /** Whether saving `next` over `stored` would change what the version triggers look at. */
@@ -190,6 +194,36 @@ export async function projectedSnapshot(
   }
   return snapshot;
 }
+
+/** Commits what happens to the price list. With nobody asking, it is the shop's own doing and comes from nowhere. */
+async function commitPricing(
+  shop: PricingShop,
+  event: { id?: string; name: string; title: string; by: PricingBy; at: Date },
+  effects: readonly EventEffect[],
+): Promise<void> {
+  const commit = () => shopRepositories(shop).events.commit({
+    id: event.id ?? crypto.randomUUID(),
+    name: event.name,
+    capability: "config",
+    playerId: null,
+    ...(event.by?.staffId ? { staffId: event.by.staffId } : {}),
+    payload: { name: event.title },
+    occurredAt: event.at,
+  }, effects);
+  if (event.by) await commit();
+  else await fromOrigin({ ...currentOrigin(), via: null }, commit);
+}
+
+/** What the log calls a scheduled change: when it is due, on the shop's clock. */
+async function changeName(db: D1DatabaseLike, shopId: string, effectiveAt: string, timeZone?: string): Promise<string> {
+  const zone = timeZone ?? (await db.prepare(
+    "SELECT json_extract(value_json, '$.timeZone') AS zone FROM app_settings WHERE shop_id = ? AND key = 'store.profile'",
+  ).bind(shopId).first<{ zone: string | null }>())?.zone;
+  return `${formatLocal(effectiveAt, zone || "UTC")} 的调价计划`;
+}
+
+const scheduleEffect = (changeId: string, name: string, step: PricingScheduleStep): EventEffect =>
+  ({ kind: "pricing_schedule", changeId, name, step });
 
 // ---------------------------------------------------------------------------
 // Recording changes made directly
@@ -273,17 +307,17 @@ export async function ensurePricingBaseline(db: D1DatabaseLike, shopId: string, 
  * history and carried into scheduled changes, like an edit of a plan.
  */
 export async function recordBindingEdit<T>(
-  db: D1DatabaseLike,
-  shopId: string,
-  userId: string | null,
+  shop: PricingShop,
+  editor: ConfigEditor,
   edit: () => Promise<T>,
 ): Promise<T> {
-  await applyDuePricingChanges(db, shopId);
+  const { db, shopId } = shop;
+  await applyDuePricingChanges(shop);
   await ensurePricingBaseline(db, shopId);
   const before = await readCurrentSnapshot(db, shopId);
   const result = await edit();
-  await syncDirectEdit(db, shopId, before);
-  await recordPricingChange(db, shopId, { source: "edit", actor: await pricingActor(db, shopId, { userId }) });
+  await syncDirectEdit(shop, before, { staffId: await writableStaffOfAccount(db, shopId, editor) ?? `user:${editor.id}` });
+  await recordPricingChange(db, shopId, { source: "edit", actor: await pricingActor(db, shopId, { userId: editor.id }) });
   return result;
 }
 
@@ -296,11 +330,12 @@ export type PricingSyncConflict = { changeId: string; effectiveAt: string; plans
  * reported; so is one the edit would make invalid.
  */
 export async function syncDirectEdit(
-  db: D1DatabaseLike,
-  shopId: string,
+  shop: PricingShop,
   before: CurrentSnapshot,
+  by: PricingBy,
   now = new Date(),
 ): Promise<PricingSyncConflict[]> {
+  const { db, shopId } = shop;
   const pending = await pendingRows(db, shopId);
   if (!pending.length) return [];
   const after = await readCurrentSnapshot(db, shopId);
@@ -313,7 +348,7 @@ export async function syncDirectEdit(
   if (!changedPlans.length && !changedBindings.length) return [];
 
   const conflicts: PricingSyncConflict[] = [];
-  const statements: D1BoundStatementLike[] = [];
+  const effects: EventEffect[] = [];
   let base: CurrentSnapshot = after;
   for (const row of pending) {
     const target = parseTarget(row);
@@ -340,13 +375,14 @@ export async function syncDirectEdit(
       conflict.plans = [...new Set([...conflict.plans, ...changedPlans.filter((config) => plans.has(config.id)).map((config) => config.name)])];
     }
     if (kept === next && canonical(next) !== canonical(target)) {
-      statements.push(db.prepare("UPDATE pricing_changes SET target_json = ?, updated_at = ? WHERE shop_id = ? AND id = ? AND status = 'pending'")
-        .bind(storeTarget(next), now.toISOString(), shopId, row.id));
+      effects.push(scheduleEffect(row.id, await changeName(db, shopId, row.effective_at!), { action: "carried", target: storeTarget(next) }));
     }
     if (conflict.plans.length || conflict.bindings.length) conflicts.push(conflict);
     base = overlayPricingSnapshot(base, kept) as CurrentSnapshot;
   }
-  if (statements.length) await db.batch(statements);
+  if (effects.length) {
+    await commitPricing(shop, { name: "pricing_change.updated", title: "调价计划跟随改动", by, at: now }, effects);
+  }
   return conflicts;
 }
 
@@ -389,14 +425,14 @@ export type PricingChangeDraft = {
  * later scheduled change has to still hold on top of it.
  */
 export async function savePricingChange(
-  db: D1DatabaseLike,
-  shopId: string,
+  shop: PricingShop,
   input: {
     id?: string;
     effectiveAt: Date | null;
     draft: PricingChangeDraft;
     note?: string | null;
     actor: PricingActor;
+    by: PricingBy;
     source?: "edit" | "schedule" | "restore";
     restoredFrom?: string | null;
     /** The shop's zone, for naming a later change in an error. */
@@ -404,10 +440,11 @@ export async function savePricingChange(
     now?: Date;
   },
 ): Promise<{ id: string; status: PricingChangeStatus; pendingConflicts: PricingSyncConflict[] }> {
+  const { db, shopId } = shop;
   const now = input.now ?? new Date();
   // What is already due goes first, so this change is laid over the price list
   // that is really in place.
-  await applyDuePricingChanges(db, shopId, now, true);
+  await applyDuePricingChanges(shop, now, true);
   const immediate = input.effectiveAt === null;
   const effectiveAt = input.effectiveAt ?? now;
   if (!immediate && effectiveAt.getTime() <= now.getTime())
@@ -454,27 +491,40 @@ export async function savePricingChange(
   }
 
   const id = existing?.id ?? crypto.randomUUID();
-  const stamp = now.toISOString();
-  if (existing) {
-    await db.prepare(
-      "UPDATE pricing_changes SET effective_at = ?, target_json = ?, note = ?, updated_at = ? WHERE shop_id = ? AND id = ? AND status = 'pending'",
-    ).bind(effectiveAt.toISOString(), storeTarget(target), input.note === undefined ? existing.note : input.note, stamp, shopId, id).run();
-  } else {
-    await db.prepare(
-      `INSERT INTO pricing_changes(shop_id, id, status, source, effective_at, target_json, restored_from, note,
-         actor_id, actor_name, created_at, updated_at)
-       VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      shopId, id, input.source ?? (immediate ? "edit" : "schedule"), effectiveAt.toISOString(), storeTarget(target), input.restoredFrom ?? null,
-      input.note ?? null, input.actor?.id ?? null, input.actor?.name ?? null, stamp, stamp,
-    ).run();
-  }
+  const name = await changeName(db, shopId, effectiveAt.toISOString(), input.timeZone);
+  const followers: EventEffect[] = [];
   for (const [laterId, next] of carried) {
-    await db.prepare("UPDATE pricing_changes SET target_json = ?, updated_at = ? WHERE shop_id = ? AND id = ? AND status = 'pending'")
-      .bind(storeTarget(next), stamp, shopId, laterId).run();
+    const later = pending.find((row) => row.id === laterId)!;
+    followers.push(scheduleEffect(laterId, await changeName(db, shopId, later.effective_at!, input.timeZone), { action: "carried", target: storeTarget(next) }));
   }
+  const origin: PricingScheduleOrigin = {
+    source: input.source ?? (immediate ? "edit" : "schedule"),
+    restoredFrom: input.restoredFrom ?? null,
+    note: input.note ?? null,
+    actorId: input.actor?.id ?? null,
+    actorName: input.actor?.name ?? null,
+  };
+  if (immediate) {
+    // Applied as it is made: it was never scheduled, so it is one thing that happened.
+    const status = await applyChange(shop, {
+      shop_id: shopId, id, status: "pending", source: origin.source, effective_at: effectiveAt.toISOString(), applied_at: null,
+      release_id: null, bindings_json: null, target_json: storeTarget(target), restored_from: origin.restoredFrom, notes_json: null,
+      note: origin.note, error_code: null, actor_id: origin.actorId, actor_name: origin.actorName,
+      created_at: now.toISOString(), updated_at: now.toISOString(),
+    }, now, input.by, { origin, name, followers });
+    forgetPricingChangeSchedule(db, shopId);
+    return { id, status, pendingConflicts };
+  }
+  const step: PricingScheduleStep = existing
+    ? {
+        action: "edited", effectiveAt: effectiveAt.toISOString(), target: storeTarget(target),
+        note: input.note === undefined ? existing.note : input.note,
+      }
+    : { action: "scheduled", effectiveAt: effectiveAt.toISOString(), target: storeTarget(target), ...origin };
+  await commitPricing(shop, {
+    name: existing ? "pricing_change.updated" : "pricing_change.scheduled", title: name, by: input.by, at: now,
+  }, [scheduleEffect(id, name, step), ...followers]);
   forgetPricingChangeSchedule(db, shopId);
-  if (immediate) return { id, status: await applyPricingChange(db, shopId, id, now), pendingConflicts };
   return { id, status: "pending", pendingConflicts };
 }
 
@@ -512,39 +562,91 @@ function carryForward(
   return { next: { configs, bindings }, conflict };
 }
 
-export async function cancelPricingChange(db: D1DatabaseLike, shopId: string, id: string, now = new Date()): Promise<void> {
+export async function cancelPricingChange(shop: PricingShop, id: string, by: PricingBy, now = new Date()): Promise<void> {
+  const { db, shopId } = shop;
   const row = await findChange(db, shopId, id);
   if (!row) throw new PrismDomainError("没有找到这个调价计划。", "PRICING_CHANGE_NOT_FOUND");
   if (row.status !== "pending" && row.status !== "failed")
     throw new PrismDomainError("这个调价计划已经生效或取消。", "PRICING_CHANGE_NOT_PENDING");
-  await db.prepare("UPDATE pricing_changes SET status = 'cancelled', updated_at = ? WHERE shop_id = ? AND id = ? AND status IN ('pending', 'failed')")
-    .bind(now.toISOString(), shopId, id).run();
+  const name = await changeName(db, shopId, row.effective_at ?? row.created_at);
+  await commitPricing(shop, { name: "pricing_change.cancelled", title: name, by, at: now },
+    [scheduleEffect(id, name, { action: "cancelled" })]);
   forgetPricingChangeSchedule(db, shopId);
 }
 
 /** Moves a scheduled change to now and applies it. */
-export async function applyPricingChangeNow(db: D1DatabaseLike, shopId: string, id: string, now = new Date()): Promise<PricingChangeStatus> {
+export async function applyPricingChangeNow(shop: PricingShop, id: string, by: PricingBy, now = new Date()): Promise<PricingChangeStatus> {
+  const { db, shopId } = shop;
   const row = await findChange(db, shopId, id);
   if (!row) throw new PrismDomainError("没有找到这个调价计划。", "PRICING_CHANGE_NOT_FOUND");
   if (row.status !== "pending") throw new PrismDomainError("这个调价计划已经生效或取消。", "PRICING_CHANGE_NOT_PENDING");
   // Anything scheduled before it goes first, so the order stays the one shown.
   for (const earlier of await pendingRows(db, shopId)) {
     if (earlier.id === id) break;
-    await applyPricingChange(db, shopId, earlier.id, now);
+    await applyPricingChange(shop, earlier.id, by, now);
   }
-  await db.prepare("UPDATE pricing_changes SET effective_at = ? WHERE shop_id = ? AND id = ? AND status = 'pending'")
-    .bind(now.toISOString(), shopId, id).run();
-  return applyPricingChange(db, shopId, id, now);
+  const fresh = await findChange(db, shopId, id);
+  if (!fresh || fresh.status !== "pending") return fresh?.status ?? "cancelled";
+  return applyChange(shop, { ...fresh, effective_at: now.toISOString() }, now, by);
+}
+
+/** Puts a scheduled change in place, if it is still waiting. */
+export async function applyPricingChange(shop: PricingShop, id: string, by: PricingBy = null, now = new Date()): Promise<PricingChangeStatus> {
+  const row = await findChange(shop.db, shop.shopId, id);
+  if (!row || row.status !== "pending") return row?.status ?? "cancelled";
+  return applyChange(shop, row, now, by);
+}
+
+/** What putting `snapshot` in place of `current` writes: the plans that differ, then every binding that moves. */
+async function priceListEffects(shop: PricingShop, current: CurrentSnapshot, snapshot: PricingSnapshot & { bindings: PricingBindings }, now: Date) {
+  const { db, shopId } = shop;
+  const effects: EventEffect[] = [];
+  const currentPlans = new Map(current.configs.map((config) => [config.id, config]));
+  for (const config of snapshot.configs) {
+    const stored = currentPlans.get(config.id);
+    if (!stored && (config.status ?? "active") === "archived") continue;
+    if (samePlan(stored, config)) continue;
+    effects.push({ kind: "pricing_plan", before: stored ?? null, after: { ...config, createdAt: stored?.createdAt ?? config.createdAt, updatedAt: now } });
+  }
+  const names = await readBindingNames(db, shopId);
+  // Only what is there now can be bound: something removed since the change was made is passed over.
+  const moved = (kind: keyof PricingBindings) => Object.entries(snapshot.bindings[kind])
+    .filter(([id, plan]) => id in current.bindings[kind] && (current.bindings[kind][id] ?? null) !== plan);
+  for (const [id, plan] of moved("groups")) {
+    const effect = configEffect("resource_group", { id }, names.groups[id] ?? id,
+      { default_pricing_config_id: current.bindings.groups[id] ?? null }, { default_pricing_config_id: plan });
+    if (effect) effects.push(effect);
+  }
+  for (const [id, plan] of moved("resources")) {
+    const effect = configEffect("resource", { id }, names.resources[id] ?? id,
+      { pricing_config_override_id: current.bindings.resources[id] ?? null }, { pricing_config_override_id: plan });
+    if (effect) effects.push(effect);
+  }
+  for (const [id, plan] of moved("tables")) {
+    const key = { device_id: id, capability: "table" };
+    const stored = await readConfigRow(db, shopId, "capability", key);
+    if (!stored) continue;
+    const config = { ...JSON.parse(String(stored.config_json)) as Record<string, unknown>, pricingConfigIds: plan ? [plan] : [] };
+    const effect = configEffect("capability", key, `${names.resources[id] ?? id} · 桌游`, stored, { config_json: JSON.stringify(config) });
+    if (effect) effects.push(effect);
+  }
+  return effects;
 }
 
 /**
- * Puts a scheduled change in place, in one batch: its plans, its bindings, and
- * the entry marked applied. Safe to run twice; plans already as the change has
- * them are not written again, so no new version is made for them.
+ * Puts a change in place as one event: its plans, its bindings, and the entry
+ * marked applied. The event of a change taking effect has one id, so of two
+ * who apply it at once only one does. `made` is a change applied as it is
+ * made, not yet stored.
  */
-export async function applyPricingChange(db: D1DatabaseLike, shopId: string, id: string, now = new Date()): Promise<PricingChangeStatus> {
-  const row = await findChange(db, shopId, id);
-  if (!row || row.status !== "pending") return row?.status ?? "cancelled";
+async function applyChange(
+  shop: PricingShop,
+  row: ChangeRow,
+  now: Date,
+  by: PricingBy,
+  made?: { origin: PricingScheduleOrigin; name: string; followers: EventEffect[] },
+): Promise<PricingChangeStatus> {
+  const { db, shopId } = shop;
   await ensurePricingBaseline(db, shopId, new Date(now.getTime() - 1));
   const [current, seated] = await Promise.all([
     readCurrentSnapshot(db, shopId),
@@ -555,57 +657,43 @@ export async function applyPricingChange(db: D1DatabaseLike, shopId: string, id:
     target: parseTarget(row),
     seatedTables: new Set(seated.results.map((seat) => seat.id)),
   });
-  const stamp = now.toISOString();
+  const name = made?.name ?? await changeName(db, shopId, row.effective_at!);
+  /** Commits a way this change ends, unless it has already ended another. */
+  const end = async (status: "applied" | "failed", effects: EventEffect[]): Promise<PricingChangeStatus> => {
+    try {
+      await commitPricing(shop, { id: `pricing_change.${status}:${row.id}`, name: `pricing_change.${status}`, title: name, by, at: now },
+        [...effects, ...made?.followers ?? []]);
+    } catch (error) {
+      const stored = await findChange(db, shopId, row.id);
+      if (stored && stored.status !== "pending") return stored.status;
+      throw error;
+    }
+    return status;
+  };
   try {
     validatePricingSnapshot(snapshot);
   } catch (error) {
     const code = error instanceof PrismDomainError ? error.code : "PRICING_CHANGE_INVALID";
-    log.warn("scheduled change could not apply", { shopId, changeId: id, code, error });
-    await db.prepare("UPDATE pricing_changes SET status = 'failed', error_code = ?, notes_json = ?, updated_at = ? WHERE shop_id = ? AND id = ? AND status = 'pending'")
-      .bind(code, JSON.stringify([{ kind: "error", message: (error as Error).message }]), stamp, shopId, id).run();
-    return "failed";
+    log.warn("scheduled change could not apply", { shopId, changeId: row.id, code, error });
+    return end("failed", [scheduleEffect(row.id, name, {
+      action: "failed", effectiveAt: row.effective_at!, code,
+      notes: JSON.stringify([{ kind: "error", message: (error as Error).message }]),
+      ...(made ? { created: { ...made.origin, target: row.target_json! } } : {}),
+    })]);
   }
 
-  const statements: D1BoundStatementLike[] = [];
-  const currentPlans = new Map(current.configs.map((config) => [config.id, config]));
-  for (const config of snapshot.configs) {
-    const stored = currentPlans.get(config.id);
-    if (!stored && (config.status ?? "active") === "archived") continue;
-    if (samePlan(stored, config)) continue;
-    const next = toRow({ ...config, createdAt: stored?.createdAt ?? config.createdAt, updatedAt: now });
-    statements.push(db.prepare(
-      `INSERT INTO pricing_configs (shop_id, id, kind, name, enabled, status, provider_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(shop_id, id) DO UPDATE SET kind = excluded.kind, name = excluded.name, enabled = excluded.enabled,
-         status = excluded.status, provider_json = excluded.provider_json, updated_at = excluded.updated_at`,
-    ).bind(shopId, next.id, next.kind, next.name, next.enabled, next.status ?? "active", next.provider_json, next.created_at, next.updated_at));
-  }
-  for (const [groupId, plan] of Object.entries(snapshot.bindings.groups)) {
-    if ((current.bindings.groups[groupId] ?? null) === plan) continue;
-    statements.push(db.prepare("UPDATE resource_groups SET default_pricing_config_id = ?, updated_at = ? WHERE shop_id = ? AND id = ?")
-      .bind(plan, stamp, shopId, groupId));
-  }
-  for (const [resourceId, plan] of Object.entries(snapshot.bindings.resources)) {
-    if ((current.bindings.resources[resourceId] ?? null) === plan) continue;
-    statements.push(db.prepare("UPDATE machines SET pricing_config_override_id = ?, updated_at = ? WHERE shop_id = ? AND id = ?")
-      .bind(plan, stamp, shopId, resourceId));
-  }
-  for (const [tableId, plan] of Object.entries(snapshot.bindings.tables)) {
-    if ((current.bindings.tables[tableId] ?? null) === plan) continue;
-    statements.push(db.prepare(
-      `UPDATE device_capabilities SET config_json = json_set(config_json, '$.pricingConfigIds', json(?)), updated_at = ?
-       WHERE shop_id = ? AND device_id = ? AND capability = 'table'`,
-    ).bind(JSON.stringify(plan ? [plan] : []), stamp, shopId, tableId));
-  }
-  statements.push(db.prepare(
-    `UPDATE pricing_changes SET status = 'applied', applied_at = ?,
-       release_id = (SELECT release_id FROM pricing_release_heads WHERE shop_id = ?),
-       bindings_json = ?, target_json = NULL, notes_json = ?, updated_at = ?
-     WHERE shop_id = ? AND id = ? AND status = 'pending'`,
-  ).bind(stamp, shopId, JSON.stringify(snapshot.bindings), notes.length ? JSON.stringify(notes) : null, stamp, shopId, id));
-  await db.batch(statements);
-  log.info("scheduled change applied", { shopId, changeId: id, plans: statements.length - 1, notes: notes.length });
-  return "applied";
+  const changes = await priceListEffects(shop, current, snapshot as CurrentSnapshot, now);
+  const status = await end("applied", [
+    ...changes,
+    // Last, so that it names the release those changes leave the shop on.
+    scheduleEffect(row.id, name, {
+      action: "applied", effectiveAt: row.effective_at!, bindings: JSON.stringify(snapshot.bindings),
+      notes: notes.length ? JSON.stringify(notes) : null,
+      ...(made ? { created: made.origin } : {}),
+    }),
+  ]);
+  log.info("scheduled change applied", { shopId, changeId: row.id, changes: changes.length, notes: notes.length });
+  return status;
 }
 
 /**
@@ -614,12 +702,12 @@ export async function applyPricingChange(db: D1DatabaseLike, shopId: string, id:
  * always on the new prices whether or not a timer fired.
  */
 export async function applyDuePricingChanges(
-  db: D1DatabaseLike,
-  shopId: string,
+  shop: PricingShop,
   now = new Date(),
   /** Read the schedule even if it was read moments ago (the sweep, saving a change). */
   fresh = false,
 ): Promise<number> {
+  const { db, shopId } = shop;
   const at = now.getTime();
   const nextDue = nextDueOf(db);
   const known = nextDue.get(shopId);
@@ -636,7 +724,7 @@ export async function applyDuePricingChanges(
   const due = await db.prepare(
     "SELECT id FROM pricing_changes WHERE shop_id = ? AND status = 'pending' AND effective_at <= ? ORDER BY effective_at, id",
   ).bind(shopId, now.toISOString()).all<{ id: string }>();
-  for (const row of due.results) await applyPricingChange(db, shopId, row.id, now);
+  for (const row of due.results) await applyPricingChange(shop, row.id, null, now);
   return due.results.length;
 }
 
@@ -661,13 +749,14 @@ export function forgetPricingChangeSchedule(db?: D1DatabaseLike, shopId?: string
 }
 
 /** The cron sweep: every shop's due changes. */
-export async function applyAllDuePricingChanges(db: D1DatabaseLike, now = new Date()): Promise<void> {
+export async function applyAllDuePricingChanges(env: Env, now = new Date()): Promise<void> {
+  const db = env.DB;
   const shops = await db.prepare(
     "SELECT DISTINCT shop_id FROM pricing_changes WHERE status = 'pending' AND effective_at <= ?",
   ).bind(now.toISOString()).all<{ shop_id: string }>();
   for (const { shop_id } of shops.results) {
     try {
-      await applyDuePricingChanges(db, shop_id, now, true);
+      await applyDuePricingChanges({ db, env, shopId: shop_id }, now, true);
     } catch (error) {
       log.error("sweep failed for a shop", { shopId: shop_id, error });
     }

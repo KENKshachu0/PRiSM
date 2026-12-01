@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { closeSession, startSession, type PricingConfig, type Session, type SessionTransitionWrite } from "@prism/core";
 import { splitD1MigrationStatements, sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
-import { commitTransition, seedSession } from "@prism/storage-sql/testing";
+import { commitTransition, seedSession, seedPricingConfig } from "@prism/storage-sql/testing";
 
 const at = new Date("2026-10-24T10:00:00.000Z");
 
@@ -155,8 +155,8 @@ describe("pricing relations in SQL", () => {
 
   it("versions relations with the plan and leaves unrelated plans untouched", async () => {
     const repositories = repositoriesOf(createDb());
-    await repositories.pricingConfigs.save(plan("base"));
-    await repositories.pricingConfigs.save(plan("eight", { requires: ["base"], conflicts: ["four"] }));
+    await seedPricingConfig(repositories, plan("base"));
+    await seedPricingConfig(repositories, plan("eight", { requires: ["base"], conflicts: ["four"] }));
 
     const eight = await repositories.pricingConfigs.findById("eight");
     expect(eight).toMatchObject({ relations: { requires: ["base"], conflicts: ["four"] } });
@@ -164,10 +164,10 @@ describe("pricing relations in SQL", () => {
     expect(await repositories.pricingConfigs.findById("base")).not.toHaveProperty("relations");
 
     const baseVersion = (await repositories.pricingConfigs.findById("base"))?.version;
-    await repositories.pricingConfigs.save(plan("base", { requires: [], conflicts: [] }));
+    await seedPricingConfig(repositories, plan("base", { requires: [], conflicts: [] }));
     expect((await repositories.pricingConfigs.findById("base"))?.version).toBe(baseVersion);
 
-    await repositories.pricingConfigs.save(plan("eight", { requires: ["base"], conflicts: [] }));
+    await seedPricingConfig(repositories, plan("eight", { requires: ["base"], conflicts: [] }));
     const next = await repositories.pricingConfigs.findById("eight");
     expect(next?.version).toBe((eight?.version ?? 0) + 1);
     expect(next).toMatchObject({ relations: { requires: ["base"], conflicts: [] } });

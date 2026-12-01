@@ -194,8 +194,8 @@ export type AssetDefinitionRepository = {
   listAll(): Promise<AssetDefinition[]>;
 };
 
+/** Read only: a billing effect is written by the event that edits it. */
 export type PricingEffectRepository = {
-  save(effect: PricingEffect): Promise<void>;
   findById(effectId: string): Promise<PricingEffect | null>;
   listAll(): Promise<PricingEffect[]>;
 };
@@ -321,9 +321,9 @@ export type ReportArchiveRepository = {
   }): Promise<boolean>;
 };
 
+/** Read only: a plan is written by the event that edits it, or by a scheduled change taking effect. */
 export type PricingConfigRepository = {
   findRelease?(releaseId: string): Promise<import("./pricing-config").PricingRelease | null>;
-  save(config: PricingConfig): Promise<void>;
   findById(configId: string): Promise<PricingConfig | null>;
   listAll(): Promise<PricingConfig[]>;
   listEnabled(): Promise<PricingConfig[]>;

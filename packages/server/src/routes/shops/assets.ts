@@ -84,7 +84,7 @@ assetsRouter.get(`${effectsBase}`, async (c) => {
 // Save Pricing Effect
 assetsRouter.put(`${effectsBase}/:effectId`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
   const effect = await deps.staffPricingEffectCommands.savePricingEffect({
@@ -99,6 +99,7 @@ assetsRouter.put(`${effectsBase}/:effectId`, async (c) => {
     expiresAt: body.expiresAt ? new Date(body.expiresAt) : undefined,
     status: body.status,
     config: body.config,
+    staffId,
   });
   return c.json({
     pricingEffect: toPricingEffectManagementView(effect),
@@ -108,10 +109,11 @@ assetsRouter.put(`${effectsBase}/:effectId`, async (c) => {
 // Archive Pricing Effect
 assetsRouter.post(`${effectsBase}/:effectId/archive`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const effect = await deps.staffPricingEffectCommands.archivePricingEffect({
     effectId: c.req.param("effectId"),
+    staffId,
   });
   return c.json({
     pricingEffect: toPricingEffectManagementView(effect),
@@ -121,10 +123,11 @@ assetsRouter.post(`${effectsBase}/:effectId/archive`, async (c) => {
 // Restore Pricing Effect
 assetsRouter.post(`${effectsBase}/:effectId/restore`, async (c) => {
   const shop = getShop(c);
-  await staffPrincipal(c, shop);
+  const { staffId } = await staffPrincipal(c, shop);
   const deps = getShopDeps(c);
   const effect = await deps.staffPricingEffectCommands.restorePricingEffect({
     effectId: c.req.param("effectId"),
+    staffId,
   });
   return c.json({
     pricingEffect: toPricingEffectManagementView(effect),

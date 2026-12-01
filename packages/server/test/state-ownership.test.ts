@@ -42,7 +42,6 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
   machines: {
     writers: [`${WRITERS}config-writes.ts`],
     except: {
-      "server/src/pricing-changes.ts": "a scheduled price change taking effect moves bindings; price changes are not events yet",
       "server/src/resources/billed-sql.ts": "restoring a backup of a shop that did not bill",
       "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
@@ -52,7 +51,6 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     writers: [`${WRITERS}config-writes.ts`],
     except: {
       "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
-      "server/src/pricing-changes.ts": "a scheduled price change taking effect moves a table's plan; price changes are not events yet",
       "server/src/resources/capabilities/ha-connections.ts": "brings bindings kept in an older shape onto shop connections",
       "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
@@ -62,10 +60,26 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     writers: [`${WRITERS}config-writes.ts`],
     except: {
       "server/src/local-server.ts": "gives a new local database its default group",
-      "server/src/pricing-changes.ts": "a scheduled price change taking effect moves a group's plan; price changes are not events yet",
       "server/src/resources/billed-sql.ts": "restoring a backup of a shop that did not bill",
       "server/src/resources/repository.ts": "the default group every shop starts with, laid down when it is created or restored",
       "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+    },
+  },
+  pricing_configs: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "storage-sql/src/utc-pricing-migration.ts": "moves stored clocks to UTC",
+      "server/src/local-server.ts": "gives a new local database its first plan",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+    },
+  },
+  pricing_effects: { writers: [`${WRITERS}config-writes.ts`] },
+  pricing_changes: {
+    writers: [`${WRITERS}pricing-writes.ts`],
+    except: {
+      "storage-sql/src/pricing-change-schema.ts": "the schema writes down the price list a database already has",
+      "server/src/pricing-changes.ts": "the list of applied prices is read off the plans and bindings after each edit",
+      "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
     },
   },
   shop_nodes: {

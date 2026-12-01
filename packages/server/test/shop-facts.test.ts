@@ -202,7 +202,6 @@ describe("shop facts", () => {
     const deps = reached(services(calls, commit), runtime, merchant);
     await deps.staffPlayerCommands.updatePlayerStatus({ playerId: "p4", status: "disabled" } as never);
     await deps.staffPlayerCommands.deletePlayerIdentity({ playerId: "p4", provider: "onebot", subject: "1" } as never);
-    await deps.staffPricingCommands.archivePricingConfig({ pricingConfigId: "plan" });
     await deps.staffAssetDefinitionCommands.saveAssetDefinition({} as never);
     await deps.staffPricingCommands.listPricingConfigs();
     await deps.staffAssetDefinitionCommands.listAssetDefinitions();
@@ -211,7 +210,6 @@ describe("shop facts", () => {
       ["player.changed", "p4", "merchant", { status: "disabled" }],
       ["player.changed", "p4", "merchant", {}],
       // The shop's rules are nobody's in particular.
-      ["shop.changed", null, "merchant", { what: "pricing" }],
       ["shop.changed", null, "merchant", { what: "assets" }],
     ]);
     await Promise.all(merchant.deferred);

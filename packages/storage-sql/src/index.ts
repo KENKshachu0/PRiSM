@@ -341,6 +341,7 @@ export * from "./read-models";
 
 export * from "./shop-scope";
 export * from "./shop-event-store";
+export { pricingEffectRow, pricingPlanRow } from "./pricing-writes";
 export { configTables } from "./config-writes";
 export { proofStatements } from "./proof-writes";
 export { ORDER_MARK_EVENTS } from "./device-event-repository";

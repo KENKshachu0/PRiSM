@@ -1,7 +1,8 @@
-import type { AssetHoldingChanges, AssetLedgerEntry } from "./assets";
+import type { AssetHoldingChanges, AssetLedgerEntry, PricingEffect } from "./assets";
 import { describeConfigChange, type ConfigAction, type ConfigEntity, type ConfigFieldChange, type ConfigRow } from "./config-changes";
 import type { DeviceEvent, DeviceEventVia } from "./device-events";
 import { yuanOf, type Cents } from "./money";
+import type { PricingConfig } from "./pricing-config";
 import type { PresentClaim } from "./redeem";
 import type { Session } from "./session";
 import type { PlayerCheckout, SettlementRecord } from "./settlement";
@@ -85,6 +86,11 @@ export type EventEffect =
   | { kind: "proofs"; orderId: string; proofs: readonly string[] }
   /** What a kiosk has left of the products it counts moves: by what left it, or to what staff counted. */
   | { kind: "stock"; resourceId: string; changes: readonly StockChange[] }
+  /** A pricing plan is added (`before` is `null`) or edited. Plans are archived, never removed. */
+  | { kind: "pricing_plan"; before: PricingConfig | null; after: PricingConfig }
+  | { kind: "pricing_effect"; before: PricingEffect | null; after: PricingEffect }
+  /** A scheduled price change moves on: see `PricingScheduleStep`. `name` is what the log calls it. */
+  | { kind: "pricing_schedule"; changeId: string; name: string; step: PricingScheduleStep }
   /**
    * One row of the shop's setup is added (`before` is `null`), edited or removed (`after` is `null`). `key` names the row,
    * `name` is what the log calls the thing. A row that does not differ changes nothing and leaves no record.
@@ -104,6 +110,28 @@ export type EventEffect =
     refresh?: readonly { id: string; expiresAt: Date }[];
     start?: { id: string; playerId: string; expiresAt: Date | null; sessionIds?: readonly string[] } | null;
   };
+
+/** A scheduled price change that is new, as it is first written. */
+export type PricingScheduleOrigin = {
+  source: "edit" | "schedule" | "restore";
+  restoredFrom: string | null;
+  note: string | null;
+  actorId: string | null;
+  actorName: string | null;
+};
+
+/**
+ * What happens to a scheduled price change. `target` is the price list it will put in place, as stored. A change applied or
+ * refused the moment it is made was never scheduled: `created` writes it as it ends up.
+ */
+export type PricingScheduleStep =
+  | ({ action: "scheduled"; effectiveAt: string; target: string } & PricingScheduleOrigin)
+  | { action: "edited"; effectiveAt: string; target: string; note: string | null }
+  /** An edit made before it takes effect is taken into what it will put in place. */
+  | { action: "carried"; target: string }
+  | { action: "cancelled" }
+  | { action: "applied"; effectiveAt: string; bindings: string; notes: string | null; created?: PricingScheduleOrigin }
+  | { action: "failed"; effectiveAt: string; code: string; notes: string; created?: PricingScheduleOrigin & { target: string } };
 
 /** One product's stock: moved by `delta`, or counted as `quantity` (`null` stops counting it). */
 export type StockChange =
@@ -154,6 +182,7 @@ export type EventEffectRecord =
   | ({ kind: "stock"; resourceId: string } & StockChange)
   /** Which fields differ; never a secret's value. `id` is the row's key, its parts joined by `/`. */
   | { kind: "config"; entity: ConfigEntity; id: string; name: string; action: ConfigAction; changes: readonly ConfigFieldChange[] }
+  | { kind: "pricing_schedule"; changeId: string; name: string; action: PricingScheduleStep["action"] }
   | { kind: "receipt_closed"; resourceId: string }
   | { kind: "kiosk_cart"; resourceId: string }
   | { kind: "occupancy"; resourceId: string; action: "started" | "ended" | "refreshed"; replacedCount?: number };
@@ -217,6 +246,15 @@ const VISIT_CHANGE_TEXT: Record<"closed" | "opened" | "paid", string> = {
   opened: "开始",
   closed: "停止",
   paid: "结清",
+};
+
+const PRICING_SCHEDULE_TEXT: Record<PricingScheduleStep["action"], string> = {
+  scheduled: "排定",
+  edited: "修改",
+  carried: "同步改动到",
+  cancelled: "取消",
+  applied: "生效",
+  failed: "未能生效",
 };
 
 const PAYMENT_PLATFORM_TEXT: Record<PaymentReceipt["platform"], string> = {
@@ -383,6 +421,13 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
   config: {
     label: "配置修改",
     describe: describeConfigChange,
+  },
+  pricing_schedule: {
+    label: "调价计划",
+    describe: (record) => ({
+      template: "{action}「{name}」",
+      params: { action: PRICING_SCHEDULE_TEXT[record.action], name: record.name },
+    }),
   },
   receipt_closed: {
     label: "兑换小票",

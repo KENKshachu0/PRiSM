@@ -34,6 +34,17 @@
 
 同一店铺同一时刻只能有一个 `pending`（部分唯一索引）。迁移为已有的每个发布版本补一条 `history` 记录（没有绑定、没有操作人）。
 
+### 事件
+
+价目的每一次改动都是事件（能力 `config`，见 [architecture.md](architecture.md) 的「事件与副作用」），经手员工记在事件上：
+
+- **直接改方案**：`pricing_plan.created`／`updated`／`archived`／`restored`，副作用是这条方案改了什么。原样保存什么都没变，就没有事件。方案行只能由事件写入，`PricingConfigRepository` 只读。
+- **排期、修改、取消**：`pricing_change.scheduled`／`updated`／`cancelled`。跟着改的更晚计划在同一个事件里。
+- **生效**：`pricing_change.applied`，副作用依次是改到的方案、移动的资源组／资源／桌游绑定，最后把计划标为已生效，要么全部写入要么都不写。立即生效的修改没有排过期，只有这一个事件。到点自动生效的没有经手人，也没有来源；点「立即生效」的记点的人。事件编号固定为 `pricing_change.applied:<计划>`（失败是 `pricing_change.failed:<计划>`），所以多个请求同时发现到期时只有一个生效，其余读到已生效后返回。
+- **直接修改带进计划**（见下节）：一个 `pricing_change.updated` 事件，名称「调价计划跟随改动」。
+
+下面第 3 节的修改记录（`applied` 行）是从方案和绑定读出来整理的列表，不是事件。
+
 ## 3. 记录直接修改
 
 `packages/server/src/pricing-changes.ts`：
@@ -64,7 +75,7 @@
 
 ### 4.2 生效
 
-`applyPricingChange` 在一个批次里写入所有有变化的规则行、绑定，并把记录改为 `applied`。现有触发器为每行生成版本和发布，批次是一个事务，中间发布不会被入场绑定，记录引用批次结束时的 head。已与目标相同的规则不重写，不会多出版本。重复执行是安全的。
+`applyPricingChange` 提交一个事件：所有有变化的规则行、绑定，最后把记录改为 `applied`（见 §2「事件」）。现有触发器为每行生成版本和发布，一次提交是一个事务，中间发布不会被入场绑定，记录引用提交结束时的 head。已与目标相同的规则不重写，不会多出版本。重复执行是安全的。生效后打开的页面和正在计费的玩家账单会刷新。
 
 计划保存之后店里的变化由 `reconcilePricingTarget`（`packages/core/src/pricing-snapshot.ts`）处理，写进 `notes_json`，时间轴上显示：
 

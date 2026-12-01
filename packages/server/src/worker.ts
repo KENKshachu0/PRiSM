@@ -87,7 +87,7 @@ export const worker = {
     await purgeExpiredPlatformState(env);
     // Scheduled price changes apply before anyone enters anyway; the sweep
     // puts them in place for shops nobody visits around the moment.
-    await applyAllDuePricingChanges(env.DB);
+    await applyAllDuePricingChanges(env);
   },
 
   /** Every request the Worker answers itself gets one line (`log.ts`); Cloudflare's own per-call records are off. */

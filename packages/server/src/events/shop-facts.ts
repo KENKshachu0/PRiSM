@@ -281,7 +281,7 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
     };
   };
   const { integrationCommands: integration, staffAssetCommands: assets, playerRedeemCommands: redeem, resourceBilling } = deps;
-  const { staffAssetDefinitionCommands: definitions, staffPricingEffectCommands: effects, staffPricingCommands: pricing } = deps;
+  const { staffAssetDefinitionCommands: definitions } = deps;
   /** The shop's rules changed, as every page shows them and every running bill is priced by them. */
   const shopChanged = (what: string): ShopFact[] => [{ name: "shop.changed", payload: { what } }];
 
@@ -306,19 +306,6 @@ export function withOrigin(deps: PrismAppDependencies, runtime: FactRuntime, ori
       saveAssetDefinition: after(definitions.saveAssetDefinition.bind(definitions), (_saved) => shopChanged("assets")),
       archiveAssetDefinition: after(definitions.archiveAssetDefinition.bind(definitions), (_saved) => shopChanged("assets")),
       restoreAssetDefinition: after(definitions.restoreAssetDefinition.bind(definitions), (_saved) => shopChanged("assets")),
-    },
-    staffPricingEffectCommands: {
-      ...effects,
-      savePricingEffect: after(effects.savePricingEffect.bind(effects), (_saved) => shopChanged("effects")),
-      archivePricingEffect: after(effects.archivePricingEffect.bind(effects), (_saved) => shopChanged("effects")),
-      restorePricingEffect: after(effects.restorePricingEffect.bind(effects), (_saved) => shopChanged("effects")),
-    },
-    staffPricingCommands: {
-      ...pricing,
-      createPricingConfig: after(pricing.createPricingConfig.bind(pricing), (_saved) => shopChanged("pricing")),
-      updatePricingConfig: after(pricing.updatePricingConfig.bind(pricing), (_saved) => shopChanged("pricing")),
-      archivePricingConfig: after(pricing.archivePricingConfig.bind(pricing), (_saved) => shopChanged("pricing")),
-      restorePricingConfig: after(pricing.restorePricingConfig.bind(pricing), (_saved) => shopChanged("pricing")),
     },
     // Named by a chat identity: the player is whoever that identity is.
     integrationCommands: {

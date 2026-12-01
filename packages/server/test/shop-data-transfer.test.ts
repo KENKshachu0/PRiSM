@@ -649,7 +649,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const stored=sqlite.query("SELECT id,bindings_json,target_json FROM pricing_changes WHERE shop_id='destination' ORDER BY id").all() as {id:string;bindings_json:string|null;target_json:string|null}[];
     expect(JSON.parse(stored.find(row=>row.id==="past")!.bindings_json!).resources).toEqual({[copy]:null});
     expect(JSON.parse(stored.find(row=>row.id==="next")!.target_json!).bindings.resources).toEqual({[copy]:"night"});
-    expect(await applyPricingChange(env.DB,"destination","next")).toBe("applied");
+    expect(await applyPricingChange({db:env.DB,env,shopId:"destination"},"next")).toBe("applied");
     expect(sqlite.query("SELECT pricing_config_override_id AS plan FROM machines WHERE shop_id='destination' AND id=?").get(copy)).toEqual({plan:"night"});
     expect(sqlite.query("SELECT status FROM pricing_changes WHERE shop_id='source' AND id='next'").get()).toEqual({status:"pending"});
 

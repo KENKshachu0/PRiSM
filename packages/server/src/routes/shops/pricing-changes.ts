@@ -61,11 +61,8 @@ const changeInput = z.object({
 async function writer(c: C) {
   const shop = getShop(c);
   const principal = await staffPrincipal(c, shop);
-  const actor = await pricingActor(c.env.DB, shop.id, {
-    userId: c.get("user")?.id ?? null,
-    staffId: "staffId" in principal ? (principal as { staffId?: string }).staffId : null,
-  });
-  return { shop, actor };
+  const actor = await pricingActor(c.env.DB, shop.id, { userId: c.get("user")?.id ?? null, staffId: principal.staffId });
+  return { shop, actor, by: { staffId: principal.staffId }, pricing: { db: c.env.DB, env: c.env, shopId: shop.id } };
 }
 
 function snapshotView(snapshot: PricingSnapshot) {
@@ -97,7 +94,7 @@ async function draftOf(c: C, shop: TenantShop, body: z.infer<typeof changeInput>
 pricingChangesRouter.get("/", async (c) => {
   const shop = getShop(c);
   await staffPrincipal(c, shop, true);
-  await applyDuePricingChanges(c.env.DB, shop.id);
+  await applyDuePricingChanges({ db: c.env.DB, env: c.env, shopId: shop.id });
   const timeline = await pricingTimeline(c.env.DB, shop.id, {
     before: c.req.query("before") || undefined,
     limit: Number(c.req.query("limit")) || undefined,
@@ -114,7 +111,7 @@ pricingChangesRouter.get("/", async (c) => {
 pricingChangesRouter.get("/projected", async (c) => {
   const shop = getShop(c);
   await staffPrincipal(c, shop, true);
-  await applyDuePricingChanges(c.env.DB, shop.id);
+  await applyDuePricingChanges({ db: c.env.DB, env: c.env, shopId: shop.id });
   const at = new Date(c.req.query("at") ?? "");
   if (Number.isNaN(at.getTime())) jsonError(400, "请提供有效的时间", "INVALID_TIME");
   return c.json({ snapshot: snapshotView(await projectedSnapshot(c.env.DB, shop.id, at)), names: await names(c, shop) });
@@ -137,9 +134,10 @@ pricingChangesRouter.get("/:id/restore-draft", async (c) => {
 });
 
 pricingChangesRouter.post("/", async (c) => {
-  const { shop, actor } = await writer(c);
+  const { shop, actor, by, pricing } = await writer(c);
   const body = changeInput.parse(await c.req.json());
-  const result = await savePricingChange(c.env.DB, shop.id, {
+  const result = await savePricingChange(pricing, {
+    by,
     effectiveAt: body.effectiveAt ? new Date(body.effectiveAt) : null,
     draft: await draftOf(c, shop, body),
     note: body.note ?? null,
@@ -153,10 +151,11 @@ pricingChangesRouter.post("/", async (c) => {
 });
 
 pricingChangesRouter.patch("/:id", async (c) => {
-  const { shop, actor } = await writer(c);
+  const { shop, actor, by, pricing } = await writer(c);
   const body = changeInput.parse(await c.req.json());
   if (!body.effectiveAt) jsonError(400, "请选择生效时间", "PRICING_CHANGE_IN_PAST");
-  const result = await savePricingChange(c.env.DB, shop.id, {
+  const result = await savePricingChange(pricing, {
+    by,
     id: c.req.param("id"),
     effectiveAt: new Date(body.effectiveAt),
     draft: await draftOf(c, shop, body),
@@ -168,14 +167,14 @@ pricingChangesRouter.patch("/:id", async (c) => {
 });
 
 pricingChangesRouter.post("/:id/cancel", async (c) => {
-  const { shop } = await writer(c);
-  await cancelPricingChange(c.env.DB, shop.id, c.req.param("id"));
+  const { by, pricing } = await writer(c);
+  await cancelPricingChange(pricing, c.req.param("id"), by);
   return c.json({ status: "cancelled" });
 });
 
 pricingChangesRouter.post("/:id/apply-now", async (c) => {
-  const { shop } = await writer(c);
-  const status = await applyPricingChangeNow(c.env.DB, shop.id, c.req.param("id"));
+  const { shop, by, pricing } = await writer(c);
+  const status = await applyPricingChangeNow(pricing, c.req.param("id"), by);
   notifyBotsChangedAfter(c, shop.id);
   return c.json({ status });
 });

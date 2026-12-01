@@ -115,7 +115,7 @@ merchantResourceGroupRouter.patch("/resource-groups/:id", async (c) => {
     db: c.env.DB, env: c.env, shopId: body.shopId, editor: requireUser(c), event: "resource_group.updated", name, effects: [effect],
   });
   // A change of plan is a price change: it goes into the history.
-  if (body.defaultPricingConfigId !== undefined) await recordBindingEdit(c.env.DB, body.shopId, requireUser(c).id, write);
+  if (body.defaultPricingConfigId !== undefined) await recordBindingEdit({ db: c.env.DB, env: c.env, shopId: body.shopId }, requireUser(c), write);
   else await write();
   // A bot in this group may now bill on entry, or no longer.
   notifyBotsChangedAfter(c, body.shopId);

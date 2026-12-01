@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
-import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement } from "@prism/storage-sql/testing";
+import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig, seedPricingEffect } from "@prism/storage-sql/testing";
 
 function createDb() {
   const db = new Database(":memory:");
@@ -143,7 +143,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingEffects.save({
+    await seedPricingEffect(repositories, {
       id: "effect-monthly",
       name: "月卡免时费",
       type: "free",
@@ -279,7 +279,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-1",
       kind: "time.priority",
       name: "Default time pricing",
@@ -309,7 +309,7 @@ describe("createSqliteRepositories", () => {
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
       updatedAt: new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-2",
       kind: "time.priority",
       name: "Disabled special",
@@ -338,7 +338,7 @@ describe("createSqliteRepositories", () => {
       createdAt: new Date("2026-06-07T09:00:00.000Z"),
       updatedAt: new Date("2026-06-07T11:00:00.000Z"),
     });
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-3",
       kind: "time.priority",
       name: "Archived but enabled",
@@ -367,7 +367,7 @@ describe("createSqliteRepositories", () => {
       createdAt: new Date("2026-06-07T08:00:00.000Z"),
       updatedAt: new Date("2026-06-07T12:00:00.000Z"),
     });
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-4",
       kind: "charge.fixed",
       name: "Entry ticket",

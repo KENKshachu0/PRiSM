@@ -3,7 +3,8 @@
  * what the event keeps saying of it is which fields differ. A secret is only ever said to have changed.
  */
 
-export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings";
+export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings"
+  | "pricing_plan" | "pricing_effect";
 
 /** A row's columns as stored. A column left out of `after` is not touched. */
 export type ConfigRow = Readonly<Record<string, string | number | null>>;
@@ -25,6 +26,10 @@ type ConfigField = {
   flag?: boolean;
   /** An id nobody reads: the log names the field and no values. */
   ref?: boolean;
+  /** An amount kept in hundredths. */
+  money?: boolean;
+  /** What the log says for each stored value. */
+  words?: Readonly<Record<string, string>>;
   /** JSON, compared down to this many object keys. `0` compares it whole; left out, the column is plain. */
   json?: number;
 };
@@ -76,7 +81,7 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
     fields: {
       label: { label: "名称" },
       role: { label: "用途" },
-      status: { label: "状态" },
+      status: { label: "状态", words: { active: "有效", revoked: "已撤销" } },
       token_hash: { label: "密钥", secret: true },
     },
   },
@@ -87,6 +92,31 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
   location_settings: {
     label: "定位验证设置",
     fields: { value_json: { label: "设置", json: 2 } },
+  },
+  pricing_plan: {
+    label: "计费方案",
+    fields: {
+      kind: { label: "类型" },
+      name: { label: "名称" },
+      enabled: { label: "启用", flag: true },
+      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
+      provider_json: { label: "价格", json: 1 },
+    },
+  },
+  pricing_effect: {
+    label: "计费效果",
+    fields: {
+      name: { label: "名称" },
+      type: { label: "类型" },
+      scope: { label: "范围" },
+      value: { label: "数值", money: true },
+      consumable: { label: "消耗", flag: true },
+      limit_per_day: { label: "每日上限" },
+      active_at: { label: "生效时间" },
+      expires_at: { label: "失效时间" },
+      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
+      config_json: { label: "条件", json: 1 },
+    },
   },
 };
 
@@ -114,12 +144,19 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   ble: "蓝牙信标",
   resources: "资源定位",
   rssiThreshold: "信号阈值",
+  timeZone: "时区",
+  rules: "时间规则",
+  relations: "关联方案",
+  priceCap: "封顶",
+  includedPricingConfigIds: "计入的方案",
+  amount: "金额",
+  items: "费用项",
 };
 
 /** A key holding a credential, wherever in a JSON column it sits. */
 const SECRET_KEY = /(token|secret|password|hash|channel|binding)$/i;
 /** Keys inside a JSON column that say nothing: when it was written, or its own id. */
-const SILENT_KEYS: Partial<Record<ConfigEntity, ReadonlySet<string>>> = { ha_connection: new Set(["id", "updatedAt"]) };
+const SILENT_KEYS: Partial<Record<ConfigEntity, ReadonlySet<string>>> = { ha_connection: new Set(["id", "updatedAt"]), pricing_plan: new Set(["id"]) };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -199,9 +236,11 @@ export function configAction(before: ConfigRow | null, after: ConfigRow | null):
 const ACTION_WORDS: Readonly<Record<ConfigAction, string>> = { created: "新增", updated: "修改", deleted: "删除" };
 
 /** A value short and plain enough to read in a log line, else `null`. */
-function readable(value: unknown, flag: boolean): string | null {
+function readable(value: unknown, field: ConfigField | undefined): string | null {
   if (value === undefined || value === null || value === "") return "空";
-  if (flag) return value ? "开" : "关";
+  if (field?.flag) return value ? "开" : "关";
+  if (field?.money && typeof value === "number") return String(value / 100);
+  if (typeof value === "string" && field?.words?.[value]) return field.words[value]!;
   if (typeof value === "boolean") return value ? "开" : "关";
   if (typeof value === "number") return String(value);
   return typeof value === "string" && value.length <= 30 ? value : null;
@@ -214,8 +253,8 @@ function said(entity: ConfigEntity, change: ConfigFieldChange, action: ConfigAct
   const label = keys.length ? KEY_LABELS[keys[0]!] ?? keys[0]! : field?.label ?? column;
   if (change.secret) return `${label}改过`;
   if (action !== "updated" || change.big || field?.ref || keys.at(-1)?.endsWith("Id")) return label;
-  const from = readable(change.from, !!field?.flag);
-  const to = readable(change.to, !!field?.flag);
+  const from = readable(change.from, field);
+  const to = readable(change.to, field);
   return from === null || to === null ? label : `${label} ${from} → ${to}`;
 }
 

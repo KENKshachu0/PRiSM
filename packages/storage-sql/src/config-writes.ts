@@ -41,6 +41,9 @@ export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   api_token: { table: "api_tokens", keys: ["id"], createdAt: "iso" },
   ha_connection: settings,
   location_settings: settings,
+  // A plan keeps its own times, and each change that matters to billing makes a version of it (the table's triggers).
+  pricing_plan: { table: "pricing_configs", keys: ["id"] },
+  pricing_effect: { table: "pricing_effects", keys: ["id"] },
 };
 
 /** The statements that take a row from `before` to `after`. `differs` says which columns the writer must set. */

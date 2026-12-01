@@ -1733,7 +1733,7 @@ async function changeResource(c: C, machineId?: string) {
   });
   // Changing an existing resource's plan or its table's game plan is a price change.
   if (current && (body.pricingConfigOverrideId !== undefined || body.table !== undefined)) {
-    await recordBindingEdit(c.env.DB, shopId, user.id, write);
+    await recordBindingEdit({ db: c.env.DB, env: c.env, shopId }, user, write);
   } else {
     await write();
   }

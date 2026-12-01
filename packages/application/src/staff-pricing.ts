@@ -5,9 +5,13 @@ import type {
   PricingConfigRelations,
   PricingConfigRepository,
   PriorityTimePricingTimeline,
+  ShopEventStore,
 } from "@prism/core";
+import { commitSetupEdit, unchanged } from "./config-commit";
 
 export type StaffCreatePricingConfigInput = {
+  /** Who asked, for the event. */
+  staffId?: string | null;
   kind: PricingConfigKind;
   name: string;
   enabled: boolean;
@@ -17,6 +21,7 @@ export type StaffCreatePricingConfigInput = {
 };
 
 export type StaffUpdatePricingConfigInput = {
+  staffId?: string | null;
   pricingConfigId: string;
   name: string;
   enabled: boolean;
@@ -27,6 +32,7 @@ export type StaffUpdatePricingConfigInput = {
 
 export type StaffPricingServiceDependencies = {
   pricingConfigs: PricingConfigRepository;
+  events: ShopEventStore;
   /** What else bills through a plan (resource groups, resources, the shop default), by display name. */
   planUsers?(planId: string): Promise<string[]>;
   getDefaultTimeZone?: () => Promise<string | undefined>;
@@ -37,8 +43,8 @@ export type StaffPricingServiceDependencies = {
 export type StaffPricingService = {
   createPricingConfig(input: StaffCreatePricingConfigInput): Promise<PricingConfig>;
   updatePricingConfig(input: StaffUpdatePricingConfigInput): Promise<PricingConfig>;
-  archivePricingConfig(input: { pricingConfigId: string }): Promise<PricingConfig>;
-  restorePricingConfig(input: { pricingConfigId: string }): Promise<PricingConfig>;
+  archivePricingConfig(input: { pricingConfigId: string; staffId?: string | null }): Promise<PricingConfig>;
+  restorePricingConfig(input: { pricingConfigId: string; staffId?: string | null }): Promise<PricingConfig>;
   listPricingConfigs(): Promise<PricingConfig[]>;
   getPricingTimeline(input: { pricingConfigId: string; localDate: string }): Promise<PriorityTimePricingTimeline>;
   previewPricingTimeline(input: {
@@ -51,6 +57,15 @@ export type StaffPricingService = {
 };
 
 export function createStaffPricingService(dependencies: StaffPricingServiceDependencies): StaffPricingService {
+  /** Saves a plan as one event, unless it already reads that way. Answers it as it is stored. */
+  async function save(event: string, before: PricingConfig | null, after: PricingConfig, staffId?: string | null): Promise<PricingConfig> {
+    // A plan with no relations reads the same whether it says so or says nothing.
+    const told = (config: PricingConfig) => ({ ...config, relations: relationsOf(config) });
+    if (before && unchanged(told(before), told(after), ["updatedAt", "versionId", "version"])) return before;
+    await commitSetupEdit(dependencies, { name: event, title: after.name, staffId }, { kind: "pricing_plan", before, after });
+    return await dependencies.pricingConfigs.findById(after.id) ?? after;
+  }
+
   return {
     async createPricingConfig(input) {
       const now = dependencies.now();
@@ -69,8 +84,7 @@ export function createStaffPricingService(dependencies: StaffPricingServiceDepen
 
       validatePricingConfig(config);
       await assertRelationGraphHolds(config, dependencies);
-      await dependencies.pricingConfigs.save(config);
-      return await dependencies.pricingConfigs.findById(config.id) ?? config;
+      return save("pricing_plan.created", null, config, input.staffId);
     },
 
     async updatePricingConfig(input) {
@@ -100,8 +114,7 @@ export function createStaffPricingService(dependencies: StaffPricingServiceDepen
 
       validatePricingConfig(config);
       await assertRelationGraphHolds(config, dependencies);
-      await dependencies.pricingConfigs.save(config);
-      return await dependencies.pricingConfigs.findById(config.id) ?? config;
+      return save("pricing_plan.updated", existing, config, input.staffId);
     },
 
     async archivePricingConfig(input) {
@@ -125,8 +138,7 @@ export function createStaffPricingService(dependencies: StaffPricingServiceDepen
         status: "archived",
         updatedAt: dependencies.now(),
       };
-      await dependencies.pricingConfigs.save(archived);
-      return await dependencies.pricingConfigs.findById(archived.id) ?? archived;
+      return save("pricing_plan.archived", existing, archived, input.staffId);
     },
 
     async restorePricingConfig(input) {
@@ -140,8 +152,7 @@ export function createStaffPricingService(dependencies: StaffPricingServiceDepen
         status: "active",
         updatedAt: dependencies.now(),
       };
-      await dependencies.pricingConfigs.save(restored);
-      return await dependencies.pricingConfigs.findById(restored.id) ?? restored;
+      return save("pricing_plan.restored", existing, restored, input.staffId);
     },
 
     async listPricingConfigs() {
@@ -220,7 +231,7 @@ export async function normalizePricingConfigDraft(
         createdAt: dependencies.existing?.createdAt ?? now,
         updatedAt: now,
       },
-      { ...dependencies, pricingConfigs: undefined as never, id: () => draft.id },
+      { ...dependencies, pricingConfigs: undefined as never, events: undefined as never, id: () => draft.id },
     ),
     draft.relations,
   );
