@@ -26,13 +26,3 @@ export async function readWatcherLimit(db: D1DatabaseLike, shopId: string): Prom
     return DEFAULT_WATCHERS;
   }
 }
-
-export async function writeWatcherLimit(db: D1DatabaseLike, shopId: string, count: number): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(shop_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    )
-    .bind(shopId, HA_WATCHER_LIMIT_KEY, JSON.stringify({ count }), new Date().toISOString())
-    .run();
-}

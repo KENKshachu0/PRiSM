@@ -188,7 +188,6 @@ function createMemorySystemRepository(): SystemRepository {
       const token = apiTokens.get(tokenId);
       if (token) apiTokens.set(tokenId, { ...token, status: "revoked", revokedAt });
     },
-    async setAppSetting() {},
     async getAppSetting() {
       return null;
     },

@@ -460,7 +460,7 @@ describe("shop facts", () => {
 
     // The shop's rules changed: every page shows them.
     hub.pages.length = 0;
-    await shopChangedSubscriber.run(context, [heard("shop.changed", { playerId: null })]);
+    await shopChangedSubscriber.run(context, [heard("settings.updated", { playerId: null })]);
     expect(hub.pages).toEqual([[{ shop: true }, "shop"]]);
 
     // The idle timers hear only what moves them. A balance does not.

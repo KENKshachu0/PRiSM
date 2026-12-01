@@ -321,7 +321,10 @@ export const shopChangedSubscriber: AfterSubscriber<EventContext> = {
   name: "shop-pages",
   when: "after",
   wants: [
-    "shop.changed",
+    // The shop's details and the settings its pages follow.
+    "shop.updated",
+    "settings.updated",
+    "billing.enabled",
     // Scheduling a price change moves no price; one taking effect does.
     "pricing_change.applied",
     ...(["pricing_plan", "pricing_effect", "asset_definition"] as const).flatMap((kind) =>

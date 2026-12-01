@@ -13,7 +13,8 @@ import {
   shopModelSchema,
   testShopModel,
 } from "../../resources/shop-model.js";
-import { publishShopFacts } from "../../events/shop-facts.js";
+import { commitConfig, configRemoval, readConfigRow, settingEffect, type ConfigEffect } from "../../events/config-events.js";
+import { appSettingName } from "@prism/core";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -73,21 +74,22 @@ staffRouter.put("/model", async (c) => {
   const principal = await staffPrincipal(c, shop);
   if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
   const body = z.object({ model: shopModelSchema.extend({ apiKey: z.string().trim().max(4000) }).nullable() }).parse(await c.req.json());
+  const stored = await readConfigRow(c.env.DB, shop.id, "shop_setting", { key: SHOP_MODEL_KEY });
+  const effects: Array<ConfigEffect | null> = [];
   if (!body.model) {
-    // Preserve implicit receipt verification when removing the shared connection.
-    await c.env.DB.batch([
-      c.env.DB.prepare(`INSERT OR IGNORE INTO app_settings(shop_id,key,value_json,updated_at)
-        SELECT shop_id,'store.proof_verification','true',updated_at FROM app_settings WHERE shop_id=? AND key=?`)
-        .bind(shop.id, SHOP_MODEL_KEY),
-      c.env.DB.prepare("DELETE FROM app_settings WHERE shop_id=? AND key=?").bind(shop.id, SHOP_MODEL_KEY),
-    ]);
+    // A shop that never said whether it checks receipts did so by having a model: removing it keeps that on record.
+    if (stored && !await readConfigRow(c.env.DB, shop.id, "shop_setting", { key: PROOF_VERIFICATION_KEY }))
+      effects.push(await settingEffect(c.env.DB, shop.id, PROOF_VERIFICATION_KEY, true));
+    effects.push(await configRemoval(c.env.DB, shop.id, "shop_setting", { key: SHOP_MODEL_KEY }, appSettingName(SHOP_MODEL_KEY)));
   } else {
     const existing = await readShopModel(c.env.DB, shop.id);
     const model = shopModelSchema.parse({ ...body.model, apiKey: body.model.apiKey || existing?.apiKey });
-    await c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
-      ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
-      .bind(shop.id, SHOP_MODEL_KEY, JSON.stringify(model), new Date().toISOString()).run();
+    effects.push(await settingEffect(c.env.DB, shop.id, SHOP_MODEL_KEY, model));
   }
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId },
+    event: "model_settings.updated", name: appSettingName(SHOP_MODEL_KEY), effects,
+  });
   return c.json({ ok: true });
 });
 
@@ -159,15 +161,14 @@ staffRouter.put("/model/receipt-settings", async c => {
   if (principal.staffRole !== "owner") jsonError(403, "只有店铺负责人可以管理大模型设置", "FORBIDDEN");
   const { enabled, ...recipients } = proofRecipientsSchema.extend({ enabled: z.boolean().optional() }).parse(await c.req.json());
   if (enabled && !await readShopModel(c.env.DB, shop.id)) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
-  const now = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
-      ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
-      .bind(shop.id, PROOF_RECIPIENTS_KEY, JSON.stringify(recipients), now),
-    ...(enabled === undefined ? [] : [c.env.DB.prepare(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,?,?,?)
-      ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`)
-      .bind(shop.id, PROOF_VERIFICATION_KEY, JSON.stringify(enabled), now)]),
-  ]);
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId },
+    event: "model_settings.updated", name: "付款凭证设置",
+    effects: [
+      await settingEffect(c.env.DB, shop.id, PROOF_RECIPIENTS_KEY, recipients),
+      enabled === undefined ? null : await settingEffect(c.env.DB, shop.id, PROOF_VERIFICATION_KEY, enabled),
+    ],
+  });
   return c.json({ ok: true });
 });
 staffRouter.post("/model/test-receipt", async c => {
@@ -778,10 +779,11 @@ staffRouter.put("/reports/settings", async (c) => {
     stayCapHours: z.number().int().min(MIN_STAY_CAP_HOURS).max(MAX_STAY_CAP_HOURS),
   }).parse(await c.req.json());
   const settings = { stayCapHours: body.stayCapHours };
-  await c.env.DB.prepare(
-    `INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(shop_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-  ).bind(shop.id, REPORT_SETTINGS_KEY, JSON.stringify(settings), new Date().toISOString()).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId },
+    event: "report_settings.updated", name: appSettingName(REPORT_SETTINGS_KEY),
+    effects: [await settingEffect(c.env.DB, shop.id, REPORT_SETTINGS_KEY, settings)],
+  });
   return c.json({ settings });
 });
 
@@ -1070,15 +1072,7 @@ staffRouter.put("/settings", async (c) => {
   const principal = await staffPrincipal(c, getShop(c));
   if (principal.staffRole !== "owner") jsonError(403, "Owner principal required.", "FORBIDDEN");
   const body = await c.req.json();
-  const settings = await getShopDeps(c).staffSettingsCommands.updateSettings(body);
-  const origin = c.get("factOrigin");
-  if (origin) {
-    await publishShopFacts(
-      { db: c.env.DB, env: c.env, shopId: getShop(c).id },
-      origin,
-      [{ name: "shop.changed", payload: { what: "settings" } }],
-    );
-  }
+  const settings = await getShopDeps(c).staffSettingsCommands.updateSettings(body, { staffId: principal.staffId });
   return c.json({ settings });
 });
 

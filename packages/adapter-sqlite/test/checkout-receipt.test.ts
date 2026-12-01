@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { centsOf, assetEffect } from "@prism/core";
 import { createSqlReadModels, sqliteSchema } from "@prism/storage-sql";
 import { createBunSqliteExecutor, createSqliteRepositories } from "../src";
-import { seedCheckout, seedPlayer, seedSession } from "@prism/storage-sql/testing";
+import { seedCheckout, seedPlayer, seedSession, seedAppSetting } from "@prism/storage-sql/testing";
 
 test("latest receipt persists a complete checkout, isolates players and shops, and supports pre-snapshot bills", async () => {
   const db = new Database(":memory:");
@@ -50,7 +50,7 @@ test("latest receipt persists a complete checkout, isolates players and shops, a
   for (const [shop, name] of [["shop", "入场方案"], ["other", "其他店方案"]]) {
     db.run("INSERT INTO pricing_configs (shop_id, id, kind, name, enabled, status, provider_json, created_at, updated_at) VALUES (?, 'plan-entry', 'time.priority', ?, 0, 'archived', '{}', ?, ?)", [shop!, name!, now().toISOString(), now().toISOString()]);
   }
-  await repo.system.setAppSetting("store.profile", { timeZone: "Asia/Tokyo" });
+  await seedAppSetting(repo, "store.profile", { timeZone: "Asia/Tokyo" });
   const legacy = await queries("shop").getLatestPlayerCheckout!("player");
   expect(legacy?.playerSettlement.total).toBe(24);
   expect(legacy?.wallet).toBeNull();

@@ -120,8 +120,6 @@ export type SystemRepository = {
   findActiveApiTokenByHash(tokenHash: string): Promise<ApiToken | null>;
   updateApiTokenLastUsed(tokenId: string, usedAt: Date): Promise<void>;
   revokeApiToken(tokenId: string, revokedAt: Date): Promise<void>;
-  setAppSetting(key: string, value: unknown): Promise<void>;
-  setAppSettings?(settings: readonly { key: string; value: unknown }[]): Promise<void>;
   getAppSetting<T = unknown>(key: string): Promise<T | null>;
   listAppSettings(): Promise<Array<{ key: string; value: unknown; updatedAt: Date }>>;
 };

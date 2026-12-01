@@ -1,4 +1,4 @@
-import { seedIdentity, seedPlayer, seedPlayerStatus, seedAssetDefinition } from "@prism/storage-sql/testing";
+import { seedIdentity, seedPlayer, seedPlayerStatus, seedAssetDefinition, seedAppSetting } from "@prism/storage-sql/testing";
 import { centsOf, centsOfInteger, yuanOf, assetEffect } from "@prism/core";
 import { readdirSync, readFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
@@ -55,7 +55,7 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
         ],
         deleteIds: [],
       }, [])]);
-    await r.system.setAppSetting("venue.name", name);
+    await seedAppSetting(r, "venue.name", name);
     expect(
       await r.operationLocks.acquire(
         "checkout",

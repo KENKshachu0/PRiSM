@@ -1,4 +1,5 @@
-import { PrismDomainError, type SystemRepository } from "@prism/core";
+import { PrismDomainError, type ShopEventStore, type SystemRepository } from "@prism/core";
+import { appSettingEffects, appSettingTitle, commitSetupEdit } from "./config-commit";
 
 export type HomeAssistantConnectionConfig = {
   url: string;
@@ -37,6 +38,8 @@ export type StoreSettings = {
 
 export type SettingsServiceDependencies = {
   system: SystemRepository;
+  events: ShopEventStore;
+  now?: () => Date;
 };
 
 export function createSettingsService(dependencies: SettingsServiceDependencies) {
@@ -70,7 +73,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
       };
     },
 
-    async updateSettings(input: StoreSettings): Promise<StoreSettings> {
+    async updateSettings(input: StoreSettings, asked: { staffId?: string | null } = {}): Promise<StoreSettings> {
       const next = normalizeSettings(input);
       const haConnection: HomeAssistantConnectionConfig = {
         url: typeof input.homeAssistantConnection?.url === "string" ? input.homeAssistantConnection.url.trim() : "",
@@ -101,12 +104,9 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
         { key: "player.registration", value: registration },
         { key: "player.privacy", value: { enabled: privacyModeEnabled } },
       ];
-      if (dependencies.system.setAppSettings) {
-        await dependencies.system.setAppSettings(settings);
-      } else {
-        await Promise.all(settings.map((setting) =>
-          dependencies.system.setAppSetting(setting.key, setting.value),
-        ));
+      const effects = await appSettingEffects(dependencies.system, settings);
+      if (effects.length) {
+        await commitSetupEdit(dependencies, { name: "settings.updated", title: appSettingTitle(effects), staffId: asked.staffId }, ...effects);
       }
       return {
         ...next,

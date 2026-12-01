@@ -6,6 +6,7 @@ type Writes = {
   assetDefinition?(value: AssetDefinition): unknown;
   present?(value: Present): unknown;
   redeemCode?(value: RedeemCode): unknown;
+  appSetting?(key: string, value: unknown): unknown;
 };
 
 /** An event store that carries edits of a shop's setup into in-memory repositories, keeping what was committed. */
@@ -25,6 +26,10 @@ export function setupEvents(writes: Writes): ShopEventStore & { committed: ShopE
         else if (effect.kind === "present") await write(writes.present, effect.after);
         else if (effect.kind === "redeem_code") await write(writes.redeemCode, effect.after);
         else if (effect.kind === "redeem_codes") for (const code of effect.codes) await write(writes.redeemCode, code);
+        else if (effect.kind === "app_setting") {
+          if (!writes.appSetting) throw new Error("This test keeps nowhere for settings.");
+          await writes.appSetting(effect.key, effect.after);
+        }
         else throw new Error(`Not an edit of the shop's setup: ${effect.kind}`);
       }
       committed.push(event);

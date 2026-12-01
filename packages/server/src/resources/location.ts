@@ -15,7 +15,7 @@
  *   automatic fallback when no online BLE beacon is available:
  *     pinned online beacon -> any online shop beacon -> shop GPS geofence.
  */
-import type { D1BoundStatementLike, D1DatabaseLike } from "@prism/adapter-d1";
+import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { z } from "zod";
 import type { TenantShop } from "../bindings.js";
 import { configUpsert, type ConfigEffect } from "../events/config-events.js";
@@ -75,31 +75,6 @@ export async function readShopLocationSettings(
     .bind(shopId, LOCATION_SETTINGS_KEY)
     .first<{ value_json: string }>();
   return parseShopLocationSettings(row?.value_json);
-}
-
-export function writeShopLocationSettingsStatement(
-  db: D1DatabaseLike,
-  shopId: string,
-  settings: ShopLocationSettings,
-  now = new Date(),
-): D1BoundStatementLike {
-  return db
-    .prepare(
-      `INSERT INTO app_settings (shop_id, key, value_json, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(shop_id, key) DO UPDATE SET
-         value_json = excluded.value_json,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(
-      shopId,
-      LOCATION_SETTINGS_KEY,
-      JSON.stringify({
-        rssiThreshold: settings.rssiThreshold,
-        resources: settings.resources,
-      }),
-      now.toISOString(),
-    );
 }
 
 /** The effect of one resource's save changing the location settings, or `null` when they stay as they read. */

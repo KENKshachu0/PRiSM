@@ -9,7 +9,7 @@
 - 规则本身是纯函数 `identityGroupIdsOf`（`packages/core/src/identity-groups.ts`）。服务端唯一的查询入口是 `playerIdentityGroupIds(db, shopId, playerId)`（`packages/server/src/resources/identity-groups.ts`）。**新功能要「只对部分玩家开放」时，存身份组 id，调用这个入口，不要自己查背包。**
 - 数据表 `identity_groups`（迁移 `0071`）。身份组随[店铺数据导出](shop-data-transfer.md)（v8 起，业务备份与仅配置都包含），启动器游戏里引用的组编号在导入后继续有效。
 
-管理界面在商户后台「资产与兑换 → 身份组」。接口（店员权限；只读账号只能读）：
+管理界面在商户后台「资产与兑换 → 身份组」。新增、修改和删除各是一个事件（`identity_group.*`，见 [architecture.md](architecture.md) 的「事件与副作用」）。接口（店员权限；只读账号只能读）：
 
 | 接口 | 说明 |
 | --- | --- |

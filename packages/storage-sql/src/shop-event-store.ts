@@ -1,4 +1,4 @@
-import { PrismDomainError, configAction, configChanges, type DeviceEvent, type EventEffect, type EventEffectRecord, type ShopEvent } from "@prism/core";
+import { PrismDomainError, appSettingName, configAction, configChanges, type DeviceEvent, type EventEffect, type EventEffectRecord, type ShopEvent } from "@prism/core";
 import { billStatements } from "./bill-writes";
 import { assetDefinitionRow, maskedRedeemCode, presentRow, redeemCodeInserts, redeemCodeRow } from "./catalog-writes";
 import { configStatements } from "./config-writes";
@@ -271,6 +271,10 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       : [],
     statements: redeemCodeInserts(sqlShop(input.executor), codes),
   }),
+  app_setting: ({ key, before, after }, event, input) => writeConfig({
+    kind: "config", entity: "shop_setting", key: { key }, name: appSettingName(key),
+    before: before === undefined ? null : { value_json: JSON.stringify(before) }, after: { value_json: JSON.stringify(after) },
+  }, event, input),
   pricing_schedule: (effect, event, input) => ({
     records: [{ kind: "pricing_schedule", changeId: effect.changeId, name: effect.name, action: effect.step.action }],
     statements: pricingScheduleStatements(sqlShop(input.executor), effect, event.occurredAt),
@@ -337,7 +341,7 @@ const write = (effect: EventEffect, event: ShopEvent, input: CreateSqlRepositori
   (effectWriters[effect.kind] as EffectWriter<EventEffect["kind"]>)(effect, event, input);
 
 /** The effects that edit a row someone else may have changed meanwhile. */
-const ROW_EDITS: ReadonlySet<EventEffect["kind"]> = new Set(["config", "pricing_plan", "pricing_effect", "asset_definition", "present", "redeem_code"]);
+const ROW_EDITS: ReadonlySet<EventEffect["kind"]> = new Set(["config", "pricing_plan", "pricing_effect", "asset_definition", "present", "redeem_code", "app_setting"]);
 
 export function createShopEventStore(input: CreateSqlRepositoriesInput): SqlShopEventStore {
   async function commitAll(commits: readonly ShopEventCommit[]): Promise<DeviceEvent[]> {

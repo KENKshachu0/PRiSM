@@ -4,6 +4,7 @@ import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { quantizeMoney, resolveLocationTimeZone } from "@prism/core";
 import { serializePricingProviderConfig } from "@prism/storage-sql";
 import type { AppBindings, AuthUser } from "../../bindings.js";
+import { commitConfig, configEffect, configUpsert, readConfigRow, settingEffect, type ConfigEffect } from "../../events/config-events.js";
 import { randomToken, sha256, sha256Hex } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
@@ -100,6 +101,29 @@ export function shopTimeZoneStatement(
     );
 }
 
+const STARTING_PLAN_NAME = "标准入场";
+const FRONT_DESK_NAME = "前台";
+const frontDeskId = (shopId: string) => `desk-${shopId}`;
+
+/** The one plan a shop starts billing by: by the hour, all day, up to its daily cap. */
+function startingPlanProvider(ruleId: string, setup: z.infer<typeof billingSetupSchema>): string {
+  return JSON.stringify(serializePricingProviderConfig({
+    id: ruleId,
+    rules: [{
+      id: crypto.randomUUID(),
+      label: "全天",
+      priority: 0,
+      timeRange: { start: "00:00", end: "00:00" },
+      pricing: {
+        unitMinutes: 60,
+        unitPrice: setup.hourlyPrice,
+        roundGraceMinutes: setup.graceMinutes,
+        priceCap: setup.dailyCap,
+      },
+    }],
+  }));
+}
+
 export function billingSetupStatements(
   db: D1DatabaseLike,
   shopId: string,
@@ -120,33 +144,9 @@ export function billingSetupStatements(
     db
       .prepare(
         `INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
-      VALUES (?,?,'time.priority','标准入场',1,'active',?,?,?)`,
+      VALUES (?,?,'time.priority','${STARTING_PLAN_NAME}',1,'active',?,?,?)`,
       )
-      .bind(
-        shopId,
-        ruleId,
-        JSON.stringify(
-          serializePricingProviderConfig({
-            id: ruleId,
-            rules: [
-              {
-                id: crypto.randomUUID(),
-                label: "全天",
-                priority: 0,
-                timeRange: { start: "00:00", end: "00:00" },
-                pricing: {
-                  unitMinutes: 60,
-                  unitPrice: setup.hourlyPrice,
-                  roundGraceMinutes: setup.graceMinutes,
-                  priceCap: setup.dailyCap,
-                },
-              },
-            ],
-          }),
-        ),
-        now,
-        now,
-      ),
+      .bind(shopId, ruleId, startingPlanProvider(ruleId, setup), now, now),
     db
       .prepare(
         `INSERT INTO shop_billing_settings(shop_id,auto_register,bot_contact)
@@ -164,6 +164,43 @@ export function billingSetupStatements(
     ...(setup.cashierEnabled ? frontDeskStatements(db, shopId) : []),
   ];
   return { ruleId, statements };
+}
+
+/**
+ * What turning billing on for a shop that is already open writes: what `billingSetupStatements` lays down for a new one,
+ * each as an edit, leaving what is there already as it is.
+ */
+export async function billingSetupEffects(
+  db: D1DatabaseLike,
+  shopId: string,
+  setup: z.infer<typeof billingSetupSchema> & { cashierEnabled?: boolean },
+) {
+  const ruleId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const effects: Array<ConfigEffect | null> = [];
+  for (const [code, name] of [["paid", setup.paidName], ["free", setup.freeName]] as const) {
+    const key = { type: "currency", code };
+    if (!await readConfigRow(db, shopId, "asset_definition", key))
+      effects.push(configEffect("asset_definition", key, name, null, { name, stackable: 1, status: "active" }));
+  }
+  effects.push(configEffect("pricing_plan", { id: ruleId }, STARTING_PLAN_NAME, null, {
+    kind: "time.priority", name: STARTING_PLAN_NAME, enabled: 1, status: "active",
+    provider_json: startingPlanProvider(ruleId, setup), created_at: now, updated_at: now,
+  }));
+  const billing = await readConfigRow(db, shopId, "billing_settings", {});
+  effects.push(configEffect("billing_settings", {}, "营业设置", billing, { auto_register: +setup.autoRegister, bot_contact: setup.botContact }));
+  if (setup.cashierEnabled) {
+    const desk = frontDeskId(shopId);
+    if (!await readConfigRow(db, shopId, "resource", { id: desk }))
+      effects.push(configEffect("resource", { id: desk }, FRONT_DESK_NAME, null, {
+        public_id: randomToken(12), name: FRONT_DESK_NAME, enabled: 1, kind: "machine", aliases_json: "[]", hinata_url_encrypted: "",
+      }));
+    effects.push(await settingEffect(db, shopId, "cashier.settings", { enabled: true, resourceId: desk }));
+  }
+  // The new plan bills the default group, where every resource starts out.
+  effects.push(await configUpsert(db, shopId, "resource_group", { id: DEFAULT_RESOURCE_GROUP_ID }, "默认资源组",
+    { default_pricing_config_id: ruleId }, { name: "默认资源组", enabled: 1 }));
+  return { ruleId, effects };
 }
 
 /**
@@ -460,32 +497,22 @@ shopsRouter.patch("/:id", async (c) => {
       ? clampShopRadius(body.radiusMeters)
       : null;
 
-  const statements = [
-    c.env.DB.prepare(
-      `UPDATE shops
-       SET name = COALESCE(?, name),
-           hero_data = CASE WHEN ? THEN ? ELSE hero_data END,
-           hero_hash = CASE WHEN ? THEN ? ELSE hero_hash END,
-           latitude = COALESCE(?, latitude),
-           longitude = COALESCE(?, longitude),
-           radius_meters = COALESCE(?, radius_meters),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
-    ).bind(
-      body.name ?? null,
-      body.heroData !== undefined ? 1 : 0,
-      body.heroData ?? null,
-      body.heroData !== undefined ? 1 : 0,
-      body.heroData ? await sha256(body.heroData) : null,
-      latitude,
-      longitude,
-      radius,
-      shopId,
-    ),
-    shopTimeZoneStatement(c.env.DB, shopId, timeZone),
-  ];
-
-  await c.env.DB.batch(statements);
+  const stored = (await readConfigRow(c.env.DB, shopId, "shop", {}))!;
+  const name = body.name ?? String(stored.name);
+  const profile = await readConfigRow(c.env.DB, shopId, "shop_setting", { key: "store.profile" });
+  // The name is kept twice, and the time zone follows where the shop is.
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: "shop.updated", name,
+    effects: [
+      configEffect("shop", {}, name, stored, {
+        name, latitude, longitude, radius_meters: radius ?? Number(stored.radius_meters),
+        ...(body.heroData !== undefined
+          ? { hero_data: body.heroData, hero_hash: body.heroData ? await sha256(body.heroData) : null }
+          : {}),
+      }),
+      await settingEffect(c.env.DB, shopId, "store.profile", { ...JSON.parse(String(profile?.value_json ?? "{}")), name, timeZone }),
+    ],
+  });
 
   const updated = await c.env.DB.prepare(
     "SELECT id, public_id AS publicId, name, COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_at AS createdAt, updated_at AS updatedAt FROM shops WHERE id = ?",

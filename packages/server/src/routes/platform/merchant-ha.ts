@@ -6,8 +6,9 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppBindings } from "../../bindings.js";
+import { appSettingName } from "@prism/core";
 import { decryptSecret, encryptSecret } from "../../crypto.js";
-import { commitConfig } from "../../events/config-events.js";
+import { commitConfig, settingEffect } from "../../events/config-events.js";
 import {
   haConnectionEffect,
   haConnectionRemoval,
@@ -18,7 +19,7 @@ import {
   type StoredHaConnection,
 } from "../../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../../resources/capabilities/ha-read-access.js";
-import { MAX_WATCHERS, writeWatcherLimit } from "../../resources/capabilities/ha-watchers.js";
+import { HA_WATCHER_LIMIT_KEY, MAX_WATCHERS } from "../../resources/capabilities/ha-watchers.js";
 import { refreshShopHub } from "../../durable-objects/shop-hub-client.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
@@ -164,7 +165,10 @@ merchantHaRouter.put("/ha-watchers", async (c) => {
   if (!shopId) jsonError(400, "请选择店铺", "SHOP_REQUIRED");
   const body = watcherLimitInput.parse(await c.req.json());
   if (!(await c.env.DB.prepare("SELECT 1 FROM shops WHERE id = ?").bind(shopId).first())) jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
-  await writeWatcherLimit(c.env.DB, shopId, body.count);
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: "ha_watchers.updated", name: appSettingName(HA_WATCHER_LIMIT_KEY),
+    effects: [await settingEffect(c.env.DB, shopId, HA_WATCHER_LIMIT_KEY, { count: body.count })],
+  });
   // The shop hub picks the new number up, and the board is told who watches now.
   afterHaChange(c, shopId);
   return c.json({ count: body.count });

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import type { SystemRepository } from "@prism/core";
 import { createSettingsService } from "../src/index";
+import { setupEvents } from "./memory-setup";
 
 describe("createSettingsService", () => {
   it("reads and updates structured store settings without exposing raw app setting keys", async () => {
     const system = createMemorySystemRepository();
-    const service = createSettingsService({ system });
+    const service = createSettingsService({ system, events: setupEvents({ appSetting: system.write }) });
 
     await expect(service.getSettings()).resolves.toEqual({
       store: {
@@ -98,6 +99,7 @@ describe("createSettingsService", () => {
   it("rejects invalid operation settings", async () => {
     const service = createSettingsService({
       system: createMemorySystemRepository(),
+      events: setupEvents({}),
     });
 
     await expect(
@@ -118,7 +120,7 @@ describe("createSettingsService", () => {
   });
 });
 
-function createMemorySystemRepository(): SystemRepository {
+function createMemorySystemRepository(): SystemRepository & { write(key: string, value: unknown): void } {
   const settings = new Map<string, unknown>();
   return {
     async hasOwnerStaffUser() {
@@ -148,7 +150,8 @@ function createMemorySystemRepository(): SystemRepository {
     },
     async updateApiTokenLastUsed() {},
     async revokeApiToken() {},
-    async setAppSetting(key, value) {
+    // Where the events a test commits keep what they write.
+    write(key: string, value: unknown) {
       settings.set(key, value);
     },
     async getAppSetting<T = unknown>(key: string): Promise<T | null> {

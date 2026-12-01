@@ -8,8 +8,8 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppBindings } from "../../bindings.js";
 import { IDLE_SETTINGS_KEY, idleSettingsSchema, parseIdleSettings, type IdleSettings } from "../../resources/capabilities/idle-power.js";
-import { publishShopFacts } from "../../events/shop-facts.js";
-import { requestOrigin } from "../../middleware/tenant.js";
+import { appSettingName } from "@prism/core";
+import { commitConfig, settingEffect } from "../../events/config-events.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
 import { assertResourceShop, canConfigureResource } from "./merchant-resources.js";
@@ -37,12 +37,11 @@ async function read(c: C, shopId: string): Promise<IdleSettings> {
 }
 
 async function write(c: C, shopId: string, settings: IdleSettings) {
-  await c.env.DB.prepare(
-    `INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(shop_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-  ).bind(shopId, IDLE_SETTINGS_KEY, JSON.stringify(settings), new Date().toISOString()).run();
   // The hub keeps the rules its timers run by: told they changed, it reads them again and starts over.
-  await publishShopFacts({ db: c.env.DB, env: c.env, shopId }, requestOrigin(c, "merchant"), [{ name: "idle.settings.changed" }]);
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "idle.settings.changed", name: appSettingName(IDLE_SETTINGS_KEY),
+    effects: [await settingEffect(c.env.DB, shopId, IDLE_SETTINGS_KEY, settings)],
+  });
 }
 
 merchantIdleRouter.get("/idle-power", async (c) => {

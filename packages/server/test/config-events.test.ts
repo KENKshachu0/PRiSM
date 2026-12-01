@@ -193,7 +193,7 @@ describe("editing a shop's setup is an event", () => {
     expect((await call("POST", `${staff}/gift-store`, store)).status).toBe(200);
     const stocked = one();
     expect([stocked.name, stocked.staffId, lines(stocked)])
-      .toEqual(["gift_store.updated", "account:owner-user", ["新增充值商店设置「收款码」", "新增充值商品「开业礼包」"]]);
+      .toEqual(["gift_store.updated", "account:owner-user", ["新增设置「收款码」", "新增充值商品「开业礼包」"]]);
     expect((await call("POST", `${staff}/gift-store`, store)).status).toBe(200);
     expect(told()).toEqual([]);
     expect((await call("POST", `${staff}/gift-store`, { offers: [{ ...store.offers[0]!, price: 1500 }] })).status).toBe(200);
@@ -201,6 +201,91 @@ describe("editing a shop's setup is an event", () => {
     expect((await call("POST", `${staff}/gift-store`, { offers: [] })).status).toBe(200);
     expect(lines(one())).toEqual(["删除充值商品「开业礼包」"]);
     expect(sqlite.query("SELECT 1 FROM self_service_gift_offers").all()).toEqual([]);
+  });
+
+  it("keeps the shop's own settings, saying a key changed and never what it is", async () => {
+    const { call, told, one, lines, sqlite } = await fixture();
+    const shop = "/api/v1/shops/shop-code";
+    const names = (event: Told) => event.effects.map((effect) => effect.name);
+
+    const page = { autoRegister: true, identityBindingRequired: false, botContact: "发送 绑定 {code}", privacyModeEnabled: true };
+    expect((await call("PUT", `${shop}/settings`, page)).status).toBe(200);
+    const first = one();
+    expect([first.name, first.staffId, first.via]).toEqual(["settings.updated", "account:owner-user", "merchant"]);
+    expect(names(first)).toEqual(["营业设置", "前台收银", "玩家隐私模式"]);
+    expect((await call("PUT", `${shop}/settings`, page)).status).toBe(200);
+    expect(told()).toEqual([]);
+    expect((await call("PUT", `${shop}/settings`, { ...page, autoRegister: false })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改营业设置「营业设置」：自动建档 开 → 关"]);
+
+    const details = { name: "新店名", radiusMeters: 120, heroData: `data:image/png;base64,${"A".repeat(2000)}` };
+    expect((await call("PATCH", "/api/v1/merchant/shops/shop", details)).status).toBe(200);
+    const renamed = one();
+    expect([renamed.name, lines(renamed)[0]]).toEqual(["shop.updated", "修改店铺资料「新店名」：名称 Arcade → 新店名、允许距离（米） 80 → 120、封面"]);
+    expect(JSON.stringify(renamed.effects)).not.toContain("AAAAAAAA");
+    expect((await call("PATCH", "/api/v1/merchant/shops/shop", details)).status).toBe(200);
+    expect(told()).toEqual([]);
+
+    const model = { endpoint: "https://ai.example/v1", model: "reader", apiKey: "sk-very-secret" };
+    expect((await call("PUT", `${shop}/staff/model`, { model })).status).toBe(200);
+    expect(one().name).toBe("model_settings.updated");
+    // Sent without the key, the stored one is kept: nothing changed.
+    expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "" } })).status).toBe(200);
+    expect(told()).toEqual([]);
+    expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "sk-another-secret" } })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改设置「大模型」：接口密钥改过"]);
+    expect((await call("PUT", `${shop}/staff/model`, { model: null })).status).toBe(200);
+    expect(lines(one())).toEqual(["新增设置「付款凭证自动核验」", "删除设置「大模型」"]);
+
+    const staffSettings = (await call("GET", `${shop}/staff/settings`)).body.settings;
+    expect((await call("PUT", `${shop}/staff/settings`, {
+      ...staffSettings,
+      ttLockConnection: { ...staffSettings.ttLockConnection, appAccount: "front", appPwd: "lock-password", clientSecret: "lock-client-secret", accessToken: "lock-access" },
+    })).status).toBe(200);
+    const locked = one();
+    expect([locked.name, locked.staffId]).toEqual(["settings.updated", "account:owner-user"]);
+    expect(lines(locked).find((line) => line.includes("通通锁"))).toBeDefined();
+
+    expect((await call("PUT", "/api/v1/merchant/idle-power?shopId=shop", { keepMinutes: 30 })).status).toBe(200);
+    const idle = one();
+    expect([idle.name, lines(idle)[0]!.includes("闲置自动关机")]).toEqual(["idle.settings.changed", true]);
+    expect((await call("PUT", `${shop}/staff/reports/settings`, { stayCapHours: 20 })).status).toBe(200);
+    expect(one().name).toBe("report_settings.updated");
+
+    const kept = JSON.stringify(sqlite.query("SELECT effects_json, payload_json FROM shop_events").all());
+    expect(kept).not.toMatch(/sk-very-secret|sk-another-secret|lock-password|lock-client-secret|lock-access/);
+  });
+
+  it("keeps identity groups, and turning billing on as the one thing it is", async () => {
+    const { call, told, one, lines, sqlite } = await fixture();
+    const shop = "/api/v1/shops/shop-code";
+    const setup = {
+      operationId: "7d9b8a52-2b6f-4a0e-9d43-1f1f4b7a2c10", paidName: "猫粮", freeName: "小鱼干",
+      hourlyPrice: 30, graceMinutes: 5, dailyCap: 180, cashierEnabled: true,
+    };
+    expect((await call("POST", `${shop}/billing/setup`, setup)).status).toBe(200);
+    const enabled = one();
+    expect([enabled.name, enabled.staffId]).toEqual(["billing.enabled", "account:owner-user"]);
+    expect(enabled.effects.map((effect) => [effect.entity, effect.action])).toEqual([
+      ["asset_definition", "created"], ["asset_definition", "created"], ["pricing_plan", "created"], ["billing_settings", "created"],
+      ["resource", "created"], ["shop_setting", "created"], ["resource_group", "created"],
+    ]);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM pricing_releases WHERE shop_id='shop'").get()).toEqual({ n: 1 });
+    expect(sqlite.query("SELECT default_pricing_config_id IS NOT NULL AS billed FROM resource_groups WHERE id='default'").get()).toEqual({ billed: 1 });
+    // Asked again, as after a lost answer: the same answer, and nothing more happens.
+    expect((await call("POST", `${shop}/billing/setup`, setup)).status).toBe(200);
+    sqlite.run("DELETE FROM player_operations");
+    expect((await call("POST", `${shop}/billing/setup`, setup)).status).toBe(200);
+    expect((await call("POST", `${shop}/billing/setup`, { ...setup, hourlyPrice: 40 })).body.error.code).toBe("OPERATION_CONFLICT");
+    expect(told()).toEqual([]);
+
+    const group = { name: "会员", assets: [{ type: "currency", code: "paid" }] };
+    expect((await call("PUT", `${shop}/staff/identity-groups/member`, group)).status).toBe(200);
+    expect(lines(one())).toEqual(["新增身份组「会员」"]);
+    expect((await call("PUT", `${shop}/staff/identity-groups/member`, group)).status).toBe(200);
+    expect(told()).toEqual([]);
+    expect((await call("DELETE", `${shop}/staff/identity-groups/member`)).status).toBe(200);
+    expect(lines(one())).toEqual(["删除身份组「会员」"]);
   });
 
   it("keeps groups and hardware nodes the same way", async () => {

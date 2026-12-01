@@ -501,6 +501,8 @@ export function createShopDependencies(input: {
 
   const staffSettingsCommands = createSettingsService({
     system: repos.system,
+    events: repos.events,
+    now,
   });
 
   const staffApiTokenCommands = createStaffApiTokenService({

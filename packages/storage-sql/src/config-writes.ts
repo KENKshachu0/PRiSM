@@ -5,6 +5,8 @@ type ConfigTable = {
   table: string;
   /** The columns of `key`, besides the shop. */
   keys: readonly string[];
+  /** The column holding the shop's id, when it is not `shop_id`: the shop's own row. */
+  shopColumn?: string;
   /** How the table writes when a row last changed: an ISO time, or SQLite's own form. */
   updatedAt?: "iso" | "sql";
   /** The table's creation time, filled in for a new row. */
@@ -48,7 +50,10 @@ export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   present: { table: "presents", keys: ["id"] },
   redeem_code: { table: "redeem_codes", keys: ["id"] },
   gift_offer: { table: "self_service_gift_offers", keys: ["present_id"] },
-  store_setting: settings,
+  shop: { table: "shops", keys: [], shopColumn: "id", updatedAt: "sql" },
+  billing_settings: { table: "shop_billing_settings", keys: [] },
+  identity_group: { table: "identity_groups", keys: ["id"], updatedAt: "iso", createdAt: "iso" },
+  shop_setting: settings,
 };
 
 /** The statements that take a row from `before` to `after`. `differs` says which columns the writer must set. */
@@ -64,7 +69,8 @@ export function configStatements(
     if (value === undefined) throw new Error(`A ${entity} change names no ${column}.`);
     return value;
   });
-  const where = `shop_id = ${shop} AND ${spec.keys.map((column) => `${column} = ?`).join(" AND ")}`;
+  const shopColumn = spec.shopColumn ?? "shop_id";
+  const where = [`${shopColumn} = ${shop}`, ...spec.keys.map((column) => `${column} = ?`)].join(" AND ");
   if (after === null) return [...(spec.remove?.(shop, key) ?? []), { sql: `DELETE FROM ${spec.table} WHERE ${where}`, params: keyed }];
   const columns = Object.keys(after).filter((column) => before === null || after[column] !== before[column]);
   const unsafe = columns.find((column) => !/^[a-z_]+$/.test(column));
@@ -77,7 +83,7 @@ export function configStatements(
     const names = [...spec.keys, ...columns, ...stamps];
     return [{
       // A row added meanwhile breaks the table's uniqueness here, and with it the whole commit.
-      sql: `INSERT INTO ${spec.table} (shop_id, ${names.join(", ")}) VALUES (${shop}, ${names.map(() => "?").join(", ")})`,
+      sql: `INSERT INTO ${spec.table} (${[shopColumn, ...names].join(", ")}) VALUES (${[shop, ...names.map(() => "?")].join(", ")})`,
       params: [...keyed, ...values, ...stamps.map(() => stamp)],
     }];
   }

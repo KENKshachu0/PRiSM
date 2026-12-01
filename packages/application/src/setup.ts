@@ -1,3 +1,4 @@
+import { appSettingEffects, commitSetupEdit } from "./config-commit";
 import { PrismDomainError, type ApiToken, type ApiTokenRole, type AssetDefinitionRepository, type ShopEventStore, type StaffUser, type SystemRepository } from "@prism/core";
 
 export type SecretMaterial = {
@@ -75,29 +76,16 @@ export function createSetupService(dependencies: SetupServiceDependencies) {
         createBaseCurrencyDefinition("paid", input.baseAssets?.paid, "余额"),
         createBaseCurrencyDefinition("free", input.baseAssets?.free, "赠送余额"),
       ];
-      // The currencies every shop starts with, as its owner names them.
-      await dependencies.events.commit({
-        id: crypto.randomUUID(),
-        name: "asset_definition.created",
-        capability: "config",
-        playerId: null,
-        staffId: staffUser.id,
-        payload: { name: baseDefinitions.map((definition) => definition.name).join("、") },
-        occurredAt: now,
-      }, await Promise.all(baseDefinitions.map(async (definition) => ({
+      // What a store starts with: its currencies, as its owner names them, and its settings.
+      const currencies = await Promise.all(baseDefinitions.map(async (definition) => ({
         kind: "asset_definition" as const,
         before: await dependencies.assetDefinitions.findByCode(definition.type, definition.code),
         after: definition,
-      }))));
-      const settings = [
+      })));
+      await commitSetupEdit(dependencies, { name: "shop.installed", title: input.storeName.trim(), staffId: staffUser.id }, ...currencies, ...await appSettingEffects(dependencies.system, [
         { key: "store.profile", value: { name: input.storeName.trim(), timeZone: input.timeZone } },
         { key: "venue.operations", value: { coinCooldownMs: input.coinCooldownMs } },
-      ];
-      if (dependencies.system.setAppSettings) {
-        await dependencies.system.setAppSettings(settings);
-      } else {
-        for (const setting of settings) await dependencies.system.setAppSetting(setting.key, setting.value);
-      }
+      ]));
 
       // Machine WebSocket tokens must be bound to a specific machine by staff.
       // Do not mint an unscoped machine credential during first-run setup.

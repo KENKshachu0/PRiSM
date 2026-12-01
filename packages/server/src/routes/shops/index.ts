@@ -1,5 +1,5 @@
 import { errorResponse } from "../../http-errors.js";
-import { publishShopFacts } from "../../events/shop-facts.js";
+import { commitConfig, configEffect, readConfigRow, settingEffect } from "../../events/config-events.js";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -37,7 +37,7 @@ export * from "./cashier.js";
 import { cashierResourceId } from "./cashier.js";
 import {
   readShopLocationSettings,
-  writeShopLocationSettingsStatement,
+  locationSettingsEffect,
 } from "../../resources/location.js";
 import { listShopBeacons } from "../../resources/nodes.js";
 import { ACCOUNT_HAS_PLATFORM_IDENTITY_SQL, listAccountPlatformIdentities } from "../../resources/platform-identities.js";
@@ -280,50 +280,26 @@ shopRouter.put("/settings", async (c) => {
       const locationChanged = body.locationRssiThreshold !== undefined;
       const activeLocationMode = beacons.some((b) => b.online) ? "ble" : "gps";
       const privacyModeEnabled = body.privacyModeEnabled ?? !!initialShop.privacy_mode_enabled;
-      const now = new Date().toISOString();
-
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          `INSERT INTO shop_billing_settings (shop_id, auto_register, checkin_geo, checkout_geo, machine_geo, bot_contact, identity_binding_required)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(shop_id) DO UPDATE SET
-             auto_register=excluded.auto_register,
-             checkin_geo=excluded.checkin_geo, checkout_geo=excluded.checkout_geo, machine_geo=excluded.machine_geo,
-             bot_contact=excluded.bot_contact,
-             identity_binding_required=excluded.identity_binding_required`,
-        ).bind(
-          initialShop.id,
-          +body.autoRegister,
-          +checkinGeo,
-          +checkoutGeo,
-          +machineGeo,
-          body.botContact,
-          +identityBindingRequired,
-        ),
-        c.env.DB.prepare(
-          `INSERT INTO app_settings(shop_id, key, value_json, updated_at)
-           VALUES (?, 'cashier.settings', ?, ?)
-           ON CONFLICT(shop_id, key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
-        ).bind(
-          initialShop.id,
-          JSON.stringify({ enabled: cashierEnabled, ...(cashierResource ? { resourceId: cashierResource } : {}) }),
-          now,
-        ),
-        ...(locationChanged
-          ? [writeShopLocationSettingsStatement(c.env.DB, initialShop.id, nextLocationSettings)]
-          : []),
-        ...(body.privacyModeEnabled !== undefined
-          ? [c.env.DB.prepare(
-              `INSERT INTO app_settings(shop_id, key, value_json, updated_at)
-               VALUES (?, 'player.privacy', ?, ?)
-               ON CONFLICT(shop_id, key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
-            ).bind(initialShop.id, JSON.stringify({ enabled: privacyModeEnabled }), now)]
-          : []),
-      ]);
-
-      // Every page shows the shop's settings.
-      const origin = c.get("factOrigin");
-      if (origin) await publishShopFacts({ db: c.env.DB, env: c.env, shopId: initialShop.id }, origin, [{ name: "shop.changed", payload: { what: "settings" } }]);
+      const billing = {
+        auto_register: +body.autoRegister, checkin_geo: +checkinGeo, checkout_geo: +checkoutGeo, machine_geo: +machineGeo,
+        bot_contact: body.botContact, identity_binding_required: +identityBindingRequired,
+      };
+      await commitConfig({
+        db: c.env.DB, env: c.env, shopId: initialShop.id, editor: { staffId: principal.staffId },
+        event: "settings.updated", name: "店铺设置",
+        effects: [
+          configEffect("billing_settings", {}, "营业设置",
+            await readConfigRow(c.env.DB, initialShop.id, "billing_settings", {}), billing),
+          await settingEffect(c.env.DB, initialShop.id, "cashier.settings",
+            { enabled: cashierEnabled, ...(cashierResource ? { resourceId: cashierResource } : {}) }),
+          locationChanged
+            ? await locationSettingsEffect(c.env.DB, initialShop.id, existingLocation, nextLocationSettings, "定位验证设置")
+            : null,
+          body.privacyModeEnabled !== undefined
+            ? await settingEffect(c.env.DB, initialShop.id, "player.privacy", { enabled: privacyModeEnabled })
+            : null,
+        ],
+      });
 
       return c.json({
         ...body,

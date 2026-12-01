@@ -84,6 +84,39 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
   presents: { writers: [`${WRITERS}config-writes.ts`] },
   redeem_codes: { writers: [`${WRITERS}config-writes.ts`, `${WRITERS}catalog-writes.ts`] },
   self_service_gift_offers: { writers: [`${WRITERS}config-writes.ts`] },
+  app_settings: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "storage-sql/src/utc-pricing-migration.ts": "moves stored clocks to UTC",
+      "server/src/local-server.ts": "gives a new local database its settings",
+      "server/src/resources/capabilities/ha-connections.ts": "records how setting up a connection's read-only account went, and brings bindings kept in an older shape onto connections",
+      "server/src/resources/capabilities/ttlock-service.ts": "keeps the access token the lock provider renews",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+      "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
+      "server/src/routes/shops/data/shop-data-replace.ts": "restoring a backup",
+    },
+  },
+  shop_billing_settings: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "gives a new local database its settings",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+      "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
+    },
+  },
+  shops: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "creates a new local database's shop",
+      "server/src/routes/platform/shops.ts": "creating and deleting a shop",
+      "server/src/routes/platform/admin-management.ts": "deleting a platform account hands its shops to someone else",
+      "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
+    },
+  },
+  identity_groups: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: { "server/src/routes/platform/shops.ts": "deleting a shop takes its rows with it" },
+  },
   pricing_changes: {
     writers: [`${WRITERS}pricing-writes.ts`],
     except: {

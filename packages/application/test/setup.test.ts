@@ -9,7 +9,10 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
-      events: setupEvents({ assetDefinition: (value) => store.assetDefinitions.save(value) }),
+      events: setupEvents({
+        assetDefinition: (value) => store.assetDefinitions.save(value),
+        appSetting: (key, value) => store.system.setAppSetting(key, value),
+      }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),
@@ -98,7 +101,10 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
-      events: setupEvents({ assetDefinition: (value) => store.assetDefinitions.save(value) }),
+      events: setupEvents({
+        assetDefinition: (value) => store.assetDefinitions.save(value),
+        appSetting: (key, value) => store.system.setAppSetting(key, value),
+      }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),
@@ -155,7 +161,10 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
-      events: setupEvents({ assetDefinition: (value) => store.assetDefinitions.save(value) }),
+      events: setupEvents({
+        assetDefinition: (value) => store.assetDefinitions.save(value),
+        appSetting: (key, value) => store.system.setAppSetting(key, value),
+      }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),

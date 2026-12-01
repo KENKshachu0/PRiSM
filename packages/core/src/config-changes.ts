@@ -4,7 +4,7 @@
  */
 
 export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings"
-  | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "store_setting";
+  | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "shop" | "billing_settings" | "identity_group" | "shop_setting";
 
 /** A row's columns as stored. A column left out of `after` is not touched. */
 export type ConfigRow = Readonly<Record<string, string | number | null>>;
@@ -26,6 +26,8 @@ type ConfigField = {
   flag?: boolean;
   /** An id nobody reads: the log names the field and no values. */
   ref?: boolean;
+  /** Too much to read or keep, such as a picture: said only to have changed. */
+  opaque?: boolean;
   /** An amount kept in hundredths. */
   money?: boolean;
   /** What the log says for each stored value. */
@@ -161,11 +163,60 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
       sort_order: { label: "排序" },
     },
   },
-  store_setting: {
-    label: "充值商店设置",
-    fields: { value_json: { label: "内容", json: 0 } },
+  shop: {
+    label: "店铺资料",
+    fields: {
+      name: { label: "名称" },
+      latitude: { label: "纬度" },
+      longitude: { label: "经度" },
+      radius_meters: { label: "允许距离（米）" },
+      hero_data: { label: "封面", opaque: true },
+    },
+  },
+  billing_settings: {
+    label: "营业设置",
+    fields: {
+      auto_register: { label: "自动建档", flag: true },
+      identity_binding_required: { label: "必须绑定身份", flag: true },
+      checkin_geo: { label: "入场定位验证", flag: true },
+      checkout_geo: { label: "结账定位验证", flag: true },
+      machine_geo: { label: "机台定位验证", flag: true },
+      bot_contact: { label: "绑定提示" },
+    },
+  },
+  identity_group: {
+    label: "身份组",
+    fields: {
+      name: { label: "名称" },
+      assets_json: { label: "资产", json: 0 },
+    },
+  },
+  shop_setting: {
+    label: "设置",
+    fields: { value_json: { label: "内容", json: 1 } },
   },
 };
+
+/** What the log calls each setting a shop keeps under a key. */
+const SETTING_NAMES: Readonly<Record<string, string>> = {
+  "store.profile": "店铺档案",
+  "venue.operations": "运营",
+  "devices.homeassistant_connection": "Home Assistant 地址",
+  "devices.ttlock_connection": "通通锁",
+  "devices.ha_watcher_limit": "Home Assistant 监听数量",
+  "devices.idle_power": "闲置自动关机",
+  "player.registration": "新玩家注册",
+  "player.privacy": "玩家隐私模式",
+  "cashier.settings": "前台收银",
+  "reports.settings": "统计",
+  "ai.model": "大模型",
+  "store.proof_recipients": "收款方信息",
+  "store.proof_verification": "付款凭证自动核验",
+  "store.recharge_channels": "购买渠道",
+  "store.payment_qr_links": "收款码",
+};
+
+export const appSettingName = (key: string) => SETTING_NAMES[key] ?? key;
 
 /** What the log calls the keys inside a JSON column; one not named here goes by its own name. */
 const KEY_LABELS: Readonly<Record<string, string>> = {
@@ -198,10 +249,35 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   includedPricingConfigIds: "计入的方案",
   amount: "金额",
   items: "费用项",
+  name: "名称",
+  coinCooldownMs: "投币冷却（毫秒）",
+  defaultPresentId: "注册赠礼",
+  enabled: "开关",
+  resourceId: "前台资源",
+  stayCapHours: "有效停留上限（小时）",
+  endpoint: "接口地址",
+  model: "模型",
+  apiKey: "接口密钥",
+  clientId: "应用编号",
+  clientSecret: "应用密钥",
+  appAccount: "账号",
+  appPwd: "账号密码",
+  accessToken: "访问令牌",
+  refreshToken: "刷新令牌",
+  accessTokenExpiresAt: "令牌到期时间",
+  callbackSecret: "回调密钥",
+  baseUrl: "接口地址",
+  shopEmpty: "全店无人时",
+  device: "单台闲置时",
+  keepMinutes: "保留分钟数",
+  devices: "不自动关机的设备",
+  count: "数量",
+  wechat: "微信收款方",
+  alipay: "支付宝收款方",
 };
 
 /** A key holding a credential, wherever in a JSON column it sits. */
-const SECRET_KEY = /(token|secret|password|hash|channel|binding)$/i;
+const SECRET_KEY = /(token|secret|password|pwd|apikey|hash|channel|binding)$/i;
 /** Keys inside a JSON column that say nothing: when it was written, or its own id. */
 const SILENT_KEYS: Partial<Record<ConfigEntity, ReadonlySet<string>>> = { ha_connection: new Set(["id", "updatedAt"]), pricing_plan: new Set(["id"]) };
 
@@ -249,6 +325,7 @@ function compare(entity: ConfigEntity, path: string, key: string, sides: Sides, 
   }
   if (same(before, after) || (empty(before) && empty(after))) return [];
   if (secret) return [{ field: path, secret: true }];
+  if (configEntities[entity].fields[key]?.opaque) return [{ field: path, big: true }];
   const kept = (side: "from" | "to", value: unknown) => {
     const told = empty(value) ? undefined : withoutSecrets(value);
     if (told === undefined) return {};

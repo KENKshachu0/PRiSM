@@ -44,6 +44,12 @@ export const seedRedeemCode = async (repositories: SqlRepositories, code: Redeem
   return seed(repositories, [before ? { kind: "redeem_code", before, after: code } : { kind: "redeem_codes", presentName: code.presentId, codes: [code] }]);
 };
 
+export const seedAppSetting = async (repositories: SqlRepositories, key: string, value: unknown) =>
+  seed(repositories, [{
+    kind: "app_setting", key, after: value,
+    ...(await repositories.system.listAppSettings()).filter((setting) => setting.key === key).map((setting) => ({ before: setting.value }))[0],
+  }]);
+
 /** A transition as the orchestrator commits one. */
 export const commitTransition = (repositories: SqlRepositories, { close, create }: SessionTransitionWrite) =>
   seed(repositories, [{ kind: "visit", close, open: create }]);

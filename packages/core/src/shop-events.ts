@@ -1309,6 +1309,7 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
       return [];
     },
   },
+  // No longer written: what it stood for says itself now. Kept so that those on the log still read.
   "shop.changed": {
     label: "店铺配置",
     logCategory: "shop",
@@ -1350,6 +1351,16 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "redeem_code.created": { label: "添加兑换码", logCategory: "redeem" },
   "redeem_code.revoked": { label: "撤销兑换码", logCategory: "redeem" },
   "gift_store.updated": { label: "修改充值商店", logCategory: "redeem" },
+  "shop.installed": { label: "安装店铺", logCategory: "shop" },
+  "shop.updated": { label: "修改店铺资料", logCategory: "shop" },
+  "settings.updated": { label: "修改店铺设置", logCategory: "shop" },
+  "model_settings.updated": { label: "修改大模型设置", logCategory: "shop" },
+  "report_settings.updated": { label: "修改统计设置", logCategory: "shop" },
+  "ha_watchers.updated": { label: "修改 Home Assistant 监听数量", logCategory: "shop" },
+  "billing.enabled": { label: "启用计费", logCategory: "shop" },
+  "identity_group.created": { label: "添加身份组", logCategory: "shop" },
+  "identity_group.updated": { label: "修改身份组", logCategory: "shop" },
+  "identity_group.deleted": { label: "删除身份组", logCategory: "shop" },
   "ha_connection.deleted": { label: "删除 Home Assistant 连接", logCategory: "shop" },
   "seat.changed": { label: "上下桌", logCategory: "session" },
 };

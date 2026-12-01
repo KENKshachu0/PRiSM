@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
-import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig, seedPricingEffect, seedAssetDefinition, seedPresent, seedRedeemCode } from "@prism/storage-sql/testing";
+import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig, seedPricingEffect, seedAssetDefinition, seedPresent, seedRedeemCode, seedAppSetting } from "@prism/storage-sql/testing";
 
 function createDb() {
   const db = new Database(":memory:");
@@ -124,7 +124,7 @@ describe("createSqliteRepositories", () => {
       repositories.system.findActiveApiTokenByHash("api-token-hash"),
     ).resolves.toBeNull();
 
-    await repositories.system.setAppSetting("store.profile", {
+    await seedAppSetting(repositories, "store.profile", {
       name: "PRiSM Test",
       timeZone: "Asia/Tokyo",
     });

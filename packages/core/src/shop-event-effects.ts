@@ -96,6 +96,8 @@ export type EventEffect =
   | { kind: "redeem_codes"; presentName: string; codes: readonly RedeemCode[] }
   /** A redeem code is edited, as when it is revoked. */
   | { kind: "redeem_code"; before: RedeemCode; after: RedeemCode }
+  /** One of the settings a shop keeps under a key is written. `before` is left out when it had never been set. */
+  | { kind: "app_setting"; key: string; before?: unknown; after: unknown }
   /** A scheduled price change moves on: see `PricingScheduleStep`. `name` is what the log calls it. */
   | { kind: "pricing_schedule"; changeId: string; name: string; step: PricingScheduleStep }
   /**

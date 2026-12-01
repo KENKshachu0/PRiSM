@@ -22,7 +22,7 @@ import {
 import { createRuntimeBus } from "../src/resources/capabilities/runtime.js";
 import { hasResourceLink, validateCapabilitySet } from "../src/resources/capabilities/catalog.js";
 import { checkResourceLocation } from "../src/middleware/geo.js";
-import { writeShopLocationSettingsStatement } from "../src/resources/location.js";
+import { LOCATION_SETTINGS_KEY } from "../src/resources/location.js";
 import type { TenantShop } from "../src/bindings.js";
 import { can, loadResource } from "../src/resources/resource.js";
 
@@ -646,13 +646,14 @@ describe("IoT & Launcher server-driven node architecture", () => {
       `INSERT INTO device_state(shop_id,device_id,capability,key,value_json,authority,changed_at)
        VALUES ('shop-1','iot-dev','iot','link','"online"','owned','2026-01-01')`,
     );
-    await writeShopLocationSettingsStatement(db, "shop-1", {
-      rssiThreshold: -75,
-      resources: {
-        "m-pin": { mode: "require", beaconNodeId: "iot-1", rssiThreshold: -70 },
-        "m-none": { mode: "none", beaconNodeId: null, rssiThreshold: null },
-      },
-    }).run();
+    await db.prepare("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop-1',?,?,'2026-01-01')")
+      .bind(LOCATION_SETTINGS_KEY, JSON.stringify({
+        rssiThreshold: -75,
+        resources: {
+          "m-pin": { mode: "require", beaconNodeId: "iot-1", rssiThreshold: -70 },
+          "m-none": { mode: "none", beaconNodeId: null, rssiThreshold: null },
+        },
+      })).run();
 
     const shop = {
       id: "shop-1",

@@ -7,7 +7,8 @@ import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js
 import { jsonError } from "../../http.js";
 import { requireUser, staffPrincipal } from "../../middleware/auth.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
-import { billingSetupSchema, billingSetupStatements } from "../platform/shops.js";
+import { commitConfig } from "../../events/config-events.js";
+import { billingSetupEffects, billingSetupSchema } from "../platform/shops.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { publicSettings } from "./index.js";
 
@@ -97,6 +98,26 @@ billingRouter.post("/billing/setup", async (c) => {
         const result = JSON.parse(operation.result_json) as { status: number; body: unknown };
         return Response.json(result.body, { status: result.status });
       }
+      /** Keeps the answer for this operation id, so that asking again gets it again. */
+      const remember = async (result: unknown) => {
+        const now = new Date().toISOString();
+        await c.env.DB.prepare(
+          `INSERT INTO player_operations(shop_id,user_id,id,kind,status,request_hash,result_json,created_at)
+           SELECT ?,?,?,'billing/setup','completed',?,?,? WHERE NOT EXISTS (
+             SELECT 1 FROM player_operations WHERE shop_id=? AND user_id=? AND id=?
+           )`,
+        ).bind(shop.id, user.id, operationId, requestHash, JSON.stringify({ status: 200, body: result }), now, shop.id, user.id, operationId).run();
+        return c.json(result as never);
+      };
+      // Done already, with its answer not kept yet: the event kept it.
+      const eventId = `billing.setup:${operationId}`;
+      const done = await c.env.DB.prepare("SELECT payload_json FROM shop_events WHERE shop_id=? AND id=?")
+        .bind(shop.id, eventId).first<{ payload_json: string }>();
+      if (done) {
+        const kept = JSON.parse(done.payload_json) as { requestHash: string; result: unknown };
+        if (kept.requestHash !== requestHash) jsonError(409, "请求编号已用于其他操作", "OPERATION_CONFLICT");
+        return remember(kept.result);
+      }
       const current = await c.env.DB.prepare(
         `SELECT (SELECT g.default_pricing_config_id FROM resource_groups g WHERE g.shop_id=s.id AND g.id=?) AS default_group_plan,
         COALESCE(b.auto_register,0) AS auto_register, COALESCE(b.bot_contact,'') AS bot_contact
@@ -109,7 +130,8 @@ billingRouter.post("/billing/setup", async (c) => {
         "SELECT 1 FROM asset_definitions WHERE shop_id=? AND type='currency' AND code IN ('paid','free') AND status='archived' LIMIT 1",
       ).bind(shop.id).first();
       if (archived) jsonError(409, "基础余额资产已归档，请先恢复后再转换", "BILLING_ASSETS_ARCHIVED");
-      const setup = billingSetupStatements(c.env.DB, shop.id, {
+      // Turning the front desk on also makes it a resource.
+      const setup = await billingSetupEffects(c.env.DB, shop.id, {
         ...body, autoRegister: !!current.auto_register, botContact: current.bot_contact,
       });
       const result = {
@@ -118,23 +140,13 @@ billingRouter.post("/billing/setup", async (c) => {
         pricingConfigId: setup.ruleId,
         billingConfiguration: { ready: true, balanceAssetsReady: true },
       };
-      const now = new Date().toISOString();
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          `INSERT INTO player_operations(shop_id,user_id,id,kind,status,request_hash,created_at)
-          SELECT ?,?,?,'billing/setup','pending',?,? WHERE NOT EXISTS (
-            SELECT 1 FROM player_operations WHERE shop_id=? AND user_id=? AND id=? AND kind='billing/setup' AND request_hash=?
-          )`,
-        ).bind(shop.id, user.id, operationId, requestHash, now, shop.id, user.id, operationId, requestHash),
-        // Turning the front desk on also makes it a resource (see frontDeskStatements).
-        ...setup.statements,
-        c.env.DB.prepare(
-          "UPDATE player_operations SET status='completed',result_json=? WHERE shop_id=? AND user_id=? AND id=? AND kind='billing/setup' AND request_hash=?",
-        ).bind(JSON.stringify({ status: 200, body: result }), shop.id, user.id, operationId, requestHash),
-      ]);
+      await commitConfig({
+        db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId }, id: eventId,
+        event: "billing.enabled", name: "标准入场", effects: setup.effects, payload: { requestHash, result },
+      });
       // The default group bills now, and so do its bots.
       notifyBotsChangedAfter(c, shop.id);
-      return c.json(result);
+      return remember(result);
     },
   );
 });

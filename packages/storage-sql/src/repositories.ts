@@ -185,18 +185,6 @@ function createOperationLockRepository(executor: SqlExecutor): OperationLockRepo
 function createSystemRepository(
   input: CreateSqlRepositoriesInput,
 ): SystemRepository {
-  const setAppSettings = async (settings: readonly { key: string; value: unknown }[]) => {
-    const updatedAt = input.now().toISOString();
-    await runSqlValuesInBatches(
-      input.executor,
-      settings.map((setting) => [setting.key, JSON.stringify(setting.value), updatedAt]),
-      (values) => `INSERT INTO app_settings (shop_id, key, value_json, updated_at)
-                   VALUES ${shopValues(input.executor, values)}
-                   ON CONFLICT(shop_id, key) DO UPDATE SET
-                     value_json = excluded.value_json,
-                     updated_at = excluded.updated_at`,
-    );
-  };
   const saveApiTokens = async (tokens: readonly ApiToken[]) => {
     await runSqlValuesInBatches(
       input.executor,
@@ -365,14 +353,6 @@ function createSystemRepository(
         `UPDATE api_tokens SET status = 'revoked', revoked_at = ? WHERE shop_id = ${sqlShop(input.executor)} AND id = ?`,
         [revokedAt.toISOString(), tokenId],
       );
-    },
-
-    async setAppSetting(key, value) {
-      await setAppSettings([{ key, value }]);
-    },
-
-    async setAppSettings(settings) {
-      await setAppSettings(settings);
     },
 
     async getAppSetting<T = unknown>(key: string): Promise<T | null> {

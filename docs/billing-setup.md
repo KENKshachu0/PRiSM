@@ -44,7 +44,7 @@
 }
 ```
 
-`cashierEnabled` 可省略，默认 `false`。响应使用标准 `data` 包裹，包含已保存的店铺计费设置及 `pricingConfigId`。配置和操作成功响应记录在同一 D1 事务中提交；设置更新、快速创建计费和前台操作共用店铺操作锁。失败整批回滚，可使用相同 UUID 重试；锁竞争不会提前留下 pending 操作。旧版本在首次 500 后留下的 unknown/pending 记录，在参数匹配且默认资源组仍没有方案时也能重试。相同 UUID 和请求参数可重放成功响应，不会重复创建配置；不同 UUID 对默认资源组已有方案的店铺再次调用返回 `409 BILLING_ALREADY_ENABLED`。归档基础资产返回 `409 BILLING_ASSETS_ARCHIVED`，请求编号被用于不同参数返回 `409 OPERATION_CONFLICT`。此恢复逻辑仅用于快速创建计费，不修改扣款、结账和设备操作的重试规则。
+`cashierEnabled` 可省略，默认 `false`。响应使用标准 `data` 包裹，包含已保存的店铺计费设置及 `pricingConfigId`。全部配置是一个 `billing.enabled` 事件（编号 `billing.setup:<operationId>`），事件和改动原子提交，事件里记着成功响应；随后写操作记录，中间中断时用同一个 UUID 重试会从事件取回响应；设置更新、快速创建计费和前台操作共用店铺操作锁。失败整批回滚，可使用相同 UUID 重试；锁竞争不会提前留下 pending 操作。旧版本在首次 500 后留下的 unknown/pending 记录，在参数匹配且默认资源组仍没有方案时也能重试。相同 UUID 和请求参数可重放成功响应，不会重复创建配置；不同 UUID 对默认资源组已有方案的店铺再次调用返回 `409 BILLING_ALREADY_ENABLED`。归档基础资产返回 `409 BILLING_ASSETS_ARCHIVED`，请求编号被用于不同参数返回 `409 OPERATION_CONFLICT`。此恢复逻辑仅用于快速创建计费，不修改扣款、结账和设备操作的重试规则。
 
 店铺负责人读取或保存 `GET/PUT /api/v1/shops/:shopCode/settings` 时，响应增加只读字段 `billingConfiguration`：
 
@@ -59,4 +59,4 @@
 
 `POST /api/v1/merchant/shops` 的 `billingSetup.createBotToken` 默认 `false`，未主动选择时不创建集成凭据，响应 `botToken: null`；显式 `true` 时创建凭据并仅在该响应返回明文 token。
 
-验证：`bun test packages/platform/test/billing-setup.test.ts --timeout 60000`、`bun run typecheck`、`bun run build:web`。平台集成测试使用真实 Miniflare D1，覆盖无 Bot 启用、数据保留、权限、重放、前台收款和事务回滚。
+验证：`bun test packages/server/test/config-events.test.ts`、`bun run typecheck`、`bun run build:web`。

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { Hono } from "hono";
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { PrismDomainError, type ConfigRow } from "@prism/core";
-import { commitConfig, configEffect, configUpsert } from "../../events/config-events.js";
+import { commitConfig, configEffect, settingEffect } from "../../events/config-events.js";
 import type { StaffRedeemCodeUsageFilter, StaffRedeemCodeValidityFilter } from "@prism/application";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
@@ -77,14 +77,13 @@ redeemRouter.post("/gift-store", async (c) => {
  const presents = await getShopDeps(c).staffRedeemCommands.listPresents();
  if (new Set(body.offers?.map(o => o.presentId)).size !== (body.offers?.length ?? 0) || body.offers?.some(o => !presents.some(p => p.id === o.presentId))) jsonError(400,"礼物不存在或重复上架");
  if (body.proofVerificationEnabled && !await readShopModel(c.env.DB, shop.id)) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
- const setting = (key: string, name: string, value: unknown) =>
-   configUpsert(c.env.DB, shop.id, "store_setting", { key }, name, { value_json: JSON.stringify(value) });
+ const setting = (key: string, value: unknown) => settingEffect(c.env.DB, shop.id, key, value);
  await commitConfig({
    db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId }, event: "gift_store.updated", name: "充值商店",
    effects: [
-     body.proofVerificationEnabled === undefined ? null : await setting(PROOF_VERIFICATION_KEY, "付款凭证自动核验", body.proofVerificationEnabled),
-     body.purchaseChannels === undefined ? null : await setting(RECHARGE_CHANNELS_KEY, "购买渠道", body.purchaseChannels),
-     body.paymentQrLinks === undefined ? null : await setting(STORE_PAYMENT_QR_KEY, "收款码", [...new Set(body.paymentQrLinks)]),
+     body.proofVerificationEnabled === undefined ? null : await setting(PROOF_VERIFICATION_KEY, body.proofVerificationEnabled),
+     body.purchaseChannels === undefined ? null : await setting(RECHARGE_CHANNELS_KEY, body.purchaseChannels),
+     body.paymentQrLinks === undefined ? null : await setting(STORE_PAYMENT_QR_KEY, [...new Set(body.paymentQrLinks)]),
      ...(body.offers === undefined ? [] : await offerEffects(c.env.DB, shop.id, body.offers, new Map(presents.map(p => [p.id, p.name])))),
    ],
  });
