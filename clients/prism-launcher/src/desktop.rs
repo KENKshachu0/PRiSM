@@ -33,6 +33,41 @@ impl RestartBackoff {
 /// Keep base64 payload comfortably under Cloudflare Durable Object's 1 MiB WebSocket limit.
 pub const MAX_SCREENSHOT_BYTES: usize = 700 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowCandidate {
+    hwnd: isize,
+    area: i64,
+    unowned: bool,
+    is_console: bool,
+    minimized: bool,
+}
+
+fn is_taskbar_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("Shell_TrayWnd")
+        || class_name.eq_ignore_ascii_case("Shell_SecondaryTrayWnd")
+}
+
+fn is_desktop_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("Progman") || class_name.eq_ignore_ascii_case("WorkerW")
+}
+
+fn is_shell_or_taskbar_class(class_name: &str) -> bool {
+    is_taskbar_class(class_name) || is_desktop_class(class_name)
+}
+
+fn is_console_class(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("ConsoleWindowClass")
+        || class_name.eq_ignore_ascii_case("PseudoConsoleWindow")
+}
+
+/// Prefer visible non-console, unowned, largest-area windows (the game surface over daemon consoles or splash boxes).
+fn select_best_window(candidates: &[WindowCandidate]) -> Option<WindowCandidate> {
+    candidates
+        .iter()
+        .copied()
+        .max_by_key(|c| (!c.is_console, !c.minimized, c.unowned, c.area))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum LaunchSpec {
     Exe { app: PathBuf, cmdline: String, cwd: PathBuf },
@@ -138,15 +173,18 @@ pub fn encode_bounded_jpeg(rgb: &[u8], width: usize, height: usize) -> Result<St
 #[cfg(windows)]
 mod win {
     use super::*;
+    use std::collections::HashSet;
     use std::ffi::OsStr;
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
-    use std::sync::Once;
+    use std::sync::{Arc, Condvar, Mutex, Once};
+    use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{
-        BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, RECT,
+        BOOL, CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS,
+        ERROR_MORE_DATA, GetLastError, HANDLE, HWND, LPARAM, RECT,
     };
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
@@ -156,25 +194,33 @@ mod win {
     };
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+        JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+        SetInformationJobObject, TerminateJobObject,
     };
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateMutexW, CreateProcessW, PROCESS_INFORMATION,
-        ResumeThread, STARTUPINFOW, TerminateProcess,
+        AttachThreadInput, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateMutexW, CreateProcessW,
+        GetCurrentProcess, GetCurrentThreadId, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
+        TerminateProcess,
     };
     use windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-        KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY, VK_MENU,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, MONITORINFOF_PRIMARY, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetProcessDPIAware,
+        ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE,
+        GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow, GetSystemMetrics,
+        GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP,
+        IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, MONITORINFOF_PRIMARY, MSG,
+        PM_NOREMOVE, PeekMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE,
+        SetForegroundWindow, SetProcessDPIAware, SetWindowPos, ShowWindowAsync, SwitchToThisWindow,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
     use windows::core::{PCWSTR, PWSTR};
 
@@ -255,6 +301,438 @@ mod win {
         list
     }
 
+    const FOCUS_WATCH_TIMEOUT: Duration = Duration::from_secs(30);
+    const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(150);
+    const FOCUS_STABLE_DURATION: Duration = Duration::from_secs(3);
+    const MAX_ACTIVATE_ATTEMPTS: u32 = 20;
+
+    struct OwnedJobHandle(HANDLE);
+    unsafe impl Send for OwnedJobHandle {}
+    impl Drop for OwnedJobHandle {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe { let _ = CloseHandle(self.0); }
+            }
+        }
+    }
+
+    /// Ensure the calling thread owns a Win32 message queue before using `AttachThreadInput`.
+    fn ensure_message_queue() {
+        let mut msg: MSG = unsafe { zeroed() };
+        unsafe {
+            let _ = PeekMessageW(&mut msg, HWND(0), 0, 0, PM_NOREMOVE);
+        }
+    }
+
+    fn window_class_name(hwnd: HWND) -> String {
+        let mut buf = [0u16; 128];
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+
+    fn window_pid(hwnd: HWND) -> u32 {
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        pid
+    }
+
+    pub(super) fn job_process_ids(job: HANDLE) -> Result<HashSet<u32>, String> {
+        let header_words = size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>().div_ceil(size_of::<usize>());
+        let mut cap = 32usize;
+        for _ in 0..3 {
+            let mut buf = vec![0usize; header_words + cap];
+            let byte_len = (buf.len() * size_of::<usize>()) as u32;
+            let res = unsafe {
+                QueryInformationJobObject(
+                    job,
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr() as *mut _,
+                    byte_len,
+                    None,
+                )
+            };
+            match res {
+                Ok(()) => {
+                    let list_ptr = buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST;
+                    let count = unsafe { (*list_ptr).NumberOfProcessIdsInList } as usize;
+                    let list_base = unsafe { std::ptr::addr_of!((*list_ptr).ProcessIdList) as *const usize };
+                    let max_entries = unsafe { buf.as_ptr().add(buf.len()).offset_from(list_base) }.max(0) as usize;
+                    let take = count.min(max_entries);
+                    let mut pids = HashSet::with_capacity(take);
+                    for i in 0..take {
+                        let pid = unsafe { *list_base.add(i) } as u32;
+                        if pid != 0 {
+                            pids.insert(pid);
+                        }
+                    }
+                    return Ok(pids);
+                }
+                Err(e) => {
+                    if unsafe { GetLastError() } == ERROR_MORE_DATA {
+                        let list_ptr = buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST;
+                        let assigned = unsafe { (*list_ptr).NumberOfAssignedProcesses } as usize;
+                        cap = assigned.max(cap * 2);
+                        continue;
+                    }
+                    return Err(format!("读取游戏进程列表失败: {e}"));
+                }
+            }
+        }
+        Err("游戏进程列表超出缓冲区上限".to_string())
+    }
+
+    struct EnumState<'a> {
+        pids: &'a HashSet<u32>,
+        candidates: Vec<WindowCandidate>,
+    }
+
+    unsafe extern "system" fn enum_job_windows(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut EnumState<'_>) };
+        let pid = window_pid(hwnd);
+        if !state.pids.contains(&pid) {
+            return BOOL(1);
+        }
+        if unsafe { !IsWindowVisible(hwnd).as_bool() } {
+            return BOOL(1);
+        }
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0 {
+            return BOOL(1);
+        }
+        let minimized = unsafe { IsIconic(hwnd).as_bool() };
+        let area = if minimized {
+            0
+        } else {
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+                return BOOL(1);
+            }
+            let w = (rect.right - rect.left) as i64;
+            let h = (rect.bottom - rect.top) as i64;
+            if w < 64 || h < 64 {
+                return BOOL(1);
+            }
+            w * h
+        };
+        let unowned = unsafe { GetWindow(hwnd, GW_OWNER) }.0 == 0;
+        let is_console = is_console_class(&window_class_name(hwnd));
+        state.candidates.push(WindowCandidate {
+            hwnd: hwnd.0,
+            area,
+            unowned,
+            is_console,
+            minimized,
+        });
+        BOOL(1)
+    }
+
+    fn find_job_main_window(pids: &HashSet<u32>) -> Option<WindowCandidate> {
+        if pids.is_empty() {
+            return None;
+        }
+        let mut state = EnumState {
+            pids,
+            candidates: Vec::new(),
+        };
+        let ptr = &mut state as *mut EnumState<'_>;
+        let _ = unsafe { EnumWindows(Some(enum_job_windows), LPARAM(ptr as isize)) };
+        select_best_window(&state.candidates)
+    }
+
+    fn grant_foreground_permission() {
+        ensure_message_queue();
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.0 != 0 && unsafe { !IsHungAppWindow(fg).as_bool() } {
+            let fg_tid = unsafe { GetWindowThreadProcessId(fg, None) };
+            let cur_tid = unsafe { GetCurrentThreadId() };
+            let attached = if fg_tid != 0 && fg_tid != cur_tid {
+                unsafe { AttachThreadInput(cur_tid, fg_tid, true).as_bool() }
+            } else {
+                false
+            };
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+            if attached {
+                unsafe { let _ = AttachThreadInput(cur_tid, fg_tid, false); }
+            }
+        } else {
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        }
+    }
+
+    fn activate_window(target: HWND, allow_alt_fallback: bool) -> bool {
+        if target.0 == 0 || unsafe { !IsWindow(target).as_bool() } {
+            return false;
+        }
+        if unsafe { GetForegroundWindow() } == target {
+            return true;
+        }
+        if unsafe { IsIconic(target).as_bool() } {
+            unsafe { let _ = ShowWindowAsync(target, SW_RESTORE); }
+        }
+
+        // Stage 1: Direct activation when foreground lock allows it.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let _ = unsafe { SetForegroundWindow(target) };
+        if unsafe { GetForegroundWindow() } == target {
+            return true;
+        }
+
+        // Stage 2: Borrow foreground thread input queue while skipping hung windows.
+        ensure_message_queue();
+        let fg = unsafe { GetForegroundWindow() };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let fg_tid = if fg.0 != 0 && unsafe { !IsHungAppWindow(fg).as_bool() } {
+            unsafe { GetWindowThreadProcessId(fg, None) }
+        } else {
+            0
+        };
+        let target_tid = if unsafe { !IsHungAppWindow(target).as_bool() } {
+            unsafe { GetWindowThreadProcessId(target, None) }
+        } else {
+            0
+        };
+        let attached_fg = if fg_tid != 0 && fg_tid != cur_tid {
+            unsafe { AttachThreadInput(cur_tid, fg_tid, true).as_bool() }
+        } else {
+            false
+        };
+        let attached_target = if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
+            unsafe { AttachThreadInput(cur_tid, target_tid, true).as_bool() }
+        } else {
+            false
+        };
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let _ = unsafe {
+            SetWindowPos(
+                target,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
+            )
+        };
+        let _ = unsafe { SetForegroundWindow(target) };
+        if attached_target {
+            unsafe { let _ = AttachThreadInput(cur_tid, target_tid, false); }
+        }
+        if attached_fg {
+            unsafe { let _ = AttachThreadInput(cur_tid, fg_tid, false); }
+        }
+        if unsafe { GetForegroundWindow() } == target {
+            return true;
+        }
+
+        // Stage 3: Shell switch fallback.
+        unsafe { SwitchToThisWindow(target, true); }
+        if unsafe { GetForegroundWindow() } == target {
+            return true;
+        }
+
+        // Stage 4: Last-resort VK_MENU down/activate/up to clear foreground lock without leaving menu focus on target.
+        if allow_alt_fallback && emit_key(VK_MENU.0, 0, KEYEVENTF_EXTENDEDKEY).is_ok() {
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+            let _ = unsafe { SetForegroundWindow(target) };
+            let _ = emit_key(VK_MENU.0, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        }
+        unsafe { GetForegroundWindow() == target }
+    }
+
+    fn clear_taskbar_focus() {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.0 != 0 && is_taskbar_class(&window_class_name(fg)) {
+            let shell = unsafe { GetShellWindow() };
+            if shell.0 != 0 {
+                let _ = activate_window(shell, false);
+            }
+        }
+    }
+
+    /// Move foreground to the desktop before terminating a foreground game so Windows does not
+    /// fall back to `Shell_TrayWnd` and place keyboard focus on the Start button.
+    fn prepare_foreground_for_teardown(job: HANDLE) {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.0 == 0 {
+            return;
+        }
+        let fg_is_taskbar = is_taskbar_class(&window_class_name(fg));
+        let fg_in_job = !fg_is_taskbar
+            && job_process_ids(job)
+                .map(|pids| pids.contains(&window_pid(fg)))
+                .unwrap_or(false);
+        if fg_is_taskbar || fg_in_job {
+            let shell = unsafe { GetShellWindow() };
+            if shell.0 != 0 {
+                let _ = activate_window(shell, false);
+            }
+        }
+    }
+
+    fn wait_or_cancelled(cancel: &(Mutex<bool>, Condvar), duration: Duration) -> bool {
+        let (lock, cvar) = cancel;
+        let Ok(guard) = lock.lock() else {
+            return true;
+        };
+        if *guard {
+            return true;
+        }
+        let Ok((guard, _)) = cvar.wait_timeout(guard, duration) else {
+            return true;
+        };
+        *guard
+    }
+
+    fn focus_watcher_loop(dup_job: OwnedJobHandle, cancel: Arc<(Mutex<bool>, Condvar)>) {
+        ensure_message_queue();
+        let deadline = Instant::now() + FOCUS_WATCH_TIMEOUT;
+        let mut last_target: Option<isize> = None;
+        let mut attempts_for_hwnd: u32 = 0;
+        let mut logged_activation = false;
+        let mut activated_non_console = false;
+        let mut stable_since: Option<Instant> = None;
+
+        loop {
+            if let Ok(stopped) = cancel.0.lock() {
+                if *stopped {
+                    break;
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let Ok(pids) = job_process_ids(dup_job.0) else {
+                break;
+            };
+            if pids.is_empty() {
+                break;
+            }
+
+            let best = find_job_main_window(&pids);
+            let fg = unsafe { GetForegroundWindow() };
+            match best {
+                None => {
+                    clear_taskbar_focus();
+                }
+                Some(win) => {
+                    let target = HWND(win.hwnd);
+                    let fg_matches = fg == target
+                        || (fg.0 != 0 && unsafe { GetAncestor(fg, GA_ROOTOWNER) } == target);
+                    if fg_matches {
+                        attempts_for_hwnd = 0;
+                        last_target = Some(win.hwnd);
+                        if !win.is_console {
+                            activated_non_console = true;
+                        }
+                        let since = *stable_since.get_or_insert(now);
+                        if !win.is_console && now.duration_since(since) >= FOCUS_STABLE_DURATION {
+                            break;
+                        }
+                    } else {
+                        let fg_class = if fg.0 != 0 {
+                            window_class_name(fg)
+                        } else {
+                            String::new()
+                        };
+                        if activated_non_console
+                            && fg.0 != 0
+                            && !is_shell_or_taskbar_class(&fg_class)
+                            && !pids.contains(&window_pid(fg))
+                        {
+                            break;
+                        }
+                        stable_since = None;
+                        if last_target != Some(win.hwnd) {
+                            last_target = Some(win.hwnd);
+                            attempts_for_hwnd = 0;
+                            logged_activation = false;
+                        }
+                        if attempts_for_hwnd < MAX_ACTIVATE_ATTEMPTS {
+                            let allow_alt = !win.is_console && attempts_for_hwnd == 2;
+                            attempts_for_hwnd += 1;
+                            if activate_window(target, allow_alt) {
+                                if !logged_activation {
+                                    ::log::info!(
+                                        "已将新游戏窗口置为前台 (hwnd=0x{:x})",
+                                        win.hwnd as usize
+                                    );
+                                    logged_activation = true;
+                                }
+                                if !win.is_console {
+                                    activated_non_console = true;
+                                }
+                                stable_since = Some(Instant::now());
+                            } else if attempts_for_hwnd == MAX_ACTIVATE_ATTEMPTS {
+                                ::log::warn!(
+                                    "未能将新游戏窗口置为前台 (hwnd=0x{:x})",
+                                    win.hwnd as usize
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            if wait_or_cancelled(&cancel, FOCUS_POLL_INTERVAL) {
+                break;
+            }
+        }
+    }
+
+    struct FocusWatcher {
+        cancel: Arc<(Mutex<bool>, Condvar)>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl FocusWatcher {
+        fn cancel(&mut self) {
+            let (lock, cvar) = &*self.cancel;
+            if let Ok(mut stopped) = lock.lock() {
+                *stopped = true;
+                cvar.notify_all();
+            }
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    impl Drop for FocusWatcher {
+        fn drop(&mut self) {
+            self.cancel();
+        }
+    }
+
+    fn spawn_focus_watcher(job: HANDLE) -> Option<FocusWatcher> {
+        let mut dup = HANDLE::default();
+        let cur = unsafe { GetCurrentProcess() };
+        if let Err(e) = unsafe {
+            DuplicateHandle(cur, job, cur, &mut dup, 0, false, DUPLICATE_SAME_ACCESS)
+        } {
+            ::log::warn!("复制游戏 Job 句柄以监控窗口焦点失败: {e}");
+            return None;
+        }
+        let dup_job = OwnedJobHandle(dup);
+        let cancel = Arc::new((Mutex::new(false), Condvar::new()));
+        let thread_cancel = cancel.clone();
+        let handle = std::thread::Builder::new()
+            .name("prism-focus-watcher".to_string())
+            .spawn(move || {
+                focus_watcher_loop(dup_job, thread_cancel);
+            })
+            .ok()?;
+        Some(FocusWatcher {
+            cancel,
+            handle: Some(handle),
+        })
+    }
+
     fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
         s.as_ref().encode_wide().chain(Some(0)).collect()
     }
@@ -295,6 +773,7 @@ mod win {
         job: Option<HANDLE>,
         name: Option<String>,
         restart: RestartBackoff,
+        focus_watcher: Option<FocusWatcher>,
     }
 
     // `HANDLE` is a kernel handle safe to send between threads when protected by a Mutex.
@@ -302,7 +781,23 @@ mod win {
 
     impl Games {
         pub fn new() -> Self {
-            Self { job: None, name: None, restart: RestartBackoff::new() }
+            Self {
+                job: None,
+                name: None,
+                restart: RestartBackoff::new(),
+                focus_watcher: None,
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn job_handle(&self) -> Option<HANDLE> {
+            self.job
+        }
+
+        fn cancel_focus_watcher(&mut self) {
+            if let Some(mut watcher) = self.focus_watcher.take() {
+                watcher.cancel();
+            }
         }
 
         fn active_processes(job: HANDLE) -> Result<u32, String> {
@@ -334,7 +829,9 @@ mod win {
 
         /// Stop the owned tree, retaining its name so supervision can resume after maintenance.
         pub fn stop(&mut self) -> Result<(), String> {
+            self.cancel_focus_watcher();
             if let Some(job) = self.job {
+                prepare_foreground_for_teardown(job);
                 unsafe { TerminateJobObject(job, 1) }.map_err(|e| format!("停止游戏失败: {e}"))?;
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while Self::active_processes(job)? > 0 {
@@ -343,6 +840,7 @@ mod win {
                 }
                 unsafe { let _ = CloseHandle(job); }
                 self.job = None;
+                clear_taskbar_focus();
             }
             self.restart = RestartBackoff::new();
             Ok(())
@@ -425,6 +923,8 @@ mod win {
                     .map_err(|e| format!("绑定进程到 Job Object 失败: {e}"))?;
 
                 if let Some(old_job) = self.job {
+                    self.cancel_focus_watcher();
+                    prepare_foreground_for_teardown(old_job);
                     unsafe { TerminateJobObject(old_job, 1) }
                         .map_err(|e| format!("结束旧程序失败: {e}"))?;
                     let deadline = Instant::now() + Duration::from_secs(5);
@@ -438,12 +938,16 @@ mod win {
                     self.job = None;
                 }
 
+                clear_taskbar_focus();
+                grant_foreground_permission();
+
                 let resumed = unsafe { ResumeThread(pi.hThread) };
                 if resumed == u32::MAX {
                     return Err("恢复新程序线程失败".to_string());
                 }
                 self.job = Some(job);
                 self.name = Some(name.to_string());
+                self.focus_watcher = spawn_focus_watcher(job);
                 Ok(())
             })();
 
@@ -463,6 +967,7 @@ mod win {
 
     impl Drop for Games {
         fn drop(&mut self) {
+            self.cancel_focus_watcher();
             if let Some(job) = self.job.take() {
                 unsafe { let _ = CloseHandle(job); }
             }
@@ -744,5 +1249,113 @@ mod tests {
         let b64 = encode_bounded_jpeg(&rgb, 64, 64).unwrap();
         assert!(!b64.is_empty());
         assert!(b64.len() < 10_000);
+    }
+
+    #[test]
+    fn classifies_taskbar_desktop_and_console_window_classes() {
+        assert!(is_taskbar_class("Shell_TrayWnd"));
+        assert!(is_taskbar_class("shell_secondarytraywnd"));
+        assert!(!is_taskbar_class("Progman"));
+
+        assert!(is_desktop_class("Progman"));
+        assert!(is_desktop_class("workerw"));
+        assert!(!is_desktop_class("Shell_TrayWnd"));
+
+        assert!(is_shell_or_taskbar_class("Shell_TrayWnd"));
+        assert!(is_shell_or_taskbar_class("Progman"));
+        assert!(!is_shell_or_taskbar_class("UnityWndClass"));
+
+        assert!(is_console_class("ConsoleWindowClass"));
+        assert!(is_console_class("pseudoconsolewindow"));
+        assert!(!is_console_class("UnityWndClass"));
+    }
+
+    #[test]
+    fn selects_primary_game_window_over_console_owned_and_splash_windows() {
+        assert_eq!(select_best_window(&[]), None);
+
+        let console = WindowCandidate {
+            hwnd: 1,
+            area: 1920 * 1080,
+            unowned: true,
+            is_console: true,
+            minimized: false,
+        };
+        let minimized_game = WindowCandidate {
+            hwnd: 2,
+            area: 0,
+            unowned: true,
+            is_console: false,
+            minimized: true,
+        };
+        let owned_popup = WindowCandidate {
+            hwnd: 3,
+            area: 1920 * 1080,
+            unowned: false,
+            is_console: false,
+            minimized: false,
+        };
+        let splash = WindowCandidate {
+            hwnd: 4,
+            area: 400 * 300,
+            unowned: true,
+            is_console: false,
+            minimized: false,
+        };
+        let main_game = WindowCandidate {
+            hwnd: 5,
+            area: 1920 * 1080,
+            unowned: true,
+            is_console: false,
+            minimized: false,
+        };
+
+        assert_eq!(
+            select_best_window(&[console, minimized_game, owned_popup, splash, main_game]),
+            Some(main_game)
+        );
+        assert_eq!(
+            select_best_window(&[console, minimized_game, owned_popup]),
+            Some(owned_popup)
+        );
+        assert_eq!(
+            select_best_window(&[console, minimized_game]),
+            Some(minimized_game)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_process_ids_and_focus_watcher_clean_up_on_stop() {
+        use std::{fs, time::{Duration, Instant}};
+        let dir = std::env::temp_dir().join(format!("prism-focus-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let running = dir.join("running.cmd");
+        fs::write(&running, "@start \"\" /b ping.exe -n 30 127.0.0.1 >nul\r\n@exit /b 0\r\n").unwrap();
+        let programs = HashMap::from([("game".into(), running.to_string_lossy().into_owned())]);
+
+        let mut games = Games::new();
+        games.switch("game", &programs).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+
+        let job = games.job_handle().expect("active job handle");
+        let pids = win::job_process_ids(job).expect("read job process ids");
+        assert!(!pids.is_empty());
+
+        games.stop().unwrap();
+        assert_eq!(games.current(), None);
+        drop(games);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => break,
+                Err(e) if Instant::now() < deadline => {
+                    let _ = e;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("cleanup failed: {e}"),
+            }
+        }
     }
 }
