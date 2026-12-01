@@ -35,6 +35,7 @@ describe("self-declared event effect descriptors", () => {
       { kind: "binding_code" },
       { kind: "player_card", action: "bind", cardId: "c1", cardType: "aime" },
       { kind: "cashier_card", cardKind: "felica" },
+      { kind: "receipt_closed", resourceId: "k1" },
       { kind: "identity_conversion", sourceProvider: "qq", targetProvider: "onebot" },
     ];
 
@@ -61,6 +62,7 @@ describe("self-declared event effect descriptors", () => {
       ["binding_code", "绑定验证码", "验证码已使用"],
       ["player_card", "实体卡", "绑定一张 aime 卡"],
       ["cashier_card", "前台档案卡", "用 felica 卡建立前台档案"],
+      ["receipt_closed", "兑换小票", "前台小卖铺 的小票已看过"],
       ["identity_conversion", "身份类型转换", "qq 身份改为 onebot"],
     ]);
 

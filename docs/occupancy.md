@@ -161,3 +161,7 @@ Bot 的 `list` 直接按 `roster` 输出，`list <资源或方案>` 只列这一
 bun test packages/server/test/occupancy.test.ts packages/server/test/roster.test.ts
 bun test packages/server/test/table-pricing-sessions.test.ts packages/server/test/idle-power.test.ts packages/server/test/shop-hub-idle.test.ts
 ```
+
+## 记录
+
+占用开始与结束都记事件，续期不记：`occupancy.started`、`occupancy.held`（桌游入座）、`occupancy.ended`（带结束原因）。见 [architecture.md](architecture.md) 的「事件与副作用」。

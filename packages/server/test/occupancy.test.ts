@@ -97,7 +97,7 @@ describe("occupancy from a cabinet's events", () => {
   it("keeps whoever is on a cabinet, replaces the earliest when full, and ends a stay by timeout", async () => {
     const { db } = database();
     let at = Date.now();
-    const occupancy = createOccupancy({ db, shopId: "shop", now: () => new Date(at) });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop", now: () => new Date(at) });
     const coin = (playerId: string) => occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId } });
 
     await coin("p1");
@@ -120,11 +120,30 @@ describe("occupancy from a cabinet's events", () => {
     expect(history[0]!.endedAt!.getTime()).toBe(history[0]!.lastSeenAt.getTime() + 15 * MIN);
   });
 
+  it("records a stay starting and ending as events, and keeping it alive as nothing", async () => {
+    const { sqlite, db } = database();
+    let at = Date.now();
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop", now: () => new Date(at) });
+    const coin = () => occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: "p1" } });
+    const recorded = () => (sqlite.query("SELECT name, player_id AS player, occurred_at AS at, payload_json AS payload FROM shop_events WHERE capability='occupancy' ORDER BY rowid").all() as
+      Array<{ name: string; player: string; at: string; payload: string }>).map((row) => [row.name, row.player, JSON.parse(row.payload).reason ?? null]);
+
+    await coin();
+    at += 5 * MIN;
+    // Seen again: the stay lasts longer, and nothing new happened.
+    await coin();
+    expect(recorded()).toEqual([["occupancy.started", "p1", null]]);
+    at += 16 * MIN;
+    // Two reads can both find it over; it ended once.
+    await Promise.all([occupancy.history("cab"), occupancy.history("cab")]);
+    expect(recorded()).toEqual([["occupancy.started", "p1", null], ["occupancy.ended", "p1", "timeout"]]);
+  });
+
   it("says which occupants have a bill running at the shop", async () => {
     const { sqlite, db } = database();
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json) VALUES ('shop','s2','p2','2026-01-01','active','[]')");
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json) VALUES ('shop','s1','p1','2026-01-01','closed','[]')");
-    const occupancy = createOccupancy({ db, shopId: "shop" });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: "p1" } });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: "p2" } });
     expect((await occupancy.current())[0]!.occupants.map((o) => [o.playerId, o.billing])).toEqual([["p1", false], ["p2", true]]);
@@ -132,7 +151,7 @@ describe("occupancy from a cabinet's events", () => {
 
   it("ignores switching a cabinet on and anything done without a player", async () => {
     const { db } = database();
-    const occupancy = createOccupancy({ db, shopId: "shop" });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "power.on", playerId: "p1" } });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: null } });
     expect((await occupancy.current())[0]!.occupants).toEqual([]);
@@ -210,7 +229,7 @@ describe("a cabinet's card reports", () => {
     expect(logged.map((row) => row.payload_json).join()).not.toContain(CARD_C);
     expect(JSON.parse(logged[0]!.payload_json).card).toEqual({ source: "HINATA(1)", type: "aime" });
 
-    const [cab] = await createOccupancy({ db, shopId: "shop" }).current();
+    const [cab] = await createOccupancy({ db, env: { DB: db } as never, shopId: "shop" }).current();
     expect(cab!.occupants.map((occupant) => [occupant.playerId, occupant.displayName])).toEqual([["p1", "Alice"]]);
   });
 
@@ -255,7 +274,7 @@ describe("a cabinet's card reports", () => {
       );
       await createCardStore(cardEnv(db), "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
       await report("event.cardConsumed", CARD_A);
-      const occupancy = createOccupancy({ db, shopId: "shop" });
+      const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
       const allowed = scenario === "valid-group" || scenario === "valid-override";
       expect((await occupancy.current())[0]!.occupants.map((o) => o.playerId)).toEqual(allowed ? ["p1"] : []);
       await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "aime.scan", playerId: "p1" } });

@@ -31,6 +31,17 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     },
   },
   cashier_profiles: { writers: [`${WRITERS}shop-event-store.ts`] },
+  resource_occupancies: {
+    writers: [`${WRITERS}shop-event-store.ts`],
+    except: {
+      "server/src/resources/occupancy/service.ts": "keeping a stay alive is read off the signals that see the player",
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
+    },
+  },
+  resource_shop_receipts: {
+    writers: [`${WRITERS}shop-event-store.ts`],
+    except: { "server/src/routes/platform/merchant-resources.ts": "deleting a resource takes its rows with it; resources are not events yet" },
+  },
   platform_binding_codes: {
     writers: [`${WRITERS}shop-event-store.ts`],
     except: {

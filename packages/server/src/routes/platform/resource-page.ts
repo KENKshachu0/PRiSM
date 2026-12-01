@@ -1,3 +1,4 @@
+import { shopRepositories } from "../../events/shop-repositories.js";
 import { errorNotice } from "../../notices.js";
 import { PrismDomainError } from "@prism/core";
 import { dismissShopReceipt, readShopReceipt, shopCartFrom, shopCartQuote } from "../../resources/shop-cart.js";
@@ -204,7 +205,7 @@ export function createResourcePageRouter(
       if (!config) jsonError(404, "小卖铺不存在", "NOT_FOUND");
       // The receipt's way back to the catalog.
       if (body.action === "shop.catalog") {
-        await dismissShopReceipt(c.env.DB, shop.id, machine.id, user.id);
+        await dismissShopReceipt(c.env.DB, shopRepositories({ db: c.env.DB, env: c.env, shopId: shop.id }).events, shop.id, machine.id, player.id, user.id);
         return c.json({ ok: true, page: await readPage(c, machine), notices: [] });
       }
       const sent = shopCartFrom(body.payload ?? {});

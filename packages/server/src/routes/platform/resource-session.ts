@@ -122,7 +122,7 @@ export async function readGate(c:C,machine:ScannedResource,device:Resource|null)
     else if(bills){
       const running=await billingRead(()=>resourceBilling.activeSession({resourceId:machine.id,playerId:player.playerId!}));
       // A seat here is billed for already, by the plan the seat runs on.
-      if(!running&&!await createOccupancy({db:c.env.DB,shopId:shop.id}).holds(machine.id,player.playerId))gate="entry";
+      if(!running&&!await createOccupancy({db:c.env.DB,env:c.env,shopId:shop.id}).holds(machine.id,player.playerId))gate="entry";
     }
     // Only confirming shows what it would start and the resource's pricing: its
     // own plan and every plan that bills with it, as the player's locked release

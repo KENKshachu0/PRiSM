@@ -134,6 +134,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
   | `binding_code` | 用掉一个平台账号的绑定验证码（`platform_binding_codes`），它不能再绑定别的身份 | 不记验证码及其哈希 |
   | `identity_conversion` | 把一种身份类型整体改成另一种（`player_identities.provider`），归属和聊天昵称不变 | 原类型与新类型 |
   | `stock` | 小卖铺计数商品的库存增减（兑换、补货），或设为盘点到的数量／改为不限量（`resource_shop_stock`）；数量不能为负 | 每件商品一条：资源编号、商品编号与名称、增减或设定值 |
+  | `receipt_closed` | 账号看过一台小卖铺的兑换小票（`kiosk.receipt.closed` 事件；删除 `resource_shop_receipts` 里那一张） | 资源编号 |
   | `kiosk_cart` | 留下这台小卖铺屏幕上给该账号看的兑换回执 | 资源编号 |
 
 - 座位随它所在的场次失效：读取一律经过 `liveSeatsSql`，场次停止后座位自然不再算数，停止和结账不用另外删座位行。
@@ -142,7 +143,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
   - **只有一种仓储**：店铺的仓储只在 `events/shop-repositories.ts` 里创建（`shopRepositories`；只读或只拿锁的地方用没有 `events` 的 `shopReads`）。没有只写库、不通知的版本；唯一例外 `eventStoreForSubscriber` 给分发过程中的订阅者用，它写下的行随即用 `emit` 交回同一次分发。`server/test/event-heard.test.ts` 检查别处没有创建仓储、也没有别人用这个例外。
   - **来源在入口说一次**（`events/event-origin.ts`）：HTTP 请求在 `app.ts` 按路径声明（`/player`、扫码设备与机台接口为 `page`，`/integration` 为 `api`，其余为 `merchant`），Bot 命令在 ShopHub 里声明为 `bot` 并带上资源编号和发问的聊天窗口。提交时事件自己没写 `via` 就用它；定时任务等没有声明来源的，`via` 为空。桌游换桌按调用方指定的来源记录。
   - **经手员工写在事件上**：由提交事件的服务从调用参数里取（`staffId`，或开场时 `metadata.staffId`，见 `application/src/event-actor.ts`），不由外层猜。
-- **守卫**：`server/test/state-ownership.test.ts` 列出只能由事件写入器写的表（资产持有、礼物领取、场次、桌位、账单、付款单号、凭证图片、小卖铺库存等），别处直接写这些表测试就失败；例外要在清单里写明为什么它不算发生的事（本地旧库升级、导入旧备份、清理过期凭证、删除资源）。清单只增不减：每改完一批，就把对应的表加进去。聊天昵称（`player_identity` 的 `rename`）只在实际改变时记事件：只记名字的是 `player.renamed`（不播报），连带把占位玩家名补上时用 `player_update`。撤销平台账号卡也是暂时例外：它一次性收回这张卡在所有店铺的绑定，全成或全不成。用绑定验证码绑定时，网页账号与档案的关联、平台身份和用掉的验证码在同一个 `player.changed` 事件里提交；身份类型转换是一个 `identity.converted` 事件。平台账号注销暂时例外：它在一个事务里连账号带它在各店的关联一起删除，而事件按店记录。玩家仓储（`players`、`playerIdentities`）是只读的，玩家建档、状态、身份绑定解绑只能提交事件；身份已被别人绑定时，整次提交失败（`IDENTITY_ALREADY_BOUND`）。
+- **守卫**：`server/test/state-ownership.test.ts` 列出只能由事件写入器写的表（资产持有、礼物领取、场次、桌位、账单、付款单号、凭证图片、小卖铺库存等），别处直接写这些表测试就失败；例外要在清单里写明为什么它不算发生的事（本地旧库升级、导入旧备份、清理过期凭证、删除资源）。清单只增不减：每改完一批，就把对应的表加进去。聊天昵称（`player_identity` 的 `rename`）只在实际改变时记事件：只记名字的是 `player.renamed`（不播报），连带把占位玩家名补上时用 `player_update`。撤销平台账号卡也是暂时例外：它一次性收回这张卡在所有店铺的绑定，全成或全不成。机台占用开始与结束都是事件（能力 `occupancy`）：读卡器等信号开始的是 `occupancy.started`（可播报），桌游入座带来的是 `occupancy.held`（上下桌由座位事件播报，它只进记录），超时、离开、被顶替、计费结束是 `occupancy.ended`（带 `reason`，时间是实际结束的时间）。占用状态在读取时才结算，两次读取可能同时发现同一段已结束，事件编号按这段占用固定，只记一次。续期（`last_seen_at`、`expires_at`）从看到玩家的信号推算，不记事件。用绑定验证码绑定时，网页账号与档案的关联、平台身份和用掉的验证码在同一个 `player.changed` 事件里提交；身份类型转换是一个 `identity.converted` 事件。平台账号注销暂时例外：它在一个事务里连账号带它在各店的关联一起删除，而事件按店记录。玩家仓储（`players`、`playerIdentities`）是只读的，玩家建档、状态、身份绑定解绑只能提交事件；身份已被别人绑定时，整次提交失败（`IDENTITY_ALREADY_BOUND`）。
 - 不改变这些数据的业务事实（被拒绝、绑卡、玩家资格与店铺规则变化等）仍由 `publishShopFacts` 事后写入。
 - **读取**：玩家资产流水和报表的资产入账笔数直接从事件日志按副作用筛选（带 `effects_json` 的部分索引）；流水的原因取自事件本身（事件名、`payload.summary`／`presentName`、`payload.reason`）。当前持有量仍存于 `asset_holdings`，不靠重放事件计算。
 - **订单**就是从事件日志里筛出的充值购买、兑换码兑换和小卖铺兑换，否决是另一个事件，见 [orders.md](orders.md)。

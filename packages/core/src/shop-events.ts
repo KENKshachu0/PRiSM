@@ -1294,6 +1294,10 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "card.linked": { label: "记住刷过的卡", logCategory: "shop" },
   "card.removed": { label: "移除卡片", logCategory: "shop" },
   "player.renamed": { label: "聊天昵称更新", logCategory: "shop" },
+  // A table seat's own event tells of sitting down; stays ending are not news.
+  "occupancy.held": { label: "入座占用", logCategory: "session" },
+  "occupancy.ended": { label: "占用结束", logCategory: "session" },
+  "kiosk.receipt.closed": { label: "关闭兑换小票", logCategory: "redeem" },
   "player.changed": {
     label: "玩家档案",
     logCategory: "shop",

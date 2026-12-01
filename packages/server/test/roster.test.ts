@@ -168,7 +168,7 @@ describe("the roster", () => {
     await bot.post("players/by-identity/session/start", alice);
     // Bob bills rhythm and the base play it requires.
     await rhythmBot.post("players/by-identity/session/start", bob);
-    const occupancy = createOccupancy({ db, shopId: "shop" });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
     const at = Date.now();
     await occupancy.observe({ resourceId: "cab", at: new Date(at - 2000), event: { kind: "action", action: "coin", playerId: "dave" } });
     // A card nobody bound here is not anyone.

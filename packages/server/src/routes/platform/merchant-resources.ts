@@ -861,7 +861,7 @@ merchantResourceRouter.get("/machines/occupancy", async (c) => {
   await assertResourceShop(c, user, shopId);
   await shopTimes(c, shopId);
   const [resources, offAt] = await Promise.all([
-    createOccupancy({ db: c.env.DB, shopId }).current(),
+    createOccupancy({ db: c.env.DB, env: c.env, shopId }).current(),
     idleSchedule(c.env, shopId),
   ]);
   return c.json({
@@ -890,7 +890,7 @@ merchantResourceRouter.get("/machines/:id/occupancy", async (c) => {
   await assertResourceShop(c, user, machine.shop_id);
   await shopTimes(c, machine.shop_id);
   const before = c.req.query("before");
-  const history = await createOccupancy({ db: c.env.DB, shopId: machine.shop_id }).history(c.req.param("id"), {
+  const history = await createOccupancy({ db: c.env.DB, env: c.env, shopId: machine.shop_id }).history(c.req.param("id"), {
     limit: Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 200),
     ...(before && Number.isFinite(Date.parse(before)) ? { before: new Date(before) } : {}),
   });

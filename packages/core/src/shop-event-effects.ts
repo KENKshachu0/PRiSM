@@ -84,6 +84,8 @@ export type EventEffect =
   | { kind: "proofs"; orderId: string; proofs: readonly string[] }
   /** What a kiosk has left of the products it counts moves: by what left it, or to what staff counted. */
   | { kind: "stock"; resourceId: string; changes: readonly StockChange[] }
+  /** The account is done with the receipt a kiosk's screen showed it. */
+  | { kind: "receipt_closed"; resourceId: string; userId: string }
   /** A kiosk exchange leaves the account the receipt that kiosk's screen shows. */
   | { kind: "kiosk_cart"; resourceId: string; userId: string; receipt: unknown; receiptExpiresAt: Date }
   /** A resource occupancy stay started, refreshed, or ended atomically with its event. */
@@ -144,6 +146,7 @@ export type EventEffectRecord =
   | { kind: "proofs"; orderId: string; count: number }
   /** One stock effect leaves a record per product. */
   | ({ kind: "stock"; resourceId: string } & StockChange)
+  | { kind: "receipt_closed"; resourceId: string }
   | { kind: "kiosk_cart"; resourceId: string }
   | { kind: "occupancy"; resourceId: string; action: "started" | "ended" | "refreshed"; replacedCount?: number };
 
@@ -368,6 +371,13 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
         ? { template: "{product} 改为不限量", params }
         : { template: "{product} 库存设为 {quantity}", params: { ...params, quantity: String(record.quantity) } };
     },
+  },
+  receipt_closed: {
+    label: "兑换小票",
+    describe: (record, ctx) => ({
+      template: "{resource} 的小票已看过",
+      params: { resource: ctx.resourceName?.(record.resourceId) ?? record.resourceId },
+    }),
   },
   kiosk_cart: {
     label: "小卖铺结算",

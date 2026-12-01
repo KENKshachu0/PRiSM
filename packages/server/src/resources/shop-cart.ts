@@ -1,4 +1,5 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import type { ShopEventStore } from "@prism/core";
 import { sha256 } from "../crypto.js";
 import type { ShopConfig } from "./capabilities/catalog.js";
 
@@ -25,9 +26,11 @@ export async function readShopReceipt(db: D1DatabaseLike, shopId: string, resour
     .bind(shopId, resourceId, userId, new Date().toISOString()).first<{ receipt: string }>();
   return row ? JSON.parse(row.receipt) as ShopOrder : undefined;
 }
-export async function dismissShopReceipt(db: D1DatabaseLike, shopId: string, resourceId: string, userId: string) {
-  await db.prepare("DELETE FROM resource_shop_receipts WHERE shop_id=? AND resource_id=? AND user_id=?")
-    .bind(shopId, resourceId, userId).run();
+export async function dismissShopReceipt(db: D1DatabaseLike, store: ShopEventStore, shopId: string, resourceId: string, playerId: string, userId: string) {
+  // Nothing on screen, or gone by itself: nothing happens.
+  if (!await readShopReceipt(db, shopId, resourceId, userId)) return;
+  await store.commit({ id: crypto.randomUUID(), name: "kiosk.receipt.closed", playerId, resourceId, occurredAt: new Date(), payload: {} },
+    [{ kind: "receipt_closed", resourceId, userId }]);
 }
 /** Names the prices and deliveries the player was shown. Redeeming with another quote is refused. */
 export const shopCartQuote = (config: ShopConfig) => sha256(JSON.stringify(config.products));

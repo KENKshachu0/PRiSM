@@ -93,7 +93,7 @@ export const occupancySubscriber: InlineSubscriber<EventContext> = {
         ? { kind: "signal" as const, name: event.name, payload: event.payload, playerId: event.playerId }
         : null;
     if (!observed) return;
-    const result = await createOccupancy({ db: context.db, shopId: context.shopId, ...(context.now ? { now: context.now } : {}) })
+    const result = await createOccupancy({ db: context.db, env: context.env, shopId: context.shopId, ...(context.now ? { now: context.now } : {}) })
       .observe({ resourceId: event.deviceId, event: observed, deferStartCommit: true });
     if (!result.counted) return;
     emit(cameOf(heard, { capability: "occupancy", name: "occupancy.seen", playerId: observed.playerId }));

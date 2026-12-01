@@ -304,7 +304,7 @@ export async function moveTable(
             effects,
           };
         }));
-        const occupancy = createOccupancy({ db: c.env.DB, shopId: shop.id });
+        const occupancy = createOccupancy({ db: c.env.DB, env: c.env, shopId: shop.id });
         if (old && (!joining || old.machineId !== machine.id))
           await occupancy.left({ resourceId: old.machineId, playerId: player.id, at }).catch(error => log.error("occupancy release failed", { error }));
         await occupancy.syncHeld(at).catch(error => log.error("occupancy sync failed", { error }));

@@ -582,7 +582,7 @@ export function createShopDependencies(input: {
     listMachineConnections: () => listMachineConnections(deviceRuntime),
   };
 
-  const occupancy = createOccupancy({ db: input.db, shopId, now });
+  const occupancy = createOccupancy({ db: input.db, env: input.env ?? ({ DB: input.db } as Env), shopId, now });
   return {
     repositories: repos,
     playerQueries: queries.playerQueries,

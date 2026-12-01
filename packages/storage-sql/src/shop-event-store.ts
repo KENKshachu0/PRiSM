@@ -228,6 +228,13 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       }),
     };
   },
+  receipt_closed: ({ resourceId, userId }, _event, input) => ({
+    records: [{ kind: "receipt_closed", resourceId }],
+    statements: [{
+      sql: `DELETE FROM resource_shop_receipts WHERE shop_id = ${sqlShop(input.executor)} AND resource_id = ? AND user_id = ?`,
+      params: [resourceId, userId],
+    }],
+  }),
   kiosk_cart: ({ resourceId, userId, receipt, receiptExpiresAt }, _event, input) => {
     const shop = sqlShop(input.executor);
     return {

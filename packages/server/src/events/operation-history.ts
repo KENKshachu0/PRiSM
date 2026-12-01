@@ -140,7 +140,7 @@ export async function presentOperationEvents(
     (event.effects ?? []).flatMap((effect) =>
       effect.kind === "seat"
         ? [effect.resourceId, effect.leftResourceId]
-        : effect.kind === "stock" || effect.kind === "kiosk_cart" || effect.kind === "occupancy"
+        : effect.kind === "stock" || effect.kind === "receipt_closed" || effect.kind === "kiosk_cart" || effect.kind === "occupancy"
           ? [effect.resourceId]
           : [],
     ),
