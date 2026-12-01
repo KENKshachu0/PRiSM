@@ -152,8 +152,6 @@ export type PlayerRepository = {
 export type PlayerIdentityRepository = {
   findPlayerByIdentity(provider: string, subject: string): Promise<Player | null>;
   listByPlayerId(playerId: string): Promise<PlayerIdentity[]>;
-  /** Keep what a platform calls the player on this identity. */
-  setName?(provider: string, subject: string, name: string): Promise<void>;
 };
 
 export type PlayerSessionRepository = {

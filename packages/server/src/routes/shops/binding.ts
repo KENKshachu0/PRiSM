@@ -137,7 +137,7 @@ export async function confirmBinding(
                 { kind: "binding_code", userId: code.user_id, codeHash },
               ]);
               if (displayName) {
-                await recordChatNames(c.env.DB, shop.id, [
+                await recordChatNames(c.env, shop.id, [
                   { provider: body.provider, subject: body.subject, name: displayName },
                 ]);
               }

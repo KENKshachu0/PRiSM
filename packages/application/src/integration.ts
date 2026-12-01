@@ -1,3 +1,4 @@
+import type { EventEffect } from "@prism/core";
 import type {
   DeviceCommand,
   Cents,
@@ -140,17 +141,24 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
       // platforms is not renamed back and forth. Their own name is filled from it
       // only while it is still a stand-in.
       if (said) {
-        await dependencies.playerIdentities.setName?.(identity.provider, identity.subject, said);
-        if (said !== existing.displayName && isPlaceholderPlayerName(existing.displayName, identity)) {
+        const held = (await dependencies.playerIdentities.listByPlayerId(existing.id))
+          .find((candidate) => candidate.provider === identity.provider && candidate.subject === identity.subject);
+        const renames = held && held.displayName !== said;
+        const fills = said !== existing.displayName && isPlaceholderPlayerName(existing.displayName, identity);
+        if (renames || fills) {
           const previousDisplayName = existing.displayName;
-          existing.displayName = said;
+          if (fills) existing.displayName = said;
           await dependencies.events.commit({
             id: dependencies.id(),
-            name: "player.changed",
+            // Only a player's own name changing is news; a chat's name for them is just kept.
+            name: fills ? "player.changed" : "player.renamed",
             playerId: existing.id,
             occurredAt: dependencies.now(),
-            payload: { displayName: said, previousDisplayName, source: "integration" },
-          }, [{ kind: "player_update", displayName: said }]);
+            payload: { source: "integration", ...(fills ? { displayName: said, previousDisplayName } : {}) },
+          }, [
+            ...(renames ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, displayName: said }] : []),
+            ...(fills ? [{ kind: "player_update" as const, displayName: said }] : []),
+          ]);
         }
       }
       return existing;
@@ -170,7 +178,10 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
           createdAt: dependencies.now(),
         };
     // The player and the identity they came by, or just the identity of one just registered.
-    const bound = { kind: "player_identity" as const, action: "bind" as const, provider: identity.provider, subject: identity.subject, createdAt: player.createdAt };
+    const bound: EventEffect[] = [
+      { kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: player.createdAt },
+      ...(said ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, displayName: said }] : []),
+    ];
     await dependencies.events.commit(dependencies.registerPlayer
       ? {
         id: dependencies.id(),
@@ -185,8 +196,7 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
         playerId: player.id,
         occurredAt: player.createdAt,
         payload: { displayName: player.displayName, source: "integration" },
-      }, dependencies.registerPlayer ? [bound] : [{ kind: "player", player }, bound]);
-    if (said) await dependencies.playerIdentities.setName?.(identity.provider, identity.subject, said);
+      }, dependencies.registerPlayer ? bound : [{ kind: "player", player }, ...bound]);
     return player;
   }
 

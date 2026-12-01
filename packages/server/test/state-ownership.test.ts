@@ -15,6 +15,22 @@ const WRITERS = "storage-sql/src/";
 const OWNED: Record<string, { writers: string[]; except?: Record<string, string> }> = {
   asset_holdings: { writers: [`${WRITERS}asset-holding-statements.ts`] },
   present_claims: { writers: [`${WRITERS}shop-event-store.ts`] },
+  players: { writers: [`${WRITERS}shop-event-store.ts`] },
+  player_identities: {
+    writers: [`${WRITERS}shop-event-store.ts`],
+    except: {
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
+      "server/src/routes/shops/data/shop-data-accounts.ts": "restoring a backup links the accounts it names",
+      "server/src/routes/platform/admin-management.ts": "deleting a platform account unlinks it in every shop with it, all or nothing",
+    },
+  },
+  player_cards: {
+    writers: [`${WRITERS}shop-event-store.ts`],
+    except: {
+      "server/src/resources/cards.ts": "when a card was last used is read off its swipes; revoking an account card takes it from every shop with it, all or nothing",
+    },
+  },
+  cashier_profiles: { writers: [`${WRITERS}shop-event-store.ts`] },
   platform_binding_codes: {
     writers: [`${WRITERS}shop-event-store.ts`],
     except: {

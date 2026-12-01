@@ -1290,6 +1290,10 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   },
   "resource.visited": { label: "访问资源链接", logCategory: "session" },
   "signup.granted": { label: "新玩家赠礼", logCategory: "wallet" },
+  // Kept in the record and not announced: nobody did anything the shop would be told of.
+  "card.linked": { label: "记住刷过的卡", logCategory: "shop" },
+  "card.removed": { label: "移除卡片", logCategory: "shop" },
+  "player.renamed": { label: "聊天昵称更新", logCategory: "shop" },
   "player.changed": {
     label: "玩家档案",
     logCategory: "shop",

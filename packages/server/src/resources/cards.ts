@@ -9,9 +9,14 @@
  *
  * A card is bound when its player swipes it through one of the shop's QR pages
  * or adds it at one of the shop's readers. A player may have several cards; a
- * card belongs to at most one player per shop.
+ * card belongs to at most one player per shop. Binding and removing one are
+ * events (`card.bound` for a card its player added at a reader, `card.linked`
+ * for one the shop learned from a swipe, `card.removed`); when a card was last
+ * used is read off its swipes and is not an event.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import type { Env } from "../bindings.js";
+import { shopRepositories } from "../events/shop-repositories.js";
 import { decryptSecret, encryptSecret, toBase64Url } from "../crypto.js";
 import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
 
@@ -53,7 +58,17 @@ async function hashOf(key: string, shopId: string, accessCode: string): Promise<
   return toBase64Url(await crypto.subtle.sign("HMAC", hmac, encoder.encode(`${shopId}:${accessCode}`)));
 }
 
-/** Revoke an account card and its bindings in the account's own shop profiles. */
+/** Takes a card off a player at one shop. */
+const removeCard = (env: Env, shopId: string, playerId: string, card: { id: string; type: string }) =>
+  shopRepositories({ db: env.DB, env, shopId }).events.commit(
+    { id: crypto.randomUUID(), name: "card.removed", playerId, occurredAt: new Date(), payload: { type: card.type } },
+    [{ kind: "player_card", action: "unbind", cardId: card.id, cardType: card.type }]);
+
+/**
+ * Revoke an account card and its bindings in the account's own shop profiles. This takes back a
+ * credential across every shop at once, all or nothing, so unlike a card removed at one shop it is
+ * not an event: events belong to one shop.
+ */
 export async function deleteAccountCard(db: D1DatabaseLike, userId: string, cardId: string, key: string | undefined): Promise<void> {
   const card = await db.prepare("SELECT access_code FROM cards WHERE id = ? AND user_id = ?")
     .bind(cardId, userId).first<{ access_code: string }>();
@@ -85,7 +100,7 @@ export type CardStore = {
    * Bind a card to a player. `taken` when it belongs to another player here;
    * a card already theirs is marked used.
    */
-  bind(input: { playerId: string; card: ReportedCard; source: "scan" | "reader" }): Promise<"bound" | "exists" | "taken">;
+  bind(input: { playerId: string; card: ReportedCard; source: "scan" | "reader"; resourceId?: string | null }): Promise<"bound" | "exists" | "taken">;
   /** The card most recently used by a player here, decrypted, for sending to a machine. */
   latestOf(playerId: string): Promise<string | null>;
   /** How many cards a player has here, and when each was bound and last used. Never the numbers. */
@@ -93,7 +108,8 @@ export type CardStore = {
   remove(playerId: string, cardId: string): Promise<boolean>;
 };
 
-export function createCardStore(db: D1DatabaseLike, shopId: string, key: string | undefined): CardStore {
+export function createCardStore(env: Env, shopId: string, key = env.URL_ENCRYPTION_KEY): CardStore {
+  const db: D1DatabaseLike = env.DB;
   const requireKey = () => {
     if (!key) throw new Error("URL_ENCRYPTION_KEY is required to keep cards.");
     return key;
@@ -113,18 +129,32 @@ export function createCardStore(db: D1DatabaseLike, shopId: string, key: string 
       const secret = requireKey();
       const hash = await hashOf(secret, shopId, input.card.accessCode);
       const now = new Date().toISOString();
-      const owner = await db.prepare("SELECT player_id FROM player_cards WHERE shop_id = ? AND card_hash = ?")
+      const ownerOf = () => db.prepare("SELECT player_id FROM player_cards WHERE shop_id = ? AND card_hash = ?")
         .bind(shopId, hash).first<{ player_id: string }>();
-      if (owner && owner.player_id !== input.playerId) return "taken";
-      if (owner) {
+      const held = async (owner: { player_id: string }) => {
+        if (owner.player_id !== input.playerId) return "taken" as const;
         await db.prepare("UPDATE player_cards SET last_used_at = ? WHERE shop_id = ? AND card_hash = ?").bind(now, shopId, hash).run();
-        return "exists";
+        return "exists" as const;
+      };
+      const owner = await ownerOf();
+      if (owner) return held(owner);
+      try {
+        await shopRepositories({ db, env, shopId }).events.commit({
+          id: crypto.randomUUID(),
+          // Adding a card is news the player made; learning whose card swiped is not announced.
+          name: input.source === "reader" ? "card.bound" : "card.linked",
+          playerId: input.playerId,
+          ...(input.resourceId ? { resourceId: input.resourceId } : {}),
+          occurredAt: new Date(now),
+          payload: { type: input.card.type },
+        }, [{ kind: "player_card", action: "bind", cardId: crypto.randomUUID(), cardHash: hash,
+          cardEncrypted: await encryptSecret(input.card.accessCode, secret), cardType: input.card.type, source: input.source }]);
+      } catch (error) {
+        // Someone bound the same card while this was being written.
+        const winner = await ownerOf();
+        if (winner) return held(winner);
+        throw error;
       }
-      await db.prepare(
-        `INSERT INTO player_cards(shop_id, id, player_id, card_hash, card_encrypted, card_type, source, created_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(shop_id, card_hash) DO NOTHING`,
-      ).bind(shopId, crypto.randomUUID(), input.playerId, hash, await encryptSecret(input.card.accessCode, secret),
-        input.card.type, input.source, now, now).run();
       return "bound";
     },
 
@@ -148,9 +178,11 @@ export function createCardStore(db: D1DatabaseLike, shopId: string, key: string 
     },
 
     async remove(playerId, cardId) {
-      const result = await db.prepare("DELETE FROM player_cards WHERE shop_id = ? AND player_id = ? AND id = ?")
-        .bind(shopId, playerId, cardId).run() as { meta?: { changes?: number } };
-      return (result.meta?.changes ?? 0) > 0;
+      const card = await db.prepare("SELECT id, card_type AS type FROM player_cards WHERE shop_id = ? AND player_id = ? AND id = ?")
+        .bind(shopId, playerId, cardId).first<{ id: string; type: string }>();
+      if (!card) return false;
+      await removeCard(env, shopId, playerId, card);
+      return true;
     },
   };
 }

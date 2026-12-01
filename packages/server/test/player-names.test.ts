@@ -1,3 +1,4 @@
+import type { Env } from "../src/bindings.js";
 import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createD1Executor } from "@prism/adapter-d1";
@@ -11,6 +12,9 @@ import { capabilities } from "../src/resources/capabilities/catalog.js";
 import { chatNames, recordChatNames } from "../src/resources/player-names.js";
 import { parseBotFrame } from "../src/durable-objects/shop-hub-bot.js";
 import { eventPlayer } from "../src/resources/shop-events.js";
+
+/** The bindings keeping names needs of a Worker's. */
+const nameEnv = (DB: unknown) => ({ DB }) as unknown as Env;
 
 const SHOP = "shop";
 
@@ -44,7 +48,7 @@ describe("what chat platforms call a shop's players", () => {
     player("imported", "Player 75", [["onebot", "75"]]);
     player("named", "店里叫他阿明", [["onebot", "1"], ["discord", "d1"]]);
     player("idOnly", "onebot:9", [["onebot", "9"]]);
-    await recordChatNames(db, SHOP, [
+    await recordChatNames(nameEnv(db), SHOP, [
       { provider: "onebot", subject: "75", name: "雾雪" },
       { provider: "onebot", subject: "1", name: "QQ 小明" },
       { provider: "discord", subject: "d1", name: "Ming" },
@@ -58,19 +62,26 @@ describe("what chat platforms call a shop's players", () => {
     expect(name("named")).toBe("店里叫他阿明");
     expect(identityName("onebot", "1")).toBe("QQ 小明");
     expect(identityName("discord", "d1")).toBe("Ming");
-    await recordChatNames(db, SHOP, [{ provider: "onebot", subject: "1", name: "QQ 新名字" }]);
+    await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "1", name: "QQ 新名字" }]);
     expect(identityName("onebot", "1")).toBe("QQ 新名字");
     expect(identityName("discord", "d1")).toBe("Ming");
     // Once filled, the player's name is theirs: a later chat name does not change it.
-    await recordChatNames(db, SHOP, [{ provider: "onebot", subject: "75", name: "雾雪改名" }]);
+    await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "75", name: "雾雪改名" }]);
     expect(name("imported")).toBe("雾雪");
     expect(identityName("onebot", "75")).toBe("雾雪改名");
+    // Each change is an event of its player's, and a report that changes nothing writes none.
+    const renames = () => (db as unknown as { prepare(sql: string): { bind(): { first<T>(): Promise<T> } } })
+      .prepare("SELECT COUNT(*) AS n FROM shop_events WHERE name='player.renamed'").bind().first<{ n: number }>();
+    const written = (await renames()).n;
+    expect(written).toBeGreaterThan(0);
+    await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "75", name: "雾雪改名" }]);
+    expect((await renames()).n).toBe(written);
   });
 
   it("gives a bot each identity's name with the player it speaks of", async () => {
     const { db, player } = fixture();
     player("p", "Player 75", [["onebot", "75"], ["discord", "d"]]);
-    await recordChatNames(db, SHOP, [{ provider: "onebot", subject: "75", name: "雾雪" }]);
+    await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "75", name: "雾雪" }]);
     expect((await eventPlayer(db, SHOP, "p"))!.identities).toEqual([
       { provider: "onebot", subject: "75", name: "雾雪" },
       { provider: "discord", subject: "d" },

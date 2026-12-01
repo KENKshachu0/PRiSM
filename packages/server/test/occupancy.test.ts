@@ -1,3 +1,4 @@
+import type { Env } from "../src/bindings.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -8,6 +9,9 @@ import { MachineRelay } from "../src/durable-objects/machine-relay.js";
 import { createCardStore } from "../src/resources/cards.js";
 import { createOccupancy } from "../src/resources/occupancy/service.js";
 import { planObservation, type OpenOccupancy } from "../src/resources/occupancy/rules.js";
+
+/** The bindings keeping cards needs of a Worker's. */
+const cardEnv = (DB: unknown) => ({ DB, URL_ENCRYPTION_KEY: KEY }) as unknown as Env;
 
 const KEY = "unit-test-key";
 const MIN = 60_000;
@@ -65,7 +69,7 @@ function database() {
 describe("cards at a shop", () => {
   it("recognises a bound card without keeping its number, and refuses one bound to someone else", async () => {
     const { sqlite, db } = database();
-    const cards = createCardStore(db, "shop", KEY);
+    const cards = createCardStore(cardEnv(db), "shop", KEY);
     expect(await cards.bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" })).toBe("bound");
     expect(await cards.bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_B }, source: "reader" })).toBe("bound");
     expect(await cards.bind({ playerId: "p2", card: { type: "aime", accessCode: CARD_A }, source: "scan" })).toBe("taken");
@@ -74,13 +78,13 @@ describe("cards at a shop", () => {
     expect((await cards.listOf("p1")).length).toBe(2);
     expect(JSON.stringify(sqlite.query("SELECT * FROM player_cards").all())).not.toContain(CARD_A);
     // Another shop cannot match the same card by its hash.
-    expect(await createCardStore(db, "other-shop", KEY).hashOf(CARD_A)).not.toBe(await cards.hashOf(CARD_A));
+    expect(await createCardStore(cardEnv(db), "other-shop", KEY).hashOf(CARD_A)).not.toBe(await cards.hashOf(CARD_A));
   });
 
   it("keeps an aime identity independent of card lookups and explicit bindings", async () => {
     const { sqlite, db } = database();
     sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p2','aime',?,?)", [CARD_C, new Date().toISOString()]);
-    const cards = createCardStore(db, "shop", KEY);
+    const cards = createCardStore(cardEnv(db), "shop", KEY);
     expect(await cards.latestOf("p2")).toBeNull();
     expect(await cards.playerOf(CARD_C)).toBeNull();
     expect(await cards.bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_C }, source: "reader" })).toBe("bound");
@@ -189,7 +193,7 @@ describe("a cabinet's card reports", () => {
     sqlite.run("UPDATE resource_groups SET default_pricing_config_id='arcade' WHERE shop_id='shop' AND id='default'");
     sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json)
       VALUES ('shop','billing','p1','2026-01-01','active','["arcade"]')`);
-    await createCardStore(db, "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
+    await createCardStore(cardEnv(db), "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
     await report("event.cardConsumed", CARD_A);
     // A card nobody bound here tells nothing.
     await report("event.cardConsumed", CARD_C);
@@ -225,7 +229,7 @@ describe("a cabinet's card reports", () => {
          VALUES ('shop','cab','hinata_io',?,?,'observed','2026-01-01T00:00:00.000Z')`, [key, JSON.stringify(value)]);
       put("link", "online");
       if (scenario !== "no-books") put("cabinet", { players: [{ credit: scenario === "full" ? 2 : 0, remain: 0 }], bookkeeping: {} });
-      await createCardStore(db, "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
+      await createCardStore(cardEnv(db), "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
       await report("event.cardConsumed", CARD_A);
       const presses = agent.sent.filter((message) => message.includes("KEY_PRESS"));
       expect(presses).toHaveLength(scenario === "coins" ? 1 : 0);
@@ -249,7 +253,7 @@ describe("a cabinet's card reports", () => {
         [scenario === "other-shop" ? "other" : "shop", scenario === "closed" ? "closed" : "active",
           JSON.stringify([scenario === "wrong-plan" ? "other" : scenario === "valid-override" ? "vip" : "arcade"])],
       );
-      await createCardStore(db, "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
+      await createCardStore(cardEnv(db), "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
       await report("event.cardConsumed", CARD_A);
       const occupancy = createOccupancy({ db, shopId: "shop" });
       const allowed = scenario === "valid-group" || scenario === "valid-override";

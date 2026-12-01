@@ -42,12 +42,22 @@ export type EventEffect =
   | { kind: "asset"; holdings: AssetHoldingChanges; changes: readonly AssetLedgerEntry[] }
   /** A present was had: what use limits of codes and per-player limits count. */
   | { kind: "claim"; claim: PresentClaim }
+  /**
+   * A physical card becomes the event's player's at this shop, or stops being theirs. The shop
+   * keeps a keyed hash of it and the card encrypted, never the number.
+   */
+  | { kind: "player_card"; action: "bind"; cardId: string; cardHash: string; cardEncrypted: string; cardType: string; source: "scan" | "reader" }
+  | { kind: "player_card"; action: "unbind"; cardId: string; cardType: string }
+  /** The counter's card that finds this player's cashier profile. */
+  | { kind: "cashier_card"; cardKind: string; cardUid: string }
   /** The player the event is about was created. */
   | { kind: "player"; player: Player }
   /** The player's profile or shop-level options changed. */
   | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
   /** An external identity was bound to or removed from the player. */
   | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string; createdAt?: Date }
+  /** What an identity's platform now calls the player. */
+  | { kind: "player_identity"; action: "rename"; provider: string; subject: string; displayName: string }
   /** A platform account's code was used to bind an identity, and binds nothing again. */
   | { kind: "binding_code"; userId: string; codeHash: string }
   /** Every identity of one provider becomes the other's, keeping whose it is and what the chat calls them. */
@@ -119,6 +129,10 @@ export type EventEffectRecord =
   | { kind: "player" }
   | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
   | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string }
+  | { kind: "player_identity"; action: "rename"; provider: string; subject: string; displayName: string }
+  /** Never the number, its hash or its encryption. */
+  | { kind: "player_card"; action: "bind" | "unbind"; cardId: string; cardType: string }
+  | { kind: "cashier_card"; cardKind: string }
   /** Never the code, nor what it hashes to. */
   | { kind: "binding_code" }
   | { kind: "identity_conversion"; sourceProvider: string; targetProvider: string }
@@ -265,16 +279,24 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
   },
   player_identity: {
     label: "外部身份",
-    describe: (record) => ({
+    describe: (record): { template: string; params: Record<string, string> } => {
+      const params = { provider: record.provider, subject: record.subject, action: record.action === "bind" ? "绑定" : record.action === "unbind" ? "解绑" : "改名" };
+      if (record.action === "rename") return { template: "{provider}:{subject} 昵称改为 {name}", params: { ...params, name: record.displayName } };
       // A web account is known by an id nobody reads.
-      template: record.provider === "web-account" ? (record.action === "bind" ? "关联网页账号" : "解除网页账号关联")
-        : record.action === "bind" ? "绑定 {provider}:{subject}" : "解绑 {provider}:{subject}",
-      params: {
-        action: record.action === "bind" ? "绑定" : "解绑",
-        provider: record.provider,
-        subject: record.subject,
-      },
+      if (record.provider === "web-account") return { template: record.action === "bind" ? "关联网页账号" : "解除网页账号关联", params };
+      return { template: record.action === "bind" ? "绑定 {provider}:{subject}" : "解绑 {provider}:{subject}", params };
+    },
+  },
+  player_card: {
+    label: "实体卡",
+    describe: (record) => ({
+      template: record.action === "bind" ? "绑定一张 {card} 卡" : "移除一张 {card} 卡",
+      params: { card: record.cardType, cardId: record.cardId },
     }),
+  },
+  cashier_card: {
+    label: "前台档案卡",
+    describe: (record) => ({ template: "用 {kind} 卡建立前台档案", params: { kind: record.cardKind } }),
   },
   binding_code: {
     label: "绑定验证码",

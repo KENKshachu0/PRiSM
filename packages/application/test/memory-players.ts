@@ -2,7 +2,11 @@ import type { DeviceEvent, EventEffect, Player, PlayerIdentity, PlayerStatus, Sh
 
 /** What a test's in-memory players can have done to them: only events do it. */
 type Players = { findById(id: string): Promise<Player | null>; save(player: Player): Promise<void>; updateStatus(id: string, status: PlayerStatus): Promise<void> };
-type Identities = { save(identity: PlayerIdentity): Promise<void>; delete(playerId: string, provider: string, subject: string): Promise<void> };
+type Identities = {
+  save(identity: PlayerIdentity): Promise<void>;
+  delete(playerId: string, provider: string, subject: string): Promise<void>;
+  setName?(provider: string, subject: string, name: string): Promise<void>;
+};
 
 export async function applyPlayerEffect(effect: EventEffect, event: ShopEvent, players: Players, identities?: Identities) {
   if (effect.kind === "player") await players.save(effect.player);
@@ -11,7 +15,8 @@ export async function applyPlayerEffect(effect: EventEffect, event: ShopEvent, p
     if (effect.displayName !== undefined) await players.save({ ...(await players.findById(event.playerId!))!, displayName: effect.displayName });
   }
   if (effect.kind === "player_identity") {
-    if (effect.action === "unbind") await identities!.delete(event.playerId!, effect.provider, effect.subject);
+    if (effect.action === "rename") await identities!.setName?.(effect.provider, effect.subject, effect.displayName);
+    else if (effect.action === "unbind") await identities!.delete(event.playerId!, effect.provider, effect.subject);
     else await identities!.save({ playerId: event.playerId!, provider: effect.provider, subject: effect.subject, createdAt: effect.createdAt ?? event.occurredAt });
   }
 }

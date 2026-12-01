@@ -542,17 +542,9 @@ function createPlayerIdentityRepository(
       return row ? toPlayer(row) : null;
     },
 
-    async setName(provider, subject, name) {
-      await executor.run(
-        `UPDATE player_identities SET display_name = ?
-         WHERE shop_id = ${sqlShop(executor)} AND provider = ? AND subject = ? AND display_name IS NOT ?`,
-        [name, provider, subject, name],
-      );
-    },
-
     async listByPlayerId(playerId) {
       const rows = await executor.all<PlayerIdentityRow>(
-        `SELECT player_id, provider, subject, created_at
+        `SELECT player_id, provider, subject, created_at, display_name
          FROM (SELECT * FROM player_identities WHERE shop_id = ${sqlShop(executor)})
          WHERE player_id = ?
          ORDER BY provider, subject`,
@@ -1079,6 +1071,7 @@ type PlayerIdentityRow = {
   provider: string;
   subject: string;
   created_at: string;
+  display_name?: string | null;
 };
 
 type PlayerSessionRow = {
@@ -1281,6 +1274,7 @@ function toPlayerIdentity(row: PlayerIdentityRow): PlayerIdentity {
     provider: row.provider,
     subject: row.subject,
     createdAt: new Date(row.created_at),
+    ...(row.display_name ? { displayName: row.display_name } : {}),
   };
 }
 

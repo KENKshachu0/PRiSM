@@ -92,8 +92,42 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
       }],
     };
   },
-  player_identity: ({ action, provider, subject, createdAt }, event, input) => {
+  player_card: (effect, event, input) => {
     const shop = sqlShop(input.executor);
+    const record = { kind: "player_card" as const, action: effect.action, cardId: effect.cardId, cardType: effect.cardType };
+    if (effect.action === "unbind") return {
+      records: [record],
+      statements: [{ sql: `DELETE FROM player_cards WHERE shop_id = ${shop} AND player_id = ? AND id = ?`, params: [playerOf(event), effect.cardId] }],
+    };
+    return {
+      records: [record],
+      // Someone binding the same card meanwhile breaks its uniqueness here, and with it the whole commit.
+      statements: [{
+        sql: `INSERT INTO player_cards(shop_id, id, player_id, card_hash, card_encrypted, card_type, source, created_at, last_used_at)
+              VALUES (${shop}, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [effect.cardId, playerOf(event), effect.cardHash, effect.cardEncrypted, effect.cardType, effect.source,
+          event.occurredAt.toISOString(), event.occurredAt.toISOString()],
+      }],
+    };
+  },
+  cashier_card: ({ cardKind, cardUid }, event, input) => ({
+    records: [{ kind: "cashier_card", cardKind }],
+    statements: [{
+      sql: `INSERT INTO cashier_profiles (shop_id, player_id, card_kind, card_uid, created_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?)`,
+      params: [playerOf(event), cardKind, cardUid, event.occurredAt.toISOString()],
+    }],
+  }),
+  player_identity: (effect, event, input) => {
+    const shop = sqlShop(input.executor);
+    const { provider, subject } = effect;
+    if (effect.action === "rename") return {
+      records: [{ kind: "player_identity", action: "rename", provider, subject, displayName: effect.displayName }],
+      statements: [{
+        sql: `UPDATE player_identities SET display_name = ? WHERE shop_id = ${shop} AND player_id = ? AND provider = ? AND subject = ?`,
+        params: [effect.displayName, playerOf(event), provider, subject],
+      }],
+    };
+    const { action, createdAt } = effect;
     return action === "bind"
       ? {
           records: [{ kind: "player_identity", action, provider, subject }],

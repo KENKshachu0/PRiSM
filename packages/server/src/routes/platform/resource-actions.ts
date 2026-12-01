@@ -279,7 +279,7 @@ async function performResourceAction(
     } else if (body.playerId) {
       // The player's most recently used card at this shop, decrypted for the
       // machine only.
-      accessCode = await createCardStore(c.env.DB, shop.id, c.env.URL_ENCRYPTION_KEY).latestOf(body.playerId);
+      accessCode = await createCardStore(c.env, shop.id).latestOf(body.playerId);
       if (!accessCode)
         jsonError(409, "该玩家没有绑定的卡片", "SCAN_IDENTITY_NOT_BOUND_TO_PLAYER");
     } else {

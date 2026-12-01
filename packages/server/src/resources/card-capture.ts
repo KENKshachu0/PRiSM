@@ -1,3 +1,4 @@
+import type { Env } from "../bindings.js";
 /**
  * Adding a card at a shop's reader.
  *
@@ -9,7 +10,6 @@
  * once it has been hidden. Only a cabinet connected directly (whose IO reports cards
  * back) can do this.
  */
-import type { D1DatabaseLike } from "@prism/adapter-d1";
 import { createCardStore, type ReportedCard } from "./cards.js";
 
 /** How long a reader waits for the card. */
@@ -35,18 +35,17 @@ export type CardCapture = {
 export type CardCaptureResult = { status: "added" | "bound" | "exists" | "taken" | "unsupported"; cardType?: string };
 
 export async function bindReaderCard(
-  db: D1DatabaseLike,
-  key: string | undefined,
+  env: Env,
   capture: CardCapture,
   card: ReportedCard | null,
-  /** Told when a card is newly bound to the player here; never given its number. */
-  bound?: (card: { type: string }) => Promise<void>,
+  /** The reader it was added at. */
+  resourceId?: string | null,
 ): Promise<CardCaptureResult> {
   if (!card) return { status: "unsupported" };
-  const cards = createCardStore(db, capture.shopId, key);
-  const binding = await cards.bind({ playerId: capture.playerId, card, source: "reader" });
+  const db = env.DB;
+  const cards = createCardStore(env, capture.shopId);
+  const binding = await cards.bind({ playerId: capture.playerId, card, source: "reader", resourceId });
   if (binding === "taken") return { status: "taken", cardType: card.type };
-  if (binding === "bound" && bound) await bound({ type: card.type });
   const account = await db.prepare("SELECT id FROM cards WHERE user_id = ? AND access_code = ?")
     .bind(capture.userId, card.accessCode).first<{ id: string }>();
   if (!account) {

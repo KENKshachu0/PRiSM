@@ -93,7 +93,7 @@ function resolveTargets(devices: Resource[], input: RequestDeviceActionInput, ac
  * shop, otherwise the one they used last, decrypted for the machine only.
  */
 async function scanAccessCode(deps: DeviceActionDependencies, playerId: string, payload: Record<string, unknown> | undefined): Promise<string> {
-  const cards = createCardStore(deps.db, deps.shopId, deps.env.URL_ENCRYPTION_KEY);
+  const cards = createCardStore(deps.env, deps.shopId);
   const named = typeof payload?.subject === "string" ? payload.subject.trim() : "";
   const accessCode = named
     ? (await cards.playerOf(named)) === playerId ? named : null

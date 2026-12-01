@@ -12,6 +12,9 @@ import { bindReaderCard } from "../src/resources/card-capture.js";
 import { createCardStore } from "../src/resources/cards.js";
 import { cardsRouter } from "../src/routes/platform/cards.js";
 
+/** The bindings keeping cards needs of a Worker's. */
+const cardEnv = (DB: unknown) => ({ DB, URL_ENCRYPTION_KEY: KEY }) as unknown as Env;
+
 const KEY = "test-card-key";
 const CARD = "01234567890123456789";
 const OTHER_CARD = "98765432109876543210";
@@ -38,7 +41,7 @@ async function fixture() {
   sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES ('shop3','u1','p2',CURRENT_TIMESTAMP, 'web-account')");
   sqlite.run("INSERT INTO cards(id,user_id,label,access_code) VALUES ('card','u1','Main',?),('other-card','u1','Other',?),('foreign-card','u2','Other account',?)", [CARD, OTHER_CARD, CARD]);
   const db = createD1DatabaseFromSqlite(sqlite);
-  const store = (shop: string) => createCardStore(db, shop, KEY);
+  const store = (shop: string) => createCardStore(cardEnv(db), shop, KEY);
   for (const shop of ["shop1", "shop2", "shop3"])
     await store(shop).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD }, source: "scan" });
   await store("shop1").bind({ playerId: "p1", card: { type: "aime", accessCode: OTHER_CARD }, source: "reader" });
@@ -176,14 +179,17 @@ describe("manual card addition disabled & reader/MuNET flows preserved", () => {
   it("keeps listing cards, MuNET sync check, and store card-reader capture working", async () => {
     const { db, app, env, store } = await fixture();
     const readerCard = "11112222333344445555";
-    const captured = await bindReaderCard(
-      db,
-      KEY,
-      { id: "cap-1", shopId: "shop1", userId: "u1", playerId: "p1", expiresAt: Date.now() + 15_000 },
+    const captured = await bindReaderCard(cardEnv(db), { id: "cap-1", shopId: "shop1", userId: "u1", playerId: "p1", expiresAt: Date.now() + 15_000 },
       { type: "aime", accessCode: readerCard },
     );
     expect(captured).toEqual({ status: "added", cardType: "aime" });
     expect(await store("shop1").playerOf(readerCard)).toBe("p1");
+    // Adding it is an event, which says its type and never the card.
+    const added = (await db.prepare("SELECT name, payload_json AS payload, effects_json AS effects FROM shop_events WHERE name='card.bound'")
+      .bind().all<{ name: string; payload: string; effects: string }>()).results;
+    expect(added.map((row) => [JSON.parse(row.payload), JSON.parse(row.effects).map((effect: { kind: string; action: string }) => [effect.kind, effect.action])]))
+      .toContainEqual([{ type: "aime" }, [["player_card", "bind"]]]);
+    expect(JSON.stringify(added)).not.toContain(readerCard);
 
     const listRes = await app.request("/cards", { method: "GET" }, env);
     expect(listRes.status).toBe(200);

@@ -190,8 +190,8 @@ async function handleLogin(c:C,routePublicId?:string) {
     ...(!playerId&&cardPlayerId?{forPlayerId:cardPlayerId}:{}),
   });
   if(scan.operation.status==="succeeded"&&cardPlayerId&&c.env.URL_ENCRYPTION_KEY) {
-    // The shop learning whose card this is, not the player adding one: no event.
-    await createCardStore(c.env.DB,shop.id,c.env.URL_ENCRYPTION_KEY)
+    // The shop learning whose card this is, not the player adding one: recorded, not announced.
+    await createCardStore(c.env,shop.id)
       .bind({playerId:cardPlayerId,card:{type:card.card_type,accessCode:card.access_code},source:"scan"})
       .catch(error=>log.error(`could not bind the scanned ${card.card_type} card to player ${cardPlayerId}`, { shopId: shop.id, playerId: cardPlayerId, cardType: card.card_type, error }));
   }

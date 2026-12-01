@@ -10,6 +10,9 @@ import { createDeviceActionService } from "../src/resources/capabilities/actions
 import { listDeviceStates } from "../src/resources/capabilities/legacy-views.js";
 import { createD1DatabaseFromSqlite, platformSchema } from "../src/local-server.js";
 
+/** The bindings keeping cards needs of a Worker's. */
+const cardEnv = (DB: unknown) => ({ DB, URL_ENCRYPTION_KEY: KEY }) as unknown as Env;
+
 /** A cabinet's IO key 投币, and the coin that presses it. */
 const COIN_KEYS = [{ id: "coin", name: "投币", key: 32 }];
 const COIN = { method: "key", keyId: "coin", cap: null, afterSwipe: false };
@@ -140,7 +143,7 @@ describe("device action service", () => {
   it("swipes only a card bound to the player and never stores the number", async () => {
     const { service, machine, operations, sqlite, db } = await fixture({ activeSession: true });
     // The player's card at this shop, kept encrypted.
-    await createCardStore(db, SHOP, KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: "12345678901234567890" }, source: "scan" });
+    await createCardStore(cardEnv(db), SHOP, KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: "12345678901234567890" }, source: "scan" });
     await machine("m1", "舞萌", { hinata_io: { config: {}, secrets: { url: "https://io.test/m1" } } });
     const scan = { actor: { type: "player" as const, playerId: "p1" }, target: { kind: "game_machine" as const, ref: "舞萌" }, type: "aime.scan" as const };
     await expect(service.requestDeviceAction({ ...scan, payload: { subject: "99999999999999999999" } }))

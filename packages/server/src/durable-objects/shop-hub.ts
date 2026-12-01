@@ -866,7 +866,11 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (frame.type === "names") {
       // Only a bot that runs commands for the shop speaks for its chat.
       const shopId = await this.shopId();
-      if (shopId && attachment.commands) await recordChatNames(this.env.DB, shopId, frame.names);
+      if (shopId && attachment.commands) {
+        // Heard from this bot, by the hub itself.
+        await fromOrigin({ via: attachment.id ? { channel: "bot", resourceId: attachment.id } : null, hub: this, defer: (work) => this.ctx.waitUntil(work) },
+          () => recordChatNames(this.env, shopId, frame.names));
+      }
       return;
     }
     const replayKey = `req:${frame.id}`;

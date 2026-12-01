@@ -36,7 +36,7 @@ export const SHOP_FACTS = [
   "session.stopped",
   "checkout.settled",
   "resource.visited",
-  /** A player added a card at one of the shop's readers: its type, never its number. */
+  /** A player added a card at one of the shop's readers: its type, never its number. Committed with the binding (`resources/cards.ts`). */
   "card.bound",
   /**
    * What a player or staff asked of the shop and its rules turned away, with

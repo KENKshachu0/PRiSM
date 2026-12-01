@@ -145,27 +145,15 @@ cashierRouter.post("/register", async (c) => {
       }
 
       const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, ?, ?, 'active', ?)",
-        ).bind(shop.id, id, body.displayName, now),
-        c.env.DB.prepare(
-          "INSERT INTO cashier_profiles (shop_id, player_id, card_kind, card_uid, created_at) VALUES (?, ?, ?, ?, ?)",
-        ).bind(shop.id, id, body.card.kind, body.card.uid, now),
+      const now = new Date();
+      // The player and the card that finds them: both or neither.
+      await getShopDeps(c).repositories.events.commit({
+        id: `player.created:${id}`, name: "player.changed", playerId: id, staffId: staff.staffId, occurredAt: now,
+        payload: { action: "cashier.register", cardKind: body.card.kind },
+      }, [
+        { kind: "player", player: { id, displayName: body.displayName, status: "active", createdAt: now } },
+        { kind: "cashier_card", cardKind: body.card.kind, cardUid: body.card.uid },
       ]);
-
-      await publishShopFacts(
-        { db: c.env.DB, env: c.env, shopId: shop.id },
-        c.get("factOrigin") ?? requestOrigin(c, "merchant"),
-        [{
-          name: "player.changed",
-          playerId: id,
-          staffId: staff.staffId,
-          payload: { action: "cashier.register", cardKind: body.card.kind },
-        }],
-      );
 
       return c.json({ profile: await getCashierProfile(c, shop, id) }, 201);
     },

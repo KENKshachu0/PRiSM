@@ -33,6 +33,8 @@ describe("self-declared event effect descriptors", () => {
       { kind: "occupancy", resourceId: "m1", action: "started" },
       { kind: "stock", resourceId: "k1", productId: "cola", productName: "可乐", delta: -2 },
       { kind: "binding_code" },
+      { kind: "player_card", action: "bind", cardId: "c1", cardType: "aime" },
+      { kind: "cashier_card", cardKind: "felica" },
       { kind: "identity_conversion", sourceProvider: "qq", targetProvider: "onebot" },
     ];
 
@@ -57,6 +59,8 @@ describe("self-declared event effect descriptors", () => {
       ["occupancy", "上机占座", "在 m1 上机"],
       ["stock", "商品库存", "可乐 库存 -2"],
       ["binding_code", "绑定验证码", "验证码已使用"],
+      ["player_card", "实体卡", "绑定一张 aime 卡"],
+      ["cashier_card", "前台档案卡", "用 felica 卡建立前台档案"],
       ["identity_conversion", "身份类型转换", "qq 身份改为 onebot"],
     ]);
 

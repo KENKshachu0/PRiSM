@@ -1,3 +1,4 @@
+import { fromOrigin } from "../events/event-origin.js";
 import type { AfterSubscriber } from "../events/dispatcher.js";
 import type { EventContext } from "../events/subscribers.js";
 import type { DurableObject } from "cloudflare:workers";
@@ -10,7 +11,6 @@ import { can, coinConfigOf, hinataConfigOf, loadResource, programLabel } from ".
 import { cardRead, pagesChanged, shopHub } from "./shop-hub-client.js";
 import { createCardStore, reportedCard, withoutCardNumber } from "../resources/cards.js";
 import { bindReaderCard, type CardCapture, type CardCaptureResult } from "../resources/card-capture.js";
-import { publishShopFacts } from "../events/shop-facts.js";
 import {
   capabilitiesForAttachment,
   capabilitiesFromRequest,
@@ -1098,7 +1098,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     payload: Record<string, unknown>,
     accessCode: string | null,
   ) {
-    const cards = createCardStore(this.env.DB, channel.shopId, this.env.URL_ENCRYPTION_KEY);
+    const cards = createCardStore(this.env, channel.shopId);
     const playerId = (accessCode ? await cards.playerOf(accessCode) : null)
       ?? (source ? await this.operationPlayer(channel.shopId, source) : null);
     await bus.signal({ device: { id: channel.machineId }, capability: "hinata_io", name, operationId: source, payload, playerId });
@@ -1224,11 +1224,10 @@ export class MachineRelay extends BaseDurableObject<Env> {
     try {
       // Bound on the player's word, on their page, at this cabinet's reader.
       const channel = await this.channel();
-      result = await bindReaderCard(this.env.DB, this.env.URL_ENCRYPTION_KEY, capture, capture.card, async ({ type }) => {
-        await publishShopFacts({ db: this.env.DB, env: this.env, shopId: capture.shopId }, { via: { channel: "page", resourceId: null } }, [{
-          name: "card.bound", resourceId: channel?.machineId ?? null, playerId: capture.playerId, payload: { type },
-        }]);
-      });
+      // The player asked from their page, which is a way in of its own here.
+      const bound = capture.card;
+      result = await fromOrigin({ via: { channel: "page", resourceId: null } },
+        () => bindReaderCard(this.env, capture, bound, channel?.machineId ?? null));
     } catch (error) {
       log.error(`could not bind the card read for player ${capture.playerId}`, { shopId: capture.shopId, playerId: capture.playerId, error });
       return { status: "waiting" };
