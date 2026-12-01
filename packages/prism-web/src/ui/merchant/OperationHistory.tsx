@@ -38,7 +38,7 @@ const viaLabels: Partial<Record<NonNullable<DeviceEvent["via"]>["channel"], stri
   system: "平台规则",
 };
 
-const commandOutcomes: Record<string, string> = { answered: "已回复", refused: "已拒绝", failed: "出错" };
+const commandFailureOutcomes: Record<string, string> = { refused: "已拒绝", failed: "出错" };
 
 /** Who said a command to a bot, as the chat named them. */
 function chatName(value: unknown): string {
@@ -74,7 +74,6 @@ function OperationEventRow({
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const inbound = e.kind === "signal";
   const outcome = result ? String(result.payload.outcome) : null;
   const display = e.display ?? describeEventDisplay({
     kind: e.kind,
@@ -87,9 +86,8 @@ function OperationEventRow({
   detail.push(...paymentLines(e.payload.payments, t));
 
   const command = e.name === "bot.command" ? e.payload : null;
-  // A request turned away before it reached the device, and what happened at the shop itself.
+  // A request turned away before it reached the device.
   const refusedAction = e.kind === "signal" && e.name.endsWith(".refused") ? e.name.slice(0, -".refused".length) : null;
-  const ours = e.kind === "signal" && e.origin === "platform";
 
   if (e.staff) {
     detail.unshift(t("员工：{name}", { name: e.staff.name ?? e.staff.id }));
@@ -107,38 +105,20 @@ function OperationEventRow({
     if (source) detail.push(t("来自：{source}", { source: e.via!.resource?.name ? `${t(source)} ${e.via!.resource.name}` : t(source) }));
   }
 
-  const statusText = command
-    ? t(commandOutcomes[String(command.outcome)] ?? "已回复")
+  // Only surface abnormal or unsettled states; normal recorded facts need no status badge.
+  const commandFailure = command ? commandFailureOutcomes[String(command.outcome)] : undefined;
+  const statusText = commandFailure
+    ? t(commandFailure)
     : refusedAction
       ? t("已拒绝")
-      : ours
-        ? t("已完成")
-        : e.kind === "signal"
-          ? t("机台回报")
-          : e.kind === "change"
-            ? t(e.origin === "observer" ? "检测到" : "机台回报")
-            : outcome === "ok"
-              ? t("已完成")
-              : outcome === "failed"
-                ? t("失败")
-                : t("结果待确认");
+      : e.kind === "request" && outcome !== "ok"
+        ? t(outcome === "failed" ? "失败" : "结果待确认")
+        : null;
 
-  const isBad = Boolean(refusedAction) || outcome === "failed" || Boolean(command && String(command.outcome) !== "answered");
-  const isOk = outcome === "ok" || (ours && !refusedAction);
+  const isBad = Boolean(commandFailure) || Boolean(refusedAction) || (e.kind === "request" && outcome === "failed");
 
   const titleNode = (
     <span className="flex flex-wrap items-center gap-1.5">
-      {/* Direction is the difference between "we asked" and
-          "the machine reported", which is what makes a card event
-          worth logging at all. */}
-      {e.kind !== "change" && !command && !ours && (
-        <span
-          className={inbound ? "text-mint" : "text-ink/45"}
-          title={inbound ? t("机台回报") : t("平台下发")}
-        >
-          {inbound ? "←" : "→"}
-        </span>
-      )}
       <span className="font-medium text-ink">{display.title}</span>
       {playerHref && e.player && !command && (
         <Link
@@ -188,9 +168,7 @@ function OperationEventRow({
   if (timeZone !== undefined) {
     const statusBadgeTone = isBad
       ? "bg-coral/10 text-coral"
-      : isOk
-        ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
-        : "bg-ink/[0.05] text-ink/60";
+      : "bg-ink/[0.05] text-ink/60";
     return (
       <div className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-sm">
         <div className="min-w-0 flex-1">
@@ -212,9 +190,11 @@ function OperationEventRow({
           </div>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
-          <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadgeTone}`}>
-            {statusText}
-          </span>
+          {statusText && (
+            <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadgeTone}`}>
+              {statusText}
+            </span>
+          )}
           <time dateTime={e.at} className="text-[11px] text-ink/45 tabular-nums">
             {billTime(e.at, timeZone || undefined).time}
           </time>
@@ -223,7 +203,7 @@ function OperationEventRow({
     );
   }
 
-  const statusTone = isBad ? "text-coral" : isOk ? "text-mint" : "text-ink/55";
+  const statusTone = isBad ? "text-coral" : "text-ink/55";
   return (
     <div className="flex items-start justify-between gap-3 py-3 text-sm">
       <div className="min-w-0 flex-1">
@@ -243,9 +223,11 @@ function OperationEventRow({
           </button>
         </div>
       </div>
-      <span className={`shrink-0 text-xs font-medium ${statusTone}`}>
-        {statusText}
-      </span>
+      {statusText && (
+        <span className={`shrink-0 text-xs font-medium ${statusTone}`}>
+          {statusText}
+        </span>
+      )}
     </div>
   );
 }
