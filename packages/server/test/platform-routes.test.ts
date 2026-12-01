@@ -807,8 +807,11 @@ describe("Platform & System Routes", () => {
       // Static assets with an SPA fallback answer before the Worker unless the path is
       // listed: a bot's /integration/ws upgrade otherwise got index.html with a 200.
       const config = await Bun.file(new URL("../../../wrangler.jsonc", import.meta.url)).json() as {
-        assets: { run_worker_first: string[] };
+        assets: { run_worker_first: string[]; not_found_handling: string };
       };
+      // Static assets must NOT auto-fallback missing /assets/*.js to index.html (200 text/html);
+      // the Worker handles SPA fallback for HTML navigations while returning 404 no-store for missing files.
+      expect(config.assets.not_found_handling).toBe("none");
       // A glob's `*` matches anything; every other character matches itself.
       const literal = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, (char) => `\\${char}`);
       const patterns = config.assets.run_worker_first.map((glob) =>
@@ -836,6 +839,11 @@ describe("Platform & System Routes", () => {
         ASSETS: {
           fetch: async (req: Request) => {
             const url = new URL(req.url);
+            if (url.pathname === "/") {
+              return new Response("<!doctype html><div id='root'></div>", {
+                headers: { "content-type": "text/html; charset=utf-8" },
+              });
+            }
             if (url.pathname === "/test.css") {
               return new Response("body { color: red; }", {
                 headers: { "content-type": "text/css" },
@@ -849,6 +857,25 @@ describe("Platform & System Routes", () => {
       const assetRes = await assetApp.request("https://prism.test/test.css", {}, customEnv);
       expect(assetRes.status).toBe(200);
       expect(await assetRes.text()).toBe("body { color: red; }");
+
+      // Missing hashed JS chunk must return 404 + no-store, never 200 text/html (even with Accept: text/html)
+      const missingChunk = await assetApp.request(
+        "https://prism.test/assets/index-OLDHASH.js",
+        { headers: { accept: "text/html,*/*" } },
+        customEnv,
+      );
+      expect(missingChunk.status).toBe(404);
+      expect(missingChunk.headers.get("content-type")).not.toContain("text/html");
+      expect(missingChunk.headers.get("cache-control")).toBe("no-store");
+
+      // SPA page route with Accept: text/html falls back to /
+      const spaRes = await assetApp.request(
+        "https://prism.test/merchant/DEMO01/settings",
+        { headers: { accept: "text/html,application/xhtml+xml" } },
+        customEnv,
+      );
+      expect(spaRes.status).toBe(200);
+      expect(spaRes.headers.get("content-type")).toContain("text/html");
 
       const apiRes = await assetApp.request("https://prism.test/api/ping", {}, customEnv);
       expect(apiRes.status).toBe(200);

@@ -174,6 +174,8 @@ Cloudflare 构建身份需有当前 Worker 的部署权限、目标 D1 权限及
 
 Cloudflare Workers Builds 的生产构建 Build command 留空，Deploy command 使用 `bun run deploy:beta`：它自己会构建 React 并生成配置，再填 `bun run build:web` 只会把网页构建两遍（约多花半分钟以上）。如果某个触发器要用默认预览命令 `bunx wrangler versions upload`，它的 Build command 才需要 `bun run build:web`（检测到官方 `WORKERS_CI=1` 时，先验证构建变量并生成统一配置，再构建 React）。日常亦可使用统一指令 `bun run deploy:worker` 构建前端并发布统一 Worker。
 
+**静态资源 404 与防缓存投毒**：`wrangler.jsonc` 将 `assets.not_found_handling` 设为 `"none"` 而非 `"single-page-application"`。存在的静态构建产物仍由 Cloudflare 边缘直出（不消耗 Worker 调用）；缺失的 `/assets/*` 或带静态扩展名的路径回落到 Worker 返回 `404` + `Cache-Control: no-store`，避免版本切换瞬间把缺失 JS 误返回为 `200 text/html` 并被 `/assets/*` 长期缓存规则投毒，仅对非静态文件的 HTML 页面导航执行 SPA 回退。
+
 推送到 `main` 就会触发这次部署，其中包括迁移。新迁移在推送前先用本地 D1 跑一遍（`bun run db:migrate:local`）：仓库里的测试用的是 Bun 自带的 SQLite，它比 D1 宽松，测试和 GitHub CI 通过不代表迁移能在 D1 上执行。已知的差别：D1 的复合 SELECT 最多 5 段，第 6 个 `UNION`／`UNION ALL` 会报 `too many terms in compound SELECT`，迁移失败后站点停在维护状态（`0051` 曾因此失败，改为用 `json_each` 读一张列表）。
 
 **迁移命名**：新迁移用 `bun run db:migration:new <简短描述>` 创建，文件名是创建时的 UTC 时间，精确到秒，如 `20261130081504_resource_shop_carts.sql`。`0001`–`0074` 是旧的顺序编号，几个分支并行开发时会抢同一个号（`0029`、`0071` 都撞过），所以停在 `0074` 不再往后编。旧文件永远不改名：`d1_migrations` 按完整文件名记录已执行的迁移，改名会让已经执行过的文件再跑一遍。时间戳的数字总比四位编号大，部署脚本、Wrangler 和测试按开头数字或字符串排序结果一致，新迁移总在旧迁移之后执行。`scripts/migration-names.test.ts` 和部署脚本都会拒绝不合规的文件名，包括 `0074` 以后的编号和重复的时间戳。分支合并前若别人的迁移时间戳更晚、但需要先执行你的，把你的文件改到更晚的一秒即可，前提是它还没部署过。不要用 `wrangler d1 migrations create`，它会在最大数字上加一。

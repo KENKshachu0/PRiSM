@@ -47,7 +47,7 @@
   ],
   "assets": {
     "directory": "packages/prism-web/dist",
-    "not_found_handling": "single-page-application",
+    "not_found_handling": "none",
     "run_worker_first": [
       "/api/*",
       "/mcp",

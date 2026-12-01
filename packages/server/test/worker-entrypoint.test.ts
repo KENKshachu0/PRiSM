@@ -593,6 +593,42 @@ describe("Worker Entrypoint & Root Application Suite", () => {
       expect(await res.text()).toBe("console.log('prism')");
     });
 
+    it("returns 404 no-store for missing /assets/* files and SPA-falls back only HTML routes", async () => {
+      const { env } = createTestEnvironment();
+      const assetFetcher = {
+        async fetch(req: Request) {
+          const url = new URL(req.url);
+          if (url.pathname === "/") {
+            return new Response("<!doctype html><div id='root'></div>", {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            });
+          }
+          return new Response("Not Found", { status: 404 });
+        },
+      };
+      const workerEnv: Env = { ...env, ASSETS: assetFetcher as any };
+
+      const missingAsset = await worker.fetch(
+        new Request("https://prism.test/assets/index-stale.js", {
+          headers: { accept: "*/*" },
+        }),
+        workerEnv,
+      );
+      expect(missingAsset.status).toBe(404);
+      expect(missingAsset.headers.get("content-type")).toContain("text/plain");
+      expect(missingAsset.headers.get("cache-control")).toBe("no-store");
+
+      const spaRoute = await worker.fetch(
+        new Request("https://prism.test/merchant/DEMO01/settings", {
+          headers: { accept: "text/html,application/xhtml+xml" },
+        }),
+        workerEnv,
+      );
+      expect(spaRoute.status).toBe(200);
+      expect(spaRoute.headers.get("content-type")).toContain("text/html");
+    });
+
     it("injects x-prism-revision header on health responses when PRISM_DEPLOY_REVISION is set", async () => {
       const { env } = createTestEnvironment();
       const res = await worker.fetch(

@@ -7,7 +7,7 @@ import {
 } from "./deployment-gate.js";
 import { dispatchToRelay, relayGateway } from "./gateway/machine-relay-gateway.js";
 import { purgeExpiredPlatformState } from "./tasks/cron-handlers.js";
-import { isAssetEligiblePath } from "./routes/web-assets.js";
+import { fetchWebAsset, isAssetEligiblePath } from "./routes/web-assets.js";
 import type { Env } from "./bindings.js";
 import { logger, requestLine } from "./log.js";
 
@@ -41,7 +41,7 @@ async function handle(
     ["GET", "HEAD"].includes(request.method) &&
     isAssetEligiblePath(path)
   ) {
-    const asset = await env.ASSETS.fetch(request);
+    const asset = await fetchWebAsset(env.ASSETS, request);
     assetResponses.add(asset);
     return asset;
   }
