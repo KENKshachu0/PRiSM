@@ -19,7 +19,7 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
   - 切换游戏：`{"action":"switch","name":"music"}`
   - 模拟按键：`{"action":"key","key":32,"count":1}`
   - 输入中文/文本：`{"action":"text","text":"玩家一号"}`
-  - 全屏截图：`{"action":"screenshot"}`（多屏 GDI 截屏 + 自适应 JPEG 压缩，返回 `{ mime: "image/jpeg", data: "<base64>" }`）
+  - 全屏/多屏截图：`{"action":"screenshot","monitor":0}`（进程启用 Per-Monitor DPI Awareness V2 与 `CAPTUREBLT`，避免高分屏缩放截不全；省略 `monitor` 截取全部虚拟桌面，传 `0..15` 截取指定显示器，返回 `{ mime: "image/jpeg", data: "<base64>", width, height, monitor, monitors }`）
   - 正常重启/关机：`{"action":"reboot"}` / `{"action":"shutdown"}`
   - 文件管理（单文件读写上限 512 KiB，拒绝相对路径、UNC/设备路径、`..` 跳转、符号链接越界与删除根目录）：
     - 列出目录：`{"action":"fs.list","path":"D:\\Games"}`

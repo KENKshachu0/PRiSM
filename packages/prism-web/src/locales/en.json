@@ -4223,5 +4223,9 @@
   "小卖铺补货": "Kiosk restock",
   "库存列表": "Stock list",
   "没有小卖铺": "No kiosk",
-  "补货成功": "Restocked"
+  "补货成功": "Restocked",
+  "选择显示器": "Select monitor",
+  "全部显示器": "All monitors",
+  "显示器 {index}": "Monitor {index}",
+  "主屏": "Primary"
 }

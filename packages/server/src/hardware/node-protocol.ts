@@ -187,7 +187,7 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("tasks.retry"), taskId: z.string().min(1).max(128) }),
   z.object({ action: z.literal("maintenance.set"), enabled: z.boolean() }),
   z.object({ action: z.literal("update.check") }),
-  z.object({ action: z.literal("screenshot") }),
+  z.object({ action: z.literal("screenshot"), monitor: z.number().int().min(0).max(15).optional() }),
   z.object({ action: z.literal("reboot") }),
   z.object({ action: z.literal("shutdown") }),
   z.object({ action: z.literal("fs.list"), path: z.string().min(1).max(1024) }),

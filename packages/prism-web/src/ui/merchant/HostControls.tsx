@@ -133,7 +133,9 @@ export function HostControls({
   const [error, setError] = useState("");
   const [textInput, setTextInput] = useState("");
   const [customKey, setCustomKey] = useState("");
-  const [screenshot, setScreenshot] = useState<{ src: string; at: string } | null>(null);
+  const [screenshot, setScreenshot] = useState<{ src: string; at: string; width?: number; height?: number } | null>(null);
+  const [monitors, setMonitors] = useState<Array<{ index: number; name: string; primary: boolean; width: number; height: number }>>([]);
+  const [selectedMonitor, setSelectedMonitor] = useState<number | null>(null);
   const [confirmPower, setConfirmPower] = useState<"reboot" | "shutdown" | null>(null);
 
   // File manager shared state (managed by HostFileManager)
@@ -220,10 +222,24 @@ export function HostControls({
       } else if (command.action === "screenshot") {
         const mime = typeof res.result?.mime === "string" ? res.result.mime : "image/jpeg";
         const data = typeof res.result?.data === "string" ? res.result.data : "";
+        if (Array.isArray(res.result?.monitors)) {
+          const parsed = (res.result.monitors as Array<Record<string, unknown>>)
+            .filter((m) => typeof m.index === "number" && typeof m.width === "number" && typeof m.height === "number")
+            .map((m) => ({
+              index: m.index as number,
+              name: typeof m.name === "string" ? m.name : `DISPLAY${(m.index as number) + 1}`,
+              primary: m.primary === true,
+              width: m.width as number,
+              height: m.height as number,
+            }));
+          setMonitors(parsed);
+        }
         if (data) {
           setScreenshot({
             src: `data:${mime};base64,${data}`,
             at: new Date().toLocaleTimeString(),
+            width: typeof res.result?.width === "number" ? res.result.width : undefined,
+            height: typeof res.result?.height === "number" ? res.result.height : undefined,
           });
           setMessage(t("截屏已更新"));
         } else {
@@ -687,11 +703,36 @@ export function HostControls({
                     </button>
                   </>
                 )}
+                {monitors.length > 1 && (
+                  <select
+                    aria-label={t("选择显示器")}
+                    className={`${input} !min-h-8 w-auto !px-2 !py-1 !text-xs`}
+                    value={selectedMonitor === null ? "all" : String(selectedMonitor)}
+                    disabled={disabled || offline || !!busy}
+                    onChange={(e) => {
+                      const next = e.target.value === "all" ? null : Number(e.target.value);
+                      setSelectedMonitor(next);
+                      void run("screenshot", next === null ? { action: "screenshot" } : { action: "screenshot", monitor: next });
+                    }}
+                  >
+                    <option value="all">{t("全部显示器")}</option>
+                    {monitors.map((m) => (
+                      <option key={m.index} value={String(m.index)}>
+                        {`${t("显示器 {index}", { index: m.index + 1 })} (${m.width}×${m.height}${m.primary ? ` · ${t("主屏")}` : ""})`}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   className={`${button} min-h-8 px-3 text-xs`}
                   disabled={disabled || offline || !!busy}
-                  onClick={() => void run("screenshot", { action: "screenshot" })}
+                  onClick={() =>
+                    void run(
+                      "screenshot",
+                      selectedMonitor === null ? { action: "screenshot" } : { action: "screenshot", monitor: selectedMonitor },
+                    )
+                  }
                 >
                   <Camera size={13} aria-hidden="true" />
                   {busy === "screenshot" ? t("截屏中…") : t("截取画面")}

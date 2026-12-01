@@ -748,6 +748,9 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     case "text":
       payload = { text: cmd.text };
       break;
+    case "screenshot":
+      payload = cmd.monitor !== undefined ? { monitor: cmd.monitor } : {};
+      break;
     case "fs.list":
       payload = { path: cmd.path };
       break;
