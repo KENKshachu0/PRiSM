@@ -15,6 +15,14 @@ const WRITERS = "storage-sql/src/";
 const OWNED: Record<string, { writers: string[]; except?: Record<string, string> }> = {
   asset_holdings: { writers: [`${WRITERS}asset-holding-statements.ts`] },
   present_claims: { writers: [`${WRITERS}shop-event-store.ts`] },
+  platform_binding_codes: {
+    writers: [`${WRITERS}shop-event-store.ts`],
+    except: {
+      "server/src/routes/shops/index.ts": "a code being made for a player to send; it binds nothing yet",
+      "server/src/routes/platform/shops.ts": "deleting a shop takes its rows with it",
+      "server/src/routes/platform/admin-management.ts": "deleting a platform account takes its codes with it",
+    },
+  },
   verified_payment_receipts: { writers: [`${WRITERS}shop-event-store.ts`] },
   table_seats: { writers: [`${WRITERS}shop-event-store.ts`] },
   sessions: {

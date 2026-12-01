@@ -32,6 +32,8 @@ describe("self-declared event effect descriptors", () => {
       { kind: "kiosk_cart", resourceId: "k1" },
       { kind: "occupancy", resourceId: "m1", action: "started" },
       { kind: "stock", resourceId: "k1", productId: "cola", productName: "可乐", delta: -2 },
+      { kind: "binding_code" },
+      { kind: "identity_conversion", sourceProvider: "qq", targetProvider: "onebot" },
     ];
 
     // Verify exhaustive coverage of all descriptor keys
@@ -54,6 +56,8 @@ describe("self-declared event effect descriptors", () => {
       ["kiosk_cart", "小卖铺结算", "前台小卖铺 显示兑换结果"],
       ["occupancy", "上机占座", "在 m1 上机"],
       ["stock", "商品库存", "可乐 库存 -2"],
+      ["binding_code", "绑定验证码", "验证码已使用"],
+      ["identity_conversion", "身份类型转换", "qq 身份改为 onebot"],
     ]);
 
     expect(described[0]!.template).toBe("{asset} {delta}");

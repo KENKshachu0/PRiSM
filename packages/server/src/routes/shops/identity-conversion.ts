@@ -42,7 +42,8 @@ identityConversionRouter.post("/preview",async c => {
   });
   identityConversionRouter.post("/apply",async c => {
     const shop = getShop(c);
-    if ((await staffPrincipal(c,shop)).staffRole !== "owner") jsonError(403,"只有店铺负责人可以转换身份","FORBIDDEN");
+    const staff = await staffPrincipal(c,shop);
+    if (staff.staffRole !== "owner") jsonError(403,"只有店铺负责人可以转换身份","FORBIDDEN");
     const body = conversionSchema.and(z.object({ fingerprint:z.string().regex(/^[A-Za-z0-9_-]{43}$/),operationId:z.string().uuid() })).parse(await c.req.json());
     return runPlayerOperation(c,shop.id,"identity-conversion",body,async()=>{
       const repos = getShopDeps(c).repositories;
@@ -51,13 +52,10 @@ identityConversionRouter.post("/preview",async c => {
         if (preview.fingerprint !== body.fingerprint) jsonError(409,"身份数据已变化，请重新预览","IDENTITY_CONVERSION_STALE");
         if (preview.conflicts.length) jsonError(409,"存在身份冲突，请处理后重新预览","IDENTITY_CONVERSION_CONFLICT");
         const { sourceProvider:source,targetProvider:target } = body;
-        // Both writes form one D1 transaction. Uniqueness protects against concurrent target claims.
-        await c.env.DB.batch([
-          c.env.DB.prepare(`DELETE FROM player_identities AS old WHERE shop_id=? AND provider=?
-            AND EXISTS(SELECT 1 FROM player_identities destination WHERE destination.shop_id=old.shop_id
-              AND destination.provider=? AND destination.subject=old.subject AND destination.player_id=old.player_id)`).bind(shop.id,source,target),
-          c.env.DB.prepare("UPDATE player_identities SET provider=? WHERE shop_id=? AND provider=?").bind(target,shop.id,source),
-        ]);
+        await repos.events.commit({
+          id: `identity-conversion:${body.operationId}`, name: "identity.converted", playerId: null, staffId: staff.staffId, occurredAt: new Date(),
+          payload: { sourceProvider: source, targetProvider: target, identityCount: preview.identityCount, playerCount: preview.playerCount },
+        }, [{ kind: "identity_conversion", sourceProvider: source, targetProvider: target }]);
         return c.json({ ...preview,converted:true });
       });
     });

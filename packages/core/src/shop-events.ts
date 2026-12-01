@@ -758,6 +758,14 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     },
   }),
 
+  fact(["账单"], "identity.converted", "转换身份类型", "🔁 {from} 身份已改为 {to}（{count} 个）", {
+    params: {
+      from: { label: "原类型", sample: "qq", from: ({ payload }) => str(payload.sourceProvider) || "-" },
+      to: { label: "新类型", sample: "onebot", from: ({ payload }) => str(payload.targetProvider) || "-" },
+      count: { label: "身份数", sample: "12", from: ({ payload }) => String(payload.identityCount ?? "-") },
+    },
+  }),
+
   fact(["账单"], "stock.adjusted", "调整库存", "📦 {device} 库存调整：{change}", {
     params: {
       change: { label: "调整内容", sample: "可乐 +12", from: ({ payload }) => str(payload.summary) || "-" },

@@ -33,17 +33,3 @@ export async function profileAccountId(db: D1DatabaseLike, shopId: string, playe
     .first<{ subject: string }>();
   return row?.subject ?? null;
 }
-
-/**
- * Link a web account to a profile; a no-op when the account already owns one.
- * A profile that another account owns fails `player_identities_one_account`.
- */
-export function linkAccountStatement(db: D1DatabaseLike, shopId: string, userId: string, playerId: string, at: string) {
-  return db
-    .prepare(
-      `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
-       VALUES (?, ?, '${WEB_ACCOUNT_PROVIDER}', ?, ?)
-       ON CONFLICT(shop_id, provider, subject) DO NOTHING`,
-    )
-    .bind(shopId, playerId, userId, at);
-}

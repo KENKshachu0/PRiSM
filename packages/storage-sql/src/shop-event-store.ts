@@ -152,6 +152,30 @@ const effectWriters: { [Kind in EventEffect["kind"]]: EffectWriter<Kind> } = {
     records: [{ kind: "proofs", orderId, count: proofs.length }],
     statements: proofStatements(sqlShop(input.executor), orderId, proofs),
   }),
+  binding_code: ({ userId, codeHash }, _event, input) => ({
+    records: [{ kind: "binding_code" }],
+    statements: [{
+      sql: `DELETE FROM platform_binding_codes WHERE shop_id = ${sqlShop(input.executor)} AND user_id = ? AND code_hash = ?`,
+      params: [userId, codeHash],
+    }],
+  }),
+  identity_conversion: ({ sourceProvider, targetProvider }, _event, input) => {
+    const shop = sqlShop(input.executor);
+    return {
+      records: [{ kind: "identity_conversion", sourceProvider, targetProvider }],
+      statements: [
+        // Where the same player already holds both, the old one goes; the table's uniqueness
+        // refuses the whole commit if someone else took a target meanwhile.
+        {
+          sql: `DELETE FROM player_identities AS old WHERE shop_id = ${shop} AND provider = ?
+                AND EXISTS(SELECT 1 FROM player_identities destination WHERE destination.shop_id = old.shop_id
+                  AND destination.provider = ? AND destination.subject = old.subject AND destination.player_id = old.player_id)`,
+          params: [sourceProvider, targetProvider],
+        },
+        { sql: `UPDATE player_identities SET provider = ? WHERE shop_id = ${shop} AND provider = ?`, params: [targetProvider, sourceProvider] },
+      ],
+    };
+  },
   stock: ({ resourceId, changes }, _event, input) => {
     const shop = sqlShop(input.executor);
     const where = `shop_id = ${shop} AND resource_id = ? AND product_id = ?`;

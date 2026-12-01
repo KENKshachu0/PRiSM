@@ -11,7 +11,8 @@ import { enforceRateLimits } from "../../middleware/rate-limit.js";
 import { getShopDeps } from "../../middleware/tenant.js";
 import type { PrismAppDependencies } from "../../bindings.js";
 import { recordChatNames } from "../../resources/player-names.js";
-import { accountPlayerId, linkAccountStatement, profileAccountId } from "../../resources/account-profiles.js";
+import { accountPlayerId, profileAccountId, WEB_ACCOUNT_PROVIDER } from "../../resources/account-profiles.js";
+import type { EventEffect } from "@prism/core";
 
 /** What binding needs of where it runs: a route's context, or the shop hub for a bot's command. */
 export type BindingRuntime = Pick<Context<AppBindings>, "env"> & { executionCtx: { waitUntil(promise: Promise<unknown>): void } };
@@ -122,15 +123,18 @@ export async function confirmBinding(
                 jsonError(409, "玩家档案已绑定其他账号", "PLATFORM_BINDING_CONFLICT");
               }
 
-              const now = new Date().toISOString();
-              await c.env.DB.batch([
-                linkAccountStatement(c.env.DB, shop.id, code.user_id, player.id, now),
-                c.env.DB.prepare(
-                  "INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(shop_id, provider, subject) DO NOTHING",
-                ).bind(shop.id, player.id, body.provider, body.subject, now),
-                c.env.DB.prepare(
-                  "DELETE FROM platform_binding_codes WHERE shop_id = ? AND user_id = ? AND code_hash = ?",
-                ).bind(shop.id, code.user_id, codeHash),
+              // The account's link to the profile, the identity and the used code: all or none.
+              const bind = (provider: string, subject: string): EventEffect => ({ kind: "player_identity", action: "bind", provider, subject });
+              await deps.repositories.events.commit({
+                id: crypto.randomUUID(),
+                name: "player.changed",
+                playerId: player.id,
+                occurredAt: new Date(),
+                payload: { provider: body.provider, subject: body.subject, source: "binding" },
+              }, [
+                ...(occupiedBy ? [] : [bind(WEB_ACCOUNT_PROVIDER, code.user_id)]),
+                bind(body.provider, body.subject),
+                { kind: "binding_code", userId: code.user_id, codeHash },
               ]);
               if (displayName) {
                 await recordChatNames(c.env.DB, shop.id, [

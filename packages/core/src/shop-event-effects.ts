@@ -48,6 +48,10 @@ export type EventEffect =
   | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
   /** An external identity was bound to or removed from the player. */
   | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string; createdAt?: Date }
+  /** A platform account's code was used to bind an identity, and binds nothing again. */
+  | { kind: "binding_code"; userId: string; codeHash: string }
+  /** Every identity of one provider becomes the other's, keeping whose it is and what the chat calls them. */
+  | { kind: "identity_conversion"; sourceProvider: string; targetProvider: string }
   /** A transfer paid for this and can pay for nothing else. */
   | { kind: "payment"; receipt: PaymentReceipt }
   /**
@@ -115,6 +119,9 @@ export type EventEffectRecord =
   | { kind: "player" }
   | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
   | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string }
+  /** Never the code, nor what it hashes to. */
+  | { kind: "binding_code" }
+  | { kind: "identity_conversion"; sourceProvider: string; targetProvider: string }
   | { kind: "payment"; platform: PaymentReceipt["platform"]; orderNumber: string }
   /** One visit effect leaves a record per change. */
   | { kind: "visit"; change: "closed" | "opened" | "paid"; sessionId: string; planId: string | null }
@@ -259,12 +266,25 @@ export const effectDescriptors: { [Kind in EventEffectRecord["kind"]]: EffectDes
   player_identity: {
     label: "外部身份",
     describe: (record) => ({
-      template: record.action === "bind" ? "绑定 {provider}:{subject}" : "解绑 {provider}:{subject}",
+      // A web account is known by an id nobody reads.
+      template: record.provider === "web-account" ? (record.action === "bind" ? "关联网页账号" : "解除网页账号关联")
+        : record.action === "bind" ? "绑定 {provider}:{subject}" : "解绑 {provider}:{subject}",
       params: {
         action: record.action === "bind" ? "绑定" : "解绑",
         provider: record.provider,
         subject: record.subject,
       },
+    }),
+  },
+  binding_code: {
+    label: "绑定验证码",
+    describe: () => ({ template: "验证码已使用", params: {} }),
+  },
+  identity_conversion: {
+    label: "身份类型转换",
+    describe: (record) => ({
+      template: "{from} 身份改为 {to}",
+      params: { from: record.sourceProvider, to: record.targetProvider },
     }),
   },
   payment: {
