@@ -2,8 +2,8 @@
  * What of a shop's setup is changed through events: each entity is a row someone edits. A change is that row before and after;
  * what the event keeps saying of it is which fields differ. A secret is kept as `***`, whatever it was.
  */
-import { configShape, type LooseRule, type LooseShape } from "./config-shapes";
-import { MASKED } from "./effect-declarations";
+import { configRule } from "./config-shapes";
+import { keptValue, MASKED, type LooseRule } from "./effects/shape";
 
 export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings"
   | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "shop" | "billing_settings" | "identity_group" | "shop_setting";
@@ -25,8 +25,8 @@ const MAX_KEPT_LENGTH = 32_000;
 type ConfigField = {
   /** How the log names it. */
   label: string;
-  /** Said only to have changed. */
-  secret?: boolean;
+  /** `mask` says only that it changed, and which sides had one. */
+  log: "show" | "mask";
   /** A yes or no kept as 1 or 0. */
   flag?: boolean;
   /** An id nobody reads: the log names the field and no values. */
@@ -37,168 +37,176 @@ type ConfigField = {
   money?: boolean;
   /** What the log says for each stored value. */
   words?: Readonly<Record<string, string>>;
-  /** JSON, compared down to this many object keys. `0` compares it whole; left out, the column is plain. */
-  json?: number;
-};
+} & (
+  | { json?: never; contents?: never; silent?: never }
+  | {
+    /** JSON, compared down to this many object keys. `0` compares it whole. */
+    json: number;
+    /** `public` holds no credential and is kept whole; `declared` goes key by key by its rule (`config-shapes.ts`). */
+    contents: "public" | "declared";
+    /** Keys inside that say nothing, such as the row's own id. */
+    silent?: readonly string[];
+  }
+);
 
 /** The columns an event tells of. A column not listed is bookkeeping, such as when the row was written. */
 export const configEntities: Readonly<Record<ConfigEntity, { label: string; fields: Readonly<Record<string, ConfigField>> }>> = {
   resource: {
     label: "资源",
     fields: {
-      name: { label: "名称" },
-      enabled: { label: "启用", flag: true },
-      kind: { label: "类型" },
-      aliases_json: { label: "别名", json: 0 },
-      resource_group_id: { label: "资源组", ref: true },
-      pricing_config_override_id: { label: "单独计费方案", ref: true },
-      capacity: { label: "容量" },
-      occupancy_minutes: { label: "占用分钟数" },
+      name: { label: "名称", log: "show" },
+      enabled: { label: "启用", log: "show", flag: true },
+      kind: { label: "类型", log: "show" },
+      aliases_json: { label: "别名", log: "show", json: 0, contents: "public" },
+      resource_group_id: { label: "资源组", log: "show", ref: true },
+      pricing_config_override_id: { label: "单独计费方案", log: "show", ref: true },
+      capacity: { label: "容量", log: "show" },
+      occupancy_minutes: { label: "占用分钟数", log: "show" },
     },
   },
   capability: {
     label: "能力",
     fields: {
-      config_json: { label: "设置", json: 1 },
-      secret_json: { label: "密钥", secret: true },
-      credential_hash: { label: "接入凭据", secret: true },
+      config_json: { label: "设置", log: "show", json: 1, contents: "declared" },
+      secret_json: { label: "密钥", log: "mask" },
+      credential_hash: { label: "接入凭据", log: "mask" },
     },
   },
   resource_group: {
     label: "资源组",
     fields: {
-      name: { label: "名称" },
-      enabled: { label: "启用", flag: true },
-      default_pricing_config_id: { label: "默认计费方案", ref: true },
+      name: { label: "名称", log: "show" },
+      enabled: { label: "启用", log: "show", flag: true },
+      default_pricing_config_id: { label: "默认计费方案", log: "show", ref: true },
     },
   },
   node: {
     label: "硬件节点",
     fields: {
-      kind: { label: "类型" },
-      name: { label: "名称" },
-      enabled: { label: "启用", flag: true },
-      channel: { label: "通道", secret: true },
-      credential_hash: { label: "接入凭据", secret: true },
-      config_json: { label: "设置", json: 1 },
+      kind: { label: "类型", log: "show" },
+      name: { label: "名称", log: "show" },
+      enabled: { label: "启用", log: "show", flag: true },
+      channel: { label: "通道", log: "mask" },
+      credential_hash: { label: "接入凭据", log: "mask" },
+      config_json: { label: "设置", log: "show", json: 1, contents: "declared" },
     },
   },
   api_token: {
     label: "接入密钥",
     fields: {
-      label: { label: "名称" },
-      role: { label: "用途" },
-      status: { label: "状态", words: { active: "有效", revoked: "已撤销" } },
-      token_hash: { label: "密钥", secret: true },
+      label: { label: "名称", log: "show" },
+      role: { label: "用途", log: "show" },
+      status: { label: "状态", log: "show", words: { active: "有效", revoked: "已撤销" } },
+      token_hash: { label: "密钥", log: "mask" },
     },
   },
   ha_connection: {
     label: "Home Assistant 连接",
-    fields: { value_json: { label: "连接", json: 1 } },
+    fields: { value_json: { label: "连接", log: "show", json: 1, contents: "declared" } },
   },
   location_settings: {
     label: "定位验证设置",
-    fields: { value_json: { label: "设置", json: 2 } },
+    fields: { value_json: { label: "设置", log: "show", json: 2, contents: "declared" } },
   },
   pricing_plan: {
     label: "计费方案",
     fields: {
-      kind: { label: "类型" },
-      name: { label: "名称" },
-      enabled: { label: "启用", flag: true },
-      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
-      provider_json: { label: "价格", json: 1 },
+      kind: { label: "类型", log: "show" },
+      name: { label: "名称", log: "show" },
+      enabled: { label: "启用", log: "show", flag: true },
+      status: { label: "状态", log: "show", words: { active: "使用中", archived: "已归档" } },
+      provider_json: { label: "价格", log: "show", json: 1, contents: "public", silent: ["id"] },
     },
   },
   pricing_effect: {
     label: "计费效果",
     fields: {
-      name: { label: "名称" },
-      type: { label: "类型" },
-      scope: { label: "范围" },
-      value: { label: "数值", money: true },
-      consumable: { label: "消耗", flag: true },
-      limit_per_day: { label: "每日上限" },
-      active_at: { label: "生效时间" },
-      expires_at: { label: "失效时间" },
-      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
-      config_json: { label: "条件", json: 1 },
+      name: { label: "名称", log: "show" },
+      type: { label: "类型", log: "show" },
+      scope: { label: "范围", log: "show" },
+      value: { label: "数值", log: "show", money: true },
+      consumable: { label: "消耗", log: "show", flag: true },
+      limit_per_day: { label: "每日上限", log: "show" },
+      active_at: { label: "生效时间", log: "show" },
+      expires_at: { label: "失效时间", log: "show" },
+      status: { label: "状态", log: "show", words: { active: "使用中", archived: "已归档" } },
+      config_json: { label: "条件", log: "show", json: 1, contents: "public" },
     },
   },
   asset_definition: {
     label: "资产定义",
     fields: {
-      name: { label: "名称" },
-      stackable: { label: "可叠加", flag: true },
-      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
-      pricing_effect_id: { label: "计费效果", ref: true },
-      active_at: { label: "生效时间" },
-      expires_at: { label: "失效时间" },
-      metadata_json: { label: "附加设置", json: 1 },
+      name: { label: "名称", log: "show" },
+      stackable: { label: "可叠加", log: "show", flag: true },
+      status: { label: "状态", log: "show", words: { active: "使用中", archived: "已归档" } },
+      pricing_effect_id: { label: "计费效果", log: "show", ref: true },
+      active_at: { label: "生效时间", log: "show" },
+      expires_at: { label: "失效时间", log: "show" },
+      metadata_json: { label: "附加设置", log: "show", json: 1, contents: "public" },
     },
   },
   present: {
     label: "礼物",
     fields: {
-      name: { label: "名称" },
-      once_per_player: { label: "每人限领一次", flag: true },
-      active_at: { label: "生效时间" },
-      expires_at: { label: "失效时间" },
-      status: { label: "状态", words: { active: "使用中", archived: "已归档" } },
-      grants_json: { label: "内容", json: 0 },
+      name: { label: "名称", log: "show" },
+      once_per_player: { label: "每人限领一次", log: "show", flag: true },
+      active_at: { label: "生效时间", log: "show" },
+      expires_at: { label: "失效时间", log: "show" },
+      status: { label: "状态", log: "show", words: { active: "使用中", archived: "已归档" } },
+      grants_json: { label: "内容", log: "show", json: 0, contents: "public" },
     },
   },
   redeem_code: {
     label: "兑换码",
     fields: {
       // Whoever has the code can redeem it.
-      code: { label: "兑换码", secret: true },
-      present_id: { label: "礼物", ref: true },
-      active_at: { label: "生效时间" },
-      expires_at: { label: "失效时间" },
-      max_use_count: { label: "可用次数" },
+      code: { label: "兑换码", log: "mask" },
+      present_id: { label: "礼物", log: "show", ref: true },
+      active_at: { label: "生效时间", log: "show" },
+      expires_at: { label: "失效时间", log: "show" },
+      max_use_count: { label: "可用次数", log: "show" },
     },
   },
   gift_offer: {
     label: "充值商品",
     fields: {
-      enabled: { label: "上架", flag: true },
-      price: { label: "价格", money: true },
-      section: { label: "分区" },
-      sort_order: { label: "排序" },
+      enabled: { label: "上架", log: "show", flag: true },
+      price: { label: "价格", log: "show", money: true },
+      section: { label: "分区", log: "show" },
+      sort_order: { label: "排序", log: "show" },
     },
   },
   shop: {
     label: "店铺资料",
     fields: {
-      name: { label: "名称" },
-      latitude: { label: "纬度" },
-      longitude: { label: "经度" },
-      radius_meters: { label: "允许距离（米）" },
-      hero_data: { label: "封面", opaque: true },
+      name: { label: "名称", log: "show" },
+      latitude: { label: "纬度", log: "show" },
+      longitude: { label: "经度", log: "show" },
+      radius_meters: { label: "允许距离（米）", log: "show" },
+      hero_data: { label: "封面", log: "show", opaque: true },
     },
   },
   billing_settings: {
     label: "营业设置",
     fields: {
-      auto_register: { label: "自动建档", flag: true },
-      identity_binding_required: { label: "必须绑定身份", flag: true },
-      checkin_geo: { label: "入场定位验证", flag: true },
-      checkout_geo: { label: "结账定位验证", flag: true },
-      machine_geo: { label: "机台定位验证", flag: true },
-      bot_contact: { label: "绑定提示" },
+      auto_register: { label: "自动建档", log: "show", flag: true },
+      identity_binding_required: { label: "必须绑定身份", log: "show", flag: true },
+      checkin_geo: { label: "入场定位验证", log: "show", flag: true },
+      checkout_geo: { label: "结账定位验证", log: "show", flag: true },
+      machine_geo: { label: "机台定位验证", log: "show", flag: true },
+      bot_contact: { label: "绑定提示", log: "show" },
     },
   },
   identity_group: {
     label: "身份组",
     fields: {
-      name: { label: "名称" },
-      assets_json: { label: "资产", json: 0 },
+      name: { label: "名称", log: "show" },
+      assets_json: { label: "资产", log: "show", json: 0, contents: "public" },
     },
   },
   shop_setting: {
     label: "设置",
-    fields: { value_json: { label: "内容", json: 1 } },
+    fields: { value_json: { label: "内容", log: "show", json: 1, contents: "declared" } },
   },
 };
 
@@ -281,11 +289,6 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   alipay: "支付宝收款方",
 };
 
-/** A key holding a credential, wherever in a JSON column it sits. */
-const SECRET_KEY = /(token|secret|password|pwd|apikey|hash|channel|binding)$/i;
-/** Keys inside a JSON column that say nothing: when it was written, or its own id. */
-const SILENT_KEYS: Partial<Record<ConfigEntity, ReadonlySet<string>>> = { ha_connection: new Set(["id", "updatedAt"]), pricing_plan: new Set(["id"]) };
-
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 function sorted(value: unknown): unknown {
@@ -296,13 +299,6 @@ function sorted(value: unknown): unknown {
 
 /** Whether two values are the same, whatever order their keys were written in. */
 const same = (a: unknown, b: unknown) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
-
-/** A value as the log may keep it: every credential inside it is left out. */
-function withoutSecrets(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutSecrets);
-  if (!isObject(value)) return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !SECRET_KEY.test(key)).map(([key, each]) => [key, withoutSecrets(each)]));
-}
 
 const empty = (value: unknown) => value === undefined || value === null || value === ""
   || (Array.isArray(value) && !value.length) || (isObject(value) && !Object.keys(value).length);
@@ -322,51 +318,39 @@ type Sides = { before: unknown; after: unknown };
 const secretChange = (field: string, { before, after }: Sides): ConfigFieldChange =>
   ({ field, secret: true, ...(empty(before) ? {} : { from: MASKED }), ...(empty(after) ? {} : { to: MASKED }) });
 
-/** A value as a declared rule lets the log keep it: a key with no rule is a secret. */
-function ruled(value: unknown, rule: LooseRule | undefined): unknown {
-  if (!rule || rule.log === "mask") return empty(value) ? value : MASKED;
-  const under = (item: unknown, shape: LooseShape) => (isObject(item)
-    ? Object.fromEntries(Object.entries(item).filter(([key]) => shape[key]?.log !== "omit").map(([key, each]) => [key, ruled(each, shape[key])]))
-    : MASKED);
-  if (rule.each) return Array.isArray(value) ? value.map((item) => under(item, rule.each!)) : MASKED;
-  return rule.fields && value !== undefined ? under(value, rule.fields) : value;
-}
-
-/** The keys of a JSON column that differ, told by its declared shape. */
-function shapedChanges(shape: LooseShape, sides: Sides): ConfigFieldChange[] {
-  const before = isObject(sides.before) ? sides.before : {};
-  const after = isObject(sides.after) ? sides.after : {};
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap((key): ConfigFieldChange[] => {
-    const rule = shape[key];
-    const raw = { before: before[key], after: after[key] };
-    // Compared as stored, so that a masked value changing is still a change.
-    if (rule?.log === "omit" || same(raw.before, raw.after) || (empty(raw.before) && empty(raw.after))) return [];
-    if (!rule || rule.log === "mask") return [secretChange(key, raw)];
-    return [{ field: key, ...told("from", ruled(raw.before, rule)), ...told("to", ruled(raw.after, rule)) }];
-  });
-}
-
 /** One side of a change as the record keeps it. */
 function told(side: "from" | "to", value: unknown): Partial<ConfigFieldChange> {
   if (value === undefined || empty(value)) return {};
   return JSON.stringify(value).length > MAX_KEPT_LENGTH ? { big: true } : { [side]: value };
 }
 
-function compare(entity: ConfigEntity, path: string, key: string, sides: Sides, depth: number, secret: boolean): ConfigFieldChange[] {
+const SHOWN: LooseRule = { log: "show" };
+
+/** The rule for one key under a rule: inside what is shown whole, all of it is; with no rule, nothing is. */
+const ruleOf = (rule: LooseRule | undefined, key: string): LooseRule | undefined => {
+  if (rule?.log !== "show") return undefined;
+  return rule.fields ? rule.fields[key] : SHOWN;
+};
+
+type Column = { field: ConfigField; silent: ReadonlySet<string> };
+
+/** What differs at `path`, down to `depth` object keys, as `rule` lets the log keep it. */
+function compare(column: Column, path: string, sides: Sides, depth: number, rule: LooseRule | undefined): ConfigFieldChange[] {
   const { before, after } = sides;
-  if (SILENT_KEYS[entity]?.has(key)) return [];
+  if (rule?.log === "omit") return [];
   const objects = (isObject(before) || before === undefined) && (isObject(after) || after === undefined);
   if (depth > 0 && objects && (isObject(before) || isObject(after))) {
     const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])];
-    return keys.flatMap((each) => compare(entity, path ? `${path}.${each}` : each, each,
+    return keys.filter((each) => !column.silent.has(each)).flatMap((each) => compare(column, path ? `${path}.${each}` : each,
       { before: (before as Record<string, unknown> | undefined)?.[each], after: (after as Record<string, unknown> | undefined)?.[each] },
-      depth - 1, secret || SECRET_KEY.test(each)));
+      depth - 1, ruleOf(rule, each)));
   }
+  // Compared as stored, so that a masked value changing is still a change.
   if (same(before, after) || (empty(before) && empty(after))) return [];
-  if (secret) return [secretChange(path, sides)];
-  if (configEntities[entity].fields[key]?.opaque) return [{ field: path, big: true }];
-  const kept = (side: "from" | "to", value: unknown) => (empty(value) ? {} : told(side, withoutSecrets(value)));
-  return [{ field: path, ...kept("from", before), ...kept("to", after) }];
+  if (!rule || rule.log === "mask") return [secretChange(path, sides)];
+  if (column.field.opaque) return [{ field: path, big: true }];
+  const side = (name: "from" | "to", value: unknown) => (empty(value) ? {} : told(name, keptValue(value, rule)));
+  return [{ field: path, ...side("from", before), ...side("to", after) }];
 }
 
 /**
@@ -378,18 +362,15 @@ export function configChanges(
   /** The row's key, which says what shape its JSON goes by. */
   key?: Readonly<Record<string, string>>,
 ): ConfigFieldChange[] {
-  return Object.entries(configEntities[entity].fields).flatMap(([column, field]) => {
+  return Object.entries(configEntities[entity].fields).flatMap(([name, field]) => {
     // A column left out of `after` is not being written.
-    if (before && after && !(column in after)) return [];
-    const read = (row: ConfigRow | null) => (row === null || row[column] === undefined ? undefined
-      : field.json === undefined ? row[column] : parsed(row[column]));
-    const sides = { before: read(before), after: read(after) };
-    if (field.json === undefined) {
-      return compare(entity, column, column, sides, 0, !!field.secret);
-    }
-    const shape = configShape(entity, key, column);
-    const changes = shape ? shapedChanges(shape, sides) : compare(entity, "", column, sides, field.json, !!field.secret);
-    return changes.map((change) => ({ ...change, field: change.field ? `${column}.${change.field}` : column }));
+    if (before && after && !(name in after)) return [];
+    const read = (row: ConfigRow | null) => (row === null || row[name] === undefined ? undefined
+      : field.json === undefined ? row[name] : parsed(row[name]));
+    const rule: LooseRule | undefined = field.log === "mask" ? { log: "mask" }
+      : field.contents === "declared" ? configRule(entity, key) : SHOWN;
+    const changes = compare({ field, silent: new Set(field.silent) }, "", { before: read(before), after: read(after) }, field.json ?? 0, rule);
+    return changes.map((change) => ({ ...change, field: change.field ? `${name}.${change.field}` : name }));
   });
 }
 

@@ -12,7 +12,7 @@
  * Refusal/failed reason mapping also lives here so backend extractors and error wordings share one source.
  */
 import { yuanOf, type Cents } from "./money";
-import type { EffectDescription } from "./shop-event-effects";
+import type { EffectDescription } from "./effects";
 
 export type AnnouncementKind = "attempt" | "fact" | "notice";
 export type AttemptOutcome = "sent" | "refused" | "failed";

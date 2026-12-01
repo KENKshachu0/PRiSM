@@ -1,4 +1,4 @@
-import { appSettingName, configChanges, type EventEffect, type ShopEventStore, type SystemRepository } from "@prism/core";
+import { configChanges, effectName, type EventEffect, type ShopEventStore, type SystemRepository } from "@prism/core";
 import { actingStaff } from "./event-actor";
 
 /** Whether saving `after` over `before` would change nothing but when it was written. Left out and `null` read the same. */
@@ -28,8 +28,7 @@ export async function appSettingEffects(
 }
 
 /** What the log calls the settings an edit wrote. */
-export const appSettingTitle = (effects: readonly EventEffect[]) =>
-  effects.map((effect) => (effect.kind === "app_setting" ? appSettingName(effect.key) : "")).filter(Boolean).join("、");
+export const appSettingTitle = (effects: readonly EventEffect[]) => effects.map(effectName).filter(Boolean).join("、");
 
 /** Commits one edit of the shop's setup, as the staff member who made it. */
 export async function commitSetupEdit(

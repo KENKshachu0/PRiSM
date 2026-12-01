@@ -37,9 +37,6 @@ export function redeemCodeRow(code: RedeemCode) {
   };
 }
 
-/** What the log calls a redeem code: enough of it to tell it apart, not enough to redeem it. */
-export const maskedRedeemCode = (code: string) => `…${code.slice(-Math.min(4, Math.floor(code.length / 2)))}`;
-
 /** New codes, a hundred bound values to a statement. One already in use breaks its uniqueness, and with it the whole commit. */
 export function redeemCodeInserts(shop: string, codes: readonly RedeemCode[]): SqlStatement[] {
   const perStatement = 16;

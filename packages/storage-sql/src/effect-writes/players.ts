@@ -1,0 +1,54 @@
+import type { CustomWrites } from "./types";
+
+export const playerWrites: CustomWrites<"player_card" | "player_identity" | "identity_conversion"> = {
+  player_card: {
+    statements: (effect, { shop, event, playerId }) => {
+      if (effect.action === "unbind")
+        return [{ sql: `DELETE FROM player_cards WHERE shop_id = ${shop} AND player_id = ? AND id = ?`, params: [playerId(), effect.cardId] }];
+      // Someone binding the same card meanwhile breaks its uniqueness here, and with it the whole commit.
+      return [{
+        sql: `INSERT INTO player_cards(shop_id, id, player_id, card_hash, card_encrypted, card_type, source, created_at, last_used_at)
+              VALUES (${shop}, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [effect.cardId, playerId(), effect.cardHash, effect.cardEncrypted, effect.cardType, effect.source,
+          event.occurredAt.toISOString(), event.occurredAt.toISOString()],
+      }];
+    },
+  },
+  player_identity: {
+    statements: (effect, { shop, event, playerId }) => {
+      const { provider, subject } = effect;
+      const where = `shop_id = ${shop} AND player_id = ? AND provider = ? AND subject = ?`;
+      if (effect.action === "rename")
+        return [{ sql: `UPDATE player_identities SET display_name = ? WHERE ${where}`, params: [effect.displayName, playerId(), provider, subject] }];
+      if (effect.action === "unbind")
+        return [{ sql: `DELETE FROM player_identities WHERE ${where}`, params: [playerId(), provider, subject] }];
+      return [{
+        // Bound to this player already, nothing changes. Someone else's, the row is made
+        // impossible and the whole commit fails: an event never says a binding that is not there.
+        sql: `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
+              VALUES (${shop}, ?, ?, ?, ?)
+              ON CONFLICT(shop_id, provider, subject) DO UPDATE SET
+                player_id = CASE WHEN player_identities.player_id = excluded.player_id THEN player_identities.player_id END`,
+        params: [playerId(), provider, subject, (effect.createdAt ?? event.occurredAt).toISOString()],
+      }];
+    },
+    refusals: [{
+      when: "NOT NULL constraint failed: player_identities.player_id",
+      code: "IDENTITY_ALREADY_BOUND",
+      message: "Identity is already bound to another player.",
+    }],
+  },
+  identity_conversion: {
+    // Where the same player already holds both, the old one goes; the table's uniqueness
+    // refuses the whole commit if someone else took a target meanwhile.
+    statements: ({ sourceProvider, targetProvider }, { shop }) => [
+      {
+        sql: `DELETE FROM player_identities AS old WHERE shop_id = ${shop} AND provider = ?
+              AND EXISTS(SELECT 1 FROM player_identities destination WHERE destination.shop_id = old.shop_id
+                AND destination.provider = ? AND destination.subject = old.subject AND destination.player_id = old.player_id)`,
+        params: [sourceProvider, targetProvider],
+      },
+      { sql: `UPDATE player_identities SET provider = ? WHERE shop_id = ${shop} AND provider = ?`, params: [targetProvider, sourceProvider] },
+    ],
+  },
+};

@@ -26,7 +26,8 @@ describe("config changes", () => {
       { field: "credential_hash", secret: true, from: "***", to: "***" },
       { field: "value_json.url", to: "http://ha" },
       { field: "value_json.token", secret: true, to: "***" },
-      { field: "config_json.nested", to: [{ name: "kept" }] },
+      // A row with no declared shape keeps none of its values.
+      { field: "config_json.nested", secret: true, to: "***" },
     ]);
     expect(JSON.stringify(changes)).not.toMatch(/sealed|hash-|-channel|p4ss/);
   });
@@ -47,8 +48,9 @@ describe("config changes", () => {
   });
 
   test("names a field too big to keep without its values", () => {
-    expect(configChanges("capability", { config_json: JSON.stringify({ text: "short" }) }, { config_json: JSON.stringify({ text: "长".repeat(40_000) }) }))
-      .toEqual([{ field: "config_json.text", from: "short", big: true }]);
+    expect(configChanges("capability", { config_json: JSON.stringify({ readOnlyNotice: "short" }) },
+      { config_json: JSON.stringify({ readOnlyNotice: "长".repeat(40_000) }) }, { capability: "bot" }))
+      .toEqual([{ field: "config_json.readOnlyNotice", from: "short", big: true }]);
   });
 
   test("tells a nested map apart as deep as the column asks", () => {

@@ -4,7 +4,7 @@ export * from "./bot-message";
 export * from "./bot-reply-template.js";
 export * from "./config-changes";
 export * from "./config-shapes";
-export * from "./effect-declarations";
+export * from "./effects";
 export * from "./device-command";
 export * from "./device-events";
 export * from "./device-legacy";

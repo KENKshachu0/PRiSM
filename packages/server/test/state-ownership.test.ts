@@ -14,13 +14,13 @@ import { effectDeclarations } from "@prism/core";
  */
 const WRITERS = "storage-sql/src/";
 /** Where effects declare themselves: a row one inserts is written from there. */
-const DECLARATIONS = "core/src/effect-declarations.ts";
+const DECLARATIONS = "core/src/effects/";
 const OWNED: Record<string, { writers: string[]; except?: Record<string, string> }> = {
   asset_holdings: { writers: [`${WRITERS}asset-holding-statements.ts`] },
   present_claims: { writers: [DECLARATIONS] },
-  players: { writers: [`${WRITERS}shop-event-store.ts`] },
+  players: { writers: [DECLARATIONS] },
   player_identities: {
-    writers: [`${WRITERS}shop-event-store.ts`],
+    writers: [`${WRITERS}effect-writes/players.ts`],
     except: {
       "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
       "server/src/routes/shops/data/shop-data-accounts.ts": "restoring a backup links the accounts it names",
@@ -28,20 +28,20 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     },
   },
   player_cards: {
-    writers: [`${WRITERS}shop-event-store.ts`],
+    writers: [`${WRITERS}effect-writes/players.ts`],
     except: {
       "server/src/resources/cards.ts": "when a card was last used is read off its swipes; revoking an account card takes it from every shop with it, all or nothing",
     },
   },
-  cashier_profiles: { writers: [`${WRITERS}shop-event-store.ts`] },
+  cashier_profiles: { writers: [DECLARATIONS] },
   resource_occupancies: {
-    writers: [`${WRITERS}shop-event-store.ts`],
+    writers: [`${WRITERS}effect-writes/resources.ts`],
     except: {
       "server/src/resources/occupancy/service.ts": "keeping a stay alive is read off the signals that see the player",
       "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
     },
   },
-  resource_shop_receipts: { writers: [`${WRITERS}shop-event-store.ts`, `${WRITERS}config-writes.ts`] },
+  resource_shop_receipts: { writers: [DECLARATIONS, `${WRITERS}config-writes.ts`] },
   machines: {
     writers: [`${WRITERS}config-writes.ts`],
     except: {
@@ -133,15 +133,15 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     except: { "server/src/routes/platform/shops.ts": "deleting a shop takes its rows with it" },
   },
   platform_binding_codes: {
-    writers: [`${WRITERS}shop-event-store.ts`],
+    writers: [DECLARATIONS],
     except: {
       "server/src/routes/shops/index.ts": "a code being made for a player to send; it binds nothing yet",
       "server/src/routes/platform/shops.ts": "deleting a shop takes its rows with it",
       "server/src/routes/platform/admin-management.ts": "deleting a platform account takes its codes with it",
     },
   },
-  verified_payment_receipts: { writers: [`${WRITERS}shop-event-store.ts`] },
-  table_seats: { writers: [`${WRITERS}shop-event-store.ts`] },
+  verified_payment_receipts: { writers: [DECLARATIONS] },
+  table_seats: { writers: [`${WRITERS}effect-writes/billing.ts`] },
   sessions: {
     writers: [`${WRITERS}visit-writes.ts`],
     except: { "server/src/local-server.ts": "brings an older local database's rows up to the current shape" },
@@ -163,7 +163,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     writers: [`${WRITERS}proof-writes.ts`],
     except: { "server/src/resources/self-service-gifts.ts": "drops refused purchases' screenshots once they are past keeping" },
   },
-  resource_shop_stock: { writers: [`${WRITERS}declared-writes.ts`, `${WRITERS}config-writes.ts`] },
+  resource_shop_stock: { writers: [`${WRITERS}effect-writes/resources.ts`, `${WRITERS}config-writes.ts`] },
 };
 
 const packages = resolve(import.meta.dir, "../..");
@@ -180,26 +180,39 @@ const sources = ["core", "application", "storage-sql", "adapter-d1", "adapter-sq
 const writes = ({ path, text }: { path: string; text: string }, table: string) =>
   new RegExp(`(INSERT(\\s+OR\\s+\\w+)?\\s+INTO|DELETE\\s+FROM)\\s+${table}\\b|UPDATE\\s+${table}\\s+(AS\\s+\\w+\\s+)?SET\\b`, "i").test(text)
   || (path === `${WRITERS}config-writes.ts` && new RegExp(`\\btable: "${table}"`).test(text))
-  || (path === DECLARATIONS && new RegExp(`\\binsert: "${table}"`).test(text));
+  || (path.startsWith(DECLARATIONS) && new RegExp(`\\{ table: "${table}", row: "`).test(text));
+
+/** A writer listed as a directory is any file in it. */
+const covers = (writer: string, path: string) => (writer.endsWith("/") ? path.startsWith(writer) : writer === path);
 
 test("what events own is written by their writers alone", () => {
   const strays = Object.entries(OWNED).flatMap(([table, { writers, except }]) => sources
-    .filter((source) => writes(source, table) && !writers.includes(source.path) && !except?.[source.path])
+    .filter((source) => writes(source, table) && !writers.some((writer) => covers(writer, source.path)) && !except?.[source.path])
     .map(({ path }) => `${table}: ${path}`));
   expect(strays).toEqual([]);
 });
 
 test("every writer and exception listed still writes its table", () => {
   const stale = Object.entries(OWNED).flatMap(([table, { writers, except }]) => [...writers, ...Object.keys(except ?? {})]
-    .filter((path) => !sources.some((source) => source.path === path && writes(source, table)))
+    .filter((path) => !sources.some((source) => covers(path, source.path) && writes(source, table)))
     .map((path) => `${table}: ${path}`));
   expect(stale).toEqual([]);
 });
 
-test("custom effect SQL writes the tables the effects declare, no more and no fewer", () => {
-  const declared = Object.values(effectDeclarations).flatMap((declaration) => ("tables" in declaration.write ? declaration.write.tables : []));
-  const text = sources.find((source) => source.path === `${WRITERS}declared-writes.ts`)!.text;
-  // Table names come from the declaration itself for an insert, so only the custom statements name one outright.
-  const written = [...text.matchAll(/(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM|UPDATE)\s+([a-z_]+)/g)].map((match) => match[1]!);
-  expect([...new Set(written)].sort()).toEqual([...new Set<string>(declared)].sort());
+/** What carries effects out and shows them. It goes by what each declares, never by which one it is. */
+const FRAMEWORK = [
+  "storage-sql/src/shop-event-store.ts", "storage-sql/src/declared-writes.ts",
+  "server/src/events/effect-context.ts", "server/src/events/operation-history.ts",
+];
+
+test("nothing carrying effects out knows one by name", () => {
+  const kinds = Object.keys(effectDeclarations).join("|");
+  // A kind compared with, listed, or keyed on.
+  const byName = new RegExp(`\\bkind\\s*[!=]==?\\s*"(${kinds})"|\\bkind: "(${kinds})"|new Set[^\\n]*"(${kinds})"|\\[\\s*"(${kinds})",`);
+  const found = FRAMEWORK.flatMap((path) => {
+    const source = sources.find((each) => each.path === path);
+    if (!source) return [`${path} is gone`];
+    return source.text.split("\n").filter((line) => byName.test(line)).map((line) => `${path}: ${line.trim()}`);
+  });
+  expect(found).toEqual([]);
 });

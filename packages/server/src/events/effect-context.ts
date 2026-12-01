@@ -1,12 +1,8 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { declaredRefs, type DeviceEvent, type EffectLabelContext, type EventEffectRecord } from "@prism/core";
+import { recordRefs, type DeviceEvent, type EffectLabelContext, type EventEffectRecord, type Ref } from "@prism/core";
 
-/** The resources an effect's record points at. The kinds named here are those not declared yet. */
-export function effectResourceIds(effect: EventEffectRecord): string[] {
-  if (effect.kind === "seat") return [effect.resourceId, effect.leftResourceId].filter((id): id is string => Boolean(id));
-  if (effect.kind === "receipt_closed" || effect.kind === "kiosk_cart" || effect.kind === "occupancy") return [effect.resourceId];
-  return declaredRefs(effect, "resource");
-}
+/** The resources an effect's record points at, as its declaration says. */
+export const effectResourceIds = (effect: EventEffectRecord): string[] => recordRefs(effect, "resource");
 
 /**
  * Batch-resolves human-readable names (assets, presents, pricing plans, resources)
@@ -19,18 +15,17 @@ export async function resolveEffectLabelContext(
   events: readonly DeviceEvent[],
   existingResourceNames?: ReadonlyMap<string, string>,
 ): Promise<EffectLabelContext> {
-  const hasAssetEffects = events.some((event) => event.effects?.some((effect) => effect.kind === "asset"));
-  const presentIds = [...new Set(events.flatMap((event) => (event.effects ?? []).flatMap((effect) => declaredRefs(effect, "present"))))];
-  const planIds = [...new Set(
-    events.flatMap((event) =>
-      (event.effects ?? []).flatMap((effect) => (effect.kind === "visit" && effect.planId ? [effect.planId] : [])),
-    ),
-  )];
-  const missingResourceIds = [...new Set(events.flatMap((event) => (event.effects ?? []).flatMap(effectResourceIds)))]
+  const records = events.flatMap((event) => event.effects ?? []);
+  const pointedAt = (ref: Ref) => [...new Set(records.flatMap((record) => recordRefs(record, ref)))];
+  // An asset is named by its type and code together, so all of the shop's definitions are read when any is pointed at.
+  const namesAssets = pointedAt("asset").length > 0;
+  const presentIds = pointedAt("present");
+  const planIds = pointedAt("plan");
+  const missingResourceIds = pointedAt("resource")
     .filter((id) => !existingResourceNames?.has(id));
 
   const [assetRows, presentRows, planRows, resourceRows] = await Promise.all([
-    hasAssetEffects
+    namesAssets
       ? db.prepare("SELECT type, code, name FROM asset_definitions WHERE shop_id=?")
           .bind(shopId)
           .all<{ type: string; code: string; name: string }>()

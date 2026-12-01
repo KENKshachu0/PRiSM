@@ -1,101 +1,129 @@
 /**
- * Writes the effects declared in `@prism/core`. A declared effect says how it is written: one inserted row, built here from
- * its fields' columns, or SQL of its own, which it names and `customWrites` below provides. Nothing here asks which kind
- * an effect is; what is particular to one, such as what a refused write means, is said with its SQL.
+ * Carries out effects as their declarations in `@prism/core` say: one row the platform writes itself, a row of the shop's
+ * setup, or SQL of the effect's own, asked for by name and provided under `effect-writes/`. Nothing here knows an effect
+ * by name; what is particular to one is said in its declaration, or with its SQL.
  */
 import {
-  declaredRecords, effectDeclarations, isDeclaredEffect, PrismDomainError,
-  type DeclaredEffect, type DeclaredEffectRecord, type DeclaredKind, type EffectDeclarations, type EventEffect, type ShopEvent,
+  configRecords, declarationOf, declaredRecords, PrismDomainError,
+  type ConfigIdentity, type CustomWrite as CustomDeclared, type EventEffect, type EventEffectRecord, type EventValue,
+  type LooseShape, type RowWrite, type ShopEvent,
 } from "@prism/core";
+import { configStatements } from "./config-writes";
+import {
+  configRefusals, configRows, customWrites, type ConfigRows, type ConfigRowsName, type CustomWrite, type CustomWriteName,
+  type Refusal, type WriteContext,
+} from "./effect-writes";
 import { sqlShop } from "./shop-scope";
 import type { CreateSqlRepositoriesInput, SqlStatement, SqlValue } from "./repositories";
 
-/** The names the declarations ask for SQL under. */
-type CustomWriteName = {
-  [Kind in DeclaredKind]: EffectDeclarations[Kind]["write"] extends { custom: infer Name extends string } ? Name : never;
-}[DeclaredKind];
+export type Written = { records: EventEffectRecord[]; statements: SqlStatement[] };
 
-/** The effects asking for the SQL of one name. */
-type WrittenBy<Name extends CustomWriteName> = Extract<EventEffect, {
-  kind: { [Kind in DeclaredKind]: EffectDeclarations[Kind]["write"] extends { custom: Name } ? Kind : never }[DeclaredKind];
-}>;
-
-/** A way the database refuses a write, told by what it says, and what that means to whoever asked. */
-type Refusal = { when: string; code: string; message: string };
-
-type CustomWrite<Name extends CustomWriteName> = {
-  /** What it writes. The record the event keeps is not its to say: that comes from the declaration. */
-  statements(effect: WrittenBy<Name>, context: { shop: string; event: ShopEvent; input: CreateSqlRepositoriesInput }): SqlStatement[];
-  refusals?: readonly Refusal[];
-};
-
-// A name a declaration asks for and nobody provides, or one provided that none asks for, does not compile.
-const customWrites: { [Name in CustomWriteName]: CustomWrite<Name> } = {
-  stock: {
-    statements: ({ resourceId, changes }, { shop }) => changes.map((change): SqlStatement => {
-      const where = `shop_id = ${shop} AND resource_id = ? AND product_id = ?`;
-      const key = [resourceId, change.productId];
-      // Taking more than is left breaks the table's constraint, and with it the whole commit.
-      if ("delta" in change) return { sql: `UPDATE resource_shop_stock SET quantity = quantity + ? WHERE ${where}`, params: [change.delta, ...key] };
-      if (change.quantity === null) return { sql: `DELETE FROM resource_shop_stock WHERE ${where}`, params: key };
-      return {
-        sql: `INSERT INTO resource_shop_stock(shop_id, resource_id, product_id, quantity) VALUES (${shop}, ?, ?, ?)
-              ON CONFLICT(shop_id, resource_id, product_id) DO UPDATE SET quantity = excluded.quantity`,
-        params: [...key, change.quantity],
-      };
-    }),
-    refusals: [{ when: "resource_shop_stock_not_negative", code: "SHOP_OUT_OF_STOCK", message: "库存不足，请重新选购" }],
-  },
-};
-
-type LooseDeclaration = {
-  of?: string;
-  fields: Readonly<Record<string, { column?: string }>>;
-  write: { insert: string; newId?: string } | { custom: CustomWriteName };
-};
-const declarationOf = (effect: EventEffect) => effectDeclarations[effect.kind as DeclaredKind] as unknown as LooseDeclaration;
-
-function columnValue(value: unknown): SqlValue {
+function columnValue(value: unknown, json?: boolean): SqlValue {
   if (value === undefined || value === null) return null;
   if (value instanceof Date) return value.toISOString();
+  if (json || typeof value === "object") return JSON.stringify(value);
   if (typeof value === "boolean") return value ? 1 : 0;
-  return typeof value === "object" ? JSON.stringify(value) : value as SqlValue;
+  return value as SqlValue;
 }
 
-/** The one row a declared insert adds, each field in its column. */
-function insertion(effect: DeclaredEffect, declaration: LooseDeclaration, write: { insert: string; newId?: string }, shop: string, input: CreateSqlRepositoriesInput): SqlStatement {
-  const source = (declaration.of ? (effect as unknown as Record<string, unknown>)[declaration.of] : effect) as Record<string, unknown>;
-  const row: [string, SqlValue][] = [
-    ...(write.newId ? [[write.newId, input.id()] as [string, SqlValue]] : []),
-    ...Object.entries(declaration.fields).map(([field, rule]): [string, SqlValue] => [rule.column!, columnValue(source[field])]),
-  ];
-  return {
-    sql: `INSERT INTO ${write.insert} (shop_id, ${row.map(([column]) => column).join(", ")}) VALUES (${shop}, ${row.map(() => "?").join(", ")})`,
-    params: row.map(([, value]) => value),
-  };
-}
+const fromEvent: Record<EventValue, (context: WriteContext) => SqlValue> = {
+  player: (context) => context.playerId(),
+  occurredAt: ({ event }) => event.occurredAt.toISOString(),
+  eventId: ({ event }) => event.id,
+  newId: ({ input }) => input.id(),
+};
 
-export function writeDeclared(effect: DeclaredEffect, event: ShopEvent, input: CreateSqlRepositoriesInput): { records: DeclaredEffectRecord[]; statements: SqlStatement[] } {
-  const declaration = declarationOf(effect);
-  const shop = sqlShop(input.executor);
-  const { write } = declaration;
-  return {
-    records: declaredRecords(effect),
-    statements: "insert" in write
-      ? [insertion(effect, declaration, write, shop, input)]
-      : (customWrites[write.custom] as CustomWrite<CustomWriteName>).statements(effect as WrittenBy<CustomWriteName>, { shop, event, input }),
-  };
-}
+type Column = { column: string; value: SqlValue; key: boolean };
 
-/** What a refused write means, by what the effects in it say of themselves; `null` when none of them knows. */
-export function declaredRefusal(effects: readonly EventEffect[], error: unknown): PrismDomainError | null {
-  const message = String((error as Error)?.message ?? error);
-  for (const effect of effects) {
-    if (!isDeclaredEffect(effect)) continue;
-    const { write } = declarationOf(effect);
-    if (!("custom" in write)) continue;
-    const refusal = customWrites[write.custom].refusals?.find((each) => message.includes(each.when));
-    if (refusal) return new PrismDomainError(refusal.message, refusal.code);
+/** The one row a declared write adds, changes or removes; `null` for an update that carries nothing to change. */
+function rowStatement(effect: EventEffect, write: RowWrite, fields: LooseShape, context: WriteContext): SqlStatement | null {
+  const part = (source: unknown) => (write.of ? (source as Record<string, unknown>)[write.of] : source) as Record<string, unknown>;
+  const rules = write.of ? fields[write.of]!.fields! : fields;
+  const source = part(effect);
+  const own: Column[] = Object.entries(rules)
+    // An update leaves alone what the effect does not carry.
+    .filter(([name, rule]) => rule.column && !(write.row === "update" && source[name] === undefined))
+    .map(([name, rule]) => ({ column: rule.column!, value: columnValue(source[name], rule.json), key: !!rule.key }));
+  const given: Column[] = Object.entries(write.event ?? {})
+    .map(([column, value]) => ({ column, value: fromEvent[value](context), key: !!write.eventKeys?.includes(column) }));
+  const columns = [...own, ...given];
+  const keys = columns.filter((column) => column.key);
+  const rest = columns.filter((column) => !column.key);
+  const { shop } = context;
+  const where = [`shop_id = ${shop}`, ...keys.map(({ column }) => `${column} = ?`)].join(" AND ");
+  const keyValues = keys.map(({ value }) => value);
+
+  if (write.row === "delete") return { sql: `DELETE FROM ${write.table} WHERE ${where}`, params: keyValues };
+  if (write.row === "update") {
+    return rest.length
+      ? { sql: `UPDATE ${write.table} SET ${rest.map(({ column }) => `${column} = ?`).join(", ")} WHERE ${where}`,
+          params: [...rest.map(({ value }) => value), ...keyValues] }
+      : null;
   }
-  return null;
+  const insert = `INSERT INTO ${write.table} (shop_id, ${columns.map(({ column }) => column).join(", ")}) VALUES (${shop}, ${columns.map(() => "?").join(", ")})`;
+  return {
+    sql: write.row === "upsert"
+      ? `${insert} ON CONFLICT(shop_id, ${keys.map(({ column }) => column).join(", ")}) DO UPDATE SET ${rest.map(({ column }) => `${column} = excluded.${column}`).join(", ")}`
+      : insert,
+    params: columns.map(({ value }) => value),
+  };
+}
+
+const WRITES_TABLE = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)/i;
+
+/** SQL of an effect's own keeps to the tables its declaration lists. */
+function declaredTablesOnly(declared: CustomDeclared, statements: SqlStatement[]): SqlStatement[] {
+  for (const { sql } of statements) {
+    const table = WRITES_TABLE.exec(sql)?.[1];
+    if (!table || !declared.tables.includes(table))
+      throw new Error(`The ${declared.custom} write touches ${table ?? "an unreadable statement"}, which it does not declare.`);
+  }
+  return statements;
+}
+
+export async function writeEffect(effect: EventEffect, event: ShopEvent, input: CreateSqlRepositoriesInput): Promise<Written> {
+  const { write, fields, identify } = declarationOf(effect);
+  const context: WriteContext = {
+    shop: sqlShop(input.executor),
+    event,
+    input,
+    playerId: () => {
+      if (!event.playerId) throw new Error(`Event ${event.name} changes a player but names none.`);
+      return event.playerId;
+    },
+  };
+  if ("rows" in write) {
+    const identity: ConfigIdentity = identify!(effect);
+    const { before, after } = (configRows[write.rows as ConfigRowsName] as ConfigRows<ConfigRowsName>)(effect as never);
+    const records = configRecords(identity, before, after);
+    // A row left as it was is not written, and the event says nothing of it.
+    return records.length
+      ? { records, statements: configStatements(context.shop, { ...identity, before, after }, event.occurredAt) }
+      : { records, statements: [] };
+  }
+  if ("custom" in write) {
+    const custom = customWrites[write.custom as CustomWriteName] as CustomWrite<CustomWriteName>;
+    return { records: declaredRecords(effect), statements: declaredTablesOnly(write, await custom.statements(effect as never, context)) };
+  }
+  const statement = rowStatement(effect, write, fields!, context);
+  return statement ? { records: declaredRecords(effect), statements: [statement] } : { records: [], statements: [] };
+}
+
+function refusalsOf(effect: EventEffect): readonly Refusal[] {
+  const { write } = declarationOf(effect);
+  return "custom" in write ? customWrites[write.custom as CustomWriteName].refusals ?? [] : [];
+}
+
+/**
+ * What a refused write means, by what the effects in it say of themselves; the error as it is when none of them knows.
+ * What an effect says of its own SQL goes before what any config edit would say.
+ */
+export function refusedWrite(effects: readonly EventEffect[], error: unknown): unknown {
+  const message = String((error as Error)?.message ?? error);
+  const refusals = [
+    ...effects.flatMap(refusalsOf),
+    ...(effects.some((effect) => "rows" in declarationOf(effect).write) ? configRefusals : []),
+  ];
+  const refusal = refusals.find((each) => message.includes(each.when));
+  return refusal ? new PrismDomainError(refusal.message, refusal.code) : error;
 }

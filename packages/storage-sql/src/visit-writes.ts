@@ -1,4 +1,4 @@
-import { PrismDomainError, type EventEffect, type Session } from "@prism/core";
+import type { EventEffect, Session } from "@prism/core";
 import type { SqlStatement } from "./repositories";
 
 type Visit = Extract<EventEffect, { kind: "visit" }>;
@@ -33,16 +33,4 @@ export function visitStatements(shop: string, visit: Visit): SqlStatement[] {
       params: [closedAt(session), session.id],
     })),
   ];
-}
-
-/** Turns the database's session guards into the domain errors callers handle. */
-export function sessionWriteError(error: unknown): unknown {
-  const message = String(error);
-  if (message.includes("PRICING_CONFIG_NOT_IN_RELEASE")) {
-    return new PrismDomainError("当前入场版本不包含此计费方案，请先结账后重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
-  }
-  if (message.includes("idx_sessions_active_plan")) {
-    return new PrismDomainError("该计费方案已在计费中", "PRICING_PLAN_ALREADY_ACTIVE");
-  }
-  return error;
 }

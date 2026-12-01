@@ -3,7 +3,7 @@ import {
   describeEventDisplay,
   describeEventEffect,
   describeEventEffects,
-  effectDescriptors,
+  recordKinds,
   type EffectLabelContext,
   type EventEffectRecord,
 } from "../src/index.js";
@@ -44,7 +44,7 @@ describe("self-declared event effect descriptors", () => {
 
     // Verify exhaustive coverage of all descriptor keys
     const coveredKinds: string[] = [...new Set(samples.map((s) => s.kind))];
-    expect(coveredKinds.sort()).toEqual(Object.keys(effectDescriptors).sort());
+    expect(coveredKinds.sort()).toEqual([...recordKinds].sort());
 
     const described = describeEventEffects(samples, ctx);
     expect(described.map((d) => [d.kind, d.label, d.text])).toEqual([

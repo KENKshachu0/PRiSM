@@ -14,7 +14,6 @@
  *             is the fact; otherwise nothing is known and a reader asks Home
  *             Assistant itself, without recording the answer (see `device-state.ts`)
  */
-import { capabilityShapes, type Shape } from "@prism/core";
 import { z } from "zod";
 import { botReplyTemplateError, isAnnouncementKey, isShopAnnouncementSource } from "@prism/core";
 import { launcherProgramSchema, launcherRootSchema, programNameSchema } from "../../hardware/node-protocol.js";
@@ -223,8 +222,6 @@ const hinataConfig = z.object({
   channel: z.string().min(1).optional(),
 });
 export type HinataConfig = z.infer<typeof hinataConfig>;
-// Every key of these settings says whether the log keeps it (`@prism/core`, `config-shapes.ts`).
-capabilityShapes.hinata_io satisfies Shape<HinataConfig>;
 
 /**
  * How a resource takes a coin, and what holds every coin whichever way it goes

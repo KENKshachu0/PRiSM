@@ -63,15 +63,7 @@ export function createStaffRedeemService(dependencies: StaffRedeemServiceDepende
   }
 
   async function addCodes(present: Present, codes: readonly RedeemCode[], staffId?: string | null): Promise<void> {
-    try {
-      await commit("redeem_code.created", present.name, staffId, { kind: "redeem_codes", presentName: present.name, codes });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (/UNIQUE constraint failed/i.test(message)) {
-        throw new PrismDomainError("Redeem code already exists.", "REDEEM_CODE_ALREADY_EXISTS");
-      }
-      throw error;
-    }
+    await commit("redeem_code.created", present.name, staffId, { kind: "redeem_codes", presentName: present.name, codes });
   }
 
   return {
