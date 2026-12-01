@@ -16,8 +16,6 @@ import type {
   StaffPricingService,
   createSettingsService,
   createSetupService,
-  StaffApiTokenService,
-  StaffUserService,
   DeviceActionService,
   PlayerAuthService,
   StaffReportService,
@@ -94,8 +92,6 @@ export type PrismAppDependencies = {
   staffRedeemQueries?: StaffRedeemQueries;
   staffPricingCommands: StaffPricingService;
   staffSettingsCommands: SettingsService;
-  staffApiTokenCommands: StaffApiTokenService;
-  staffUserCommands: StaffUserService;
   deviceActions: DeviceActionService;
   setupCommands: SetupService;
   playerAuthCommands: PlayerAuthService;

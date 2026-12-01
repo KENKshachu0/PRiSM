@@ -141,6 +141,45 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     },
   },
   verified_payment_receipts: { writers: [DECLARATIONS] },
+  shop_members: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "gives a new local database its owner",
+      "server/src/routes/platform/admin-management.ts": "deleting a platform account hands its shops over, in one transaction across shops",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+      "server/src/routes/shops/data/shop-data-replace.ts": "restoring a backup",
+      "server/src/routes/shops/data/shop-data-accounts.ts": "restoring a backup links the accounts it names",
+    },
+  },
+  staff_users: {
+    writers: [`${WRITERS}effect-writes/members.ts`],
+    except: {
+      "storage-sql/src/repositories.ts": "installing a shop adds its first staff member, as part of what it starts with",
+      "server/src/middleware/auth.ts": "an owner acting for the first time gets the row their events are recorded under; nobody changed anything",
+      "server/src/local-server.ts": "gives a new local database its owner",
+      "server/src/routes/shops/data/shop-data-replace.ts": "restoring a backup",
+    },
+  },
+  shop_staff_accounts: {
+    writers: [`${WRITERS}effect-writes/members.ts`],
+    except: {
+      "server/src/middleware/auth.ts": "an owner acting for the first time gets the row their events are recorded under; nobody changed anything",
+      "server/src/local-server.ts": "gives a new local database its owner",
+      "server/src/routes/platform/admin-management.ts": "deleting a platform account removes it from every shop in one transaction",
+      "server/src/routes/platform/shops.ts": "deleting a shop takes its rows with it",
+      "server/src/routes/shops/data/shop-data-replace.ts": "restoring a backup",
+      "server/src/routes/shops/data/shop-data-accounts.ts": "restoring a backup links the accounts it names",
+    },
+  },
+  api_tokens: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "storage-sql/src/repositories.ts": "installing a shop issues its first credential, as part of what it starts with",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
+      "server/src/durable-objects/shop-hub.ts": "when a credential was first used, read off its connection",
+      "server/src/routes/shops/integration.ts": "when a credential was first used, read off its requests",
+    },
+  },
   table_seats: { writers: [`${WRITERS}effect-writes/billing.ts`] },
   sessions: {
     writers: [`${WRITERS}visit-writes.ts`],

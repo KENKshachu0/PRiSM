@@ -178,13 +178,6 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | 请求方法 | 路由路径 | 接口用途 |
 | --- | --- | --- |
 | `GET` | `/api/v1/shops/:shopCode/staff/me` | 验证当前员工 Token，返回角色身份和读写权限。 |
-| `GET` | `/api/v1/shops/:shopCode/staff/users` | (Owner 专用) 获取系统员工列表。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/users` | (Owner 专用) 创建新员工账号。 |
-| `PATCH` | `/api/v1/shops/:shopCode/staff/users/:staffUserId` | (Owner 专用) 修改员工昵称、角色以及启用/禁用状态。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/users/:staffUserId/password` | (Owner 专用) 重置指定员工账号的密码。 |
-| `GET` | `/api/v1/shops/:shopCode/staff/api-tokens` | (Owner 专用) 查看外部接入密钥列表，不返回完整密钥。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/api-tokens` | (Owner 专用) 创建机器人/店内入口或机器软件接入密钥，完整密钥只在创建结果中返回一次。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/api-tokens/:tokenId/revoke` | (Owner 专用) 撤销指定外部接入密钥。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/players` | 获取玩家列表，附带钱包余额总额、活跃会话摘要和外部身份绑定摘要。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players` | 创建新玩家，支持在创建时直接给予初始化资产。 |
 | `PATCH` | `/api/v1/shops/:shopCode/staff/players/:playerId/status` | 设置玩家状态（`active` / `disabled` / `banned`）。 |

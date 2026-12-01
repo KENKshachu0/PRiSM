@@ -67,13 +67,13 @@ export async function commitConfig(input: {
   name: string;
   /** The resource edited, so that it shows in that resource's history. Not for one being removed. */
   resourceId?: string;
-  effects: ReadonlyArray<ConfigEffect | null>;
+  effects: ReadonlyArray<EventEffect | null>;
   /** For an edit that may happen only once, such as one asked for again after its answer was lost. */
   id?: string;
   /** What the event keeps besides what it is called. */
   payload?: Record<string, unknown>;
 }): Promise<boolean> {
-  const effects = input.effects.filter((effect): effect is ConfigEffect => !!effect);
+  const effects = input.effects.filter((effect): effect is EventEffect => !!effect);
   if (!effects.length) return false;
   const { editor } = input;
   // A platform administrator who works at no shop is still told apart by their account.

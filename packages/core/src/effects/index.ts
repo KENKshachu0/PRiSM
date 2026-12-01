@@ -6,6 +6,7 @@ import { configAction, configChanges, type ConfigRow } from "../config-changes";
 import type { EventEffect } from "../shop-event-effects";
 import { bill, pricing_schedule, seat, visit } from "./billing";
 import type { EffectKind, EffectLabelContext, Ref, Saying, ConfigIdentity, CustomWrite, RowWrite } from "./declare";
+import { staff_access } from "./members";
 import { binding_code, cashier_card, identity_conversion, player, player_card, player_identity, player_update } from "./players";
 import { kiosk_cart, occupancy, receipt_closed, stock } from "./resources";
 import {
@@ -23,6 +24,7 @@ export const effectDeclarations = {
   player, player_update, player_identity, identity_conversion, binding_code, player_card, cashier_card,
   visit, seat, bill, pricing_schedule,
   stock, receipt_closed, kiosk_cart, occupancy,
+  staff_access,
   config, pricing_plan, pricing_effect, asset_definition, present, redeem_code, app_setting,
 } as const satisfies Record<EffectKind, unknown>;
 

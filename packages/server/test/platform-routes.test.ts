@@ -41,9 +41,17 @@ class InMemoryD1Database implements D1DatabaseLike {
     };
   }
 
+  // D1 runs a batch as one transaction: a statement that fails takes the ones before it with it.
   async batch(statements: readonly D1BoundStatementLike[]) {
-    for (const statement of statements) {
-      await statement.run();
+    this.db.run("BEGIN");
+    try {
+      for (const statement of statements) {
+        await statement.run();
+      }
+      this.db.run("COMMIT");
+    } catch (error) {
+      this.db.run("ROLLBACK");
+      throw error;
     }
     return [];
   }
@@ -524,6 +532,8 @@ describe("Platform & System Routes", () => {
           body: JSON.stringify({ shopId, user: "shop-owner", role: "staff" }) }, env,
       );
       expect(demote.status).toBe(409);
+      expect(await env.DB.prepare("SELECT role FROM shop_members WHERE id='member-owner'").bind().first<{ role: string }>())
+        .toEqual({ role: "owner" });
       expect((await post(ownerCookie, "owner")).status).toBe(200);
     });
 

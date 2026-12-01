@@ -17,7 +17,6 @@ import {
   createSettlementService,
   createSetupService,
   createSettingsService,
-  createStaffApiTokenService,
   createStaffAssetDefinitionService,
   createStaffAssetService,
   createStaffPlayerService,
@@ -27,7 +26,6 @@ import {
   createStaffOperationsService,
   createStaffReportService,
   createVersionedPricingResolvers,
-  createStaffUserService,
   createPricingSessionOrchestrator,
   PLAYER_BILLING_LOCK_SCOPE,
   withOperationLease,
@@ -505,20 +503,6 @@ export function createShopDependencies(input: {
     now,
   });
 
-  const staffApiTokenCommands = createStaffApiTokenService({
-    system: repos.system,
-    id,
-    now,
-    createSecret,
-  });
-
-  const staffUserCommands = createStaffUserService({
-    system: repos.system,
-    id,
-    now,
-    hashPassword,
-  });
-
   const setupCommands = createSetupService({
     events: repos.events,
     system: repos.system,
@@ -625,8 +609,6 @@ export function createShopDependencies(input: {
     staffRedeemQueries: queries.staffRedeemQueries,
     staffPricingCommands,
     staffSettingsCommands,
-    staffApiTokenCommands,
-    staffUserCommands,
     deviceActions,
     setupCommands,
     playerAuthCommands,

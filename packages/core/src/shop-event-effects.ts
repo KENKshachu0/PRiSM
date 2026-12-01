@@ -63,6 +63,11 @@ export type EventEffect =
   | { kind: "binding_code"; userId: string; codeHash: string }
   /** Every identity of one provider becomes the other's, keeping whose it is and what the chat calls them. */
   | { kind: "identity_conversion"; sourceProvider: string; targetProvider: string }
+  /**
+   * What a member may do with the shop's billing changes, from `from` to `to`. The shop keeps it as the staff member the
+   * account acts as, which is added with it the first time.
+   */
+  | { kind: "staff_access"; userId: string; staffId: string; name: string; from: BillingRole; to: BillingRole }
   /** A transfer paid for this and can pay for nothing else. */
   | { kind: "payment"; receipt: PaymentReceipt }
   /**
@@ -118,6 +123,9 @@ export type EventEffect =
     refresh?: readonly { id: string; expiresAt: Date }[];
     start?: { id: string; playerId: string; expiresAt: Date | null; sessionIds?: readonly string[] } | null;
   };
+
+/** What an account may do with a shop's billing. `none` is a staff member switched off, or no staff member at all. */
+export type BillingRole = "owner" | "manager" | "viewer" | "none";
 
 /** A scheduled price change that is new, as it is first written. */
 export type PricingScheduleOrigin = {

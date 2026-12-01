@@ -314,4 +314,46 @@ describe("editing a shop's setup is an event", () => {
     expect(lines(one())).toEqual(["删除硬件节点「吧台控制器」"]);
     expect(sqlite.query("SELECT 1 FROM shop_nodes").all()).toEqual([]);
   });
+
+  it("keeps who joined, changed or left the shop, and what they may do with its billing", async () => {
+    const { call, told, one, lines, sqlite } = await fixture();
+    sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('lin-user','user',?,?)", [NOW, NOW]);
+    sqlite.run("INSERT INTO auth_identities(id,user_id,provider,provider_subject,username,display_name) VALUES ('i-lin','lin-user','munet','lin','lin','小林')");
+    const staff = "/api/v1/shops/shop-code";
+    const members = () => sqlite.query("SELECT user_id, role FROM shop_members ORDER BY user_id").all();
+
+    expect((await call("POST", "/shop-members", { shopId: "shop", user: "lin", role: "staff" })).status).toBe(200);
+    const added = one();
+    expect([added.name, added.staffId, added.via, lines(added)]).toEqual(["member.added", "account:owner-user", "merchant", ["新增成员「小林」"]]);
+    expect(added.effects[0]!.changes).toContainEqual({ field: "user_id", to: "lin-user" });
+    // Saving what is already so is nothing.
+    expect((await call("POST", "/shop-members", { shopId: "shop", user: "lin", role: "staff" })).status).toBe(200);
+    expect(told()).toEqual([]);
+
+    expect((await call("PUT", `${staff}/billing-members/lin-user`, { role: "viewer" })).status).toBe(200);
+    const granted = one();
+    expect([granted.name, lines(granted)]).toEqual(["member.billing_access_changed", ["「小林」的账务权限 无 → 账务查看"]]);
+    expect((await call("PUT", `${staff}/billing-members/lin-user`, { role: "viewer" })).status).toBe(200);
+    expect(told()).toEqual([]);
+    expect((await call("PUT", `${staff}/billing-members/lin-user`, { role: "none" })).status).toBe(200);
+    expect(lines(one())).toEqual(["「小林」的账务权限 账务查看 → 无"]);
+    expect(sqlite.query("SELECT role, status FROM staff_users WHERE id='account:lin-user'").get()).toEqual({ role: "viewer", status: "disabled" });
+
+    // The shop's only owner can neither step down nor leave: the whole commit fails.
+    const before = members();
+    for (const refused of [
+      await call("POST", "/shop-members", { shopId: "shop", user: "owner-user", role: "staff" }),
+      await call("DELETE", "/shop-members/m1"),
+    ]) expect([refused.status, refused.body.error.code]).toEqual([409, "LAST_OWNER_REQUIRED"]);
+    expect(told()).toEqual([]);
+    expect(members()).toEqual(before);
+
+    expect((await call("POST", "/shop-members", { shopId: "shop", user: "lin", role: "owner" })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改成员「小林」：身份 店员 → 负责人"]);
+    const lin = sqlite.query("SELECT id FROM shop_members WHERE user_id='lin-user'").get() as { id: string };
+    expect((await call("DELETE", `/shop-members/${lin.id}`)).status).toBe(200);
+    const removed = one();
+    expect([removed.name, lines(removed)]).toEqual(["member.removed", ["删除成员「小林」"]]);
+    expect(members()).toEqual([{ user_id: "owner-user", role: "owner" }]);
+  });
 });

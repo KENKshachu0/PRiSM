@@ -11,7 +11,6 @@ export * from "./redeem-service";
 export * from "./settlement-service";
 export * from "./setup";
 export * from "./settings";
-export * from "./staff-api-tokens";
 export * from "./staff-asset-definitions";
 export * from "./staff-assets";
 export * from "./staff-players";
@@ -19,7 +18,6 @@ export * from "./staff-pricing";
 export * from "./pricing-session-orchestrator";
 export * from "./staff-pricing-effects";
 export * from "./staff-redeem";
-export * from "./staff-users";
 export * from "./staff-operations";
 export * from "./staff-reports";
 

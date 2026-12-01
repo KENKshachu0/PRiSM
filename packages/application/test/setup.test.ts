@@ -282,17 +282,6 @@ function createMemorySetupStore() {
       async findActiveApiTokenByHash(tokenHash: string) {
         return [...apiTokens.values()].find((token) => token.tokenHash === tokenHash && token.status === "active") ?? null;
       },
-      async updateApiTokenLastUsed(tokenId: string, usedAt: Date) {
-        const token = apiTokens.get(tokenId);
-        if (token) token.lastUsedAt = usedAt;
-      },
-      async revokeApiToken(tokenId: string, revokedAt: Date) {
-        const token = apiTokens.get(tokenId);
-        if (token) {
-          token.status = "revoked";
-          token.revokedAt = revokedAt;
-        }
-      },
       async setAppSetting(key: string, value: unknown) {
         settings.set(key, value);
       },

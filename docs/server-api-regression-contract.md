@@ -11,15 +11,15 @@ and a real-device Live Activity check.
 - `/api/v1/shops/:shopCode/player/live-activity/register` (`POST`)
 - `/api/v1/shops/:shopCode/player/live-activity/unregister` (`POST`)
 - `/api/v1/shops/:shopCode/staff/settings` (`GET`, `PUT`)
-- `/api/v1/shops/:shopCode/staff/api-tokens` (`GET`, `POST`)
-- `/api/v1/shops/:shopCode/staff/api-tokens/:tokenId/revoke` (`POST`)
-- `/api/v1/shops/:shopCode/staff/users` (`GET`, `POST`)
-- `/api/v1/shops/:shopCode/staff/users/:staffUserId` (`PATCH`)
-- `/api/v1/shops/:shopCode/staff/users/:staffUserId/password` (`POST`)
 - `/api/v1/shops/:shopCode/integration/players/by-identity/checkout/override` (`POST`)
 - `/api/v1/shops/:shopCode/integration/players/by-identity/device-actions` (`POST`)
 - `/api/*` aliases rewrite to `/api/v1/*` and expose the unwrapped legacy
   success and string error shapes.
+
+The `staff/api-tokens` and `staff/users` paths were removed on purpose with
+other unused compatibility APIs (#78). The services behind them, which nothing
+else called, are gone too. Who may work at a shop is its members and their
+billing access (`merchant/shop-members`, `billing-members`).
 
 The production `createApp().routes` inventory is asserted in
 `packages/server/test/shop-billing-routes.test.ts`. The true contract requires

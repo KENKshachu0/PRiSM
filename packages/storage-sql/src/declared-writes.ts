@@ -8,7 +8,7 @@ import {
   type ConfigIdentity, type CustomWrite as CustomDeclared, type EventEffect, type EventEffectRecord, type EventValue,
   type LooseShape, type RowWrite, type ShopEvent,
 } from "@prism/core";
-import { configStatements } from "./config-writes";
+import { configStatements, configTables } from "./config-writes";
 import {
   configRefusals, configRows, customWrites, type ConfigRows, type ConfigRowsName, type CustomWrite, type CustomWriteName,
   type Refusal, type WriteContext,
@@ -110,8 +110,9 @@ export async function writeEffect(effect: EventEffect, event: ShopEvent, input: 
 }
 
 function refusalsOf(effect: EventEffect): readonly Refusal[] {
-  const { write } = declarationOf(effect);
-  return "custom" in write ? customWrites[write.custom as CustomWriteName].refusals ?? [] : [];
+  const { write, identify } = declarationOf(effect);
+  if ("custom" in write) return customWrites[write.custom as CustomWriteName].refusals ?? [];
+  return "rows" in write ? configTables[identify!(effect).entity].refusals ?? [] : [];
 }
 
 /**

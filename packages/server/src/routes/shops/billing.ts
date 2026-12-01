@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { withOperationLease } from "@prism/application";
+import type { BillingRole } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { sha256 } from "../../crypto.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
@@ -46,30 +47,21 @@ billingRouter.put("/billing-members/:userId", async (c) => {
   const userId = c.req.param("userId");
   const body = z.object({ role: z.enum(["manager", "viewer", "none"]) }).parse(await c.req.json());
   const member = await c.env.DB.prepare(
-    "SELECT role FROM shop_members WHERE shop_id=? AND user_id=?",
-  ).bind(shop.id, userId).first<{ role: string }>();
+    `SELECT m.role, i.display_name AS name, a.staff_id AS staffId, CASE WHEN s.status='active' THEN s.role ELSE 'none' END AS billingRole
+      FROM shop_members m LEFT JOIN auth_identities i ON i.user_id=m.user_id AND i.provider='munet'
+      LEFT JOIN shop_staff_accounts a ON a.shop_id=m.shop_id AND a.user_id=m.user_id
+      LEFT JOIN staff_users s ON s.shop_id=a.shop_id AND s.id=a.staff_id WHERE m.shop_id=? AND m.user_id=?`,
+  ).bind(shop.id, userId).first<{ role: string; name: string | null; staffId: string | null; billingRole: BillingRole | null }>();
   if (!member) jsonError(404, "请先把账号添加为店铺成员", "MEMBER_NOT_FOUND");
   if (member.role === "owner") jsonError(409, "店主的账务权限由店铺身份决定", "OWNER_ROLE_IMMUTABLE");
-  const existing = await c.env.DB.prepare(
-    "SELECT staff_id FROM shop_staff_accounts WHERE shop_id=? AND user_id=?",
-  ).bind(shop.id, userId).first<{ staff_id: string }>();
-  const staffId = existing?.staff_id ?? `account:${userId}`;
-  const now = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO staff_users(shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(shop_id,id) DO UPDATE SET
-      role=excluded.role,status=excluded.status,updated_at=excluded.updated_at`,
-    ).bind(
-      shop.id, staffId, `account:${userId}`, userId,
-      crypto.randomUUID(), crypto.randomUUID(),
-      body.role === "none" ? "viewer" : body.role,
-      body.role === "none" ? "disabled" : "active", now, now,
-    ),
-    c.env.DB.prepare(
-      "INSERT INTO shop_staff_accounts(shop_id,user_id,staff_id) VALUES (?,?,?) ON CONFLICT(shop_id,user_id) DO NOTHING",
-    ).bind(shop.id, userId, staffId),
-  ]);
+  const from = member.billingRole ?? "none";
+  if (from !== body.role) {
+    const name = member.name || userId;
+    await commitConfig({
+      db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId }, event: "member.billing_access_changed", name,
+      effects: [{ kind: "staff_access", userId, staffId: member.staffId ?? `account:${userId}`, name, from, to: body.role }],
+    });
+  }
   return c.json({ role: body.role });
 });
 

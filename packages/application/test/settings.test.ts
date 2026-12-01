@@ -148,8 +148,6 @@ function createMemorySystemRepository(): SystemRepository & { write(key: string,
     async findActiveApiTokenByHash() {
       return null;
     },
-    async updateApiTokenLastUsed() {},
-    async revokeApiToken() {},
     // Where the events a test commits keep what they write.
     write(key: string, value: unknown) {
       settings.set(key, value);

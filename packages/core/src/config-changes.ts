@@ -6,7 +6,7 @@ import { configRule } from "./config-shapes";
 import { keptValue, MASKED, type LooseRule } from "./effects/shape";
 
 export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings"
-  | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "shop" | "billing_settings" | "identity_group" | "shop_setting";
+  | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "shop" | "billing_settings" | "identity_group" | "member" | "shop_setting";
 
 /** A row's columns as stored. A column left out of `after` is not touched. */
 export type ConfigRow = Readonly<Record<string, string | number | null>>;
@@ -202,6 +202,14 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
     fields: {
       name: { label: "名称", log: "show" },
       assets_json: { label: "资产", log: "show", json: 0, contents: "public" },
+    },
+  },
+  member: {
+    label: "成员",
+    fields: {
+      // The member is named by what the log calls them; the account is kept for telling two of a name apart.
+      user_id: { label: "账号", log: "show", ref: true },
+      role: { label: "身份", log: "show", words: { owner: "负责人", staff: "店员" } },
     },
   },
   shop_setting: {

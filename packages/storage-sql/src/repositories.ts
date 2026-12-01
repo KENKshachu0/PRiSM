@@ -341,20 +341,6 @@ function createSystemRepository(
       return row ? toApiToken(row) : null;
     },
 
-    async updateApiTokenLastUsed(tokenId, usedAt) {
-      await input.executor.run(
-        `UPDATE api_tokens SET last_used_at = ? WHERE shop_id = ${sqlShop(input.executor)} AND id = ?`,
-        [usedAt.toISOString(), tokenId],
-      );
-    },
-
-    async revokeApiToken(tokenId, revokedAt) {
-      await input.executor.run(
-        `UPDATE api_tokens SET status = 'revoked', revoked_at = ? WHERE shop_id = ${sqlShop(input.executor)} AND id = ?`,
-        [revokedAt.toISOString(), tokenId],
-      );
-    },
-
     async getAppSetting<T = unknown>(key: string): Promise<T | null> {
       const row = await input.executor.first<AppSettingRow>(
         `SELECT key, value_json, updated_at FROM (SELECT * FROM app_settings WHERE shop_id = ${sqlShop(input.executor)}) WHERE key = ? LIMIT 1`,

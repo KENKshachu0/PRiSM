@@ -116,14 +116,6 @@ describe("createSqliteRepositories", () => {
       status: "active",
     });
     await expect(repositories.system.listApiTokens()).resolves.toHaveLength(1);
-    await repositories.system.revokeApiToken(
-      "api-token-1",
-      new Date("2026-06-07T11:00:00.000Z"),
-    );
-    await expect(
-      repositories.system.findActiveApiTokenByHash("api-token-hash"),
-    ).resolves.toBeNull();
-
     await seedAppSetting(repositories, "store.profile", {
       name: "PRiSM Test",
       timeZone: "Asia/Tokyo",

@@ -1,4 +1,5 @@
 import type { ConfigEntity, ConfigRow } from "@prism/core";
+import type { Refusal } from "./effect-writes/types";
 import type { SqlStatement, SqlValue } from "./repositories";
 
 type ConfigTable = {
@@ -11,6 +12,10 @@ type ConfigTable = {
   updatedAt?: "iso" | "sql";
   /** The table's creation time, filled in for a new row. */
   createdAt?: "iso";
+  /** What must still hold once the row has changed: statements that fail the whole commit when it does not. */
+  holds?: (shop: string, change: { before: ConfigRow | null; after: ConfigRow | null }) => SqlStatement[];
+  /** What the database refusing such a change means. */
+  refusals?: readonly Refusal[];
   /** What goes with a row when it is removed; it runs before the row itself does. */
   remove?: (shop: string, key: Readonly<Record<string, string>>) => SqlStatement[];
 };
@@ -31,6 +36,19 @@ function resourceRemoval(shop: string, key: Readonly<Record<string, string>>): S
     statement(`DELETE FROM resource_shop_receipts WHERE shop_id = ${shop} AND resource_id = ?`),
   ];
 }
+
+/**
+ * A shop keeps an owner. Checked after the change and within its commit, so two people taking ownership from each other at
+ * once cannot both succeed: when none is left, a row that cannot be one is inserted.
+ */
+const keepsAnOwner: Pick<ConfigTable, "holds" | "refusals"> = {
+  holds: (shop, { before, after }) => (before?.role === "owner" && after?.role !== "owner" ? [{
+    sql: `INSERT INTO shop_members (id, shop_id, user_id, role)
+          SELECT NULL, ${shop}, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM shop_members WHERE shop_id = ${shop} AND role = 'owner')`,
+    params: [],
+  }] : []),
+  refusals: [{ when: "NOT NULL constraint failed: shop_members.", code: "LAST_OWNER_REQUIRED", message: "至少需要保留一位店铺负责人" }],
+};
 
 const settings: ConfigTable = { table: "app_settings", keys: ["key"], updatedAt: "iso" };
 
@@ -53,6 +71,7 @@ export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   shop: { table: "shops", keys: [], shopColumn: "id", updatedAt: "sql" },
   billing_settings: { table: "shop_billing_settings", keys: [] },
   identity_group: { table: "identity_groups", keys: ["id"], updatedAt: "iso", createdAt: "iso" },
+  member: { table: "shop_members", keys: ["id"], ...keepsAnOwner },
   shop_setting: settings,
 };
 
@@ -71,7 +90,8 @@ export function configStatements(
   });
   const shopColumn = spec.shopColumn ?? "shop_id";
   const where = [`${shopColumn} = ${shop}`, ...spec.keys.map((column) => `${column} = ?`)].join(" AND ");
-  if (after === null) return [...(spec.remove?.(shop, key) ?? []), { sql: `DELETE FROM ${spec.table} WHERE ${where}`, params: keyed }];
+  const holds = spec.holds?.(shop, { before, after }) ?? [];
+  if (after === null) return [...(spec.remove?.(shop, key) ?? []), { sql: `DELETE FROM ${spec.table} WHERE ${where}`, params: keyed }, ...holds];
   const columns = Object.keys(after).filter((column) => before === null || after[column] !== before[column]);
   const unsafe = columns.find((column) => !/^[a-z_]+$/.test(column));
   if (unsafe) throw new Error(`${unsafe} is not a column.`);
@@ -85,7 +105,7 @@ export function configStatements(
       // A row added meanwhile breaks the table's uniqueness here, and with it the whole commit.
       sql: `INSERT INTO ${spec.table} (${[shopColumn, ...names].join(", ")}) VALUES (${[shop, ...names.map(() => "?")].join(", ")})`,
       params: [...keyed, ...values, ...stamps.map(() => stamp)],
-    }];
+    }, ...holds];
   }
   const sets = columns.map((column) => `${column} = ?`);
   if (spec.updatedAt === "sql") sets.push("updated_at = CURRENT_TIMESTAMP");
@@ -93,5 +113,5 @@ export function configStatements(
     sets.push("updated_at = ?");
     values.push(stamp);
   }
-  return sets.length ? [{ sql: `UPDATE ${spec.table} SET ${sets.join(", ")} WHERE ${where}`, params: [...values, ...keyed] }] : [];
+  return sets.length ? [{ sql: `UPDATE ${spec.table} SET ${sets.join(", ")} WHERE ${where}`, params: [...values, ...keyed] }, ...holds] : [];
 }
