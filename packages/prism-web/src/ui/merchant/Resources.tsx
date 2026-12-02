@@ -391,7 +391,8 @@ export function ResourcesPage() {
                   <h3 className="text-base font-semibold">{t(group.name)}</h3>
                   {/* Groups that could not be read are not described, nor edited from a stand-in. */}
                   {!resourceGroups.error && <span className="flex flex-wrap items-center gap-x-3 text-xs text-ink/55">
-                    <span className={plan ? "" : "text-coral"}>{plan ?? t("未设置计费方案")}</span>
+                    <span className={plan ? "" : "text-coral"}>{group.identityPricingRules?.length ? `${t("所有人（默认回退）")}：${plan ?? t("不计费")}` : plan ?? t("未设置计费方案")}</span>
+                    {!!group.identityPricingRules?.length && <span>{t("{count} 条身份计费规则", { count: group.identityPricingRules.length })}</span>}
                     <span>{t("{count} 个资源", { count: group.resourceCount })}</span>
                     {!group.enabled && <span className="text-coral">{t("已停用")}</span>}
                   </span>}

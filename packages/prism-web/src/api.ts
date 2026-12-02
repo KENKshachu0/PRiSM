@@ -605,13 +605,17 @@ export type BotSettings = {
   idleReminderMinutes: number;
 };
 
-/** A set of resources that bill the same default plan. The default group is the shop's own. */
+/** Ordered identity matches select a plan at session start; null means free. */
+export type IdentityPricingRule = { identityGroupIds: string[]; pricingConfigId: string | null };
+
+/** Resources share identity pricing rules and an everyone fallback plan. */
 export type ResourceGroup = {
   id: string;
   name: string;
   enabled: boolean;
   isDefault: boolean;
   defaultPricingConfigId: string | null;
+  identityPricingRules?: IdentityPricingRule[];
   resourceCount: number;
 };
 
@@ -942,14 +946,14 @@ export const Api = {
     api<{ resourceGroups: ResourceGroup[] }>(
       `/api/v1/merchant/resource-groups?shopId=${encodeURIComponent(shopId)}`,
     ),
-  createResourceGroup: (input: { shopId: string; name: string; defaultPricingConfigId: string | null }) =>
+  createResourceGroup: (input: { shopId: string; name: string; defaultPricingConfigId: string | null; identityPricingRules?: IdentityPricingRule[] }) =>
     api<{ resourceGroup: ResourceGroup }>("/api/v1/merchant/resource-groups", {
       method: "POST",
       body: JSON.stringify(input),
     }),
   updateResourceGroup: (
     id: string,
-    input: { shopId: string; name?: string; enabled?: boolean; defaultPricingConfigId?: string | null },
+    input: { shopId: string; name?: string; enabled?: boolean; defaultPricingConfigId?: string | null; identityPricingRules?: IdentityPricingRule[] },
   ) =>
     api<{ resourceGroup: ResourceGroup }>(`/api/v1/merchant/resource-groups/${encodeURIComponent(id)}`, {
       method: "PATCH",

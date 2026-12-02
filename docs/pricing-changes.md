@@ -17,6 +17,8 @@
 
 店里「设时间」只有两处：**时段**里的星期、指定日期、钟点（每天 / 每周重复的日历），以及**计划**的生效时刻（整套计划从哪一刻起切换）。时段上的绝对起止时间（`dateTimeRange`）不再能新建或修改，见 §6。
 
+资源组身份规则同样参与快照差异、恢复和定时调价：`bindings.groupIdentityPricingRules[groupId]` 为 `[{identityGroupIds, pricingConfigId}]`，数组顺序代表优先级，空数组显式清空。旧快照未包含此字段时保留当前规则，不隐式删除。差异项为 `identity-binding-changed`，历史界面列出匹配身份编号与方案；保存和生效时检查身份组属于本店，仍被规则引用的方案不能被归档。
+
 ## 2. 存储
 
 迁移 `0064_pricing_changes.sql`，SQLite 用同一份 `packages/storage-sql/src/pricing-change-schema.ts`。
@@ -27,7 +29,7 @@
 | `effective_at` | 计划的生效时刻（UTC）；直接修改为空 |
 | `applied_at` | 实际生效时刻，时间轴按它排序 |
 | `release_id` | 生效后的 `pricing_release_heads`：规则内容从不可变版本读出，不另存 |
-| `bindings_json` | 生效后的全部绑定 `{ groups, resources, tables }`（规则 ID 或 null）；早期记录为空 |
+| `bindings_json` | 生效后的全部绑定 `{ groups, resources, tables, groupIdentityPricingRules? }`；前三项为方案 ID 或 null，最后一项按资源组 ID 保存有序身份组计费规则；早期记录为空 |
 | `target_json` | 仅 `pending`：完整目标价目（规则按 `pricing_configs` 行的存储形式）与绑定；生效后清空 |
 | `notes_json` | 生效时的自动处理说明，见 §4.2 |
 | `actor_id` / `actor_name` | 操作人（平台账号 `user:<id>` 或店员 `staff:<id>`），名称取当时的显示名 |

@@ -34,6 +34,43 @@ function plan(id: string, price = 12, options: { status?: "active" | "archived";
 const bindings = (groups: Record<string, string | null>, resources: Record<string, string | null> = {}): PricingBindings =>
   ({ groups, resources, tables: {} });
 
+describe("identity group price bindings", () => {
+  const rules = [{ identityGroupIds: ["monthly"], pricingConfigId: "member" }];
+  const current = () => ({ configs: [plan("base"), plan("member")], bindings: {
+    ...bindings({ music: "base" }), groupIdentityPricingRules: { music: rules },
+  } });
+
+  it("keeps audience choices when an old scheduled target changes only the fallback", () => {
+    const result = overlayPricingSnapshot(current(), { configs: [], bindings: bindings({ music: "member" }) });
+    expect(result.bindings?.groupIdentityPricingRules?.music).toEqual(rules);
+    expect(result.bindings?.groups.music).toBe("member");
+  });
+
+  it("reports order and free-rule changes and permits explicitly clearing rules", () => {
+    const after = { ...current(), bindings: { ...current().bindings, groupIdentityPricingRules: { music: [] } } };
+    expect(diffPricingSnapshots(current(), after)).toEqual([
+      { kind: "identity-binding-changed", targetId: "music", from: rules, to: [] },
+    ]);
+    expect(overlayPricingSnapshot(current(), after).bindings?.groupIdentityPricingRules?.music).toEqual([]);
+  });
+
+  it("rejects archived audience plans and malformed empty audiences", () => {
+    expect(() => validatePricingSnapshot({ ...current(), configs: [plan("base"), plan("member", 12, { status: "archived" })] })).toThrow();
+    expect(() => validatePricingSnapshot({ ...current(), bindings: { ...current().bindings,
+      groupIdentityPricingRules: { music: [{ identityGroupIds: [], pricingConfigId: null }] },
+    } })).toThrow();
+    expect(() => validatePricingSnapshot(current())).not.toThrow();
+  });
+
+  it("preserves an audience plan that a scheduled archive would remove", () => {
+    const result = reconcilePricingTarget({ current: current(), target: {
+      configs: [plan("member", 12, { status: "archived" })], bindings: bindings({}),
+    } });
+    expect(result.snapshot.configs.find((p) => p.id === "member")?.status).toBe("active");
+    expect(result.notes).toContainEqual({ kind: "archive-kept", planId: "member", name: "member" });
+  });
+});
+
 describe("price list differences", () => {
   it("names the plan, the period and each field that changed", () => {
     const before = { configs: [plan("base", 12)], bindings: bindings({ music: "base" }) };

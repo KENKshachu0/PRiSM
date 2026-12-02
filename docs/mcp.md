@@ -2,6 +2,8 @@
 
 PRiSM 提供统一的无状态 Streamable HTTP MCP 服务端点，地址为 `https://你的域名/mcp`。Bun 与 Cloudflare Worker 共用实现。设置 `APP_ORIGIN` 为用户实际访问的公开源地址，本地可使用 `http://localhost:8787`。`wrangler.jsonc` 中的 `assets.run_worker_first` 及 `isAssetEligiblePath` 均已将 `/mcp`、`/oauth/mcp/*` 与 `/.well-known/*` 显式保留给 Worker 路由，避免被静态前端 SPA 回退截获。
 
+资源组的 `manage_resource(target="group")` 创建/更新支持 `identityPricingRules: [{ identityGroupIds: ["group-id"], pricingConfigId: "plan-id" }]`，规则按数组顺序首条命中；`pricingConfigId: null` 为该身份免费，`defaultPricingConfigId` 为所有人回退。更新省略规则保持不变，传空数组清空。规则选择发生在资源计费开始时，不改变进行中的会话价格，详见[资源组](resources.md#按身份组选择价格)。
+
 ## 初始化与多店铺选择
 
 Worker 部署前应用 `0068_mcp_oauth.sql` 与 `0070_mcp_oauth_sessions.sql`，本地 Bun 初始化会自动创建及升级对应 MCP 表与 `mcp_authorizations` 会话表。运行 `bun run dev:local` 后，在支持 Streamable HTTP、OAuth 授权码与动态客户端注册的 MCP 客户端中添加上述 `/mcp` URL（个人账号页 `/settings` 的 OAuth 面板也可一键复制该地址）。客户端必须支持授权请求和换取令牌时传递 `resource`（精确等于 `${APP_ORIGIN}/mcp`），并请求 `prism:read offline_access` 权限以启用自动续期。

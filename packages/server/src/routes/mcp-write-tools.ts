@@ -608,6 +608,10 @@ export function registerShopWriteTools(
           groups: z.record(id.nullable()).optional(),
           resources: z.record(id.nullable()).optional(),
           tables: z.record(id.nullable()).optional(),
+          groupIdentityPricingRules: z.record(z.array(z.object({
+            identityGroupIds: z.array(id).min(1).max(50),
+            pricingConfigId: id.nullable(),
+          }).strict()).max(50)).optional(),
         })
         .optional(),
       note: z.string().max(200).nullable().optional(),
@@ -826,6 +830,10 @@ export function registerShopWriteTools(
       pricingConfigOverrideId: id.nullable().optional(),
       capacity: z.number().int().min(0).max(16).optional(),
       defaultPricingConfigId: id.nullable().optional(),
+      identityPricingRules: z.array(z.object({
+        identityGroupIds: z.array(id).min(1).max(50),
+        pricingConfigId: id.nullable(),
+      }).strict()).max(50).optional(),
     },
     (input, { shop }) => {
       if (input.target === "resource") {
@@ -878,6 +886,7 @@ export function registerShopWriteTools(
             name: reqField(input.name, "name"),
             enabled: input.enabled ?? true,
             defaultPricingConfigId: input.defaultPricingConfigId ?? null,
+            ...(input.identityPricingRules !== undefined ? { identityPricingRules: input.identityPricingRules } : {}),
           },
         };
       }
@@ -892,6 +901,7 @@ export function registerShopWriteTools(
           ...(input.defaultPricingConfigId !== undefined
             ? { defaultPricingConfigId: input.defaultPricingConfigId }
             : {}),
+          ...(input.identityPricingRules !== undefined ? { identityPricingRules: input.identityPricingRules } : {}),
         },
       };
     },

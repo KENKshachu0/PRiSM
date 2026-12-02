@@ -342,6 +342,7 @@ export function PricingPage() {
     mutateDraft((current) => ({
       ...current,
       bindings: {
+        ...current.bindings,
         groups: { ...(current.bindings?.groups ?? {}) },
         resources: { ...(current.bindings?.resources ?? {}) },
         tables: { ...(current.bindings?.tables ?? {}) },
@@ -871,7 +872,9 @@ export function PricingPage() {
                   names={names}
                   zone={zone}
                   items={versionItems.filter((item) =>
-                    item.kind === "binding-changed" ? item.from === pickedPlan.id || item.to === pickedPlan.id : item.planId === pickedPlan.id)}
+                    item.kind === "binding-changed" ? item.from === pickedPlan.id || item.to === pickedPlan.id
+                      : item.kind === "identity-binding-changed" ? [...item.from, ...item.to].some((rule) => rule.pricingConfigId === pickedPlan.id)
+                      : item.planId === pickedPlan.id)}
                   canWrite={editable}
                   onEdit={() => setEdit(structuredClone(pickedPlan))}
                   onRemove={() => removePlan(pickedPlan)}

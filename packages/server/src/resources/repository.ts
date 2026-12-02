@@ -7,6 +7,7 @@ type GroupRow = {
   name: string;
   enabled: number;
   default_pricing_config_id: string | null;
+  identity_pricing_rules_json: string;
 };
 
 function toGroup(row: GroupRow): ResourceGroup {
@@ -16,6 +17,7 @@ function toGroup(row: GroupRow): ResourceGroup {
     name: row.name,
     enabled: row.enabled === 1,
     defaultPricingConfigId: row.default_pricing_config_id,
+    identityPricingRules: JSON.parse(row.identity_pricing_rules_json ?? "[]"),
     isDefault: row.id === DEFAULT_RESOURCE_GROUP_ID,
   };
 }
@@ -32,6 +34,7 @@ export function unstoredDefaultGroup(shopId: string): ResourceGroup {
     name: "默认资源组",
     enabled: true,
     defaultPricingConfigId: null,
+    identityPricingRules: [],
     isDefault: true,
   };
 }
@@ -49,7 +52,7 @@ export function ensureDefaultGroupStatement<T>(db: { prepare(sql: string): { bin
 export async function listResourceGroups(db: D1DatabaseLike, shopId: string): Promise<ResourceGroup[]> {
   const rows = await db
     .prepare(
-      `SELECT shop_id, id, name, enabled, default_pricing_config_id FROM resource_groups WHERE shop_id = ?
+      `SELECT shop_id, id, name, enabled, default_pricing_config_id, identity_pricing_rules_json FROM resource_groups WHERE shop_id = ?
        ORDER BY id <> ?, created_at, id`,
     )
     .bind(shopId, DEFAULT_RESOURCE_GROUP_ID)
@@ -60,7 +63,7 @@ export async function listResourceGroups(db: D1DatabaseLike, shopId: string): Pr
 
 export async function findResourceGroup(db: D1DatabaseLike, shopId: string, groupId: string): Promise<ResourceGroup | null> {
   const row = await db
-    .prepare("SELECT shop_id, id, name, enabled, default_pricing_config_id FROM resource_groups WHERE shop_id = ? AND id = ?")
+    .prepare("SELECT shop_id, id, name, enabled, default_pricing_config_id, identity_pricing_rules_json FROM resource_groups WHERE shop_id = ? AND id = ?")
     .bind(shopId, groupId)
     .first<GroupRow>();
   return row ? toGroup(row) : groupId === DEFAULT_RESOURCE_GROUP_ID ? unstoredDefaultGroup(shopId) : null;
@@ -80,8 +83,9 @@ export async function findBillableResource(db: D1DatabaseLike, shopId: string, r
 /** Everything that bills through `planId`, by display name, for refusing to archive it. */
 export async function resourcePlanUsers(db: D1DatabaseLike, shopId: string, planId: string): Promise<string[]> {
   const [groups, resources, tables] = await Promise.all([
-    db.prepare("SELECT name FROM resource_groups WHERE shop_id = ? AND default_pricing_config_id = ? ORDER BY name")
-      .bind(shopId, planId).all<{ name: string }>(),
+    db.prepare(`SELECT name FROM resource_groups WHERE shop_id = ? AND (default_pricing_config_id = ?
+      OR EXISTS (SELECT 1 FROM json_each(identity_pricing_rules_json) WHERE json_extract(value, '$.pricingConfigId') = ?)) ORDER BY name`)
+      .bind(shopId, planId, planId).all<{ name: string }>(),
     db.prepare("SELECT name FROM machines WHERE shop_id = ? AND pricing_config_override_id = ? ORDER BY name")
       .bind(shopId, planId).all<{ name: string }>(),
     db.prepare(

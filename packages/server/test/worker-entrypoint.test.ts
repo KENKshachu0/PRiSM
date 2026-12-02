@@ -248,7 +248,7 @@ function createTestEnvironment(): {
     );
     CREATE TABLE IF NOT EXISTS resource_groups (
       shop_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
-      default_pricing_config_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      default_pricing_config_id TEXT, identity_pricing_rules_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
       PRIMARY KEY(shop_id, id)
     );
     CREATE TABLE IF NOT EXISTS players (

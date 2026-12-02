@@ -20,17 +20,23 @@ export const merchantResourceGroupRouter = new Hono<AppBindings>();
 type C = Context<AppBindings>;
 
 const planInput = z.string().min(1).nullable();
+const identityPricingRulesInput = z.array(z.object({
+  identityGroupIds: z.array(z.string().min(1)).min(1).max(50).refine((ids) => new Set(ids).size === ids.length, "身份组不能重复"),
+  pricingConfigId: planInput,
+}).strict()).max(50);
 const createInput = z.object({
   shopId: z.string().min(1),
   name: z.string().trim().min(1).max(40),
   enabled: z.boolean().default(true),
   defaultPricingConfigId: planInput.default(null),
+  identityPricingRules: identityPricingRulesInput.default([]),
 }).strict();
 const patchInput = z.object({
   shopId: z.string().min(1),
   name: z.string().trim().min(1).max(40).optional(),
   enabled: z.boolean().optional(),
   defaultPricingConfigId: planInput.optional(),
+  identityPricingRules: identityPricingRulesInput.optional(),
 }).strict();
 
 async function configurable(c: C, shopId: string) {
@@ -58,6 +64,18 @@ export async function assertBillablePlan(c: C, shopId: string, planId: string | 
   if (!currency) jsonError(409, "请先配置有效的余额资产", "BILLING_CONFIGURATION_REQUIRED");
 }
 
+async function assertIdentityPricingRules(c: C, shopId: string, rules: z.infer<typeof identityPricingRulesInput> | undefined) {
+  if (!rules) return;
+  const known = await c.env.DB.prepare("SELECT id FROM identity_groups WHERE shop_id = ?").bind(shopId).all<{ id: string }>();
+  const ids = new Set(known.results.map((row) => row.id));
+  for (const rule of rules) {
+    if (rule.identityGroupIds.some((id) => !ids.has(id)))
+      jsonError(422, "所选身份组不存在", "IDENTITY_GROUP_NOT_FOUND");
+  }
+  for (const planId of new Set(rules.map((rule) => rule.pricingConfigId)))
+    await assertBillablePlan(c, shopId, planId);
+}
+
 async function view(c: C, shopId: string) {
   const [groups, counts] = await Promise.all([
     listResourceGroups(c.env.DB, shopId),
@@ -71,6 +89,7 @@ async function view(c: C, shopId: string) {
     enabled: group.enabled,
     isDefault: group.isDefault,
     defaultPricingConfigId: group.defaultPricingConfigId,
+    identityPricingRules: group.identityPricingRules ?? [],
     resourceCount: count.get(group.id) ?? 0,
   }));
 }
@@ -87,11 +106,13 @@ merchantResourceGroupRouter.post("/resource-groups", async (c) => {
   const body = createInput.parse(await c.req.json());
   await configurable(c, body.shopId);
   await assertBillablePlan(c, body.shopId, body.defaultPricingConfigId);
+  await assertIdentityPricingRules(c, body.shopId, body.identityPricingRules);
   const id = crypto.randomUUID();
   await commitConfig({
     db: c.env.DB, env: c.env, shopId: body.shopId, editor: requireUser(c), event: "resource_group.created", name: body.name,
     effects: [configEffect("resource_group", { id }, body.name, null, {
       name: body.name, enabled: +body.enabled, default_pricing_config_id: body.defaultPricingConfigId,
+      identity_pricing_rules_json: JSON.stringify(body.identityPricingRules),
     })],
   });
   return c.json({ resourceGroup: (await view(c, body.shopId)).find((group) => group.id === id) }, 201);
@@ -102,6 +123,7 @@ merchantResourceGroupRouter.patch("/resource-groups/:id", async (c) => {
   const id = c.req.param("id");
   await configurable(c, body.shopId);
   await assertBillablePlan(c, body.shopId, body.defaultPricingConfigId);
+  await assertIdentityPricingRules(c, body.shopId, body.identityPricingRules);
   const group = await findResourceGroup(c.env.DB, body.shopId, id);
   if (!group) jsonError(404, "没有找到这个资源组", "RESOURCE_GROUP_NOT_FOUND");
   const name = body.name ?? group.name;
@@ -110,12 +132,13 @@ merchantResourceGroupRouter.patch("/resource-groups/:id", async (c) => {
     name,
     enabled: +(body.enabled ?? group.enabled),
     default_pricing_config_id: body.defaultPricingConfigId === undefined ? group.defaultPricingConfigId : body.defaultPricingConfigId,
+    identity_pricing_rules_json: JSON.stringify(body.identityPricingRules ?? group.identityPricingRules ?? []),
   });
   const write = () => commitConfig({
     db: c.env.DB, env: c.env, shopId: body.shopId, editor: requireUser(c), event: "resource_group.updated", name, effects: [effect],
   });
   // A change of plan is a price change: it goes into the history.
-  if (body.defaultPricingConfigId !== undefined) await recordBindingEdit({ db: c.env.DB, env: c.env, shopId: body.shopId }, requireUser(c), write);
+  if (body.defaultPricingConfigId !== undefined || body.identityPricingRules !== undefined) await recordBindingEdit({ db: c.env.DB, env: c.env, shopId: body.shopId }, requireUser(c), write);
   else await write();
   // A bot in this group may now bill on entry, or no longer.
   notifyBotsChangedAfter(c, body.shopId);

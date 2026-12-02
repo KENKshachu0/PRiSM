@@ -87,8 +87,8 @@ export async function readCurrentSnapshot(db: D1DatabaseLike, shopId: string): P
 
 export async function readCurrentBindings(db: D1DatabaseLike, shopId: string): Promise<PricingBindings> {
   const [groups, resources, tables] = await Promise.all([
-    db.prepare("SELECT id, default_pricing_config_id AS plan FROM resource_groups WHERE shop_id = ?")
-      .bind(shopId).all<{ id: string; plan: string | null }>(),
+    db.prepare("SELECT id, default_pricing_config_id AS plan, identity_pricing_rules_json AS rules FROM resource_groups WHERE shop_id = ?")
+      .bind(shopId).all<{ id: string; plan: string | null; rules: string }>(),
     db.prepare("SELECT id, pricing_config_override_id AS plan FROM machines WHERE shop_id = ?")
       .bind(shopId).all<{ id: string; plan: string | null }>(),
     db.prepare(
@@ -98,7 +98,9 @@ export async function readCurrentBindings(db: D1DatabaseLike, shopId: string): P
   ]);
   const map = (rows: { id: string; plan: string | null }[]) =>
     Object.fromEntries([...rows].sort((a, b) => a.id.localeCompare(b.id)).map((row) => [row.id, row.plan ?? null]));
-  return { groups: map(groups.results), resources: map(resources.results), tables: map(tables.results) };
+  return { groups: map(groups.results), resources: map(resources.results), tables: map(tables.results),
+    groupIdentityPricingRules: Object.fromEntries(groups.results.map((row) => [row.id, JSON.parse(row.rules ?? "[]")])),
+  };
 }
 
 /** Names to show for the things bindings point at, as they are now. */
@@ -145,6 +147,7 @@ function parseTarget(row: ChangeRow): PricingSnapshot & { bindings: PricingBindi
       groups: stored.bindings?.groups ?? {},
       resources: stored.bindings?.resources ?? {},
       tables: stored.bindings?.tables ?? {},
+      ...(stored.bindings?.groupIdentityPricingRules ? { groupIdentityPricingRules: stored.bindings.groupIdentityPricingRules } : {}),
     },
   };
 }
@@ -341,11 +344,13 @@ export async function syncDirectEdit(
   const after = await readCurrentSnapshot(db, shopId);
   const beforePlans = new Map(before.configs.map((config) => [config.id, config]));
   const changedPlans = after.configs.filter((config) => beforePlans.has(config.id) && !samePlan(beforePlans.get(config.id), config));
-  const changedBindings: Array<[keyof PricingBindings, string]> = [];
+  const changedBindings: Array<["groups" | "resources" | "tables", string]> = [];
   for (const key of ["groups", "resources", "tables"] as const)
     for (const [id, plan] of Object.entries(after.bindings[key]))
       if (id in before.bindings[key] && (before.bindings[key][id] ?? null) !== plan) changedBindings.push([key, id]);
-  if (!changedPlans.length && !changedBindings.length) return [];
+  const changedRules = Object.keys(after.bindings.groupIdentityPricingRules ?? {}).filter((id) =>
+    id in (before.bindings.groupIdentityPricingRules ?? {}) && canonical(before.bindings.groupIdentityPricingRules?.[id]) !== canonical(after.bindings.groupIdentityPricingRules?.[id]));
+  if (!changedPlans.length && !changedBindings.length && !changedRules.length) return [];
 
   const conflicts: PricingSyncConflict[] = [];
   const effects: EventEffect[] = [];
@@ -366,10 +371,18 @@ export async function syncDirectEdit(
       if ((target.bindings[key][id] ?? null) === (before.bindings[key][id] ?? null)) synced.bindings[key][id] = after.bindings[key][id] ?? null;
       else conflict.bindings.push(id);
     }
+    for (const id of changedRules) {
+      const held = target.bindings.groupIdentityPricingRules?.[id];
+      if (held === undefined || canonical(held) === canonical(before.bindings.groupIdentityPricingRules?.[id])) {
+        (synced.bindings.groupIdentityPricingRules ??= {})[id] = after.bindings.groupIdentityPricingRules?.[id] ?? [];
+      } else conflict.bindings.push(id);
+    }
     const next = { configs: [...synced.configs.values()], bindings: synced.bindings };
     let kept = next;
     try {
-      validatePricingSnapshot(overlayPricingSnapshot(base, next));
+      const projected = overlayPricingSnapshot(base, next);
+      validatePricingSnapshot(projected);
+      await validateIdentityBindings(db, shopId, projected);
     } catch {
       kept = target;
       conflict.plans = [...new Set([...conflict.plans, ...changedPlans.filter((config) => plans.has(config.id)).map((config) => config.name)])];
@@ -393,7 +406,8 @@ export async function pendingPlanUsers(db: D1DatabaseLike, shopId: string, planI
     const target = parseTarget(row);
     const own = target.configs.find((config) => config.id === planId);
     if (own && (own.status ?? "active") === "archived") continue;
-    const bound = Object.values(target.bindings).some((map) => Object.values(map).includes(planId));
+    const bound = [target.bindings.groups, target.bindings.resources, target.bindings.tables].some((map) => Object.values(map).includes(planId))
+      || Object.values(target.bindings.groupIdentityPricingRules ?? {}).some((rules) => rules.some((rule) => rule.pricingConfigId === planId));
     const required = target.configs.some((config) => (config.status ?? "active") !== "archived" && relationsOf(config).requires.includes(planId));
     if (bound || required) users.push(`${formatLocal(row.effective_at!, timeZone)} 的调价计划`);
   }
@@ -405,6 +419,13 @@ function formatLocal(iso: string, timeZone: string): string {
     timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).formatToParts(new Date(iso)).map((part) => [part.type, part.value]));
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
+async function validateIdentityBindings(db: D1DatabaseLike, shopId: string, snapshot: PricingSnapshot): Promise<void> {
+  const ids = Object.values(snapshot.bindings?.groupIdentityPricingRules ?? {}).flatMap((rules) => rules.flatMap((rule) => rule.identityGroupIds));
+  if (!ids.length) return;
+  const known = new Set((await db.prepare("SELECT id FROM identity_groups WHERE shop_id=?").bind(shopId).all<{ id: string }>()).results.map((row) => row.id));
+  if (ids.some((id) => !known.has(id))) throw new PrismDomainError("计费规则引用的身份组不存在。", "IDENTITY_GROUP_NOT_FOUND");
 }
 
 // ---------------------------------------------------------------------------
@@ -465,9 +486,11 @@ export async function savePricingChange(
       groups: input.draft.bindings.groups ?? {},
       resources: input.draft.bindings.resources ?? {},
       tables: input.draft.bindings.tables ?? {},
+      ...(input.draft.bindings.groupIdentityPricingRules ? { groupIdentityPricingRules: input.draft.bindings.groupIdentityPricingRules } : {}),
     },
   }) as CurrentSnapshot;
   validatePricingSnapshot(target);
+  await validateIdentityBindings(db, shopId, target);
   // Later versions are built on this one: what they left as it was follows
   // this change, what they changed themselves stays theirs and is reported.
   const carried = new Map<string, CurrentSnapshot>();
@@ -482,6 +505,7 @@ export async function savePricingChange(
     chain = overlayPricingSnapshot(chain, next);
     try {
       validatePricingSnapshot(chain);
+      await validateIdentityBindings(db, shopId, chain);
     } catch (error) {
       throw new PrismDomainError(
         `这样保存后，${formatLocal(later.effective_at!, input.timeZone ?? "UTC")} 的调价计划会无法生效：${(error as Error).message}`,
@@ -559,6 +583,13 @@ function carryForward(
       else conflict.bindings.push(id);
     }
   }
+  for (const [id, rules] of Object.entries(after.bindings.groupIdentityPricingRules ?? {})) {
+    const old = before.bindings.groupIdentityPricingRules?.[id];
+    if (canonical(old) === canonical(rules)) continue;
+    const held = bindings.groupIdentityPricingRules?.[id];
+    if (held === undefined || canonical(held) === canonical(old)) (bindings.groupIdentityPricingRules ??= {})[id] = rules;
+    else conflict.bindings.push(id);
+  }
   return { next: { configs, bindings }, conflict };
 }
 
@@ -610,11 +641,18 @@ async function priceListEffects(shop: PricingShop, current: CurrentSnapshot, sna
   }
   const names = await readBindingNames(db, shopId);
   // Only what is there now can be bound: something removed since the change was made is passed over.
-  const moved = (kind: keyof PricingBindings) => Object.entries(snapshot.bindings[kind])
+  const moved = (kind: "groups" | "resources" | "tables") => Object.entries(snapshot.bindings[kind])
     .filter(([id, plan]) => id in current.bindings[kind] && (current.bindings[kind][id] ?? null) !== plan);
   for (const [id, plan] of moved("groups")) {
     const effect = configEffect("resource_group", { id }, names.groups[id] ?? id,
       { default_pricing_config_id: current.bindings.groups[id] ?? null }, { default_pricing_config_id: plan });
+    if (effect) effects.push(effect);
+  }
+  for (const [id, rules] of Object.entries(snapshot.bindings.groupIdentityPricingRules ?? {})) {
+    if (!(id in current.bindings.groups) || canonical(rules) === canonical(current.bindings.groupIdentityPricingRules?.[id] ?? [])) continue;
+    const effect = configEffect("resource_group", { id }, names.groups[id] ?? id,
+      { identity_pricing_rules_json: JSON.stringify(current.bindings.groupIdentityPricingRules?.[id] ?? []) },
+      { identity_pricing_rules_json: JSON.stringify(rules) });
     if (effect) effects.push(effect);
   }
   for (const [id, plan] of moved("resources")) {
@@ -672,6 +710,7 @@ async function applyChange(
   };
   try {
     validatePricingSnapshot(snapshot);
+    await validateIdentityBindings(db, shopId, snapshot);
   } catch (error) {
     const code = error instanceof PrismDomainError ? error.code : "PRICING_CHANGE_INVALID";
     log.warn("scheduled change could not apply", { shopId, changeId: row.id, code, error });
@@ -911,7 +950,14 @@ export async function restoreDraft(db: D1DatabaseLike, shopId: string, id: strin
       for (const [thing, plan] of Object.entries(snapshot.bindings[key]))
         if (thing in bindings[key]) bindings[key][thing] = plan;
   }
-  const used = new Set(Object.values(bindings).flatMap((map) => Object.values(map)).filter((plan): plan is string => !!plan));
+  if (snapshot.bindings?.groupIdentityPricingRules) {
+    for (const [id, rules] of Object.entries(snapshot.bindings.groupIdentityPricingRules))
+      if (id in bindings.groups) (bindings.groupIdentityPricingRules ??= {})[id] = rules;
+  }
+  const used = new Set([
+    ...[bindings.groups, bindings.resources, bindings.tables].flatMap((map) => Object.values(map)),
+    ...Object.values(bindings.groupIdentityPricingRules ?? {}).flatMap((rules) => rules.map((rule) => rule.pricingConfigId)),
+  ].filter((plan): plan is string => !!plan));
   const later = current.configs
     .filter((config) => !then.has(config.id))
     .map((config) => used.has(config.id) || (config.status ?? "active") === "archived"

@@ -173,6 +173,7 @@ function createTestContext(): { db: D1DatabaseLike; sqlite: Database; env: Env }
       name TEXT NOT NULL DEFAULT '',
       enabled INTEGER NOT NULL DEFAULT 1,
       default_pricing_config_id TEXT,
+      identity_pricing_rules_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT,
       updated_at TEXT,
       PRIMARY KEY (shop_id, id)

@@ -7,6 +7,17 @@ const group = (patch: Partial<ResourceGroup> = {}): ResourceGroup => ({
 const resource = (groupId: string | null, override: string | null = null) => ({ id: "r", name: "柜", groupId, pricingConfigOverrideId: override });
 
 describe("resource billing resolution", () => {
+  it("matches any identity in order, preserves explicit free, and falls back for everyone", () => {
+    const priced = group({ identityPricingRules: [
+      { identityGroupIds: ["staff", "owner"], pricingConfigId: null },
+      { identityGroupIds: ["monthly"], pricingConfigId: "member" },
+    ] });
+    expect(resolveResourcePlanId({ resource: resource("g"), group: priced, identityGroupIds: new Set(["monthly", "staff"]) })).toBeNull();
+    expect(resolveResourcePlanId({ resource: resource("g"), group: priced, identityGroupIds: new Set(["monthly"]) })).toBe("member");
+    expect(resolveResourcePlanId({ resource: resource("g"), group: priced })).toBe("group-plan");
+    expect(resolveResourcePlanId({ resource: resource("g", "own"), group: priced, identityGroupIds: new Set(["staff"]) })).toBe("own");
+  });
+
   it("prefers the resource's own plan, then its group's", () => {
     expect(resolveResourcePlanId({ resource: resource("g", "own"), group: group() })).toBe("own");
     expect(resolveResourcePlanId({ resource: resource("g"), group: group() })).toBe("group-plan");

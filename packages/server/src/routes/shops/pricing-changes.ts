@@ -35,6 +35,10 @@ const bindingsInput = z.object({
   groups: z.record(z.string(), planId).optional(),
   resources: z.record(z.string(), planId).optional(),
   tables: z.record(z.string(), planId).optional(),
+  groupIdentityPricingRules: z.record(z.string().min(1), z.array(z.object({
+    identityGroupIds: z.array(z.string().trim().min(1).max(200)).min(1).max(50),
+    pricingConfigId: planId,
+  }).strict()).max(50)).optional(),
 });
 const planInput = z.object({
   id: z.string().min(1),

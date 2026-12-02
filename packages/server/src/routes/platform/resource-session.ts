@@ -106,16 +106,16 @@ export async function readGate(c:C,machine:ScannedResource,device:Resource|null)
     }
   };
   // Undefined when the resource's binding cannot be read; `billing.error` says why.
-  const planId=await billingRead(()=>resourceBilling.planOf(machine.id));
-  const bills=planId!==null;
-  if(bills||bound("door")||bound("table")||bound("shop")){
-    const player=await c.env.DB.prepare(
+  const player=await c.env.DB.prepare(
       `SELECT a.player_id AS playerId,p.status,
        ${ACCOUNT_HAS_PLATFORM_IDENTITY_SQL} AS identityBound
        FROM (SELECT 1) x
        LEFT JOIN ${ACCOUNT_PROFILES_SQL} a ON a.shop_id=? AND a.user_id=?
        LEFT JOIN players p ON p.shop_id=a.shop_id AND p.id=a.player_id`,
     ).bind(shop.id,user.id,shop.id,user.id).first<{playerId:string|null;status:string|null;identityBound:number}>();
+  const planId=await billingRead(()=>resourceBilling.planOf(machine.id,player?.playerId??undefined));
+  const bills=planId!==null;
+  if(bills||bound("door")||bound("table")||bound("shop")){
     if(shop.identity_binding_required&&!player?.identityBound)gate="binding";
     else if(!player?.playerId)gate=bills?"entry":"ready";
     else if(player.status!=="active")gate="disabled";

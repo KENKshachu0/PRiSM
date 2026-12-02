@@ -300,6 +300,21 @@ describe("a cabinet's card reports", () => {
     });
   }
 
+  it("accepts an identity-priced active session on reader events after its card expires", async () => {
+    const { sqlite, db } = database();
+    const rules = JSON.stringify([{ identityGroupIds: ["member"], pricingConfigId: "member-plan" }]);
+    sqlite.run("UPDATE resource_groups SET default_pricing_config_id='ordinary',identity_pricing_rules_json=?", [rules]);
+    const timestamp = new Date().toISOString();
+    sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,metadata_json) VALUES ('shop','member-session','p1',?,'active',?,?)", [timestamp, JSON.stringify(["member-plan"]), JSON.stringify({ resourceId: "cab", resourceGroupId: "default", resourcePricingConfigId: "member-plan" })]);
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
+    const answer = await occupancy.observe({ resourceId: "cab", event: { kind: "signal", name: "card.consumed", payload: {}, playerId: "p1" } });
+    expect(answer.started).toEqual({ playerId: "p1" });
+    sqlite.run("UPDATE sessions SET status='closed'");
+    const next = await occupancy.observe({ resourceId: "cab", event: { kind: "signal", name: "card.consumed", payload: {}, playerId: "p1" } });
+    expect(next.counted).toBe(false);
+    sqlite.close();
+  });
+
   it("says so when the card on the reader is of a kind that cannot be added", async () => {
     const { sqlite, relay } = await relayFixture();
     await relay.startCardCapture({ id: "cap", shopId: "shop", userId: "user-2", playerId: "p2", expiresAt: Date.now() + MIN });

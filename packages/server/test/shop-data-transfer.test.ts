@@ -17,6 +17,7 @@ const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_s
 /** The tables of a v12 export of the same shop: no counted stock yet. */
 function v12Tables(current:Tables):Tables{
   const {resource_shop_stock:_stock,...tables}=current;
+  if (tables.resource_groups) tables.resource_groups = tables.resource_groups.map(({identity_pricing_rules_json:_rules,...row})=>row);
   return tables;
 }
 /** The tables of a v11 export of the same shop: cashier payments and checkout archive flags in separate tables. */
@@ -128,7 +129,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(13);
+    expect(current.version).toBe(14);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -196,7 +197,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -233,7 +234,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -399,7 +400,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -571,7 +572,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -829,14 +830,18 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now=new Date().toISOString();
     sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,created_at,updated_at) VALUES ('source','rest','休息区',1,NULL,?,?)",[now,now]);
+    sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','vip','VIP','[]',?,?)",[now,now]);
+    const identityRules=JSON.stringify([{identityGroupIds:["vip"],pricingConfigId:null}]);
+    sqlite.run("UPDATE resource_groups SET identity_pricing_rules_json=? WHERE shop_id='source' AND id='rest'",[identityRules]);
     sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted,resource_group_id) VALUES ('rest-door','rest-door-pub','source','休息区入口','','rest')");
     const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
     const backup=await exported.json() as {tables:Tables;[key:string]:unknown};
-    expect(backup.tables.resource_groups).toEqual([expect.objectContaining({id:"rest",name:"休息区"})]);
+    expect(backup.tables.resource_groups).toEqual([expect.objectContaining({id:"rest",name:"休息区",identity_pricing_rules_json:identityRules})]);
     await restore(app,env,headers,"destination",backup);
     // The destination also gets its default group: the file's shop never stored one.
     expect(sqlite.query("SELECT name FROM resource_groups WHERE shop_id='destination' ORDER BY id='default' DESC").all()).toEqual([{name:"默认资源组"},{name:"休息区"}]);
     expect(sqlite.query("SELECT resource_group_id AS g FROM machines WHERE shop_id='destination' AND name='休息区入口'").get()).toEqual({g:"rest"});
+    expect(sqlite.query("SELECT identity_pricing_rules_json AS rules FROM resource_groups WHERE shop_id='destination' AND id='rest'").get()).toEqual({rules:identityRules});
     sqlite.close();
   });
 

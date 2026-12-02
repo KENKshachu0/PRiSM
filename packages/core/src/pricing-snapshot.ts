@@ -8,7 +8,11 @@ import { buildPricingRelationGraph, isStartablePricingKind, relationsOf } from "
  * own plan, a table's game plan. `null` means the thing is free (or, for a
  * resource, that it falls back to its group's plan).
  */
+export type IdentityPricingRule = { identityGroupIds: string[]; pricingConfigId: string | null };
+
 export type PricingBindings = {
+  /** Ordered per-resource-group audience choices, before the everyone fallback. */
+  groupIdentityPricingRules?: Record<string, IdentityPricingRule[]>;
   groups: Record<string, string | null>;
   resources: Record<string, string | null>;
   tables: Record<string, string | null>;
@@ -56,13 +60,14 @@ export type PricingChangeItem =
       requires: { added: string[]; removed: string[] };
       conflicts: { added: string[]; removed: string[] };
     }
-  | { kind: "binding-changed"; target: PricingBindingTarget; targetId: string; from: string | null; to: string | null };
+  | { kind: "binding-changed"; target: PricingBindingTarget; targetId: string; from: string | null; to: string | null }
+  | { kind: "identity-binding-changed"; targetId: string; from: IdentityPricingRule[]; to: IdentityPricingRule[] };
 
 export function emptyPricingBindings(): PricingBindings {
   return { groups: {}, resources: {}, tables: {} };
 }
 
-const BINDING_KEYS: ReadonlyArray<[keyof PricingBindings, PricingBindingTarget]> = [
+const BINDING_KEYS: ReadonlyArray<["groups" | "resources" | "tables", PricingBindingTarget]> = [
   ["groups", "group"],
   ["resources", "resource"],
   ["tables", "table"],
@@ -94,6 +99,16 @@ export function diffPricingSnapshots(before: PricingSnapshot | null, after: Pric
         const to = after.bindings[key][targetId] ?? null;
         if (from !== to) items.push({ kind: "binding-changed", target, targetId, from, to });
       }
+    }
+  }
+  if (before?.bindings && after.bindings) {
+    const fromRules = before.bindings.groupIdentityPricingRules ?? {};
+    const toRules = after.bindings.groupIdentityPricingRules ?? {};
+    for (const targetId of Object.keys(after.bindings.groups).sort()) {
+      const from = fromRules[targetId] ?? [];
+      const to = toRules[targetId] ?? [];
+      if (JSON.stringify(from) !== JSON.stringify(to))
+        items.push({ kind: "identity-binding-changed", targetId, from, to });
     }
   }
   return items;
@@ -182,6 +197,9 @@ export function overlayPricingSnapshot(base: PricingSnapshot, target: PricingSna
           groups: { ...bindings.groups, ...target.bindings.groups },
           resources: { ...bindings.resources, ...target.bindings.resources },
           tables: { ...bindings.tables, ...target.bindings.tables },
+          ...((bindings.groupIdentityPricingRules || target.bindings.groupIdentityPricingRules) ? {
+            groupIdentityPricingRules: { ...bindings.groupIdentityPricingRules, ...target.bindings.groupIdentityPricingRules },
+          } : {}),
         }
       : bindings,
   };
@@ -219,6 +237,19 @@ export function validatePricingSnapshot(snapshot: PricingSnapshot): void {
         );
     }
   }
+  for (const [groupId, rules] of Object.entries(snapshot.bindings.groupIdentityPricingRules ?? {})) {
+    if (!(groupId in snapshot.bindings.groups) || rules.length > 50)
+      throw new PrismDomainError("身份组计费规则的资源组不存在或规则过多", "RESOURCE_PRICING_INVALID");
+    for (const rule of rules) {
+      if (!rule.identityGroupIds.length || rule.identityGroupIds.length > 50 || rule.identityGroupIds.some((id) => !id)
+        || new Set(rule.identityGroupIds).size !== rule.identityGroupIds.length)
+        throw new PrismDomainError("请选择有效且不重复的身份组", "RESOURCE_PRICING_INVALID");
+      if (rule.pricingConfigId === null) continue;
+      const plan = byId.get(rule.pricingConfigId);
+      if (!live(plan) || !isStartablePricingKind(plan!.kind))
+        throw new PrismDomainError(`资源组「${groupId}」的身份组规则不能计费。`, "RESOURCE_PRICING_INVALID");
+    }
+  }
 }
 
 export type PricingReconcileNote =
@@ -243,6 +274,9 @@ export function reconcilePricingTarget(input: {
     groups: { ...current.bindings.groups },
     resources: { ...current.bindings.resources },
     tables: { ...current.bindings.tables },
+    ...(current.bindings.groupIdentityPricingRules ? {
+      groupIdentityPricingRules: { ...current.bindings.groupIdentityPricingRules },
+    } : {}),
   };
   for (const [key, target] of BINDING_KEYS) {
     for (const [targetId, planId] of Object.entries(input.target.bindings?.[key] ?? {})) {
@@ -259,6 +293,15 @@ export function reconcilePricingTarget(input: {
     }
   }
 
+  for (const [targetId, rules] of Object.entries(input.target.bindings?.groupIdentityPricingRules ?? {})) {
+    if (!(targetId in current.bindings.groups)) {
+      if (rules.length && !notes.some((note) => note.kind === "binding-skipped-missing" && note.target === "group" && note.targetId === targetId))
+        notes.push({ kind: "binding-skipped-missing", target: "group", targetId });
+      continue;
+    }
+    (bindings.groupIdentityPricingRules ??= {})[targetId] = rules;
+  }
+
   const configs = new Map(current.configs.map((config) => [config.id, config]));
   for (const config of input.target.configs) configs.set(config.id, config);
   const live = (config: PricingConfig | undefined) => !!config && (config.status ?? "active") !== "archived";
@@ -267,6 +310,8 @@ export function reconcilePricingTarget(input: {
     changed = false;
     const used = new Set<string>();
     for (const [key] of BINDING_KEYS) for (const planId of Object.values(bindings[key])) if (planId) used.add(planId);
+    for (const rules of Object.values(bindings.groupIdentityPricingRules ?? {}))
+      for (const rule of rules) if (rule.pricingConfigId) used.add(rule.pricingConfigId);
     for (const config of configs.values()) if (live(config)) for (const id of relationsOf(config).requires) used.add(id);
     for (const before of current.configs) {
       const next = configs.get(before.id)!;

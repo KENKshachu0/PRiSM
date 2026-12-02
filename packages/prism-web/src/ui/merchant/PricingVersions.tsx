@@ -31,6 +31,10 @@ export function versionMarks(items: PricingChangeItem[]) {
       bindings.add(`${item.target === "group" ? "groups" : item.target === "resource" ? "resources" : "tables"}:${item.targetId}`);
       continue;
     }
+    if (item.kind === "identity-binding-changed") {
+      bindings.add(`groups:${item.targetId}`);
+      continue;
+    }
     if (item.kind === "plan-added") plans.set(item.planId, "new");
     else if (item.kind === "plan-archived") plans.set(item.planId, "archived");
     else if (!plans.has(item.planId)) plans.set(item.planId, "changed");

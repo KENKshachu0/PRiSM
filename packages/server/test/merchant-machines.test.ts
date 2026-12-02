@@ -58,7 +58,7 @@ function fixture() {
     CREATE TABLE table_seats(shop_id TEXT,machine_id TEXT,player_id TEXT,session_id TEXT,entry_session_id TEXT);
     CREATE TABLE sessions(shop_id TEXT,id TEXT,status TEXT);
     CREATE TABLE pricing_configs(shop_id TEXT,id TEXT,kind TEXT,name TEXT,enabled INTEGER,status TEXT,provider_json TEXT,created_at TEXT,updated_at TEXT);
-    CREATE TABLE resource_groups(shop_id TEXT,id TEXT,name TEXT,default_pricing_config_id TEXT);
+    CREATE TABLE resource_groups(shop_id TEXT,id TEXT,name TEXT,default_pricing_config_id TEXT,identity_pricing_rules_json TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE pricing_releases(shop_id TEXT,id TEXT,created_at TEXT);
     CREATE TABLE pricing_release_heads(shop_id TEXT PRIMARY KEY,release_id TEXT);
     CREATE TABLE shop_members(shop_id TEXT,user_id TEXT,role TEXT,permissions_json TEXT NOT NULL DEFAULT '[]');

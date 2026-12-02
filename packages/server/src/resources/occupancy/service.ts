@@ -21,6 +21,7 @@ import { heldProviders, occupancyProviderFor, type HeldOccupant } from "./provid
 import { planObservation, type OpenOccupancy } from "./rules.js";
 import { resolveResourcePlanId, resourceGroupIdOf } from "../billing.js";
 import { findBillableResource, findResourceGroup } from "../repository.js";
+import { playerIdentityGroupIds } from "../identity-groups.js";
 
 export type Occupant = {
   playerId: string;
@@ -205,7 +206,19 @@ export function createOccupancy(deps: { db: D1DatabaseLike; env: Env; shopId: st
         if (!billable) return none;
         const group = await findResourceGroup(db, shopId, resourceGroupIdOf(billable));
         if (!group?.enabled) return none;
-        const planId = resolveResourcePlanId({ resource: billable, group });
+        const pinned = await db.prepare(
+          `SELECT json_extract(pricing_config_ids_json, '$[0]') AS plan FROM sessions
+           WHERE shop_id=? AND player_id=? AND status='active'
+           AND ((json_extract(metadata_json, '$.resourcePricingConfigId')=json_extract(pricing_config_ids_json, '$[0]')
+             AND (json_extract(metadata_json, '$.resourceId')=? OR (? IS NULL AND json_extract(metadata_json, '$.resourceGroupId')=?)))
+             OR (json_extract(metadata_json, '$.resourcePricingConfigId') IS NULL AND json_extract(metadata_json, '$.resourceId')=?
+              AND json_extract(pricing_config_ids_json, '$[0]')=?)) LIMIT 1`,
+        ).bind(shopId, observation.playerId, resource.id, billable.pricingConfigOverrideId, resourceGroupIdOf(billable),
+          resource.id, billable.pricingConfigOverrideId ?? group.defaultPricingConfigId).first<{plan:string}>();
+        const identityGroupIds = !pinned && group.identityPricingRules?.length
+          ? await playerIdentityGroupIds(db, shopId, observation.playerId, at) : undefined;
+        const planId = (pinned && (!billable.pricingConfigOverrideId || pinned.plan === billable.pricingConfigOverrideId) ? pinned.plan : null)
+          ?? resolveResourcePlanId({ resource: billable, group, identityGroupIds });
         if (!planId || !await db.prepare(
           `SELECT 1 FROM sessions WHERE shop_id = ? AND player_id = ? AND status = 'active'
            AND json_extract(pricing_config_ids_json, '$[0]') = ? LIMIT 1`,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import type { PricingChangeItem } from "@prism/core";
+import type { IdentityPricingRule } from "../../api";
 import { useI18n } from "../../i18n";
 import { billTime } from "../bill-time";
 import { useMerchant, useResource, useStaffApi } from "./shared";
@@ -14,6 +15,7 @@ type Bindings = {
   groups: Record<string, string | null>;
   resources: Record<string, string | null>;
   tables: Record<string, string | null>;
+  groupIdentityPricingRules?: Record<string, IdentityPricingRule[]>;
 };
 export type PricingNames = Names;
 type Names = {
@@ -93,6 +95,14 @@ export function describeItem(item: PricingChangeItem, names: Names, t: Translate
         item.conflicts.removed.length ? t("去掉冲突 {list}", { list: list(item.conflicts.removed) }) : null,
       ].filter(Boolean);
       return t("「{name}」{changes}", { name: item.name, changes: parts.join("，") });
+    }
+    case "identity-binding-changed": {
+      const list = (rules: IdentityPricingRule[]) => rules.length
+        ? rules.map((rule, index) => `${index + 1}. ${rule.identityGroupIds.join(" / ")} → ${plan(rule.pricingConfigId) ?? t("不计费")}`).join("；")
+        : t("无身份组规则");
+      return t("资源组「{name}」身份计费：{from} → {to}", {
+        name: names.groups[item.targetId] ?? item.targetId, from: list(item.from), to: list(item.to),
+      });
     }
     case "binding-changed": {
       const thing = item.target === "group"
@@ -344,6 +354,8 @@ function ChangeItemRow({ item, names }: { item: PricingChangeItem; names: Names 
         </span>
       );
     }
+    case "identity-binding-changed":
+      return <span className="text-xs leading-relaxed text-ink/80">{describeItem(item, names, t)}</span>;
     case "binding-changed": {
       const kindLabel =
         item.target === "group" ? t("资源组") : item.target === "resource" ? t("资源") : t("桌游");
@@ -464,7 +476,10 @@ export function usersOfPlan(bindings: Bindings | null, names: Names, planId: str
   const of = (map: Record<string, string | null> | undefined) =>
     Object.entries(map ?? {}).filter(([, plan]) => plan === planId).map(([id]) => id);
   return {
-    groups: of(bindings?.groups).map((id) => names.groups[id] ?? id),
+    groups: [...new Set([
+      ...of(bindings?.groups),
+      ...Object.entries(bindings?.groupIdentityPricingRules ?? {}).filter(([, rules]) => rules.some((rule) => rule.pricingConfigId === planId)).map(([id]) => id),
+    ])].map((id) => names.groups[id] ?? id),
     resources: of(bindings?.resources).map((id) => names.resources[id] ?? id),
     tables: of(bindings?.tables).map((id) => names.resources[id] ?? id),
   };

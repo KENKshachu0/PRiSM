@@ -244,6 +244,20 @@ async function previewJob(
     ).bind(shop.id, job.id).all<{ name: string }>();
     for (const row of taken.results) errors.push(`目标店铺已有同名身份组「${row.name}」，请先改名或删除后再导入`);
   }
+  if (header.version >= 14 && actual.resource_groups) {
+    for (const [table, path, message] of [
+      ["identity_groups", "identityGroupIds", "资源组计费规则引用的身份组不存在"],
+      ["pricing_configs", "pricingConfigId", "资源组计费规则引用的计费方案不存在"],
+    ] as const) {
+      const invalid = await (c.env.DB as LegacyD1Database).prepare(`SELECT 1 AS invalid FROM shop_data_rows r,
+        json_each(json_extract(r.payload_json, '$.identity_pricing_rules_json')) rule,
+        json_each(${path === "identityGroupIds" ? "json_extract(rule.value, '$.identityGroupIds')" : "json_array(json_extract(rule.value, '$.pricingConfigId'))"}) ref
+        WHERE r.job_id=? AND r.table_name='resource_groups' AND ref.value IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM shop_data_rows named WHERE named.job_id=r.job_id AND named.table_name=? AND json_extract(named.payload_json,'$.id')=ref.value) LIMIT 1`)
+        .bind(job.id, table).first();
+      if (invalid) errors.push(message);
+    }
+  }
   // Indexed staged keys validate relationships without loading the backup into Worker memory.
   const checks: string[] = [],
     messages: string[] = [];

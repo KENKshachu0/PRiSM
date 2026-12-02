@@ -169,6 +169,7 @@ export const platformSchema = [
     name TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     default_pricing_config_id TEXT,
+    identity_pricing_rules_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (shop_id, id)
@@ -515,6 +516,8 @@ export function initializeLocalDatabase(
   if (!reportExcluded) db.run("ALTER TABLE players ADD COLUMN report_excluded INTEGER NOT NULL DEFAULT 0 CHECK (report_excluded IN (0,1))");
   const privacyMode = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='privacy_mode'").get();
   if (!privacyMode) db.run("ALTER TABLE players ADD COLUMN privacy_mode INTEGER NOT NULL DEFAULT 0 CHECK (privacy_mode IN (0,1))");
+  const identityPricing = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('resource_groups') WHERE name='identity_pricing_rules_json'").get();
+  if (!identityPricing) db.run("ALTER TABLE resource_groups ADD COLUMN identity_pricing_rules_json TEXT NOT NULL DEFAULT '[]'");
   const seatOwned = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('table_seats') WHERE name = 'entry_owned'").get();
   if (!seatOwned) db.run("ALTER TABLE table_seats ADD COLUMN entry_owned INTEGER NOT NULL DEFAULT 0");
   db.run("UPDATE device_capabilities SET capability = 'table' WHERE capability = 'mahjong'");

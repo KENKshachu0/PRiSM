@@ -8,9 +8,12 @@ import { DEFAULT_RESOURCE_GROUP_ID } from "./billing.js";
  */
 
 /** Whether the machine row `m` bills: true when it resolves to a plan. */
-export const resourceBilledSql = (m = "m") => `(COALESCE(${m}.pricing_config_override_id,
-  (SELECT g.default_pricing_config_id FROM resource_groups g
-   WHERE g.shop_id=${m}.shop_id AND g.id=COALESCE(${m}.resource_group_id,'${DEFAULT_RESOURCE_GROUP_ID}'))) IS NOT NULL)`;
+export const resourceBilledSql = (m = "m") => `(${m}.pricing_config_override_id IS NOT NULL OR EXISTS(
+  SELECT 1 FROM resource_groups g
+  WHERE g.shop_id=${m}.shop_id AND g.id=COALESCE(${m}.resource_group_id,'${DEFAULT_RESOURCE_GROUP_ID}')
+  AND (g.default_pricing_config_id IS NOT NULL OR EXISTS(
+    SELECT 1 FROM json_each(COALESCE(g.identity_pricing_rules_json,'[]')) r
+    WHERE json_extract(r.value,'$.pricingConfigId') IS NOT NULL))))`;
 
 /**
  * Whether any resource of the shop `shopId` (an SQL expression) bills. Only the
@@ -27,7 +30,7 @@ export const shopBillsSql = (shopId: string) => `EXISTS(SELECT 1 FROM machines m
  */
 export function freeShopStatements<T>(db: { prepare(sql: string): { bind(...values: unknown[]): T } }, shopId: string): T[] {
   return [
-    db.prepare("UPDATE resource_groups SET default_pricing_config_id=NULL WHERE shop_id=?").bind(shopId),
+    db.prepare("UPDATE resource_groups SET default_pricing_config_id=NULL, identity_pricing_rules_json='[]' WHERE shop_id=?").bind(shopId),
     db.prepare("UPDATE machines SET pricing_config_override_id=NULL WHERE shop_id=?").bind(shopId),
   ];
 }

@@ -24,6 +24,7 @@ import type {
 import { buildPricingRelationGraph, isStartablePricingKind, PLACEHOLDER_PRICING_CONFIG_ID, PrismDomainError, type PricingConfig, type Session, type SessionRepository } from "@prism/core";
 import { resolveResourcePlanId, resourceGroupIdOf } from "./billing.js";
 import { findBillableResource, findResourceGroup } from "./repository.js";
+import { playerIdentityGroupIds } from "./identity-groups.js";
 
 /** What a start names: a resource's plan, or a plan. */
 export type BillingTarget = {
@@ -69,7 +70,7 @@ export type ResourcePlanRules = {
 
 export type ResourceBilling = {
   /** The resource's plan, or null when it is free. */
-  planOf(resourceId: string): Promise<string | null>;
+  planOf(resourceId: string, playerId?: string): Promise<string | null>;
   preview(input: BillingTarget): Promise<ResourceBillingPreview>;
   activate(input: BillingTarget & {
     expectedRevision?: string;
@@ -116,28 +117,42 @@ export function createResourceBilling(dependencies: {
     changed,
     at: dependencies.now(),
   });
-  async function bindingOf(resourceId: string) {
+  async function bindingOf(resourceId: string, playerId?: string) {
     const resource = await findBillableResource(dependencies.db, dependencies.shopId, resourceId);
     if (!resource) throw new PrismDomainError("没有找到这个资源", "DEVICE_NOT_FOUND");
     const group = await findResourceGroup(dependencies.db, dependencies.shopId, resourceGroupIdOf(resource));
-    const planId = resolveResourcePlanId({ resource, group });
+    const groupId = resourceGroupIdOf(resource);
+    const active = playerId ? await dependencies.sessions.findActiveByPlayerId(playerId) : [];
+    const pinned = active.find(session => session.pricingConfigId &&
+      (!resource.pricingConfigOverrideId || session.pricingConfigId === resource.pricingConfigOverrideId) &&
+      ((session.metadata?.resourcePricingConfigId === session.pricingConfigId &&
+        (session.metadata?.resourceId === resourceId || (!resource.pricingConfigOverrideId && session.metadata?.resourceGroupId === groupId))) ||
+       // Old resource sessions predate the explicit primary-plan pin. Only the
+       // exact resource and its ordinary binding are safe to recognize.
+       (!session.metadata?.resourcePricingConfigId && session.metadata?.resourceId === resourceId &&
+        session.pricingConfigId === (resource.pricingConfigOverrideId ?? group?.defaultPricingConfigId))));
+    const identityGroupIds = !pinned && playerId && group?.identityPricingRules?.length
+      ? await playerIdentityGroupIds(dependencies.db, dependencies.shopId, playerId, dependencies.now()) : undefined;
+    // Validate the group even when a running session pins this resource's price.
+    const selected = resolveResourcePlanId({ resource, group, identityGroupIds });
+    const planId = pinned?.pricingConfigId ?? selected;
     const source: ResourcePlanRules["source"] = resource.pricingConfigOverrideId
       ? { kind: "resource" }
       : { kind: "group", groupName: group!.name };
-    return { planId, source };
+    return { planId, source, groupId };
   }
 
-  const planOf = async (resourceId: string) => (await bindingOf(resourceId)).planId;
+  const planOf = async (resourceId: string, playerId?: string) => (await bindingOf(resourceId, playerId)).planId;
 
   /** Starting or previewing a free resource is a caller's mistake: it has nothing to start. */
-  async function billedPlanOf(resourceId: string) {
-    const planId = await planOf(resourceId);
+  async function billedPlanOf(resourceId: string, playerId?: string) {
+    const planId = await planOf(resourceId, playerId);
     if (!planId) throw new PrismDomainError("这里不计费，无需确认", "RESOURCE_NOT_BILLED");
     return planId;
   }
 
   async function activeSession(input: { resourceId: string; playerId: string }) {
-    const pricingConfigId = await planOf(input.resourceId);
+    const pricingConfigId = await planOf(input.resourceId, input.playerId);
     if (!pricingConfigId) return null;
     // A player already billing this plan is the common case, and needs no catalog to tell.
     const active = await dependencies.sessions.findActiveByPlayerId(input.playerId);
@@ -148,12 +163,12 @@ export function createResourceBilling(dependencies: {
 
   /** A start names what it bills; a resource named must have a plan. */
   async function assertTarget(target: BillingTarget) {
-    if (target.resourceId) await billedPlanOf(target.resourceId);
+    if (target.resourceId) await billedPlanOf(target.resourceId, target.playerId);
     else if (!target.pricingConfigId) throw new PrismDomainError("请选择计费方案或资源", "PRICING_TARGET_REQUIRED");
   }
 
   const targetPlanOf = (target: BillingTarget) => {
-    if (target.resourceId) return billedPlanOf(target.resourceId);
+    if (target.resourceId) return billedPlanOf(target.resourceId, target.playerId);
     if (target.pricingConfigId) return Promise.resolve(target.pricingConfigId);
     throw new PrismDomainError("请选择计费方案或资源", "PRICING_TARGET_REQUIRED");
   };
@@ -183,7 +198,7 @@ export function createResourceBilling(dependencies: {
         started: transition.started,
         stopped: transition.stopped,
         kept: transition.kept,
-        revision: transition.revision,
+        revision: input.resourceId ? JSON.stringify([transition.revision, pricingConfigId]) : transition.revision,
       };
     },
 
@@ -205,11 +220,22 @@ export function createResourceBilling(dependencies: {
         const pricingConfigId = await targetPlanOf(input);
         // A session started for a resource remembers it: a table seat ends
         // the waiting session on getting up only when it was started for that table.
-        const metadata = input.resourceId ? { ...input.metadata, resourceId: input.resourceId } : input.metadata;
+        const binding = input.resourceId ? await bindingOf(input.resourceId, input.playerId) : null;
+        const metadata = input.resourceId ? { ...input.metadata, resourceId: input.resourceId,
+          ...(binding?.source.kind === "group" ? { resourceGroupId: binding.groupId } : {}),
+          resourcePricingConfigId: pricingConfigId } : input.metadata;
+        let expectedRevision = input.expectedRevision;
+        if (input.resourceId && expectedRevision !== undefined) {
+          let parts: unknown;
+          try { parts = JSON.parse(expectedRevision); } catch { /* Refuse stale or malformed confirmations. */ }
+          if (!Array.isArray(parts) || parts.length !== 2 || typeof parts[0] !== "string" || parts[1] !== pricingConfigId)
+            throw new PrismDomainError("计费状态已变化，请重新确认", "PRICING_STATE_REVISION_MISMATCH");
+          expectedRevision = parts[0];
+        }
         const result = await dependencies.pricingSessions.activate({
           playerId: input.playerId,
           pricingConfigId,
-          ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
           ...(input.label ? { label: input.label } : {}),
           ...(metadata ? { metadata } : {}),
           ...(input.resourceId ? { resourceId: input.resourceId } : {}),
@@ -219,7 +245,7 @@ export function createResourceBilling(dependencies: {
     },
 
     async rulesOf(input) {
-      const binding = await bindingOf(input.resourceId);
+      const binding = await bindingOf(input.resourceId, input.playerId);
       const planId = input.pricingConfigId ?? binding.planId;
       const source = input.pricingConfigId && input.pricingConfigId !== binding.planId ? { kind: "resource" as const } : binding.source;
       if (!planId || await unpriced(input.playerId)) return null;
@@ -248,7 +274,7 @@ export function createResourceBilling(dependencies: {
     activeSession,
 
     async admits(input) {
-      return !(await planOf(input.resourceId)) || !!(await activeSession(input));
+      return !(await planOf(input.resourceId, input.playerId)) || !!(await activeSession(input));
     },
   };
 }

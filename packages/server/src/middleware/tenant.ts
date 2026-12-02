@@ -285,7 +285,7 @@ export function createShopDependencies(input: {
   const dueChanges = () => applyDuePricingChanges({ db: input.db, env: input.env ?? ({ DB: input.db } as Env), shopId }, now());
   const resourceBilling: typeof billingByResource = {
     ...billingByResource,
-    planOf: async (resourceId) => (await dueChanges(), billingByResource.planOf(resourceId)),
+    planOf: async (resourceId, playerId) => (await dueChanges(), billingByResource.planOf(resourceId, playerId)),
     preview: async (target) => (await dueChanges(), billingByResource.preview(target)),
     activate: async (target) => (await dueChanges(), billingByResource.activate(target)),
     rulesOf: async (target) => (await dueChanges(), billingByResource.rulesOf(target)),

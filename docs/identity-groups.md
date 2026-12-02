@@ -1,4 +1,4 @@
-# 身份组与启动器游戏的开放范围
+# 身份组、资源组价格与启动器游戏的开放范围
 
 ## 身份组
 
@@ -15,7 +15,11 @@
 | --- | --- |
 | `GET /api/v1/shops/:shopCode/staff/identity-groups` | `{ identityGroups: [{ id, name, assets: [{ type, code }] }] }` |
 | `PUT .../identity-groups/:id` | `{ name, assets }`；名称 1–40 字且店内唯一（`409 IDENTITY_GROUP_NAME_TAKEN`），资产 1–50 个且必须存在 |
-| `DELETE .../identity-groups/:id` | 仍被某台机台的游戏引用时 `409 IDENTITY_GROUP_IN_USE`，提示引用它的资源 |
+| `DELETE .../identity-groups/:id` | 仍被机台游戏、资源组计费规则或待生效调价规则引用时 `409 IDENTITY_GROUP_IN_USE`，提示引用位置 |
+
+## 资源组身份价格
+
+身份组也可用于资源组选择计费方案：每条规则选择一个或多个身份组与一个方案，按顺序第一条命中生效，最后以「所有人」方案回退。匹配只判断资格、不扣资产；可用带有效期的月卡资产建立会员身份组，选择会员价格方案。资格不等于资源访问限制，方案只保存价格而不保存身份条件。已开始的计费不会因资产到期或新增会员身份自动换价。具体契约与边界见[资源与资源组](resources.md#按身份组选择价格)。
 
 ## 游戏配置
 

@@ -2,7 +2,8 @@
  * Which plan a resource bills, if any.
  *
  * The rule is small and total: a resource's own override wins, otherwise its
- * group's plan applies. Every resource is in a group; one without a group of
+ * group's first matching identity rule applies, then its everyone fallback.
+ * Every resource is in a group; one without a group of
  * its own is in the shop's default group, which is stored and priced like any
  * other. An override replaces the group's plan rather than adding to it:
  * whether two plans run together is a question for the plans' `requires`, not
@@ -11,7 +12,8 @@
  * billing switch and no default plan; a shop bills exactly where it assigned
  * plans.
  */
-import { PrismDomainError } from "@prism/core";
+import { PrismDomainError, type IdentityPricingRule } from "@prism/core";
+export type { IdentityPricingRule } from "@prism/core";
 
 /** The id of the group every resource without one belongs to. */
 export const DEFAULT_RESOURCE_GROUP_ID = "default";
@@ -23,6 +25,8 @@ export type ResourceGroup = {
   enabled: boolean;
   /** Null for a group whose resources are free. */
   defaultPricingConfigId: string | null;
+  /** First matching row wins, before the everyone fallback. */
+  identityPricingRules?: IdentityPricingRule[];
   isDefault: boolean;
 };
 
@@ -43,9 +47,14 @@ export function resolveResourcePlanId(input: {
   resource: BillableResource;
   /** The resource's group, as `resourceGroupIdOf` names it; null when it is gone. */
   group: ResourceGroup | null;
+  identityGroupIds?: ReadonlySet<string>;
 }): string | null {
   const { resource, group } = input;
   if (!group) throw new PrismDomainError("所属的资源组不存在，请联系店员", "RESOURCE_GROUP_NOT_FOUND");
   if (!group.enabled) throw new PrismDomainError("该区域暂停使用，请联系店员", "RESOURCE_GROUP_DISABLED");
-  return resource.pricingConfigOverrideId ?? group.defaultPricingConfigId;
+  if (resource.pricingConfigOverrideId) return resource.pricingConfigOverrideId;
+  const rule = group.identityPricingRules?.find((row) =>
+    row.identityGroupIds.some((id) => input.identityGroupIds?.has(id)),
+  );
+  return rule ? rule.pricingConfigId : group.defaultPricingConfigId;
 }

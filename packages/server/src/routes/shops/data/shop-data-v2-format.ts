@@ -16,7 +16,7 @@ export const extraSchema = [
  machine_geo INTEGER NOT NULL CHECK(machine_geo IN (0,1)),entry_pricing_ids_json TEXT NOT NULL,bot_contact TEXT NOT NULL,identity_binding_required INTEGER NOT NULL CHECK(identity_binding_required IN (0,1)),PRIMARY KEY(shop_id))`,
   `CREATE TABLE IF NOT EXISTS resource_groups (
  shop_id TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
- default_pricing_config_id TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(shop_id,id))`,
+ default_pricing_config_id TEXT,identity_pricing_rules_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(shop_id,id))`,
   `CREATE TABLE IF NOT EXISTS machines (
  shop_id TEXT NOT NULL,id TEXT NOT NULL,public_id TEXT NOT NULL,name TEXT NOT NULL,
  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
@@ -309,7 +309,7 @@ const v2BusinessTables = [
   "checkout_report_states",
 ] as const;
 export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable | "cashier_payments";
-/** The tables the current format (v13) carries; export writes exactly these. */
+/** The tables the current format (v14) carries; export writes exactly these. */
 export const currentTablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? fullBusinessTables : fullConfigurationTables;
 const v7TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
@@ -388,7 +388,9 @@ const v11PlayerCheckouts: TableSchema = {
   enums: schemas.player_checkouts.enums.filter((e) => !e.column.startsWith("cashier_")),
 };
 const v11Legacy = buildSchemas(["cashier_payments", "checkout_report_states"], v11LegacySchema);
-const v11Schemas = { ...schemas, cashier_payments: v11Legacy.cashier_payments, checkout_report_states: v11Legacy.checkout_report_states, player_checkouts: v11PlayerCheckouts };
+const v13Schemas = { ...schemas, resource_groups: { ...schemas.resource_groups,
+  columns: schemas.resource_groups.columns.filter((column) => column.name !== "identity_pricing_rules_json") } };
+const v11Schemas = { ...v13Schemas, cashier_payments: v11Legacy.cashier_payments, checkout_report_states: v11Legacy.checkout_report_states, player_checkouts: v11PlayerCheckouts };
 const v4Operations = buildSchemas(["device_operations"], v4OperationSchema).device_operations;
 const v5Events = buildSchemas(["device_events"], v5EventSchema).device_events;
 const v6Seat = buildSchemas(["mahjong_seats"], v6SeatSchema).mahjong_seats;
@@ -407,10 +409,12 @@ v3Schemas.device_events = v5Events;
 const v2Schemas = buildSchemas([...v2BusinessTables, "cashier_payments"], [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema]);
 v2Schemas.player_checkouts = v11PlayerCheckouts;
 
-export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
+export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
 export function schemasFor(version: FormatVersion): Record<FullTable, TableSchema> {
-  return version >= 12
+  return version >= 14
     ? schemas
+    : version >= 12
+    ? v13Schemas
     : version >= 9
     ? v11Schemas
     : version === 8
@@ -452,7 +456,7 @@ export function importColumns(table: FullTable, version: FormatVersion): string[
 export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13), z.literal(14)]),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -500,7 +504,7 @@ export function fullTables(header: FullHeader): readonly FullTable[] {
   }
   return tables;
 }
-export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 13): string[] {
+export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 14): string[] {
   const errors: string[] = [],
     schema = schemasFor(version)[table];
   const columns = schema.columns
@@ -538,6 +542,15 @@ export function validateRows(table: FullTable, rows: DataRow[], version: FormatV
     for (const rule of schema.enums)
       if (row[rule.column] !== null && !rule.values.includes(row[rule.column] as string | number))
         errors.push(`${table}.${rule.column} 值无效`);
+    if (table === "resource_groups" && version >= 14) {
+      try {
+        const rule = z.object({ identityGroupIds: z.array(z.string().min(1)).min(1), pricingConfigId: z.string().min(1).nullable() }).strict();
+        if (!z.array(rule).safeParse(JSON.parse(String(row.identity_pricing_rules_json))).success)
+          errors.push("资源组身份计费规则格式无效");
+      } catch {
+        errors.push("资源组身份计费规则格式无效");
+      }
+    }
     if (table === "account_links") {
       const identity = z.object({ provider: z.string().min(1), subject: z.string().min(1) }).strict();
       const binding = identity.extend({
