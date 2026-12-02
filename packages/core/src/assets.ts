@@ -324,13 +324,17 @@ function applyExtendTimeGrant(
   now: Date,
   amount: number,
 ): void {
-  if (!grant.durationMs || grant.durationMs <= 0) {
-    throw new PrismDomainError("Extend-time asset grant requires a positive duration.", "INVALID_ASSET_GRANT_DURATION");
+  const durationMs = grant.durationMs;
+  if (typeof durationMs !== "number" || !Number.isSafeInteger(durationMs) || durationMs <= 0) {
+    throw new PrismDomainError("Extend-time asset grant requires a positive integer duration.", "INVALID_ASSET_GRANT_DURATION");
   }
 
-  const target = holdings
-    .filter((asset) => asset.assetType === grant.assetType && asset.assetCode === grant.assetCode)
-    .sort((a, b) => getTime(b.expiresAt ?? null) - getTime(a.expiresAt ?? null))[0];
+  const matching = holdings.filter((asset) =>
+    asset.assetType === grant.assetType && asset.assetCode === grant.assetCode && asset.quantity > 0);
+  // A time-limited renewal must never turn a permanent entitlement into one
+  // that expires. Depleted holdings are history, not renewal targets.
+  if (matching.some((asset) => !asset.expiresAt)) return;
+  const target = matching.sort((a, b) => getTime(b.expiresAt ?? null) - getTime(a.expiresAt ?? null))[0];
 
   if (!target) {
     const base = grant.activeAt ?? now;
@@ -340,13 +344,21 @@ function applyExtendTimeGrant(
       assetCode: grant.assetCode,
       quantity: amount,
       activeAt: grant.activeAt ?? now,
-      expiresAt: new Date(base.getTime() + grant.durationMs),
+      expiresAt: extendAssetExpiry(base, durationMs),
     });
     return;
   }
 
   const base = target.expiresAt && target.expiresAt > now ? target.expiresAt : now;
-  target.expiresAt = new Date(base.getTime() + grant.durationMs);
+  target.expiresAt = extendAssetExpiry(base, durationMs);
+}
+
+function extendAssetExpiry(base: Date, durationMs: number): Date {
+  const expiresAt = new Date(base.getTime() + durationMs);
+  if (!Number.isFinite(expiresAt.getTime())) {
+    throw new PrismDomainError("Asset expiration is outside the supported date range.", "INVALID_ASSET_GRANT_DURATION");
+  }
+  return expiresAt;
 }
 
 function canStackAsset(asset: AssetHolding, grant: AssetGrant): boolean {
