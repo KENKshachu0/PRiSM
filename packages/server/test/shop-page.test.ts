@@ -970,7 +970,13 @@ it("manages a shop-wide model as owner, redacts and retains its key, and keeps s
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }), env);
     const model = { endpoint: "https://model.example/v1/chat/completions", model: "vision", apiKey: "secret" };
-    const normalizedModel = { endpoint: "https://model.example/v1", model: "vision", apiKey: "secret" };
+    const normalizedModel = {
+      endpoint: "https://model.example/v1",
+      model: "vision",
+      apiKey: "secret",
+      maxTokens: 32768,
+      contextWindow: 262144,
+    };
     expect((await request("model", "PUT", { model })).status).toBe(200);
     const read = await request("model");
     const text = await read.text();
