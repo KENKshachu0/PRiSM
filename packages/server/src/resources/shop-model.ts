@@ -48,15 +48,49 @@ export function resolveModelsUrl(endpoint: string): string {
   return `${resolveModelApiBase(endpoint)}/models`;
 }
 
+export const DEFAULT_SHOP_MODEL_MAX_TOKENS = 32768;
+export const MIN_SHOP_MODEL_MAX_TOKENS = 256;
+export const MAX_SHOP_MODEL_MAX_TOKENS = 262144;
+
+export const DEFAULT_SHOP_MODEL_CONTEXT_WINDOW = 262144;
+export const MIN_SHOP_MODEL_CONTEXT_WINDOW = 1024;
+export const MAX_SHOP_MODEL_CONTEXT_WINDOW = 2097152;
+
+export const shopModelMaxTokensSchema = z.number()
+  .int("最大输出 Token 必须为整数")
+  .min(MIN_SHOP_MODEL_MAX_TOKENS, `最大输出 Token 不能少于 ${MIN_SHOP_MODEL_MAX_TOKENS}`)
+  .max(MAX_SHOP_MODEL_MAX_TOKENS, `最大输出 Token 不能超过 ${MAX_SHOP_MODEL_MAX_TOKENS}`);
+
+export const shopModelContextWindowSchema = z.number()
+  .int("上下文窗口必须为整数")
+  .min(MIN_SHOP_MODEL_CONTEXT_WINDOW, `上下文窗口不能少于 ${MIN_SHOP_MODEL_CONTEXT_WINDOW}`)
+  .max(MAX_SHOP_MODEL_CONTEXT_WINDOW, `上下文窗口不能超过 ${MAX_SHOP_MODEL_CONTEXT_WINDOW}`);
+
+export function resolveShopModelContextWindow(contextWindow?: number): number {
+  return contextWindow ?? DEFAULT_SHOP_MODEL_CONTEXT_WINDOW;
+}
+
+export function resolveShopModelMaxTokens(maxTokens?: number, contextWindow?: number): number {
+  const raw = maxTokens ?? DEFAULT_SHOP_MODEL_MAX_TOKENS;
+  return contextWindow === undefined ? raw : Math.min(raw, contextWindow);
+}
+
 export const modelEndpointSchema = z.string().trim().url("请输入有效的 HTTPS 接口地址").max(2000)
   .refine(isSafeModelUrl, "接口地址必须为公网 HTTPS 地址，且不能包含账号密码或查询参数")
   .transform(normalizeModelEndpoint);
 
-export const shopModelSchema = z.object({
+export const shopModelBaseSchema = z.object({
   endpoint: modelEndpointSchema,
   model: z.string().trim().min(1, "请填写或选择模型名称").max(200),
   apiKey: z.string().trim().min(1, "请填写 API Key").max(4000),
+  maxTokens: shopModelMaxTokensSchema.optional(),
+  contextWindow: shopModelContextWindowSchema.optional(),
 });
+
+export const shopModelSchema = shopModelBaseSchema.refine(
+  (value) => resolveShopModelMaxTokens(value.maxTokens) <= resolveShopModelContextWindow(value.contextWindow),
+  { message: "最大输出 Token 不能超过上下文窗口", path: ["maxTokens"] },
+);
 
 export async function readShopModel(db: D1DatabaseLike, shopId: string) {
   const row = await db.prepare("SELECT value_json FROM app_settings WHERE shop_id=? AND key=?")
@@ -166,7 +200,10 @@ export async function completeShopModel(
   const url = resolveChatCompletionsUrl(config.endpoint);
   const body: Record<string, unknown> = {
     model: config.model,
-    max_tokens: options.maxTokens ?? 1200,
+    max_tokens: resolveShopModelMaxTokens(
+      options.maxTokens ?? config.maxTokens,
+      resolveShopModelContextWindow(config.contextWindow),
+    ),
     messages,
   };
   if (options.temperature !== undefined) {
@@ -301,7 +338,10 @@ export async function testShopModel(config: ShopModel): Promise<ShopModelTestRes
       },
       body: JSON.stringify({
         model: config.model,
-        max_tokens: 512,
+        max_tokens: resolveShopModelMaxTokens(
+          config.maxTokens,
+          resolveShopModelContextWindow(config.contextWindow),
+        ),
         messages: [{ role: "user", content: "Reply with OK only." }],
       }),
     });

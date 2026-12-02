@@ -230,9 +230,23 @@ describe("editing a shop's setup is an event", () => {
     const model = { endpoint: "https://ai.example/v1", model: "reader", apiKey: "sk-very-secret" };
     expect((await call("PUT", `${shop}/staff/model`, { model })).status).toBe(200);
     expect(one().name).toBe("model_settings.updated");
+    expect((await call("GET", `${shop}/staff/model`)).body.model).toEqual({
+      endpoint: "https://ai.example/v1",
+      model: "reader",
+      apiKey: "",
+      maxTokens: 32768,
+      contextWindow: 262144,
+    });
     // Sent without the key, the stored one is kept: nothing changed.
     expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "" } })).status).toBe(200);
     expect(told()).toEqual([]);
+    expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "", maxTokens: 65536, contextWindow: 131072 } })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改设置「大模型」：最大输出 Token 32768 → 65536、上下文窗口 262144 → 131072"]);
+    expect((await call("GET", `${shop}/staff/model`)).body.model).toMatchObject({
+      maxTokens: 65536,
+      contextWindow: 131072,
+    });
+    expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "", maxTokens: 65536, contextWindow: 32768 } })).status).toBe(422);
     expect((await call("PUT", `${shop}/staff/model`, { model: { ...model, apiKey: "sk-another-secret" } })).status).toBe(200);
     expect(lines(one())).toEqual(["修改设置「大模型」：接口密钥 *** → ***"]);
     expect((await call("PUT", `${shop}/staff/model`, { model: null })).status).toBe(200);

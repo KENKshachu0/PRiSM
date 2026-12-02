@@ -4303,5 +4303,12 @@
   "设备运维": "Device operator",
   "机台、门锁、节点、HA 连接的配置与遥控，以及查看操作日志。": "Configure and operate cabinets, doors, nodes, and HA connections, plus view audit logs.",
   "全权店长": "Shop manager",
-  "除负责人专属设置外的全部日常经营与配置权限。": "All operational and configuration permissions except owner-only shop settings."
+  "除负责人专属设置外的全部日常经营与配置权限。": "All operational and configuration permissions except owner-only shop settings.",
+  "最大输出 Token": "Max output tokens",
+  "默认 {defaultValue}。思考型模型会将思考过程与正文计入同一输出上限，如遇输出被截断可适当调大（范围 {min} – {max}）。": "Default {defaultValue}. Reasoning models share this output limit with thinking tokens—increase it if responses are truncated (range {min}–{max}).",
+  "最大输出 Token 必须为 {min} – {max} 之间的整数": "Max output tokens must be an integer between {min} and {max}",
+  "上下文窗口": "Context window",
+  "默认 {defaultValue}（256K），填写该模型支持的总上下文 Token 上限（范围 {min} – {max}）。": "Default {defaultValue} (256K). Set the model's total context token limit (range {min}–{max}).",
+  "上下文窗口必须为 {min} – {max} 之间的整数": "Context window must be an integer between {min} and {max}",
+  "最大输出 Token 不能超过上下文窗口": "Max output tokens cannot exceed the context window"
 }

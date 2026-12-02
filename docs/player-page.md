@@ -331,7 +331,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 ### 商店转账凭证智能审核
 
-店主在「店铺设置 → 大模型」配置店铺共用的多模态模型 HTTPS 接口地址（填写服务商根地址或 `/v1` 路径即可，服务端自动规范化并拼接 `/chat/completions` 与 `/models`，兼容完整 completions 地址）、模型名称和 API Key，并支持直接获取服务商模型列表进行选择及一键快速测试连接；在线商店管理凭证审核开关、收款方关键词和凭证识别测试。密钥只在服务端保存，读取配置不返回密钥；编辑时密钥留空保留原值（更换接口域名时须重新填写密钥），关闭审核不删除共用连接，移除连接需在设置中确认移除。模型须支持 `messages` 中的 `image_url` 数据 URL 和纯 JSON 文本输出。图片会发送给该服务商。
+店主在「店铺设置 → 大模型」配置店铺共用的多模态模型 HTTPS 接口地址（填写服务商根地址或 `/v1` 路径即可，服务端自动规范化并拼接 `/chat/completions` 与 `/models`，兼容完整 completions 地址）、模型名称、API Key、上下文窗口（`contextWindow`，默认 `262144` 即 256K，范围 `1024`–`2097152`，提供 `32K`/`64K`/`128K`/`256K`/`1M` 快捷档位）和最大输出 Token（`maxTokens`，默认 `32768` 即 32K，范围 `256`–`262144`，且不得超过上下文窗口，提供 `8K`/`16K`/`32K`/`64K`/`128K` 快捷档位），并支持直接获取服务商模型列表进行选择及一键快速测试连接；在线商店管理凭证审核开关、收款方关键词和凭证识别测试。密钥只在服务端保存，读取配置不返回密钥；编辑时密钥留空保留原值（更换接口域名时须重新填写密钥），关闭审核不删除共用连接，移除连接需在设置中确认移除。模型须支持 `messages` 中的 `image_url` 数据 URL 和纯 JSON 文本输出。图片会发送给该服务商。
 
 支付时间按**店铺时区**解析，与服务端当前时间比较。店铺时区取自店铺资料（`store.profile.timeZone`，随店铺位置自动设置，缺省 `Asia/Shanghai`）。购买接口不接收客户端的时区或时间，也不需要 GPS 或定位权限：谁能指定时区，谁就能让旧付款看起来像刚付的。代价是支付截图按其他时区显示时间的玩家（例如身在异地、手机时区与店铺不同）会因时间不符被拒，需联系 staff。
 
@@ -339,7 +339,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 
 模型同时核对订单号与支付时间是否匹配，返回 `orderNumberTime: "match" | "mismatch" | "none"`，且服务端也会按平台规则直接提取订单号内嵌的北京时间（`Asia/Shanghai`）下单日期做硬校验：支付宝订单号取开头 8 位 `YYYYMMDD`，微信支付订单号取第 11–18 位 `YYYYMMDD`。服务端先将店铺时区的支付时间换算为北京时间再比对，仅允许同一天或跨午夜短时支付（订单号为前一天且北京支付时间在凌晨 `01:00` 之前）；次日白天/下午支付、相差两天及以上或订单号日期晚于支付日期一律拒绝。认不出日期格式时回退到模型的 `orderNumberTime` 判断；模型漏填仍按信息不完整处理。这项核对不改变 `paymentTime`，它仍只取截图上显示的时间。
 
-提示词将 SynthID 检测前置为第一步，要求模型保持推理简短并在具备可实际调用的 SynthID 检测能力时（例如接口背后接的是带该工具的网页版反代）必须先执行检测再输出 JSON，返回 `synthid: "detected" | "not_detected" | "unavailable"`。只有 `detected` 拒绝发货；没有能力、调用失败、漏填或填了其他值都按 `unavailable` 放行。服务端无法核实模型是否真的调用过工具，`not_detected` 不能证明图片不是生成的。为兼容思考型模型（其 `reasoning_content` 与正文共用输出上限），凭证审核请求的输出上限为 `max_tokens: 8192`（快速连通测试为 `512`）；模型可能先调用工具或推理再回答，因此单张凭证的模型超时为 90 秒，下单持有的玩家资产锁为 150 秒，两端凭证提交的审核等待超时为 120 秒。
+提示词将 SynthID 检测前置为第一步，要求模型保持推理简短并在具备可实际调用的 SynthID 检测能力时（例如接口背后接的是带该工具的网页版反代）必须先执行检测再输出 JSON，返回 `synthid: "detected" | "not_detected" | "unavailable"`。只有 `detected` 拒绝发货；没有能力、调用失败、漏填或填了其他值都按 `unavailable` 放行。服务端无法核实模型是否真的调用过工具，`not_detected` 不能证明图片不是生成的。为兼容思考型模型（其 `reasoning_content` 与正文共用输出上限），凭证审核与快速连通测试均使用店铺配置的 `maxTokens`（缺省为 `32768`，范围 `256`–`262144`，受店铺配置的 `contextWindow` 上限约束，缺省为 `262144`）；模型可能先调用工具或推理再回答，因此单张凭证的模型超时为 90 秒，下单持有的玩家资产锁为 150 秒，两端凭证提交的审核等待超时为 120 秒。
 
 模型同时检查金额、订单号、支付时间等区域的可见篡改迹象，返回 `tampering: "none" | "suspected" | "uncertain"`。`none` 仅表示未发现可见迹象，不能证明真实；疑似篡改或明确无法判断时拒绝自动发货，转联系 staff。正常主题、字体差异、压缩或系统隐藏状态栏本身不应作为篡改证据。
 
@@ -350,7 +350,7 @@ Alert 动作支持 `refresh` 和 `settings`。iOS 的设置动作打开系统应
 部署前应用 `0073_payment_proof_verification.sql`，本地 SQLite schema 同步建表。模型连接直接保存为店铺级 `ai.model`，不保留本轮开发过程中的中间配置格式或字段。未显式设置审核开关时，配置模型默认启用审核；显式关闭后不影响其他模型功能。启用审核但连接缺失时拒绝购买，不降级直接发货。截图来自玩家，模型识别不能证明转账真实到账。
 
 
-店铺级模型接口为 `GET /staff/model`、`PUT /staff/model`、`POST /staff/model/models` 与 `POST /staff/model/test`（店主权限）。读接口只返回规范化后的基础地址、模型名和空密钥；写接口接受 `{ model: { endpoint, model, apiKey } | null }` 并自动去除尾部 `/chat/completions` 与 `/models`。密钥留空保留已保存密钥，首次保存必须提供密钥。`POST /staff/model/models` 与 `POST /staff/model/test` 接受当前表单中的接口地址、模型名与可选密钥（仅在同一接口域名下才允许复用已保存密钥），分别用于拉取 OpenAI 兼容 `/models` 列表和执行轻量连通性测试。各功能在服务端调用 `readShopModel(db, shopId)`、`completeShopModel(config, messages)` 共用连接，保持各功能自己的系统提示词和输出校验。在线商店接口使用独立的 `proofVerificationEnabled` 布尔值，不再读写连接密钥。
+店铺级模型接口为 `GET /staff/model`、`PUT /staff/model`、`POST /staff/model/models` 与 `POST /staff/model/test`（店主权限）。读接口只返回规范化后的基础地址、模型名、空密钥及生效的 `maxTokens`（默认 `32768`）与 `contextWindow`（默认 `262144`）；写接口接受 `{ model: { endpoint, model, apiKey, maxTokens?, contextWindow? } | null }` 并自动去除尾部 `/chat/completions` 与 `/models`，其中 `maxTokens` 为 `256`–`262144` 的整数（缺省保留原值或默认 `32768`），`contextWindow` 为 `1024`–`2097152` 的整数（缺省保留原值或默认 `262144`），且要求 `maxTokens <= contextWindow`。密钥留空保留已保存密钥，首次保存必须提供密钥。`POST /staff/model/models` 与 `POST /staff/model/test` 接受当前表单中的接口地址、模型名、可选 `maxTokens` / `contextWindow` 与可选密钥（仅在同一接口域名下才允许复用已保存密钥），分别用于拉取 OpenAI 兼容 `/models` 列表和执行轻量连通性测试。各功能在服务端调用 `readShopModel(db, shopId)`、`completeShopModel(config, messages)` 共用连接，保持各功能自己的系统提示词和输出校验。在线商店接口使用独立的 `proofVerificationEnabled` 布尔值，不再读写连接密钥。
 
 #### 收款方关键词与后台测试
 

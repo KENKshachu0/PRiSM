@@ -5,11 +5,18 @@ import { readProofRecipients, proofRecipientsSchema, PROOF_RECIPIENTS_KEY, proof
 import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
 import {
+  DEFAULT_SHOP_MODEL_CONTEXT_WINDOW,
+  DEFAULT_SHOP_MODEL_MAX_TOKENS,
   listShopModels,
   modelEndpointSchema,
   readShopModel,
+  resolveShopModelContextWindow,
+  resolveShopModelMaxTokens,
   SHOP_MODEL_KEY,
   ShopModelError,
+  shopModelBaseSchema,
+  shopModelContextWindowSchema,
+  shopModelMaxTokensSchema,
   shopModelSchema,
   testShopModel,
 } from "../../resources/shop-model.js";
@@ -71,12 +78,22 @@ staffRouter.get("/model", async (c) => {
   const shop = getShop(c);
   await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置");
   const model = await readShopModel(c.env.DB, shop.id);
-  return c.json({ model: model ? { endpoint: model.endpoint, model: model.model, apiKey: "" } : null });
+  return c.json({
+    model: model
+      ? {
+          endpoint: model.endpoint,
+          model: model.model,
+          apiKey: "",
+          maxTokens: resolveShopModelMaxTokens(model.maxTokens, resolveShopModelContextWindow(model.contextWindow)),
+          contextWindow: resolveShopModelContextWindow(model.contextWindow),
+        }
+      : null,
+  });
 });
 staffRouter.put("/model", async (c) => {
   const shop = getShop(c);
   const principal = await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置", { ensureStaffRow: true });
-  const body = z.object({ model: shopModelSchema.extend({ apiKey: z.string().trim().max(4000) }).nullable() }).parse(await c.req.json());
+  const body = z.object({ model: shopModelBaseSchema.extend({ apiKey: z.string().trim().max(4000) }).nullable() }).parse(await c.req.json());
   const stored = await readConfigRow(c.env.DB, shop.id, "shop_setting", { key: SHOP_MODEL_KEY });
   const effects: Array<ConfigEffect | null> = [];
   if (!body.model) {
@@ -86,7 +103,12 @@ staffRouter.put("/model", async (c) => {
     effects.push(await configRemoval(c.env.DB, shop.id, "shop_setting", { key: SHOP_MODEL_KEY }, appSettingName(SHOP_MODEL_KEY)));
   } else {
     const existing = await readShopModel(c.env.DB, shop.id);
-    const model = shopModelSchema.parse({ ...body.model, apiKey: body.model.apiKey || existing?.apiKey });
+    const model = shopModelSchema.parse({
+      ...body.model,
+      apiKey: body.model.apiKey || existing?.apiKey,
+      maxTokens: body.model.maxTokens ?? existing?.maxTokens ?? DEFAULT_SHOP_MODEL_MAX_TOKENS,
+      contextWindow: body.model.contextWindow ?? existing?.contextWindow ?? DEFAULT_SHOP_MODEL_CONTEXT_WINDOW,
+    });
     effects.push(await settingEffect(c.env.DB, shop.id, SHOP_MODEL_KEY, model));
   }
   await commitConfig({
@@ -137,6 +159,8 @@ staffRouter.post("/model/test", async (c) => {
     endpoint: modelEndpointSchema.optional(),
     model: z.string().trim().min(1, "请填写或选择模型名称").max(200).optional(),
     apiKey: z.string().trim().max(4000).optional(),
+    maxTokens: shopModelMaxTokensSchema.optional(),
+    contextWindow: shopModelContextWindowSchema.optional(),
   }).parse(await c.req.json());
   const existing = await readShopModel(c.env.DB, shop.id);
   const endpoint = body.endpoint ?? existing?.endpoint;
@@ -144,7 +168,14 @@ staffRouter.post("/model/test", async (c) => {
   if (!endpoint) jsonError(400, "请先填写接口地址", "MODEL_NOT_CONFIGURED");
   if (!model) jsonError(400, "请先填写或选择模型名称", "MODEL_NOT_CONFIGURED");
   const apiKey = resolveStaffModelApiKey(endpoint, body.apiKey, existing);
-  const result = await testShopModel({ endpoint, model, apiKey });
+  const resolvedConfig = shopModelSchema.parse({
+    endpoint,
+    model,
+    apiKey,
+    maxTokens: body.maxTokens ?? existing?.maxTokens,
+    contextWindow: body.contextWindow ?? existing?.contextWindow,
+  });
+  const result = await testShopModel(resolvedConfig);
   return c.json({ result });
 });
 

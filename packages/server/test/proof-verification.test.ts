@@ -1,4 +1,10 @@
 import {
+  DEFAULT_SHOP_MODEL_CONTEXT_WINDOW,
+  DEFAULT_SHOP_MODEL_MAX_TOKENS,
+  MAX_SHOP_MODEL_CONTEXT_WINDOW,
+  MAX_SHOP_MODEL_MAX_TOKENS,
+  MIN_SHOP_MODEL_CONTEXT_WINDOW,
+  MIN_SHOP_MODEL_MAX_TOKENS,
   normalizeModelEndpoint,
   resolveChatCompletionsUrl,
   resolveModelsUrl,
@@ -148,7 +154,7 @@ test("enforces Beijing-time order number date against shop-timezone paymentTime 
   }, "Asia/Tokyo", new Date("2026-11-29T15:00:00Z"))).toThrow("staff");
 });
 
-test("extractProof gives reasoning models an 8192-token budget and reviewPaymentProofs surfaces errorDetail", async () => {
+test("extractProof defaults to 32K max_tokens, respects custom maxTokens, and reviewPaymentProofs surfaces errorDetail", async () => {
   const sentBodies: Record<string, unknown>[] = [];
   const fetchMock = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
@@ -172,11 +178,42 @@ test("extractProof gives reasoning models an 8192-token budget and reviewPayment
       "Asia/Shanghai",
     );
     expect(sentBodies[0]?.max_tokens).toBe(PROOF_MODEL_MAX_TOKENS);
-    expect(PROOF_MODEL_MAX_TOKENS).toBe(8192);
+    expect(PROOF_MODEL_MAX_TOKENS).toBe(DEFAULT_SHOP_MODEL_MAX_TOKENS);
+    expect(DEFAULT_SHOP_MODEL_MAX_TOKENS).toBe(32768);
     expect(reviewed.passed).toBe(false);
     expect(reviewed.reasons).toEqual(["模型请求失败或返回格式无效，请检查模型连接"]);
     expect("errorDetail" in reviewed ? reviewed.errorDetail : undefined).toBe("模型思考内容占满了输出上限，未返回正文");
+
+    await reviewPaymentProofs(
+      dummyDb,
+      "shop-1",
+      { endpoint: "https://ai.example.com/v1", model: "deepseek-flash", apiKey: "sk-test", maxTokens: 65536 },
+      ["data:image/png;base64,iVBORw0KGgo="],
+      1000,
+      "Asia/Shanghai",
+    );
+    expect(sentBodies[1]?.max_tokens).toBe(65536);
   } finally {
     fetchMock.mockRestore();
   }
+});
+
+test("shopModelSchema validates optional maxTokens and contextWindow bounds", () => {
+  const base = { endpoint: "https://ai.example.com/v1", model: "deepseek-flash", apiKey: "sk-test" };
+  expect(DEFAULT_SHOP_MODEL_CONTEXT_WINDOW).toBe(262144);
+  expect(shopModelSchema.safeParse(base).success).toBe(true);
+  expect(shopModelSchema.safeParse({ ...base, maxTokens: MIN_SHOP_MODEL_MAX_TOKENS }).success).toBe(true);
+  expect(shopModelSchema.safeParse({ ...base, maxTokens: MAX_SHOP_MODEL_MAX_TOKENS }).success).toBe(true);
+  expect(shopModelSchema.safeParse({ ...base, contextWindow: MAX_SHOP_MODEL_CONTEXT_WINDOW }).success).toBe(true);
+  expect(shopModelSchema.safeParse({ ...base, contextWindow: MIN_SHOP_MODEL_CONTEXT_WINDOW, maxTokens: MIN_SHOP_MODEL_CONTEXT_WINDOW }).success).toBe(true);
+  for (const invalid of [0, MIN_SHOP_MODEL_MAX_TOKENS - 1, MAX_SHOP_MODEL_MAX_TOKENS + 1, 1024.5, -1]) {
+    expect(shopModelSchema.safeParse({ ...base, maxTokens: invalid }).success).toBe(false);
+  }
+  for (const invalid of [0, MIN_SHOP_MODEL_CONTEXT_WINDOW - 1, MAX_SHOP_MODEL_CONTEXT_WINDOW + 1, 4096.5, -1]) {
+    expect(shopModelSchema.safeParse({ ...base, contextWindow: invalid }).success).toBe(false);
+  }
+  // maxTokens cannot exceed contextWindow (either explicitly or against default maxTokens 32768).
+  expect(shopModelSchema.safeParse({ ...base, contextWindow: 16384 }).success).toBe(false);
+  expect(shopModelSchema.safeParse({ ...base, contextWindow: 16384, maxTokens: 32768 }).success).toBe(false);
+  expect(shopModelSchema.safeParse({ ...base, contextWindow: 16384, maxTokens: 8192 }).success).toBe(true);
 });

@@ -320,6 +320,8 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   readUserId: "只读账号",
   readAccess: "只读权限",
   readError: "读取错误",
+  maxTokens: "最大输出 Token",
+  contextWindow: "上下文窗口",
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
