@@ -5,6 +5,7 @@ mod desktop;
 mod downloader;
 mod fsdecrypt;
 mod host_ops;
+mod http_download;
 mod log;
 mod protocol;
 mod ws;
@@ -132,6 +133,7 @@ impl LauncherState {
         self.programs = programs;
         self.remote_allowed_roots = cfg.allowed_roots.clone();
         self.default_program = cfg.default.clone();
+        updater::set_remote_source(cfg.update_source.clone());
         if !self.started && !self.maintenance.enabled {
             if let Some(default_name) = &cfg.default {
                 self.games.switch(default_name, &self.programs)?;
@@ -219,7 +221,7 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
             desktop::type_text(&text)?;
             Ok(serde_json::json!({}))
         }
-        HostAction::UpdateCheck => unreachable!("async update command"),
+        HostAction::UpdateCheck | HostAction::UpdateApply { .. } => unreachable!("async update command"),
         HostAction::DownloadInspect { .. }
         | HostAction::DownloadStart { .. }
         | HostAction::DownloadStatus { .. }
@@ -468,6 +470,44 @@ fn handle_inbound(
     }
 
     match action {
+        HostAction::UpdateApply {
+            path,
+            url,
+            sha256,
+            signature,
+            force,
+        } => {
+            let roots = state
+                .lock()
+                .map(|g| g.allowed_roots())
+                .map_err(|_| "内部状态锁定失败".to_string());
+            let tx = out_tx.clone();
+            tokio::spawn(async move {
+                let res = match roots {
+                    Ok((local_roots, remote_roots)) => {
+                        updater::apply(
+                            updater::ApplyRequest {
+                                path,
+                                url,
+                                sha256,
+                                signature,
+                                force,
+                            },
+                            local_roots,
+                            remote_roots,
+                        )
+                        .await
+                    }
+                    Err(e) => Err(e),
+                };
+                let reply = match res {
+                    Ok(result) => rpc_ok_frame(&id, result),
+                    Err(e) => rpc_err_frame(&id, &e),
+                };
+                let _ = tx.send(reply).await;
+            });
+            return;
+        }
         HostAction::DownloadInspect { source, dest_dir } => {
             let roots = state
                 .lock()
@@ -663,13 +703,34 @@ fn handle_inbound(
     });
 }
 
+fn acquire_instance_with_handoff(is_handoff: bool) -> Result<Option<desktop::SingleInstance>, String> {
+    let attempts = if is_handoff { 30 } else { 1 };
+    for idx in 0..attempts {
+        match desktop::SingleInstance::acquire() {
+            Ok(Some(lock)) => return Ok(Some(lock)),
+            Ok(None) if idx + 1 < attempts => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--self-check") {
+        println!("{}", updater::self_check_json());
+        return;
+    }
+
     desktop::enable_dpi_awareness();
     let dir = state_dir();
     log::init_logger(dir.join("launcher.log"));
 
-    let _instance = match desktop::SingleInstance::acquire() {
+    let is_handoff = std::env::var_os("PRISM_STAGED_UPDATE_HANDOFF").is_some();
+    let mut instance = match acquire_instance_with_handoff(is_handoff) {
         Ok(Some(lock)) => lock,
         Ok(None) => return,
         Err(e) => {
@@ -679,6 +740,44 @@ async fn main() {
     };
 
     let config_path = app_root().join("launcher.json");
+    let pre_local_cfg = fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|s| LocalConfig::parse_str(&s).ok());
+    if !is_handoff {
+        if let Ok(exe) = std::env::current_exe() {
+            let pubkey = updater::resolve_public_key(
+                pre_local_cfg
+                    .as_ref()
+                    .and_then(|c| c.update_public_key.as_deref()),
+            );
+            if let Some(new_exe) = updater::try_apply_staged_new(&exe, pubkey) {
+                drop(instance);
+                match std::process::Command::new(&new_exe)
+                    .args(std::env::args_os().skip(1))
+                    .env("PRISM_STAGED_UPDATE_HANDOFF", "1")
+                    .spawn()
+                {
+                    Ok(_) => {
+                        info!("已应用 prism-launcher.exe.new，切换到新版本");
+                        return;
+                    }
+                    Err(e) => {
+                        error!("启动新版 prism-launcher.exe 失败: {e}");
+                        match desktop::SingleInstance::acquire() {
+                            Ok(Some(lock)) => instance = lock,
+                            Ok(None) => return,
+                            Err(err) => {
+                                error!("{err}");
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _instance = instance;
+
     let raw = match fs::read_to_string(&config_path) {
         Ok(s) => s,
         Err(e) => {
@@ -701,7 +800,13 @@ async fn main() {
         }
     };
 
-    updater::start(local_cfg.update_url.clone(), local_cfg.auto_update);
+    updater::start(updater::StartConfig {
+        endpoint: endpoint.clone(),
+        token: local_cfg.token.clone(),
+        local_update_url: local_cfg.update_url.clone(),
+        local_public_key: local_cfg.update_public_key.clone(),
+        auto_update: local_cfg.auto_update,
+    });
 
     let events = Arc::new(NodeEventQueue::new());
     let dl_events = events.clone();
@@ -802,7 +907,7 @@ mod maintenance_tests {
         assert_eq!(beat["params"]["maintenance"], true);
         assert!(result["program"].is_null());
         let mut state = Arc::try_unwrap(shared).ok().unwrap().into_inner().unwrap();
-        let cfg = RuntimeConfig { default: Some("game".into()), programs: vec![protocol::ProgramEntry { name: "game".into(), path: "C:\\missing-game.exe".into() }], allowed_roots: vec![] };
+        let cfg = RuntimeConfig { default: Some("game".into()), programs: vec![protocol::ProgramEntry { name: "game".into(), path: "C:\\missing-game.exe".into() }], allowed_roots: vec![], update_source: None };
         // An attempted launch would fail. Applying config must succeed without launching.
         state.apply_config(&cfg, true).unwrap();
         assert!(!state.started);

@@ -29,6 +29,7 @@ import {
   type CoinFeedbackEdge,
   type CoinFeedbackSignal,
   type HostProgram,
+  type HostUpdateSource,
   type Resource,
   type ResourceLocationMode,
   type ShopNodeBinding,
@@ -242,6 +243,15 @@ export function ResourceEditor({
   // Host (PRiSM Launcher) state
   const [hostPrograms, setHostPrograms] = useState<HostProgram[]>(value?.host?.programs ?? []);
   const [hostDefaultProgram, setHostDefaultProgram] = useState<string>(value?.host?.defaultProgram ?? "");
+  const [hostUpdateMode, setHostUpdateMode] = useState<HostUpdateSource["mode"]>(
+    value?.host?.updateSource?.mode ?? "platform",
+  );
+  const [hostUpdatePrefix, setHostUpdatePrefix] = useState<string>(
+    value?.host?.updateSource?.mode === "mirror" ? value.host.updateSource.prefix : "",
+  );
+  const [hostUpdateManifestUrl, setHostUpdateManifestUrl] = useState<string>(
+    value?.host?.updateSource?.mode === "custom" ? value.host.updateSource.manifestUrl : "",
+  );
 
   // Unified cabinet buttons (`keys`) state
   const [buttons, setButtons] = useState<ResourceButtonDraft[]>(() =>
@@ -417,6 +427,16 @@ export function ResourceEditor({
       }
       if (hostDefaultProgram && !hostPrograms.some((p) => p.name === hostDefaultProgram))
         return t("默认启动游戏必须在列表中");
+      if (hostUpdateMode === "mirror") {
+        let valid = false;
+        try { valid = new URL(hostUpdatePrefix.trim()).protocol === "https:"; } catch { valid = false; }
+        if (!valid) return t("请填写有效的 HTTPS 镜像前缀");
+      }
+      if (hostUpdateMode === "custom") {
+        let valid = false;
+        try { valid = new URL(hostUpdateManifestUrl.trim()).protocol === "https:"; } catch { valid = false; }
+        if (!valid) return t("请填写有效的 HTTPS 清单地址");
+      }
     }
     if (id === "door" && !(Number(lockId) > 0)) return t("请填写门锁 ID");
     if (id === "bot") {
@@ -745,6 +765,12 @@ export function ResourceEditor({
                       ...(dataDirs.length ? { dataDirs } : { dataDirs: undefined }),
                     };
                   }),
+                  updateSource:
+                    hostUpdateMode === "mirror"
+                      ? { mode: "mirror", prefix: hostUpdatePrefix.trim() }
+                      : hostUpdateMode === "custom"
+                        ? { mode: "custom", manifestUrl: hostUpdateManifestUrl.trim() }
+                        : { mode: hostUpdateMode },
                 }
               : null,
             ...(caps.host && issuingHost ? { rotateHostToken: true } : {}),
@@ -1617,6 +1643,42 @@ export function ResourceEditor({
                 <Hint>{t("还没有添加游戏。也可以不添加，仅用于远程截屏、发送文字或开关机；固定按键请在「机台按键」中配置。")}</Hint>
               )}
               <Hint>{t("保存后，游戏列表会自动推送到机台上的 prism-launcher，无需在机台本地维护配置。")}</Hint>
+            </div>
+
+            <div className="bill-entry !mb-0 grid gap-3">
+              <Field label="启动器更新源">
+                <select
+                  className={input}
+                  value={hostUpdateMode}
+                  onChange={(e) => setHostUpdateMode(e.target.value as HostUpdateSource["mode"])}
+                >
+                  <option value="platform">{t("跟随 PRiSM 平台中转（推荐，国内可用）")}</option>
+                  <option value="github">{t("GitHub 官方直连")}</option>
+                  <option value="mirror">{t("GitHub 加速镜像前缀")}</option>
+                  <option value="custom">{t("自定义清单 URL")}</option>
+                </select>
+              </Field>
+              {hostUpdateMode === "mirror" && (
+                <Field label="镜像前缀">
+                  <input
+                    className={`${input} font-mono text-xs`}
+                    placeholder="https://ghproxy.example/"
+                    value={hostUpdatePrefix}
+                    onChange={(e) => setHostUpdatePrefix(e.target.value)}
+                  />
+                </Field>
+              )}
+              {hostUpdateMode === "custom" && (
+                <Field label="清单 JSON 地址">
+                  <input
+                    className={`${input} font-mono text-xs`}
+                    placeholder="https://cdn.example.com/launcher-update.json"
+                    value={hostUpdateManifestUrl}
+                    onChange={(e) => setHostUpdateManifestUrl(e.target.value)}
+                  />
+                </Field>
+              )}
+              <Hint>{t("保存后自动下发到机台；默认通过平台中转 GitHub 发布源，无需在机台单独配置代理。")}</Hint>
             </div>
           </div>
         </CapabilityPane>

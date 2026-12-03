@@ -34,7 +34,29 @@ jobs:
           $version = ($metadata.packages | Where-Object name -eq 'prism-launcher').version
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Launcher releases require a stable SemVer' }
           "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Prepare signing key
+        env:
+          LAUNCHER_UPDATE_SIGNING_KEY: ${{ secrets.LAUNCHER_UPDATE_SIGNING_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:LAUNCHER_UPDATE_SIGNING_KEY)) {
+            Write-Host 'LAUNCHER_UPDATE_SIGNING_KEY is not set; building unsigned release.'
+            exit 0
+          }
+          $pub = node -e '
+            const crypto = require("node:crypto");
+            const raw = (process.env.LAUNCHER_UPDATE_SIGNING_KEY || "").trim();
+            const keyObj = /^[0-9a-fA-F]{64}$/.test(raw)
+              ? crypto.createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(raw, "hex")]), format: "der", type: "pkcs8" })
+              : crypto.createPrivateKey(raw);
+            const spki = crypto.createPublicKey(keyObj).export({ format: "der", type: "spki" });
+            if (spki.length !== 44) throw new Error("Expected Ed25519 SPKI length 44, got " + spki.length);
+            process.stdout.write(spki.subarray(12).toString("hex"));
+          '
+          if ($LASTEXITCODE -or -not ($pub -match '^[0-9a-f]{64}$')) { throw 'Failed to derive Ed25519 public key' }
+          "PRISM_LAUNCHER_UPDATE_PUBKEY=$pub" >> $env:GITHUB_ENV
       - name: Test and build
+        env:
+          LAUNCHER_UPDATE_SIGNING_KEY: ${{ secrets.LAUNCHER_UPDATE_SIGNING_KEY }}
         run: |
           cargo test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -42,9 +64,34 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force staging | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/prism-launcher.exe staging/prism-launcher.exe
+          $selfCheckRaw = & ./staging/prism-launcher.exe --self-check
+          if ($LASTEXITCODE) { throw '--self-check failed' }
+          $selfCheck = $selfCheckRaw | ConvertFrom-Json
+          if ($selfCheck.app -ne 'prism-launcher' -or $selfCheck.version -ne '${{ steps.meta.outputs.version }}' -or $selfCheck.target -ne 'x86_64-pc-windows-msvc') {
+            throw "Unexpected --self-check output: $selfCheckRaw"
+          }
           $hash = (Get-FileHash staging/prism-launcher.exe -Algorithm SHA256).Hash.ToLower()
           $version = '${{ steps.meta.outputs.version }}'
-          @{ version = $version; url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/launcher-v$version/prism-launcher.exe"; sha256 = $hash; target = "x86_64-pc-windows-msvc" } | ConvertTo-Json | Set-Content staging/launcher-update.json -Encoding utf8NoBOM
+          $manifest = [ordered]@{
+            version = $version
+            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/launcher-v$version/prism-launcher.exe"
+            sha256 = $hash
+            target = "x86_64-pc-windows-msvc"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:LAUNCHER_UPDATE_SIGNING_KEY)) {
+            $sig = node -e '
+              const crypto = require("node:crypto");
+              const raw = (process.env.LAUNCHER_UPDATE_SIGNING_KEY || "").trim();
+              const keyObj = /^[0-9a-fA-F]{64}$/.test(raw)
+                ? crypto.createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(raw, "hex")]), format: "der", type: "pkcs8" })
+                : crypto.createPrivateKey(raw);
+              const payload = `prism-launcher-update-v1\n${process.argv[1]}\nx86_64-pc-windows-msvc\n${process.argv[2]}`;
+              process.stdout.write(crypto.sign(null, Buffer.from(payload, "utf8"), keyObj).toString("hex"));
+            ' $version $hash
+            if ($LASTEXITCODE -or -not ($sig -match '^[0-9a-f]{128}$')) { throw 'Failed to sign launcher manifest' }
+            $manifest.signature = $sig
+          }
+          $manifest | ConvertTo-Json | Set-Content staging/launcher-update.json -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
         with:
           name: prism-launcher

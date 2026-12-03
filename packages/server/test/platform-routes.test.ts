@@ -801,6 +801,8 @@ describe("Platform & System Routes", () => {
       expect(isAssetEligiblePath("/health")).toBe(false);
       expect(isAssetEligiblePath("/version")).toBe(false);
       expect(isAssetEligiblePath("/t/shop1/mach1")).toBe(false);
+      expect(isAssetEligiblePath("/node/launcher/update.json")).toBe(false);
+      expect(isAssetEligiblePath("/node/launcher/download/0.3.8/prism-launcher.exe")).toBe(false);
     });
 
     it("has Cloudflare run the Worker first on every path it answers itself", async () => {
@@ -817,7 +819,9 @@ describe("Platform & System Routes", () => {
       const patterns = config.assets.run_worker_first.map((glob) =>
         new RegExp(`^${glob.split("*").map(literal).join(".*")}$`));
       const workerPaths = [
-        "/api/v1/shops/x", "/mcp", "/oauth/mcp/authorize", "/rpc/integration/bot", "/io/ws", "/node/ws", "/integration/ws", "/.well-known/assetlinks.json",
+        "/api/v1/shops/x", "/mcp", "/oauth/mcp/authorize", "/rpc/integration/bot", "/io/ws", "/node/ws",
+        "/node/launcher/update.json", "/node/launcher/download/0.3.8/prism-launcher.exe",
+        "/integration/ws", "/.well-known/assetlinks.json",
         "/callback", "/health", "/version", "/t/shop/resource",
       ];
       for (const path of workerPaths) {

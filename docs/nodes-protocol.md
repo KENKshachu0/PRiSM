@@ -111,10 +111,11 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
   "programs": [
     { "name": "music", "path": "D:\\Games\\Music\\start.cmd" }
   ],
-  "allowedRoots": ["D:\\Games"]
+  "allowedRoots": ["D:\\Games"],
+  "updateSource": { "mode": "platform" }
 }
 ```
-注：`allowedRoots` 仅在服务端配置了目录白名单时下发；Launcher 本地 `launcher.json` 中的 `allowed_roots` 不可被远端配置放宽（两者同时配置时取交集）。
+注：`allowedRoots` 仅在服务端配置了目录白名单时下发；Launcher 本地 `launcher.json` 中的 `allowed_roots` 不可被远端配置放宽（两者同时配置时取交集）。`updateSource` 可选为 `{ "mode": "platform" | "github" }`、`{ "mode": "mirror", "prefix": "https://..." }` 或 `{ "mode": "custom", "manifestUrl": "https://..." }`，未配置时默认走 `platform`（经当前连接的 PRiSM 平台中转）。
 
 **IoT 节点收到的 `params`：**
 ```json
@@ -163,6 +164,8 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.archive.smartDiscard` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "cancelled", ... } \| null }` |
 | Launcher | `host.archive.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | Launcher | `host.archive.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
+| Launcher | `host.update.check` | `{ "expires_at": ... }` | `{ "status": "current" \| "checking" \| "pending", "version"?: "..." }` |
+| Launcher | `host.update.apply` | `{ "path"?: "...", "url"?: "https://...", "sha256"?: "...", "signature"?: "...", "force"?: false, "expires_at": ... }` | `{ "status": "pending", "version": "0.3.8" }` |
 | IoT | `gpio.pulse` | `{ "pin": 12, "duration_ms": 80, "count": 1, "active_low": true, "expires_at": ... }` | `{}` |
 
 回复格式：
@@ -200,9 +203,11 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
   - 停止监听：`{ "jsonrpc": "2.0", "method": "ha.unwatch", "params": {} }`
 - IoT 节点上报状态变化与快照沿用 `ha.states` / `ha.status`（与 HINATA IO 相同结构）。
 
-### Launcher 更新检查
+### Launcher 更新检查、源配置与手动/离线更新
 
-店家主机命令 `{"action":"update.check"}` 经 DeviceBus 权限校验和审计，转成 `host.update.check`（沿用指令有效期/防重放；等待上限 95 秒）。节点后台下载，返回 `status: current | checking | pending`，pending 带 `version`；错误走普通 RPC 错误。自动检查默认每 6 小时一次，新版下次启动生效，不重启当前游戏。部署与发布清单见 `clients/prism-launcher/README.md`。
+- **平台中转端点（`/node/launcher/*`）**：节点携带 `Authorization: Bearer <launcher_token>` 访问 `GET /node/launcher/update.json` 与 `GET /node/launcher/download/<version>/prism-launcher.exe`。服务端校验启用的 `launcher` 节点令牌后代理官方 GitHub Release 清单（改写 `url` 指向平台自身下载端点并保留可选 `signature`）并流式转发 EXE 资产，支持 Cloudflare Cache API 缓存与 `Range` / `If-Range` 断点续传；服务端可通过 `LAUNCHER_UPDATE_REPO` 和 `LAUNCHER_UPDATE_MIRROR_PREFIX` 环境变量覆写上游仓库与镜像前缀。
+- **更新源（`updateSource`）与下载容错**：默认通过 `platform` 中转获取更新，也可通过 `PUT /api/v1/merchant/machines/:id/host/config` 切换为 `github`、`mirror`（重写 GitHub Release/Asset 主机地址）或 `custom`（自定义 HTTPS 清单）；本地 `launcher.json` 的 `update_url` 优先级高于远端 `updateSource`。节点令牌仅在目标 URL 与平台同源时附带。更新器与远程下载共用底层 `http_download` 抗断流引擎：采用 15s 连接超时 + 30s 分块超时、`1s`/`2s`/`4s` 指数退避、进展感知重试（连续无进展最多重试 3 次，清单元总尝试 4 次、更新 EXE 总尝试 8 次）、支持强 `ETag` 或校验和的 `Range` / `If-Range` 续传与提前 EOF/`416` 处理，可选校验证书 Ed25519 签名，并在落盘前对 `.exe.tmp` 校验 PE 架构头并执行 `--self-check` 防砖探测。
+- **检查与手动应用**：店家主机命令 `{"action":"update.check"}` 转成 `host.update.check`（等待上限 95 秒）；`{"action":"update.apply","path"|"url",...}` 经 DeviceBus 审计（`url`、`sha256`、`signature` 走 transient 不入审计载荷）转成 `host.update.apply`（等待上限 125 秒），从机台本地受控目录或 HTTPS 直链校验（PE 头 + 可选 SHA-256/签名 + `--self-check`）并热替换磁盘 EXE，返回 `status: "pending"` 与 `version`。离线时将 `prism-launcher.exe.new`（及可选 `.exe.new.sig`）放置于主程序旁，启动时同样经 `--self-check` 自检后自动替换并重拉起新版（失败则隔离为 `.exe.new.invalid`）。自动检查默认每 6 小时一次，新版在下次启动生效，不重启当前游戏。部署、签名与发布细节见 `clients/prism-launcher/README.md`。
 
 ### Launcher 游戏守护
 
@@ -210,7 +215,7 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 
 ### Launcher 远程下载与滑块验证转发
 
-商户后台可通过 `download.inspect` 解析 QQ 闪传（支持整段分享文案与递归子目录）或普通 HTTPS 直链的文件列表，并自动检查机台目标目录的同名冲突（严格受 `allowed_roots` 路径沙箱约束）。确认勾选与覆盖/跳过策略后通过 `download.start` 在 Launcher 后台流式落盘（QQ 闪传自动做 SHA-1 校验，先写临时文件再原子替换），进度由 `GET /machines/:id/host/download` 静默轮询。若 QQ 闪传触发 `170019016` 人机风控，任务暂停为 `captcha_required` 并在后台弹出腾讯官方滑块组件，店家亲自完成验证后经 `download.captcha` 将凭证转发给 Launcher 继续下载。
+商户后台可通过 `download.inspect` 解析 QQ 闪传（支持整段分享文案与递归子目录）或普通 HTTPS 直链的文件列表，并自动检查机台目标目录的同名冲突（严格受 `allowed_roots` 路径沙箱约束）。确认勾选与覆盖/跳过策略后通过 `download.start` 在 Launcher 后台流式落盘（HTTPS 直链与 QQ 闪传文件流共用 `http_download` 抗断流断点续传引擎：60s 分块超时、`1s`/`2s`/`4s` 指数退避、连续无进展最多重试 3 次与有进展单文件最多 16 次尝试、强 `ETag`/SHA-1 校验下的 `Range`/`If-Range` 续传与即时取消；QQ 闪传自动做 SHA-1 校验，先写临时文件再原子替换），进度由 `GET /machines/:id/host/download` 静默轮询。若 QQ 闪传触发 `170019016` 人机风控，任务暂停为 `captcha_required` 并在后台弹出腾讯官方滑块组件，店家亲自完成验证后经 `download.captcha` 将凭证转发给 Launcher 继续下载。
 
 下载完成、失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 JSON-RPC 通知 `event.download`（压缩包/容器解包完成或失败上报 `event.archive`，游戏进程树退出被守护自动拉起时上报 `event.gameRestarted`；断线期间最多缓存在本地队列 16 条并在重连后补发）。`MachineRelay` 将其以及三类边缘节点的 `node.online` / `node.offline` 状态翻转写入 `DeviceBus` 事件流，持久化到操作历史并可供 Bot 播报组订阅监听。同一游戏相隔不到 10 分钟的重启记为同一轮故障（后续事件带 `repeat: true`），只播报第一次，每次仍记录。
 

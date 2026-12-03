@@ -19,10 +19,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 use url::Url;
 
 use crate::host_ops::{EffectiveRoots, validate_target_path};
+use crate::http_download::{
+    self, CancelToken, DownloadError, DownloadOptions, DownloadProgress, DownloadSink,
+    parse_content_range_total,
+};
 use crate::protocol::DownloadConflict;
 
 const QFILE_RPC_BASE: &str = "https://qfile.qq.com/http2rpc/gotrpc/noauth/";
@@ -36,6 +40,8 @@ const QFILE_MAX_PAGES_PER_DIR: usize = 50;
 const CAPTCHA_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 const CAPTCHA_MAX_ATTEMPTS: u32 = 3;
 const CHUNK_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_CONSECUTIVE_RETRIES: usize = 3;
+const MAX_FILE_ATTEMPTS: usize = 16;
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const INSPECT_CACHE_TTL: Duration = Duration::from_secs(300);
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
@@ -175,7 +181,7 @@ struct TaskRecord {
     error: Option<String>,
     files: Vec<FileTaskState>,
     cancelled: bool,
-    cancel_notify: Arc<Notify>,
+    cancel: CancelToken,
     captcha_tx: Option<oneshot::Sender<CaptchaSolution>>,
 }
 
@@ -473,7 +479,7 @@ pub async fn start(
     }
 
     let task_id = next_task_id();
-    let cancel_notify = Arc::new(Notify::new());
+    let cancel = CancelToken::new();
     let file_states: Vec<FileTaskState> = downloadable
         .iter()
         .map(|f| FileTaskState {
@@ -513,7 +519,7 @@ pub async fn start(
             error: None,
             files: file_states,
             cancelled: false,
-            cancel_notify: cancel_notify.clone(),
+            cancel: cancel.clone(),
             captcha_tx: None,
         };
         let snap = rec.snapshot();
@@ -533,7 +539,7 @@ pub async fn start(
             conflict,
             local_roots,
             remote_roots,
-            cancel_notify,
+            cancel,
         )
         .await;
     });
@@ -618,7 +624,7 @@ pub fn cancel(task_id: Option<&str>) -> Result<Value, String> {
         cur.captcha = None;
         cur.captcha_tx.take();
         cur.bytes_per_sec = 0;
-        cur.cancel_notify.notify_waiters();
+        cur.cancel.cancel();
     }
     Ok(json!({ "task": cur.snapshot() }))
 }
@@ -631,7 +637,7 @@ async fn run_download_task(
     conflict: DownloadConflict,
     local_roots: Vec<String>,
     remote_roots: Vec<String>,
-    cancel_notify: Arc<Notify>,
+    cancel: CancelToken,
 ) {
     let _worker = crate::tasks::WorkerGuard(&mgr.worker_busy);
     let roots = EffectiveRoots::resolve(&local_roots, &remote_roots);
@@ -706,7 +712,7 @@ async fn run_download_task(
                 conflict,
                 &roots,
                 &stream_client,
-                &cancel_notify,
+                &cancel,
             )
             .await;
         }
@@ -735,7 +741,7 @@ async fn run_download_task(
                 code,
                 &device_id,
                 &batch_ids,
-                &cancel_notify,
+                &cancel,
             )
             .await
             {
@@ -766,7 +772,7 @@ async fn run_download_task(
                     conflict,
                     &roots,
                     &stream_client,
-                    &cancel_notify,
+                    &cancel,
                 )
                 .await;
             }
@@ -788,14 +794,14 @@ async fn resolve_qq_batch_urls(
     code: &str,
     device_id: &str,
     file_ids: &[String],
-    cancel_notify: &Arc<Notify>,
+    cancel: &CancelToken,
 ) -> Result<HashMap<String, String>, BatchError> {
     let mut ticket = String::new();
     let mut randstr = String::new();
     let mut attempts = 0u32;
 
     loop {
-        if is_cancelled(mgr, task_id) {
+        if cancel.is_cancelled() || is_cancelled(mgr, task_id) {
             return Err(BatchError::Cancelled);
         }
         let download_info: Vec<Value> = file_ids
@@ -850,7 +856,7 @@ async fn resolve_qq_batch_urls(
                 None => return Err(BatchError::Cancelled),
             };
             let solution = tokio::select! {
-                _ = cancel_notify.notified() => return Err(BatchError::Cancelled),
+                _ = cancel.cancelled() => return Err(BatchError::Cancelled),
                 _ = tokio::time::sleep(CAPTCHA_WAIT_TIMEOUT) => {
                     return Err(BatchError::Fatal("等待滑块验证超时，任务已中止".to_string()));
                 }
@@ -908,7 +914,7 @@ async fn download_single_file(
     conflict: DownloadConflict,
     roots: &EffectiveRoots,
     client: &reqwest::Client,
-    cancel_notify: &Arc<Notify>,
+    cancel: &CancelToken,
 ) {
     let target = match resolve_file_target(dest_dir, rel_path, roots) {
         Ok(p) => p,
@@ -961,7 +967,7 @@ async fn download_single_file(
         &tmp_path,
         expected_sha1,
         client,
-        cancel_notify,
+        cancel,
     )
     .await;
 
@@ -1013,6 +1019,69 @@ enum StreamError {
     Failed(String),
 }
 
+struct FileSink<'a> {
+    file: std::fs::File,
+    hasher: Option<Sha1>,
+    has_valid_sha1: bool,
+    written: u64,
+    mgr: &'a Arc<DownloadManager>,
+    task_id: &'a str,
+    idx: usize,
+}
+
+impl DownloadSink for FileSink<'_> {
+    fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), String> {
+        self.file
+            .write_all(chunk)
+            .map_err(|e| format!("写入磁盘失败: {e}"))?;
+        if let Some(h) = self.hasher.as_mut() {
+            h.update(chunk);
+        }
+        self.written = self.written.saturating_add(chunk.len() as u64);
+        Ok(())
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        self.file
+            .set_len(0)
+            .and_then(|_| self.file.seek(SeekFrom::Start(0)))
+            .map_err(|e| format!("重置临时文件失败: {e}"))?;
+        self.hasher = self.has_valid_sha1.then(Sha1::new);
+        self.written = 0;
+        Ok(())
+    }
+
+    fn len(&self) -> u64 {
+        self.written
+    }
+
+    fn on_total_size(&mut self, total: u64) {
+        if let Ok(mut guard) = self.mgr.inner.lock() {
+            if let Some(cur) = guard.current.as_mut().filter(|t| t.task_id == self.task_id) {
+                if let Some(f) = cur.files.get_mut(self.idx) {
+                    if f.size == 0 || f.size_unknown {
+                        f.size = total;
+                        f.size_unknown = false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_progress(&mut self, progress: DownloadProgress) {
+        if let Ok(mut guard) = self.mgr.inner.lock() {
+            if let Some(cur) = guard.current.as_mut().filter(|t| t.task_id == self.task_id) {
+                if let Some(f) = cur.files.get_mut(self.idx) {
+                    f.downloaded_bytes = progress.downloaded_bytes;
+                }
+                if let Some(bps) = progress.bytes_per_sec {
+                    cur.bytes_per_sec = bps;
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn stream_url_to_file(
     mgr: &Arc<DownloadManager>,
@@ -1022,170 +1091,73 @@ async fn stream_url_to_file(
     tmp_path: &Path,
     expected_sha1: Option<&str>,
     client: &reqwest::Client,
-    cancel_notify: &Arc<Notify>,
+    cancel: &CancelToken,
 ) -> Result<(), StreamError> {
-    let mut resp = tokio::select! {
-        _ = cancel_notify.notified() => return Err(StreamError::Cancelled),
-        res = tokio::time::timeout(CHUNK_READ_TIMEOUT, client.get(url).header(USER_AGENT, BROWSER_UA).send()) => {
-            match res {
-                Ok(Ok(r)) => r,
-                Ok(Err(e)) => return Err(StreamError::Failed(format!("请求下载失败: {e}"))),
-                Err(_) => return Err(StreamError::Failed("连接下载服务器超时".to_string())),
-            }
-        }
-    };
-
-    if !resp.status().is_success() {
-        return Err(StreamError::Failed(format!(
-            "下载服务器返回 HTTP {}",
-            resp.status().as_u16()
-        )));
+    if cancel.is_cancelled() || is_cancelled(mgr, task_id) {
+        return Err(StreamError::Cancelled);
     }
 
-    if let Some(cl) = resp.content_length() {
-        if let Ok(mut guard) = mgr.inner.lock() {
-            if let Some(cur) = guard.current.as_mut().filter(|t| t.task_id == task_id) {
-                if let Some(f) = cur.files.get_mut(idx) {
-                    if f.size == 0 || f.size_unknown {
-                        f.size = cl;
-                        f.size_unknown = false;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(tmp_path)
         .map_err(|e| StreamError::Failed(format!("创建临时文件失败: {e}")))?;
 
-    let mut hasher = expected_sha1
-        .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|_| Sha1::new());
+    let has_valid_sha1 = expected_sha1
+        .is_some_and(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()));
 
-    let validator = resp.headers().get(reqwest::header::ETAG)
-        .filter(|v| v.to_str().is_ok_and(|s| s.starts_with('"') && s.ends_with('"'))).cloned();
-    let mut expected_total = resp.content_length();
-    let mut reconnects = 0;
-    let mut downloaded = 0u64;
-    let mut speed_window_start = Instant::now();
-    let mut speed_window_bytes = 0u64;
+    let mut sink = FileSink {
+        file,
+        hasher: has_valid_sha1.then(Sha1::new),
+        has_valid_sha1,
+        written: 0,
+        mgr,
+        task_id,
+        idx,
+    };
 
-    loop {
-        if is_cancelled(mgr, task_id) {
-            return Err(StreamError::Cancelled);
-        }
-        let next_chunk = tokio::select! {
-            _ = cancel_notify.notified() => return Err(StreamError::Cancelled),
-            res = tokio::time::timeout(CHUNK_READ_TIMEOUT, resp.chunk()) => {
-                match res {
-                    Ok(Ok(c)) => Ok(c),
-                    Ok(Err(e)) => Err(format!("读取下载流失败: {e}")),
-                    Err(_) => Err("下载数据流超时".to_string()),
-                }
-            }
-        };
-        let next_chunk = match next_chunk {
-            Ok(chunk) => chunk,
-            Err(error) => {
-                if reconnects >= 3 { return Err(StreamError::Failed(error)); }
-                reconnects += 1;
-                let (response, append) = tokio::select! {
-                    _ = cancel_notify.notified() => return Err(StreamError::Cancelled),
-                    res = reconnect(client, url, downloaded, validator.as_ref(), hasher.is_some()) => res?,
-                };
-                if append {
-                    let total = parse_content_range_total(response.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()));
-                    if expected_total.zip(total).is_some_and(|(old, new)| old != new) {
-                        return Err(StreamError::Failed("续传文件长度已变化".into()));
-                    }
-                    expected_total = total;
-                } else { expected_total = response.content_length(); }
-                resp = response;
-                if !append {
-                    file.set_len(0).and_then(|_| file.seek(SeekFrom::Start(0))).map_err(|e| StreamError::Failed(e.to_string()))?;
-                    downloaded = 0;
-                    hasher = expected_sha1.filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|_| Sha1::new());
-                }
-                speed_window_start = Instant::now();
-                speed_window_bytes = 0;
-                continue;
-            }
-        };
-        let Some(chunk) = next_chunk else { break };
-        file.write_all(&chunk)
-            .map_err(|e| StreamError::Failed(format!("写入磁盘失败: {e}")))?;
-        if let Some(h) = hasher.as_mut() {
-            h.update(&chunk);
-        }
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        speed_window_bytes = speed_window_bytes.saturating_add(chunk.len() as u64);
+    let opts = DownloadOptions {
+        bearer_token: None,
+        user_agent: Some(BROWSER_UA),
+        max_bytes: None,
+        checksummed: has_valid_sha1,
+        chunk_timeout: CHUNK_READ_TIMEOUT,
+        max_consecutive_retries: MAX_CONSECUTIVE_RETRIES,
+        max_total_attempts: MAX_FILE_ATTEMPTS,
+        backoff_base: Duration::from_secs(1),
+        cancel: Some(cancel),
+    };
 
-        let elapsed = speed_window_start.elapsed();
-        let updated_speed = if elapsed >= Duration::from_millis(400) {
-            let bps = ((speed_window_bytes as f64) / elapsed.as_secs_f64()) as u64;
-            speed_window_start = Instant::now();
-            speed_window_bytes = 0;
-            Some(bps)
-        } else {
-            None
-        };
-
-        if let Ok(mut guard) = mgr.inner.lock() {
-            if let Some(cur) = guard.current.as_mut().filter(|t| t.task_id == task_id) {
-                if let Some(f) = cur.files.get_mut(idx) {
-                    f.downloaded_bytes = downloaded;
-                }
-                if let Some(bps) = updated_speed {
-                    cur.bytes_per_sec = bps;
-                }
-            }
-        }
+    if let Err(err) = http_download::download_resilient_to_sink(client, url, &opts, &mut sink).await
+    {
+        drop(sink);
+        return Err(match err {
+            DownloadError::Cancelled => StreamError::Cancelled,
+            other => StreamError::Failed(other.to_string()),
+        });
     }
 
-    if expected_total.is_some_and(|total| total != downloaded) {
-        return Err(StreamError::Failed("下载文件长度与服务器声明不一致".into()));
+    if cancel.is_cancelled() || is_cancelled(mgr, task_id) {
+        drop(sink);
+        return Err(StreamError::Cancelled);
     }
-    file.sync_all()
+
+    sink.file
+        .sync_all()
         .map_err(|e| StreamError::Failed(format!("刷新文件到磁盘失败: {e}")))?;
-    drop(file);
+    let hasher = sink.hasher.take();
+    drop(sink);
 
     if let (Some(h), Some(expected)) = (hasher, expected_sha1) {
         let actual = hex::encode(h.finalize());
         if !actual.eq_ignore_ascii_case(expected) {
-            return Err(StreamError::Failed("文件 SHA-1 校验不一致，已丢弃损坏文件".to_string()));
+            return Err(StreamError::Failed(
+                "文件 SHA-1 校验不一致，已丢弃损坏文件".to_string(),
+            ));
         }
     }
 
     Ok(())
-}
-
-/// Only append with a strong ETag or an end-to-end checksum. Otherwise restart safely.
-async fn reconnect(client: &reqwest::Client, url: &str, offset: u64,
-    validator: Option<&reqwest::header::HeaderValue>, checksummed: bool,
-) -> Result<(reqwest::Response, bool), StreamError> {
-    let can_resume = offset > 0 && (validator.is_some() || checksummed);
-    let mut request = client.get(url).header(USER_AGENT, BROWSER_UA);
-    if can_resume {
-        request = request.header(RANGE, format!("bytes={offset}-"));
-        if let Some(value) = validator { request = request.header(reqwest::header::IF_RANGE, value); }
-    }
-    let response = tokio::time::timeout(CHUNK_READ_TIMEOUT, request.send()).await
-        .map_err(|_| StreamError::Failed("重连超时".into()))?
-        .map_err(|e| StreamError::Failed(format!("重连失败: {e}")))?;
-    if response.status() == reqwest::StatusCode::PARTIAL_CONTENT && can_resume {
-        let raw = response.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()).unwrap_or("");
-        let start = raw.strip_prefix("bytes ").and_then(|v| v.split('-').next()).and_then(|v| v.parse::<u64>().ok());
-        let total = parse_content_range_total(Some(raw));
-        let end = raw.split_once('/').and_then(|(range, _)| range.rsplit('-').next()).and_then(|v| v.parse::<u64>().ok());
-        if start != Some(offset) || total.is_none() || end.and_then(|end| end.checked_add(1)) != total || validator.zip(response.headers().get(reqwest::header::ETAG)).is_some_and(|(a,b)| a != b) {
-            return Err(StreamError::Failed("断点续传响应与原文件不一致".into()));
-        }
-        Ok((response, true))
-    } else if response.status() == reqwest::StatusCode::OK { Ok((response, false)) }
-    else { Err(StreamError::Failed(format!("重连下载服务器返回 HTTP {}", response.status()))) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2032,11 +2004,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn parse_content_range_total(header: Option<&str>) -> Option<u64> {
-    let (_, total) = header?.rsplit_once('/')?;
-    total.trim().parse::<u64>().ok()
-}
-
 fn next_nonce() -> u64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2085,16 +2052,17 @@ mod tests {
             socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 6-11/12\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nworld!").unwrap();
         });
         let mgr = Arc::new(DownloadManager::new());
-        let notify = Arc::new(Notify::new());
+        let cancel = CancelToken::new();
         mgr.inner.lock().unwrap().current = Some(TaskRecord {
             task_id: "resume-test".into(), kind: "https", title: "test".into(), dest_dir: "".into(),
             conflict: DownloadConflict::Skip, status: TaskStatus::Downloading, bytes_per_sec: 0,
             current_file: None, captcha: None, error: None, files: vec![], cancelled: false,
-            cancel_notify: notify.clone(), captcha_tx: None,
+            cancel: cancel.clone(), captcha_tx: None,
         });
         let path = std::env::temp_dir().join(format!("prism-resume-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
         let hash = hex::encode(Sha1::digest(b"hello world!"));
-        stream_url_to_file(&mgr, "resume-test", 0, &url, &path, Some(&hash), &reqwest::Client::new(), &notify).await.unwrap();
+        stream_url_to_file(&mgr, "resume-test", 0, &url, &path, Some(&hash), &reqwest::Client::new(), &cancel).await.unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"hello world!");
         fs::remove_file(path).unwrap();
         server.join().unwrap();
@@ -2103,22 +2071,60 @@ mod tests {
     #[tokio::test]
     async fn unverified_download_reconnects_without_range_and_bad_offsets_are_rejected() {
         use std::{io::{Read, Write}, net::TcpListener};
-        for bad_range in [false, true] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let server = std::thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
-                let mut request = [0; 2048];
-                let n = socket.read(&mut request).unwrap();
-                if !bad_range { assert!(!String::from_utf8_lossy(&request[..n]).to_ascii_lowercase().contains("range:")); }
-                let response = if bad_range { "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 5-5/6\r\nConnection: close\r\n\r\nx" }
-                    else { "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx" };
-                socket.write_all(response.as_bytes()).unwrap();
-            });
-            let result = reconnect(&reqwest::Client::new(), &url, 3, None, bad_range).await;
-            if bad_range { assert!(result.is_err()); } else { assert!(!result.unwrap().1); }
-            server.join().unwrap();
-        }
+        // Case 1: without ETag or SHA-1, reconnect omits Range and restarts cleanly from 0.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut req = [0u8; 2048];
+            let (mut s1, _) = listener.accept().unwrap();
+            let _ = s1.read(&mut req).unwrap();
+            s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello ").unwrap();
+            drop(s1);
+
+            let (mut s2, _) = listener.accept().unwrap();
+            let n = s2.read(&mut req).unwrap();
+            assert!(!String::from_utf8_lossy(&req[..n]).to_ascii_lowercase().contains("range:"));
+            s2.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello world!").unwrap();
+        });
+        let mgr = Arc::new(DownloadManager::new());
+        let cancel = CancelToken::new();
+        mgr.inner.lock().unwrap().current = Some(TaskRecord {
+            task_id: "unverified-test".into(), kind: "https", title: "test".into(), dest_dir: "".into(),
+            conflict: DownloadConflict::Skip, status: TaskStatus::Downloading, bytes_per_sec: 0,
+            current_file: None, captcha: None, error: None, files: vec![], cancelled: false,
+            cancel: cancel.clone(), captcha_tx: None,
+        });
+        let path1 = std::env::temp_dir().join(format!("prism-unverified-{}", std::process::id()));
+        let _ = fs::remove_file(&path1);
+        stream_url_to_file(&mgr, "unverified-test", 0, &url, &path1, None, &reqwest::Client::new(), &cancel).await.unwrap();
+        assert_eq!(fs::read(&path1).unwrap(), b"hello world!");
+        fs::remove_file(&path1).unwrap();
+        server.join().unwrap();
+
+        // Case 2: mismatched 206 Content-Range offsets are rejected and never mixed into the file.
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url2 = format!("http://{}", listener2.local_addr().unwrap());
+        let server2 = std::thread::spawn(move || {
+            let mut req = [0u8; 2048];
+            for i in 0..4 {
+                let (mut sock, _) = listener2.accept().unwrap();
+                let _ = sock.read(&mut req).unwrap();
+                let resp = if i % 2 == 0 {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello "
+                } else {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 5-5/6\r\nConnection: close\r\n\r\nx"
+                };
+                sock.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let path2 = std::env::temp_dir().join(format!("prism-bad-offset-{}", std::process::id()));
+        let _ = fs::remove_file(&path2);
+        let hash = hex::encode(Sha1::digest(b"hello world!"));
+        let res = stream_url_to_file(&mgr, "unverified-test", 0, &url2, &path2, Some(&hash), &reqwest::Client::new(), &cancel).await;
+        assert!(matches!(res, Err(StreamError::Failed(_))));
+        assert_eq!(fs::read(&path2).unwrap(), b"");
+        fs::remove_file(&path2).unwrap();
+        server2.join().unwrap();
     }
 
     #[test]
@@ -2215,7 +2221,7 @@ mod tests {
     #[tokio::test]
     async fn captcha_wait_resumes_when_solution_submitted() {
         let mgr = Arc::new(DownloadManager::new());
-        let cancel_notify = Arc::new(Notify::new());
+        let cancel = CancelToken::new();
         {
             let mut guard = mgr.inner.lock().unwrap();
             guard.current = Some(TaskRecord {
@@ -2231,7 +2237,7 @@ mod tests {
                 error: None,
                 files: vec![],
                 cancelled: false,
-                cancel_notify,
+                cancel,
                 captcha_tx: None,
             });
         }
@@ -2297,7 +2303,7 @@ mod tests {
                 },
             ],
             cancelled: false,
-            cancel_notify: Arc::new(Notify::new()),
+            cancel: CancelToken::new(),
             captcha_tx: None,
         };
         let done = rec.event_payload("completed", None);

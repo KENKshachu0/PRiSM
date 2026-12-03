@@ -105,6 +105,22 @@ export function safeParseNodeConfig(kind: NodeKind, raw: unknown) {
 export const programNameSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 export const launcherRootSchema = z.string().trim().min(1).max(512);
 
+const httpsUrlSchema = z.string().trim().min(1).max(1024).refine((raw) => {
+  try {
+    return new URL(raw).protocol === "https:";
+  } catch {
+    return false;
+  }
+}, "必须使用有效的 https:// 地址");
+
+export const launcherUpdateSourceSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("platform") }),
+  z.object({ mode: z.literal("github") }),
+  z.object({ mode: z.literal("mirror"), prefix: httpsUrlSchema }),
+  z.object({ mode: z.literal("custom"), manifestUrl: httpsUrlSchema }),
+]);
+export type LauncherUpdateSource = z.infer<typeof launcherUpdateSourceSchema>;
+
 /**
  * What a running game takes from a player's phone: the cabinet's card and coin
  * (whichever the resource has), or typing. A game that wants one does not want
@@ -140,6 +156,7 @@ export type LauncherRuntimeConfig = {
   default: string | null;
   programs: LauncherProgram[];
   allowedRoots?: string[];
+  updateSource?: LauncherUpdateSource;
 };
 
 export type IotOutputPinConfig = {
@@ -187,6 +204,14 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("tasks.retry"), taskId: z.string().min(1).max(128) }),
   z.object({ action: z.literal("maintenance.set"), enabled: z.boolean() }),
   z.object({ action: z.literal("update.check") }),
+  z.object({
+    action: z.literal("update.apply"),
+    path: z.string().trim().min(1).max(1024).optional(),
+    url: z.string().trim().min(1).max(2048).optional(),
+    sha256: z.string().trim().regex(/^[0-9a-fA-F]{64}$/).optional(),
+    signature: z.string().trim().min(1).max(256).optional(),
+    force: z.boolean().default(false),
+  }),
   z.object({ action: z.literal("screenshot"), monitor: z.number().int().min(0).max(15).optional() }),
   z.object({ action: z.literal("reboot") }),
   z.object({ action: z.literal("shutdown") }),

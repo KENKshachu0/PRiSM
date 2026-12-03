@@ -13,10 +13,24 @@ pub const DEFAULT_PS_TIMEOUT_MS: u64 = 15_000;
 pub const MIN_PS_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_PS_TIMEOUT_MS: u64 = 120_000;
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum UpdateSource {
+    Platform,
+    Github,
+    Mirror { prefix: String },
+    Custom {
+        #[serde(rename = "manifestUrl", alias = "manifest_url")]
+        manifest_url: String,
+    },
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LocalConfig {
-    #[serde(default = "default_update_url")]
-    pub update_url: String,
+    #[serde(default)]
+    pub update_url: Option<String>,
+    #[serde(default)]
+    pub update_public_key: Option<String>,
     #[serde(default = "default_auto_update")]
     pub auto_update: bool,
     pub url: String,
@@ -26,16 +40,25 @@ pub struct LocalConfig {
 }
 
 fn default_auto_update() -> bool { true }
-fn default_update_url() -> String { "https://github.com/nerimoe/PRiSM/releases/download/launcher-updates/launcher-update.json".into() }
 
 impl LocalConfig {
     /// Parse `launcher.json`, tolerating an optional UTF-8 BOM written by Notepad.
     pub fn parse_str(raw: &str) -> Result<Self, String> {
         let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-        let cfg: Self = serde_json::from_str(clean).map_err(|e| format!("解析 launcher.json 失败: {e}"))?;
+        let mut cfg: Self = serde_json::from_str(clean).map_err(|e| format!("解析 launcher.json 失败: {e}"))?;
         if cfg.token.trim().is_empty() {
             return Err("launcher.json 缺少 token".to_string());
         }
+        cfg.update_url = cfg
+            .update_url
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        cfg.update_public_key = cfg
+            .update_public_key
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Ok(cfg)
     }
 }
@@ -54,6 +77,8 @@ pub struct RuntimeConfig {
     pub programs: Vec<ProgramEntry>,
     #[serde(default, alias = "allowedRoots")]
     pub allowed_roots: Vec<String>,
+    #[serde(default, rename = "updateSource", alias = "update_source")]
+    pub update_source: Option<UpdateSource>,
 }
 
 impl RuntimeConfig {
@@ -117,6 +142,13 @@ pub enum HostAction {
     TasksRemove { task_id: String },
     MaintenanceSet { enabled: bool },
     UpdateCheck,
+    UpdateApply {
+        path: Option<String>,
+        url: Option<String>,
+        sha256: Option<String>,
+        signature: Option<String>,
+        force: bool,
+    },
     Screenshot { monitor: Option<usize> },
     Reboot,
     Shutdown,
@@ -253,6 +285,57 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
             }
         }
         "host.update.check" => HostAction::UpdateCheck,
+        "host.update.apply" => {
+            let path = match params.get("path") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+                }
+                Some(_) => return Err("无效的文件路径".to_string()),
+            };
+            let url = match params.get("url") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+                }
+                Some(_) => return Err("无效的下载链接".to_string()),
+            };
+            if path.is_some() == url.is_some() {
+                return Err("请提供本地路径或 HTTPS 下载链接".to_string());
+            }
+            let sha256 = match params.get("sha256") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        Some(trimmed.to_ascii_lowercase())
+                    } else {
+                        return Err("无效的 SHA-256 校验值".to_string());
+                    }
+                }
+                Some(_) => return Err("无效的 SHA-256 校验值".to_string()),
+            };
+            let signature = match params.get("signature") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+                }
+                Some(_) => return Err("无效的签名".to_string()),
+            };
+            let force = params.get("force").and_then(Value::as_bool).unwrap_or(false);
+            HostAction::UpdateApply {
+                path,
+                url,
+                sha256,
+                signature,
+                force,
+            }
+        }
         "host.screenshot" => {
             let monitor = match params.get("monitor") {
                 None | Some(Value::Null) => None,
@@ -643,14 +726,43 @@ mod tests {
         let cfg = LocalConfig::parse_str(raw).unwrap();
         assert_eq!(cfg.token, "prism_ln_abc");
         assert_eq!(cfg.allowed_roots, vec!["D:\\Games"]);
+        assert_eq!(cfg.update_url, None);
+        assert_eq!(cfg.update_public_key, None);
+
+        let raw_update = r#"{"url":"wss://prism.example/node/ws","token":"prism_ln_abc","update_url":"  https://mirror.example/manifest.json ","update_public_key":" 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef "}"#;
+        let cfg_update = LocalConfig::parse_str(raw_update).unwrap();
+        assert_eq!(cfg_update.update_url.as_deref(), Some("https://mirror.example/manifest.json"));
+        assert_eq!(
+            cfg_update.update_public_key.as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
 
         let rt: RuntimeConfig = serde_json::from_value(serde_json::json!({
             "default": null,
             "programs": [],
-            "allowedRoots": ["D:\\Games\\Sub"]
+            "allowedRoots": ["D:\\Games\\Sub"],
+            "updateSource": { "mode": "mirror", "prefix": "https://gh.example.com/" }
         }))
         .unwrap();
         assert_eq!(rt.allowed_roots, vec!["D:\\Games\\Sub"]);
+        assert_eq!(
+            rt.update_source,
+            Some(UpdateSource::Mirror {
+                prefix: "https://gh.example.com/".into(),
+            })
+        );
+
+        for (raw_src, expected) in [
+            (serde_json::json!({"mode": "platform"}), UpdateSource::Platform),
+            (serde_json::json!({"mode": "github"}), UpdateSource::Github),
+            (
+                serde_json::json!({"mode": "custom", "manifestUrl": "https://cdn.example/u.json"}),
+                UpdateSource::Custom { manifest_url: "https://cdn.example/u.json".into() },
+            ),
+        ] {
+            let parsed_src: UpdateSource = serde_json::from_value(raw_src).unwrap();
+            assert_eq!(parsed_src, expected);
+        }
     }
 
     #[test]
@@ -864,5 +976,40 @@ mod tests {
                 task_id: Some("arc_1".into()),
             }
         );
+
+        assert_eq!(
+            parse_host_action(
+                "host.update.apply",
+                &serde_json::json!({"path": "D:\\Games\\prism-launcher.exe", "force": true, "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::UpdateApply {
+                path: Some("D:\\Games\\prism-launcher.exe".into()),
+                url: None,
+                sha256: None,
+                signature: None,
+                force: true,
+            }
+        );
+        let hex64 = "A".repeat(64);
+        assert_eq!(
+            parse_host_action(
+                "host.update.apply",
+                &serde_json::json!({"url": "https://cdn.example/prism-launcher.exe", "sha256": hex64, "signature": "sig1", "expires_at": 5})
+            )
+            .unwrap()
+            .1,
+            HostAction::UpdateApply {
+                path: None,
+                url: Some("https://cdn.example/prism-launcher.exe".into()),
+                sha256: Some("a".repeat(64)),
+                signature: Some("sig1".into()),
+                force: false,
+            }
+        );
+        assert!(parse_host_action("host.update.apply", &serde_json::json!({"expires_at": 5})).is_err());
+        assert!(parse_host_action("host.update.apply", &serde_json::json!({"path": "D:\\a.exe", "url": "https://a/b.exe", "expires_at": 5})).is_err());
+        assert!(parse_host_action("host.update.apply", &serde_json::json!({"path": "D:\\a.exe", "sha256": "bad", "expires_at": 5})).is_err());
     }
 }

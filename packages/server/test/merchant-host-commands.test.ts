@@ -7,6 +7,7 @@ import { deviceEventSchema } from "@prism/storage-sql";
 import { MachineRelay } from "../src/durable-objects/machine-relay.js";
 import { merchantResourceRouter } from "../src/routes/platform/merchant-resources.js";
 import { MAX_HOST_FILE_BYTES } from "../src/hardware/node-protocol.js";
+import { deriveNodeRuntimeConfig, getNode } from "../src/resources/nodes.js";
 
 class SqliteD1 implements D1DatabaseLike {
   constructor(private readonly sqlite: Database) {}
@@ -319,6 +320,112 @@ describe("Launcher update checks", () => {
     }), env);
     expect(res.status).toBe(403);
     expect(callLogs).toHaveLength(0);
+  });
+
+  it("relays update.apply via local path or HTTPS URL, keeps transient url/sha256/signature out of audit logs, and validates inputs", async () => {
+    const { app, env, sqlite, callLogs, setReply, setUser } = fixture();
+
+    // Clerk rejected with 403
+    setUser({ id: "clerk-1", role: "user", username: "clerk", displayName: "Clerk", bannedAt: null });
+    const clerkRes = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "update.apply", path: "D:\\Games\\prism-launcher.exe" }),
+    }), env);
+    expect(clerkRes.status).toBe(403);
+    expect(callLogs).toHaveLength(0);
+
+    // Owner/manager allowed
+    setUser({ id: "owner-1", role: "user", username: "owner", displayName: "Owner", bannedAt: null });
+    for (const invalidBody of [
+      { action: "update.apply" },
+      { action: "update.apply", path: "D:\\a.exe", url: "https://cdn.example/a.exe" },
+      { action: "update.apply", url: "http://cdn.example/a.exe" },
+    ]) {
+      const invalidRes = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(invalidBody),
+      }), env);
+      expect(invalidRes.status).toBe(422);
+    }
+
+    setReply({ ok: true, result: { status: "pending", version: "0.3.8" } });
+    const pathRes = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "update.apply", path: "D:\\Games\\prism-launcher.exe", force: true }),
+    }), env);
+    expect(pathRes.status).toBe(200);
+    expect(callLogs[0]?.method).toBe("host.update.apply");
+    expect(callLogs[0]?.params).toEqual({ path: "D:\\Games\\prism-launcher.exe", force: true });
+    expect(callLogs[0]?.options?.timeoutMs).toBe(125_000);
+
+    const sha = "a".repeat(64);
+    const urlRes = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action: "update.apply",
+        url: "https://secret-cdn.example/drop/prism-launcher.exe",
+        sha256: sha,
+        signature: "secret-sig-value",
+      }),
+    }), env);
+    expect(urlRes.status).toBe(200);
+    expect(callLogs[1]?.method).toBe("host.update.apply");
+    expect(callLogs[1]?.params).toEqual({
+      url: "https://secret-cdn.example/drop/prism-launcher.exe",
+      sha256: sha,
+      signature: "secret-sig-value",
+    });
+
+    const events = sqlite.query<{ payload_json: string }, []>("SELECT payload_json FROM shop_events").all();
+    const joined = events.map((e) => e.payload_json).join("\n");
+    expect(joined).not.toContain("secret-cdn.example");
+    expect(joined).not.toContain(sha);
+    expect(joined).not.toContain("secret-sig-value");
+  });
+
+  it("saves, reads, resets, and derives updateSource in host config", async () => {
+    const { app, env } = fixture();
+
+    const saveSource = async (updateSource: unknown) =>
+      app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ programs: [], defaultProgram: null, updateSource }),
+      }), env);
+
+    expect((await saveSource({ mode: "mirror", prefix: "https://ghproxy.example/" })).status).toBe(200);
+    let hostJson = await (await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host"), env)).json() as any;
+    expect(hostJson.config.updateSource).toEqual({ mode: "mirror", prefix: "https://ghproxy.example/" });
+
+    const node = (await getNode(env.DB, "shop-1", "ln-1"))!;
+    expect(await deriveNodeRuntimeConfig(env.DB, "shop-1", node)).toEqual({
+      default: null,
+      programs: [],
+      updateSource: { mode: "mirror", prefix: "https://ghproxy.example/" },
+    });
+
+    for (const src of [
+      { mode: "custom", manifestUrl: "https://oss.example/launcher-update.json" },
+      { mode: "github" },
+      { mode: "platform" },
+    ]) {
+      expect((await saveSource(src)).status).toBe(200);
+      hostJson = await (await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host"), env)).json() as any;
+      expect(hostJson.config.updateSource).toEqual(src);
+    }
+
+    // Null resets updateSource back to omitted (default platform relay).
+    expect((await saveSource(null)).status).toBe(200);
+    hostJson = await (await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host"), env)).json() as any;
+    expect(hostJson.config.updateSource).toBeUndefined();
+    expect(await deriveNodeRuntimeConfig(env.DB, "shop-1", node)).toEqual({
+      default: null,
+      programs: [],
+    });
   });
 });
 
