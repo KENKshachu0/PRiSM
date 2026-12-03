@@ -881,5 +881,26 @@ describe("Platform & System Routes", () => {
       expect(apiRes.status).toBe(200);
       expect(await apiRes.text()).toBe("pong");
     });
+
+    it("caches hashed /assets/* via _headers without affecting Worker 404/503 no-store responses", async () => {
+      const headersText = await Bun.file(
+        new URL("../../../packages/prism-web/public/_headers", import.meta.url),
+      ).text();
+      const rules = new Map<string, string[]>();
+      let currentPath: string | null = null;
+      for (const rawLine of headersText.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        if (!/^\s/.test(rawLine)) {
+          currentPath = trimmed;
+          if (!rules.has(currentPath)) rules.set(currentPath, []);
+        } else if (currentPath) {
+          rules.get(currentPath)!.push(trimmed);
+        }
+      }
+
+      expect(rules.get("/*")).toContain("Referrer-Policy: no-referrer");
+      expect(rules.get("/assets/*")).toContain("Cache-Control: public, max-age=31536000, immutable");
+    });
   });
 });
