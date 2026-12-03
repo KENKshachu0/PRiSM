@@ -369,11 +369,18 @@ export type HostProgram = {
   dataDirs?: string[];
 };
 
+export type HostUpdateSource =
+  | { mode: "platform" }
+  | { mode: "github" }
+  | { mode: "mirror"; prefix: string }
+  | { mode: "custom"; manifestUrl: string };
+
 export type HostConfig = {
   nodeId: string;
   defaultProgram: string | null;
   programs: HostProgram[];
   allowedRoots?: string[];
+  updateSource?: HostUpdateSource;
 };
 
 export type IotConfig = {
@@ -393,7 +400,12 @@ export type HostStatus = {
   program: string | null;
   version: string | null;
   nodeId: string | null;
-  config: { default: string | null; programs: HostProgram[]; allowedRoots?: string[] } | null;
+  config: {
+    default: string | null;
+    programs: HostProgram[];
+    allowedRoots?: string[];
+    updateSource?: HostUpdateSource;
+  } | null;
 };
 
 export type CoinFeedbackSignal = "cabinet.coin" | "cabinet.consumed" | "cabinet.activity";
@@ -546,6 +558,7 @@ export type HostCommandInput =
   | { action: "tasks.retry"; taskId: string }
   | { action: "maintenance.set"; enabled: boolean }
   | { action: "update.check" }
+  | { action: "update.apply"; path?: string; url?: string; sha256?: string; signature?: string; force?: boolean }
   | { action: "screenshot"; monitor?: number }
   | { action: "reboot" }
   | { action: "shutdown" }
@@ -1025,6 +1038,20 @@ export const Api = {
     api<{ beacons: ShopBeacon[] }>(`/api/v1/merchant/beacons?shopId=${encodeURIComponent(shopId)}`),
   hostStatus: (machineId: string) =>
     api<HostStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host`),
+  hostConfigUpdate: (
+    machineId: string,
+    config: {
+      nodeId?: string;
+      defaultProgram?: string | null;
+      programs: HostProgram[];
+      allowedRoots?: string[];
+      updateSource?: HostUpdateSource | null;
+    },
+  ) =>
+    api<{ ok: true; config: HostConfig }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/config`,
+      { method: "PUT", body: JSON.stringify(config) },
+    ),
   hostTasks: (machineId: string) => api<{ ok: boolean; tasks: HostTaskEntry[]; maintenance: boolean; program: string | null; error?: string }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/tasks`),
   hostDownloadStatus: (machineId: string, taskId?: string) =>
     api<{ ok: boolean; task: HostDownloadTask | null }>(

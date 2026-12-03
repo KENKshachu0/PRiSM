@@ -43,6 +43,7 @@ export const capabilityShapes = {
       },
     },
     allowedRoots: show,
+    updateSource: { log: "show", fields: { mode: show, prefix: show, manifestUrl: show } },
   },
   iot: { nodeId: show, haWatch: show, ble: { log: "show", fields: { enabled: show, beaconId: show, txPower: show, rssiThreshold: show } } },
   door: { lockId: show },

@@ -410,6 +410,7 @@ export async function deriveNodeRuntimeConfig(
       // The machine only starts programs; what players see of them stays on the platform.
       programs: Array.isArray(cfg.programs) ? cfg.programs.map(({ name, path }) => ({ name, path })) : [],
       ...(allowedRoots.length ? { allowedRoots } : {}),
+      ...(cfg.updateSource ? { updateSource: cfg.updateSource } : {}),
     } satisfies LauncherRuntimeConfig;
   }
 

@@ -13,9 +13,11 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 
 管理员或具有设备管理权限的店长、经理使用商户登录态调用（均经 `DeviceBus` 写入审计日志）：
 
-- `GET /api/v1/merchant/machines/{机台ID}/host`：返回绑定状态、Launcher 在线状态、当前运行程序名、版本号和已保存配置（含可选 `allowedRoots`）。
-- `PUT /api/v1/merchant/machines/{机台ID}/host/config`：保存 `{ nodeId, defaultProgram, programs, allowedRoots }`，Launcher 在线时立即推送 `node.setConfig`。
+- `GET /api/v1/merchant/machines/{机台ID}/host`：返回绑定状态、Launcher 在线状态、当前运行程序名、版本号和已保存配置（含可选 `allowedRoots`、`updateSource`）。
+- `PUT /api/v1/merchant/machines/{机台ID}/host/config`：保存 `{ nodeId, defaultProgram, programs, allowedRoots, updateSource }`，Launcher 在线时立即推送 `node.setConfig`。
 - `POST /api/v1/merchant/machines/{机台ID}/host/commands`：同步下发指令并等待结果：
+  - 检查并下载更新：`{"action":"update.check"}`
+  - 手动安装更新（通过直链或机台本地 EXE 路径）：`{"action":"update.apply","url":"https://.../prism-launcher.exe","sha256":"...","force":false}` 或 `{"action":"update.apply","path":"D:\\Games\\prism-launcher.exe","force":false}`
   - 切换游戏：`{"action":"switch","name":"music"}`
   - 模拟按键：`{"action":"key","key":32,"count":1}`
   - 输入中文/文本：`{"action":"text","text":"玩家一号"}`
@@ -63,17 +65,41 @@ cargo build --release
 
 产物位于 `target/release/prism-launcher.exe`。完整节点通信协议见 [`docs/nodes-protocol.md`](../../docs/nodes-protocol.md)。
 
-## 无感自动更新
+## 无感自动更新与手动/离线更新
 
-默认启动后检查更新，每 6 小时复查；店家机台操作页的「检查更新」也可主动检查并下载，返回最新 / 检查中 / 已下载待启动的状态。检查失败展示错误，后台失败只记日志，不影响游戏或连接。旧版 Launcher 不支持该指令，须先手动部署一次支持更新的版本。
+默认启动后检查更新，每 6 小时复查；店家机台操作页的「检查更新」与「更新管理」也可主动检查、切换更新源或手动推送安装。检查失败展示错误，后台失败只记日志，不影响游戏或连接。旧版 Launcher 不支持新更新接口与指令，须先手动部署或覆盖一次新版。
 
-`launcher.json` 可配置 `auto_update: false` 关闭定期检查（仍允许店家主动检查），`update_url` 指定 HTTPS 清单地址。默认地址为 `https://github.com/nerimoe/PRiSM/releases/download/launcher-updates/launcher-update.json`。清单包含 `version`（稳定 SemVer）、`url`（HTTPS EXE 地址）、`sha256`（64 位十六进制）、`target`（必须匹配运行架构，当前发布 `x86_64-pc-windows-msvc`）；下载限制 64 MiB，单请求超时 25 秒。SHA-256 校验用于检测文件完整性，发布源须可信。
+### 更新源与平台中转
 
-下载校验成功后将运行中的 EXE 重命名为 `.exe.old`，临时文件改名为原路径；替换失败尝试恢复旧文件。当前进程继续运行，下次开机或维护重启才加载新版，不主动结束游戏、不修改令牌/配置。目录必须允许当前账号写入；替换受杀毒软件/文件锁阻止时保留当前运行版本并报错。备份下次启动清理；不提供新版启动健康检查或自动版本回退。不要在更新完成后运行 `.old` 文件。
+- **默认平台中转（推荐，无需直连 GitHub）**：未设置本地 `update_url` 时，Launcher 默认从 `launcher.json` 的 `url` 推导出同源平台端点：
+  - `GET /node/launcher/update.json`（带节点 `Bearer token` 鉴权）：服务端代拉 GitHub Release `launcher-updates/launcher-update.json`，并将清单内 `url` 改写为 `/node/launcher/download/<version>/prism-launcher.exe`。
+  - `GET /node/launcher/download/<version>/prism-launcher.exe`（带节点 `Bearer token` 鉴权）：流式代理 GitHub Release EXE 资产，支持 Cloudflare Cache API 缓存及 `Range` / `If-Range` 断点续传。国内自建服务端可通过环境变量 `LAUNCHER_UPDATE_MIRROR_PREFIX` 为上游追加镜像前缀，`LAUNCHER_UPDATE_REPO` 可覆写上游仓库（默认 `nerimoe/PRiSM`）。
+- **后台动态切换更新源（`updateSource`）**：可在资源编辑页或主机控制台「更新管理」配置并经 `node.setConfig` 实时下发：
+  - `platform`（默认）：走 PRiSM 平台 `/node/launcher/*` 中转；
+  - `github`：直连 GitHub Releases；
+  - `mirror`：为 GitHub Release 清单与资产自动拼接自定义 HTTPS 镜像前缀（覆盖 `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）；
+  - `custom`：自定义 HTTPS 清单 JSON 地址（支持相对资产路径）。
+- **本地覆写**：`launcher.json` 可配置 `auto_update: false` 关闭定期检查（仍允许店家主动检查），`update_url` 指定 HTTPS（或本机回环 HTTP）清单地址（优先级高于远端 `updateSource`），`update_public_key` 可选覆盖 64 位十六进制 Ed25519 验签公钥。Bearer 节点令牌仅在与 `launcher.json` `url` 同源时附带，绝不泄露给第三方或镜像源。
 
-发布：修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建，并上传 Actions artifact。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe` 与 `launcher-update.json`；版本未变只构建，不重复发布版本。支持手动 workflow_dispatch 重跑。
+### 抗断流下载、签名与防砖自检
 
-固定预发布 Release `launcher-updates` 保存稳定版更新清单（指向版本化 Release 的 EXE），每次发布同步更新，不抢占 PRiSM 主产品的 latest。使用本仓库 `GITHUB_TOKEN` 的 contents:write 权限，不需要 HINATA IO 跨仓库发布用的额外令牌；仓库需允许 Actions 写入 Release。PR 仅构建，不发布。
+- **共用抗断流与断点续传引擎**：Launcher 更新器与远程下载（HTTPS 直链与 QQ 闪传）共用底层 `http_download` 抗断流下载引擎。连接失败、请求超时、可重试状态码（`408` / `429` / `5xx`）、读取中断以及未达到声明长度的提前 EOF 均会自动按 `1s` / `2s` / `4s` 指数退避重试，其余 `4xx` 快速失败；连续无净进展（`< 64 KiB`）最多重试 3 次，单次尝试净推进达到 `64 KiB` 则重置连续失败计数（更新清单总尝试上限 `4` 次、更新 EXE 总尝试上限 `8` 次，更新采用 `15s` 连接超时 + `30s` 单块超时，单文件上限 `64 MiB`）。具备强 `ETag` 或端到端校验和时自动发送 `Range` / `If-Range` 断点续传，严格校验 `206 Content-Range` 偏移/总长/`ETag`（拒绝错位拼接并安全重置），正确处理 `416` 完成或回退重下，回退 `200 OK` 时清空临时缓冲并刷新 `ETag`。
+- **完整校验与 `--self-check` 防砖**：清单包含 `version`（稳定 SemVer）、`url`、`sha256`（64 位十六进制）、`target`（必须匹配运行架构，当前为 `x86_64-pc-windows-msvc`）以及可选 Ed25519 `signature`（对 `prism-launcher-update-v1\n<version>\n<target>\n<sha256>` 签名，128 位十六进制或 Base64）。当构建嵌入 `PRISM_LAUNCHER_UPDATE_PUBKEY` 或 `launcher.json` 配有 `update_public_key` 时，自动更新强制要求签名通过。校验 SHA-256 与 PE 机器头后，更新器先写入 `.exe.tmp` 并无窗口试跑 `--self-check`（`5s` 超时），确认退出码为 0 且输出有效 JSON（`app === "prism-launcher"`、`version`、`target` 一致）后才允许替换主程序。
+- **在线热替换**：验证通过后将运行中的 EXE 重命名为 `.exe.old`（若同一进程周期内已有 `.exe.old` 被占用则自动使用带序号的临时备份），再将临时文件改名为原路径；替换失败自动回滚。当前进程继续运行，下次开机或重启才加载新版，不主动结束游戏、不修改令牌/配置。目录必须允许当前账号写入；备份会在下次启动清理。
+
+### 后台手动更新与 `.exe.new` 离线兜底
+
+- **后台手动安装（`update.apply`）**：店家可在「更新管理」、文件管理（右键/更多操作 →「安装为启动器更新」）或远程下载已完成 `.exe` 旁直接发起安装，支持：
+  - **机台本地 EXE 路径**（受 `allowed_roots` 校验）；
+  - **HTTPS 直链**（支持抗断流续传下载）；
+  - 可选填写 `sha256`、`signature` 与 `force`（允许覆盖同版本或降级）。同样执行 PE 头、`--self-check` 防砖自检和在线热替换，写入后下次启动生效。
+- **离线 `prism-launcher.exe.new` 启动自替换**：彻底断网或现场 U 盘救援时，可直接将新 EXE 命名为 `prism-launcher.exe.new`（若配有对应公钥，也可同时放置文本签名文件 `prism-launcher.exe.new.sig`）放到 `prism-launcher.exe` 同目录。下次 Launcher 启动获取单实例锁后会自动对其执行 PE 架构校验、`--self-check`（及 `.exe.new.sig` 验签，若存在）：
+  - 若校验失败，将其隔离改名为 `prism-launcher.exe.new.invalid` 并继续使用旧版启动，防止机台变砖；
+  - 若校验通过，替换为 `prism-launcher.exe`、释放单实例锁后立即拉起新版进程（带 `PRISM_STAGED_UPDATE_HANDOFF=1` 防递归标记与短时锁重试）并退出旧进程，无需二次重启。
+
+### 发布与签名
+
+修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建、运行 `staging/prism-launcher.exe --self-check` 冒烟校验并上传 Actions artifact。若仓库配置了 `LAUNCHER_UPDATE_SIGNING_KEY` Secret（64 位十六进制 Ed25519 私钥种子或 PEM 私钥），工作流会自动派生公钥写入编译期 `PRISM_LAUNCHER_UPDATE_PUBKEY` 并在 `launcher-update.json` 中生成 `signature`；未配置时则以兼容模式构建无签名发布包。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe` 与 `launcher-update.json`；固定预发布 Release `launcher-updates` 同步更新稳定清单，不抢占 PRiSM 主产品的 latest。
 
 ## 游戏退出自动拉起
 
@@ -85,7 +111,7 @@ Launcher 每秒检查一次最后成功启动的游戏进程树，整棵树退�
 
 店家操作页新增「任务中心」，统一展示下载、解包与 Launcher 自动/手动更新检查。任务继续在机台执行，关闭页面不影响任务；再次打开从节点读取最新状态、进度、下载速度、预计剩余时间与错误。节点内存保留最近 30 项任务，Launcher 重启后历史清空，不保存下载链接、验证码或解包密码到任务历史文件。失败/取消任务支持重试（重新校验当前允许目录），下载和解包各最多一个工作线程，取消释放文件后才允许重试；QQ 验证码仍在远程下载页处理。更新下载不提供取消。
 
-下载流意外中断时最多自动重连 3 次：有强 ETag 或完整 SHA-1 校验时尝试 HTTP Range 断点续传，服务器不支持 Range 或没有可信校验条件时安全地重新下载；拒绝续传偏移/ETag 不匹配的响应。主动取消会清理部分下载，点击重试重新开始；不支持跨 Launcher 重启续传。已完成文件按原有跳过/覆盖策略处理。
+远程下载（HTTPS 直链与 QQ 闪传）与更新器共用同一套抗断流续传引擎（`60s` 单块读取超时）：首包建连失败、流中断或提前 EOF 均按 `1s` / `2s` / `4s` 指数退避自动重连；连续无净进展（`< 64 KiB`）最多重试 3 次，有持续推进时单文件最多支持 `16` 次尝试/断点续传。有强 `ETag` 或完整 SHA-1 校验时尝试 HTTP `Range` / `If-Range` 断点续传，服务器不支持 `Range` 或没有可信校验条件时安全重置临时文件重新下载；拒绝续传偏移/`ETag` 不匹配的 `206` 响应，并正确处理 `416` 边界。取消信号覆盖退避等待、请求建连与分块读取全链路，主动取消会清理部分下载，点击重试重新开始；不支持跨 Launcher 重启续传。已完成文件按原有跳过/覆盖策略处理。
 
 「进入维护」只暂停默认自动启动和崩溃拉起，当前游戏继续运行，远程文件/下载/解包/手动切游戏仍可用。状态按节点连接缓存单独保存；重启 Launcher、断网和平台配置推送不会解除维护。状态文件不可读或损坏时默认保持维护。点击「结束维护」恢复原游戏守护；若本次启动尚未启动游戏，则启动当前配置默认程序。它不改变平台资源启用状态或计费规则。
 

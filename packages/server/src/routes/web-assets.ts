@@ -1,6 +1,6 @@
 import { Hono, type MiddlewareHandler } from "hono";
 import type { AppBindings } from "../bindings.js";
-import { machineRelayPath, nodeRelayPath } from "../gateway/relay-path.js";
+import { machineRelayPath } from "../gateway/relay-path.js";
 
 const STATIC_FILE_EXTENSION =
   /\.(?:js|mjs|cjs|css|map|wasm|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|json|txt|xml|webmanifest)$/i;
@@ -17,10 +17,9 @@ export function isAssetEligiblePath(path: string): boolean {
     !path.startsWith("/mcp/") &&
     !path.startsWith("/oauth/mcp/") &&
     !path.startsWith("/rpc") &&
-    // Relay upgrades are GETs, so without this they are served as static assets
-    // and the WebSocket handshake never happens.
+    // Relay upgrades and launcher update endpoints live under `/node/*`.
     !path.startsWith(machineRelayPath) &&
-    !path.startsWith(nodeRelayPath) &&
+    !path.startsWith("/node/") &&
     // A bot's connection upgrade is a GET too, at one fixed path.
     !path.startsWith("/integration/") &&
     !path.startsWith("/.well-known/") &&

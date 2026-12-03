@@ -91,6 +91,10 @@ function isExtractableArchive(name: string): boolean {
   return /\.(opt|app|zip|7z)$/i.test(name.trim());
 }
 
+function isExecutableFile(name: string): boolean {
+  return /\.exe$/i.test(name.trim());
+}
+
 function defaultExtractDir(filePath: string): string {
   return filePath.replace(/\.(opt|app|zip|7z)$/i, "");
 }
@@ -126,6 +130,7 @@ export function HostFileManager({
   pendingExtractPath,
   onPendingExtractConsumed,
   onActivePathChange,
+  onApplyUpdatePath,
   run,
   setMessage,
   setError,
@@ -141,6 +146,7 @@ export function HostFileManager({
   pendingExtractPath?: string | null;
   onPendingExtractConsumed?: () => void;
   onActivePathChange?: (path: string) => void;
+  onApplyUpdatePath?: (path: string) => void;
   run: (label: string, command: HostCommandInput) => Promise<Record<string, unknown> | null>;
   setMessage: (msg: string) => void;
   setError: (err: string) => void;
@@ -1062,6 +1068,19 @@ export function HostFileManager({
                         >
                           <Download size={11} aria-hidden="true" />
                           {t("下载")}
+                        </button>
+                      )}
+                      {!entry.isDir && isExecutableFile(entry.name) && onApplyUpdatePath && (
+                        <button
+                          type="button"
+                          className={`${buttonQuiet} min-h-6 px-2 text-[11px] text-mint hover:bg-mint/10`}
+                          onClick={() => {
+                            setMenuKey(null);
+                            onApplyUpdatePath(entry.path);
+                          }}
+                        >
+                          <RefreshCw size={11} aria-hidden="true" />
+                          {t("安装为启动器更新")}
                         </button>
                       )}
                       <button
