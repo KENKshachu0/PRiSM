@@ -597,7 +597,8 @@ function PlayerDetail({
                 <span>{t(playerOptions.data.meta.isStaff ? "店员自动排除统计" : "排除经营统计")}</span>
                 <input
                   type="checkbox"
-                  className="size-4 accent-[var(--color-mint)]"
+                  role="switch"
+                  className="admin-switch"
                   checked={playerOptions.data.options.excludeFromReports}
                   disabled={!canManagePlayers || optionSaving || playerOptions.data.meta.isStaff}
                   onChange={(e) => void updatePlayerOption({ excludeFromReports: e.target.checked })}
@@ -612,7 +613,8 @@ function PlayerDetail({
                 </span>
                 <input
                   type="checkbox"
-                  className="size-4 accent-[var(--color-mint)]"
+                  role="switch"
+                  className="admin-switch"
                   checked={playerOptions.data.options.privacyMode}
                   disabled={!canManagePlayers || optionSaving}
                   onChange={(e) => void updatePlayerOption({ privacyMode: e.target.checked })}

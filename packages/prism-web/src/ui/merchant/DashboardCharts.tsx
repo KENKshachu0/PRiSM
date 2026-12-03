@@ -41,13 +41,7 @@ export function DeltaBadge({
   }
   const positive = delta.direction === "up";
   return (
-    <span
-      className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-medium ${
-        positive
-          ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
-          : "bg-coral/12 text-coral"
-      }`}
-    >
+    <span className={`admin-badge !py-0.5 !px-2 !text-[11px] ${positive ? "is-ok" : "is-fail"}`}>
       {positive ? (
         <ArrowUpRight size={12} aria-hidden="true" />
       ) : (
@@ -149,11 +143,11 @@ export function RevenueTrendChart({
           <BarChart3 size={18} className="text-mint" aria-hidden="true" />
           <h3 className="text-base font-semibold">{t("营收与客流趋势")}</h3>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div
             role="group"
             aria-label={t("趋势指标")}
-            className="inline-flex rounded-xl bg-ink/[0.05] p-0.5 text-xs"
+            className="flex flex-wrap gap-1"
           >
             {(
               [
@@ -167,10 +161,8 @@ export function RevenueTrendChart({
                 type="button"
                 aria-pressed={metric === key}
                 onClick={() => setMetric(key)}
-                className={`focus-ring rounded-[10px] px-2.5 py-1.5 font-medium transition-colors ${
-                  metric === key
-                    ? "bg-panel text-ink shadow-sm"
-                    : "text-ink/60 hover:text-ink"
+                className={`focus-ring admin-chip !px-3 !py-1 !text-xs ${
+                  metric === key ? "is-active" : ""
                 }`}
               >
                 {t(label)}
@@ -222,7 +214,7 @@ export function RevenueTrendChart({
               {t("营收")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 rounded-full bg-emerald-500" aria-hidden="true" />
+              <span className="inline-block h-0.5 w-3 rounded-full bg-[#9B72CB]" aria-hidden="true" />
               {t("客流")}
             </span>
           </span>
@@ -324,8 +316,9 @@ export function RevenueTrendChart({
               <>
                 <polyline
                   fill="none"
-                  stroke="#10b981"
+                  stroke="#9B72CB"
                   strokeWidth="2.2"
+                  strokeDasharray="5 4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   points={visitLinePoints}
@@ -341,7 +334,7 @@ export function RevenueTrendChart({
                       cx={x}
                       cy={y}
                       r={active ? 4.2 : 2.6}
-                      fill="#10b981"
+                      fill="#9B72CB"
                       stroke="var(--color-panel)"
                       strokeWidth="1.5"
                     />
@@ -450,7 +443,7 @@ export function HourlyTrafficChart({
             <div
               role="group"
               aria-label={t("时段口径")}
-              className="inline-flex rounded-xl bg-ink/[0.05] p-0.5 text-xs"
+              className="flex gap-1"
             >
               {(
                 [
@@ -463,10 +456,8 @@ export function HourlyTrafficChart({
                   type="button"
                   aria-pressed={mode === key}
                   onClick={() => setMode(key)}
-                  className={`focus-ring rounded-[10px] px-2.5 py-1 font-medium transition-colors ${
-                    mode === key
-                      ? "bg-panel text-ink shadow-sm"
-                      : "text-ink/60 hover:text-ink"
+                  className={`focus-ring admin-chip !px-3 !py-1 !text-xs ${
+                    mode === key ? "is-active" : ""
                   }`}
                 >
                   {t(label)}
@@ -790,7 +781,7 @@ export function TopDevicesCard({
         </div>
         <Link
           to={`/merchant/${segment(shopCode)}/resources`}
-          className="focus-ring inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-mint hover:bg-mint/10"
+          className="focus-ring inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-mint hover:bg-mint/10"
         >
           <Activity size={13} aria-hidden="true" />
           {t("全部资源")}

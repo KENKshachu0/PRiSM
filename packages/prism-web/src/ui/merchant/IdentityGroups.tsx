@@ -8,7 +8,7 @@ import {
 
 export type IdentityGroup = { id: string; name: string; assets: Array<{ type: string; code: string }> };
 
-const rowButton = `${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`;
+const rowButton = `${button} !min-h-8 !px-3.5 !py-1 !text-[13px]`;
 const keyOf = (asset: { type: string; code: string }) => `${asset.type}\u0000${asset.code}`;
 
 /**

@@ -58,8 +58,8 @@ export function BillingConversionWizard({ shopCode, close, done }: {
         </ol>
         {step === 0 ? <>
           <BillingSetupFields value={setup} change={setSetup} />
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={cashier}
-            onChange={event => setCashier(event.target.checked)} />{t("同时启用前台收银")}</label>
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm"><span>{t("同时启用前台收银")}</span><input type="checkbox" role="switch" className="admin-switch" checked={cashier}
+            onChange={event => setCashier(event.target.checked)} /></label>
           <p className="text-sm text-ink/60">{t("前台收银默认关闭，开启后可在「在店」页面刷卡计时并现场收款。")}</p>
         </> : <>
           <dl className="grid grid-cols-2 gap-3 rounded-lg bg-ink/5 p-4 text-sm">

@@ -20,7 +20,7 @@ function Schedule({ field, value, change, disabled }: { field: TTLockManagementF
         <input type="checkbox" checked={one.weekDays.includes(day + 1)} onChange={(event) => update(index, { weekDays: event.target.checked ? [...one.weekDays, day + 1].sort() : one.weekDays.filter((d) => d !== day + 1) })} />{t(label)}
       </label>)}</div>
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <label className="flex gap-1"><input type="checkbox" checked={one.isAllDay} onChange={(event) => update(index, { isAllDay: event.target.checked })} />{t("全天")}</label>
+        <label className="flex cursor-pointer items-center gap-2"><input type="checkbox" role="switch" className="admin-switch" checked={one.isAllDay} onChange={(event) => update(index, { isAllDay: event.target.checked })} />{t("全天")}</label>
         {!one.isAllDay && <><input aria-label={t("开始时间")} className={input} type="time" value={time(one.startMinutes)} onChange={(event) => update(index, { startMinutes: minutes(event.target.value) })} required /><span>–</span><input aria-label={t("结束时间")} className={input} type="time" value={time(one.endMinutes)} onChange={(event) => update(index, { endMinutes: minutes(event.target.value) })} required /></>}
         <button type="button" onClick={() => change(value.filter((_, i) => i !== index))}>{t("移除时段")}</button>
       </div>
@@ -62,7 +62,7 @@ function OperationForm({ deviceId, operation, disabled, onChanged, onBusyChange 
   const needsConfirmation = operation.destructive && (!operation.confirmWhen || values[operation.confirmWhen.field] === operation.confirmWhen.value);
   const hasPeriod = operation.fields.some((field) => field.key === "startDate");
   return <form className="grid gap-3 pt-3" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-    {hasPeriod && <label className="flex gap-2 text-xs"><input type="checkbox" checked={values.startDate === 0 && values.endDate === 0} disabled={busy || disabled} onChange={(event) => { set("startDate", event.target.checked ? 0 : Date.now()); set("endDate", event.target.checked ? 0 : Date.now() + 86400000); }} />{t("永久有效（适用于支持永久凭据的操作）")}</label>}
+    {hasPeriod && <label className="flex cursor-pointer items-center gap-2.5 text-xs"><input type="checkbox" role="switch" className="admin-switch" checked={values.startDate === 0 && values.endDate === 0} disabled={busy || disabled} onChange={(event) => { set("startDate", event.target.checked ? 0 : Date.now()); set("endDate", event.target.checked ? 0 : Date.now() + 86400000); }} />{t("永久有效（适用于支持永久凭据的操作）")}</label>}
     {operation.fields.map((field) => field.kind === "schedule"
       ? <Schedule key={field.key} field={field} value={(values[field.key] as Slot[]) ?? []} change={(value) => set(field.key, value)} disabled={busy || disabled} />
       : <label key={field.key} className="grid gap-1 text-xs"><span>{t(field.label)}{field.required && " *"}</span>

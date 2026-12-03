@@ -445,11 +445,7 @@ export function ShopOperationHistory({
           type="button"
           aria-pressed={onlyEffects}
           onClick={() => setOnlyEffects((prev) => !prev)}
-          className={`focus-ring min-h-9 rounded-xl border px-3 py-1 text-xs font-medium transition-colors ${
-            onlyEffects
-              ? "border-primary bg-primary text-primary-foreground"
-              : "border-ink/15 bg-transparent text-ink/70 hover:text-ink"
-          }`}
+          className={`focus-ring admin-chip min-h-9 !px-3.5 !text-xs ${onlyEffects ? "is-active" : ""}`}
         >
           {t("只看数据变更")}
         </button>

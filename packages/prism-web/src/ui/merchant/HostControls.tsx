@@ -470,7 +470,7 @@ export function HostControls({
       {/* Sub-tab switcher */}
       <div className={`pt-3 ${padX}`}>
         <div
-          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-1"
+          className="admin-segmented inline-flex flex-wrap items-center"
           role="tablist"
           aria-label={t("启动器功能")}
         >
@@ -478,9 +478,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "control"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "control" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("control")}
           >
             <Gamepad2 size={14} aria-hidden="true" />
@@ -490,9 +488,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "files"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "files" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("files")}
           >
             <Folder size={14} aria-hidden="true" />
@@ -510,9 +506,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "downloads"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "downloads" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("downloads")}
           >
             <CloudDownload size={14} aria-hidden="true" />
@@ -536,9 +530,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "terminal"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "terminal" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("terminal")}
           >
             <Terminal size={14} aria-hidden="true" />
@@ -554,9 +546,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "tasks"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "tasks" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("tasks")}
           >
             <ListTodo size={14} aria-hidden="true" />

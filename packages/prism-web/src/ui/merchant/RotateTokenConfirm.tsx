@@ -43,7 +43,7 @@ export function RotateTokenConfirm({
     setTyped("");
   };
 
-  const stepBtn = `${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs`;
+  const stepBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-xs`;
 
   if (step === 0) {
     return (

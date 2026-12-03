@@ -256,13 +256,17 @@ export function DashboardPage() {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const deviceUtilizationPct =
+    deviceSummary.total > 0
+      ? Math.min(100, Math.round((deviceSummary.running / deviceSummary.total) * 100))
+      : 0;
+
   return (
-    <div className="grid gap-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-xl font-semibold">{t("仪表板")}</h2>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-            <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" aria-hidden="true" />
+    <div className="grid gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="admin-badge is-ok">
+            <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden="true" />
             {t("实时状态")}
           </span>
         </div>
@@ -284,14 +288,14 @@ export function DashboardPage() {
             onClick={() => void refreshAll()}
           >
             <RefreshCw
-              size={15}
+              size={14}
               className={refreshing ? "animate-spin" : ""}
               aria-hidden="true"
             />
             {t("刷新")}
           </button>
         </div>
-      </header>
+      </div>
 
       {/* Live Operational KPI Strip */}
       <div data-tour="dashboard-kpi-strip" className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
@@ -300,31 +304,29 @@ export function DashboardPage() {
         <button
           type="button"
           onClick={() => scrollTo("dashboard-live-players")}
-          className="focus-ring grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 text-left shadow-soft transition-colors hover:border-mint/40"
+          className="focus-ring admin-kpi grid content-between gap-2 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink/60">{t("当前在店")}</span>
-            <span className="grid size-7 place-items-center rounded-full bg-mint/10 text-mint">
-              <Users size={15} aria-hidden="true" />
-            </span>
+            <span className="admin-kpi-label">{t("当前在店")}</span>
+            <Users size={15} className="text-[var(--admin-nav-on-fg)] opacity-80" aria-hidden="true" />
           </div>
           <div className="flex items-baseline gap-1.5 tabular-nums">
-            <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+            <strong className="admin-kpi-value">
               {liveSummary.loaded ? liveSummary.present : "—"}
             </strong>
-            <span className="text-xs text-ink/55">{t("人")}</span>
+            <span className="text-xs text-[var(--admin-muted)]">{t("人")}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {liveSummary.shortBalanceCount > 0 ? (
-              <span className="rounded-full bg-coral/15 px-2 py-0.5 font-medium text-coral">
+              <span className="admin-badge is-fail">
                 {t("{count} 人余额不足", { count: liveSummary.shortBalanceCount })}
               </span>
             ) : liveSummary.unpaid > 0 ? (
-              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-600 dark:text-amber-400">
+              <span className="admin-badge is-warn">
                 {t("待结账")} {liveSummary.unpaid}
               </span>
             ) : (
-              <span className="text-ink/55 tabular-nums">
+              <span className="admin-kpi-sub truncate">
                 {analytics
                   ? `${t("今日到店")} ${analytics.today.visitCount} ${t("人次")}`
                   : t("查看在店玩家")}
@@ -336,20 +338,18 @@ export function DashboardPage() {
         <button
           type="button"
           onClick={() => scrollTo("dashboard-live-players")}
-          className="focus-ring grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 text-left shadow-soft transition-colors hover:border-mint/40"
+          className="focus-ring admin-kpi grid content-between gap-2 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink/60">{t("在店预估")}</span>
-            <span className="grid size-7 place-items-center rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400">
-              <Clock size={15} aria-hidden="true" />
-            </span>
+            <span className="admin-kpi-label">{t("在店预估")}</span>
+            <Clock size={15} className="text-[var(--admin-blue)] opacity-85" aria-hidden="true" />
           </div>
           <div className="flex flex-wrap items-baseline gap-2 tabular-nums">
-            <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+            <strong className="admin-kpi-value">
               {liveSummary.loaded ? `¥${money(liveSummary.estimatedTotal)}` : "—"}
             </strong>
           </div>
-          <p className="truncate text-xs text-ink/55 tabular-nums">
+          <p className="admin-kpi-sub truncate">
             {!liveSummary.loaded
               ? "—"
               : liveSummary.unpaid > 0
@@ -365,21 +365,19 @@ export function DashboardPage() {
         {canReports && (
         <Link
           to={`/merchant/${segment(shopCode)}/history`}
-          className="focus-ring grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 text-left shadow-soft transition-colors hover:border-mint/40"
+          className="focus-ring admin-kpi grid content-between gap-2 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink/60">{t("今日营收")}</span>
-            <span className="grid size-7 place-items-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-              <Wallet size={15} aria-hidden="true" />
-            </span>
+            <span className="admin-kpi-label">{t("今日营收")}</span>
+            <Wallet size={15} className="text-[var(--admin-ok)] opacity-85" aria-hidden="true" />
           </div>
           <div className="flex flex-wrap items-baseline gap-2 tabular-nums">
-            <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+            <strong className="admin-kpi-value">
               {analytics ? `¥${money(analytics.today.revenueTotal)}` : "—"}
             </strong>
             {todayDelta && <DeltaBadge delta={todayDelta} label={t("较昨日")} />}
           </div>
-          <p className="truncate text-xs text-ink/55 tabular-nums">
+          <p className="admin-kpi-sub truncate">
             {analytics
               ? `${t("结账")} ${analytics.today.checkoutCount} ${t("笔")} · ${t("今日到店")} ${analytics.today.visitCount} ${t("人次")}`
               : "—"}
@@ -391,31 +389,31 @@ export function DashboardPage() {
         <button
           type="button"
           onClick={() => scrollTo("dashboard-devices")}
-          className="focus-ring grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 text-left shadow-soft transition-colors hover:border-mint/40"
+          className="focus-ring admin-kpi grid content-between gap-2 text-left"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink/60">{t("设备运行")}</span>
-            <span
-              className={`grid size-7 place-items-center rounded-full ${
+            <span className="admin-kpi-label">{t("设备运行")}</span>
+            <Cpu
+              size={15}
+              className={
                 deviceSummary.alertCount > 0
-                  ? "bg-coral/15 text-coral"
-                  : "bg-mint/10 text-mint"
-              }`}
-            >
-              <Cpu size={15} aria-hidden="true" />
-            </span>
+                  ? "text-[var(--admin-fail)]"
+                  : "text-[var(--admin-nav-on-fg)] opacity-80"
+              }
+              aria-hidden="true"
+            />
           </div>
-          <div className="flex items-baseline gap-1.5 tabular-nums">
-            <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+          <div className="flex flex-wrap items-baseline gap-2 tabular-nums">
+            <strong className="admin-kpi-value">
               {devices ? `${deviceSummary.running} / ${deviceSummary.total}` : "—"}
             </strong>
             {deviceSummary.alertCount > 0 && (
-              <span className="rounded-full bg-coral/15 px-2 py-0.5 text-xs font-medium text-coral">
+              <span className="admin-badge is-fail">
                 {t("{count} 台异常", { count: deviceSummary.alertCount })}
               </span>
             )}
           </div>
-          <p className="truncate text-xs text-ink/55 tabular-nums">
+          <p className="admin-kpi-sub truncate">
             {devices
               ? `${t("开机")} ${deviceSummary.poweredOn} · ${t("占用")} ${deviceSummary.occupied}${canReports ? ` · ${t("今日投币")} ${analytics?.today.coinCount ?? 0}` : ""}`
               : "—"}
@@ -429,22 +427,27 @@ export function DashboardPage() {
       <section
         id="dashboard-devices"
         data-tour="dashboard-devices"
-        className="grid min-w-0 content-start gap-3.5 scroll-mt-6 rounded-2xl border border-ink/10 bg-panel p-5 shadow-soft"
+        className="admin-card grid min-w-0 content-start gap-3.5 scroll-mt-20 p-5 sm:px-6"
         aria-label={t("设备概览")}
       >
         <header className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Gamepad2 size={18} className="text-mint" aria-hidden="true" />
-            <h3 className="text-base font-semibold">{t("设备概览")}</h3>
+            <Gamepad2 size={17} className="text-[var(--admin-nav-on-fg)]" aria-hidden="true" />
+            <h2 className="text-[15px] font-medium text-[var(--admin-text)]">{t("设备概览")}</h2>
+            {devices && deviceSummary.total > 0 && (
+              <span className="text-xs text-[var(--admin-muted)] tabular-nums">
+                {deviceSummary.running} / {deviceSummary.total}
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {watchers && (
               <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                className={`admin-badge tabular-nums ${
                   watchers.watchers.some((w) => w.state === "unreachable") ||
                   watchers.watchers.length === 0
-                    ? "bg-coral/15 text-coral"
-                    : "bg-mint/10 text-mint"
+                    ? "is-fail"
+                    : "is-info"
                 }`}
               >
                 HA {watchers.watchers.filter((w) => w.state !== "confirming").length}/
@@ -453,13 +456,22 @@ export function DashboardPage() {
             )}
             <Link
               to={`/merchant/${segment(shopCode)}/resources`}
-              className="focus-ring inline-flex items-center gap-0.5 rounded-lg px-2 py-1 text-xs font-medium text-mint hover:bg-mint/10"
+              className="focus-ring inline-flex items-center gap-0.5 rounded-full px-3 py-1 text-xs font-medium text-[var(--admin-nav-on-fg)] transition-colors hover:bg-[var(--admin-nav-on)]"
             >
               {t("全部资源")}
               <ChevronRight size={14} aria-hidden="true" />
             </Link>
           </div>
         </header>
+
+        {devices && deviceSummary.total > 0 && (
+          <div className="admin-track" aria-hidden="true">
+            <div
+              className="admin-track-fill"
+              style={{ width: `${deviceUtilizationPct}%` }}
+            />
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {deviceSummary.total > 0 ? (
@@ -479,18 +491,12 @@ export function DashboardPage() {
                     type="button"
                     aria-pressed={deviceFilter === key}
                     onClick={() => setDeviceFilter(key)}
-                    className={`focus-ring inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                      deviceFilter === key
-                        ? key === "alert"
-                          ? "bg-coral text-white"
-                          : "bg-ink/10 font-semibold text-ink"
-                        : key === "alert"
-                          ? "bg-coral/10 text-coral hover:bg-coral/15"
-                          : "bg-ink/[0.04] text-ink/60 hover:text-ink"
-                    }`}
+                    className={`focus-ring admin-chip ${
+                      key === "alert" ? "is-danger" : ""
+                    } ${deviceFilter === key ? "is-active" : ""}`}
                   >
                     {t(label)}
-                    <span className="opacity-70 tabular-nums">{count}</span>
+                    <span className="opacity-75 tabular-nums">{count}</span>
                   </button>
                 ))}
             </div>
@@ -498,31 +504,35 @@ export function DashboardPage() {
             <span />
           )}
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-ink/65 tabular-nums">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
             {deviceSummary.ioTotal > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-ink/[0.045] px-2.5 py-1">
-                <CreditCard size={12} className="text-mint" aria-hidden="true" />
+              <span className="admin-badge">
+                <CreditCard size={12} className="text-[var(--admin-nav-on-fg)]" aria-hidden="true" />
                 {t("直连 IO")} {deviceSummary.ioOnline}/{deviceSummary.ioTotal}
               </span>
             )}
             {deviceSummary.botTotal > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-ink/[0.045] px-2.5 py-1">
+              <span className="admin-badge">
                 <Bot
                   size={12}
-                  className={deviceSummary.botOnline < deviceSummary.botTotal ? "text-coral" : "text-mint"}
+                  className={
+                    deviceSummary.botOnline < deviceSummary.botTotal
+                      ? "text-[var(--admin-fail)]"
+                      : "text-[var(--admin-nav-on-fg)]"
+                  }
                   aria-hidden="true"
                 />
                 Bot {deviceSummary.botOnline}/{deviceSummary.botTotal}
               </span>
             )}
             {deviceSummary.countingDownCount > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-amber-600 dark:text-amber-400">
+              <span className="admin-badge is-warn">
                 <Timer size={12} aria-hidden="true" />
                 {t("{count} 台将自动关机", { count: deviceSummary.countingDownCount })}
               </span>
             )}
             {deviceSummary.disabledCount > 0 && (
-              <span className="text-ink/45">
+              <span className="text-xs text-[var(--admin-muted)]">
                 {t("已停用 {count} 台", { count: deviceSummary.disabledCount })}
               </span>
             )}
@@ -752,12 +762,12 @@ function CompactDeviceTile({
     </div>
   );
 
-  const tileClass = `min-w-0 rounded-xl border p-3 text-left transition-colors ${
+  const tileClass = `min-w-0 rounded-2xl p-3.5 text-left transition-colors ${
     alert
-      ? "border-coral/35 bg-coral/[0.04]"
+      ? "bg-[var(--admin-fail-bg)]"
       : view.lit
-        ? "border-ink/10 bg-canvas/70 dark:bg-surface/70"
-        : "border-ink/10 bg-ink/[0.02]"
+        ? "bg-[var(--admin-row-hover)] hover:bg-[var(--admin-surface-hi)]"
+        : "bg-[var(--admin-surface-hi)] hover:bg-[var(--admin-surface-press)]"
   }`;
 
   if (interactive) {
@@ -765,7 +775,7 @@ function CompactDeviceTile({
       <button
         type="button"
         onClick={onOpen}
-        className={`focus-ring ${tileClass} hover:border-mint/45`}
+        className={`focus-ring ${tileClass}`}
         aria-label={`${device.name} · ${t("操作")}`}
       >
         {content}

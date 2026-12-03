@@ -29,7 +29,7 @@ export function GamePrograms({ programs, onChange, onRemoved }: {
         <span className="text-sm font-medium">{t("可切换的游戏")}</span>
         <button
           type="button"
-          className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs border-dashed`}
+          className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
           onClick={() => { onChange([...programs, { name: newProgramName(), title: "", path: "" }]); setOpen(programs.length); }}
         >
           <Plus size={14} aria-hidden="true" />
@@ -122,7 +122,7 @@ function Editor({ program, groups, onChange, onRemove }: {
           </span>
           <button
             type="button"
-            className={`${buttonQuiet} !min-h-8 !rounded-lg !px-2.5 !text-xs`}
+            className={`${buttonQuiet} !min-h-8 !px-2.5 !text-xs`}
             disabled={(program.dataDirs?.length ?? 0) >= 16}
             onClick={() => onChange({ ...program, dataDirs: [...(program.dataDirs ?? []), ""] })}
           >
@@ -214,12 +214,10 @@ function Segments<Value extends string>({ options, value, onChange }: {
 }) {
   const { t } = useI18n();
   return (
-    <div className="inline-flex flex-wrap gap-1 justify-self-start rounded-xl border border-ink/10 bg-ink/[0.03] p-1">
+    <div className="admin-segmented inline-flex flex-wrap justify-self-start">
       {options.map(([one, label]) => (
         <button key={one} type="button" aria-pressed={value === one}
-          className={`focus-ring rounded-lg px-3.5 py-1.5 text-xs transition-colors ${
-            value === one ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-          }`}
+          className="focus-ring admin-seg-btn !px-3.5 !py-1.5 !text-xs"
           onClick={() => onChange(one)}>
           {t(label)}
         </button>

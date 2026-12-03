@@ -89,19 +89,841 @@ input::placeholder {
 .merchant-shell-main {
   min-height: 100dvh;
 }
-.merchant-shell-main h1 {
-  font-size: clamp(24px, 3vw, 32px);
-  letter-spacing: -0.5px;
-  line-height: 1.2;
+
+/* ── Admin / Merchant Console Design System (Gemini / Material 3 Tonal) ───────
+   Cool blue-tinted canvas (#F8FAFD) with borderless pure-white 16px cards
+   separated by tonal contrast + soft elevation; seamless collapsible sidebar
+   with Material 3 secondary-container (#D3E3FD / #0B57D0) pill active states.
+   Scoped strictly to .admin-shell & .admin-modal so player pages stay native. */
+.admin-shell,
+.admin-modal {
+  --admin-blue: #4285f4;
+  --admin-purple: #9b72cb;
+  --admin-pink: #d96570;
+  --admin-sweep: linear-gradient(90deg, #4285f4 0%, #9b72cb 58%, #d96570 100%);
+
+  --admin-bg: #f8fafd;
+  --admin-card: #ffffff;
+  --admin-surface-hi: #eff3fa;
+  --admin-surface-press: #e2e8f1;
+  --admin-row-hover: #f6f9fe;
+  --admin-outline: #d5dae1;
+  --admin-outline-soft: #e8ecf1;
+  --admin-nav-on: #d3e3fd;
+  --admin-nav-on-hover: #c2d8fa;
+  --admin-nav-on-fg: #0b57d0;
+  --admin-solid-fg: #ffffff;
+  --admin-solid-hover: #0a4fbc;
+
+  --admin-text: #1f1f1f;
+  --admin-text-2: #3c4043;
+  --admin-muted: #5f6368;
+  --admin-ok: #146c2e;
+  --admin-ok-bg: #e6f4ea;
+  --admin-fail: #b3261e;
+  --admin-fail-bg: #fceeee;
+  --admin-warn: #8f5000;
+  --admin-warn-bg: #fdf0e0;
+
+  --admin-sb-w: 244px;
+  --admin-sb-w-collapsed: 72px;
+  --admin-topbar-h: 60px;
+  --admin-r-card: 16px;
+  --admin-r-pill: 999px;
+  --admin-sans:
+    "Google Sans Text", "Google Sans", "Product Sans", -apple-system,
+    BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei",
+    sans-serif;
+  --admin-mono: "Roboto Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  --admin-shadow:
+    0 1px 2px rgba(60, 64, 67, 0.06), 0 1px 3px 1px rgba(60, 64, 67, 0.05);
+  --admin-shadow-hover:
+    0 2px 6px rgba(60, 64, 67, 0.1), 0 4px 12px rgba(60, 64, 67, 0.06);
+  --admin-shadow-modal: 0 8px 32px rgba(60, 64, 67, 0.24);
+
+  /* Cascade Gemini tokens into existing Tailwind utility classes. */
+  --color-canvas: var(--admin-bg);
+  --color-panel: var(--admin-card);
+  --color-surface: var(--admin-surface-hi);
+  --color-ink: 31 31 31;
+  --color-mint: var(--admin-nav-on-fg);
+  --color-primary: var(--admin-nav-on-fg);
+  --color-on-primary: var(--admin-solid-fg);
+  --color-coral: var(--admin-fail);
+  --color-warning: var(--admin-warn);
+  --color-tour: #6750a4;
+  --color-tour-fill: #6750a4;
+  --color-tour-glow: #7c5dfa;
+  --shadow-soft: var(--admin-shadow);
+
+  font-family: var(--admin-sans);
+  color: var(--admin-text);
+  -webkit-font-smoothing: antialiased;
 }
-.merchant-shell-main h2 {
+
+.admin-shell {
+  background: var(--admin-bg);
+  min-height: 100dvh;
+}
+
+@media (prefers-color-scheme: dark) {
+  .admin-shell,
+  .admin-modal {
+    --admin-bg: #13151a;
+    --admin-card: #1e2025;
+    --admin-surface-hi: #282b32;
+    --admin-surface-press: #32363f;
+    --admin-row-hover: #242832;
+    --admin-outline: rgba(232, 236, 241, 0.16);
+    --admin-outline-soft: rgba(232, 236, 241, 0.08);
+    --admin-nav-on: #1e3a5f;
+    --admin-nav-on-hover: #264975;
+    --admin-nav-on-fg: #a8c7fa;
+    --admin-solid-fg: #062e6f;
+    --admin-solid-hover: #c2d8fa;
+
+    --admin-text: #e8eaed;
+    --admin-text-2: #c4c7c5;
+    --admin-muted: #9aa0a6;
+    --admin-ok: #81c995;
+    --admin-ok-bg: rgba(129, 201, 149, 0.14);
+    --admin-fail: #f28b82;
+    --admin-fail-bg: rgba(242, 139, 130, 0.14);
+    --admin-warn: #fdd663;
+    --admin-warn-bg: rgba(253, 214, 99, 0.14);
+
+    --admin-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.22);
+    --admin-shadow-hover:
+      0 4px 12px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.24);
+    --admin-shadow-modal: 0 12px 36px rgba(0, 0, 0, 0.52);
+
+    --color-canvas: var(--admin-bg);
+    --color-panel: var(--admin-card);
+    --color-surface: var(--admin-surface-hi);
+    --color-ink: 232 234 237;
+    --color-mint: #8ab4f8;
+    --color-primary: #4285f4;
+    --color-on-primary: #ffffff;
+    --color-coral: var(--admin-fail);
+    --color-warning: var(--admin-warn);
+    --color-tour: #d0bcff;
+    --color-tour-fill: #7c5dfa;
+    --color-tour-glow: #a78bfa;
+    --shadow-soft: var(--admin-shadow);
+  }
+}
+
+.admin-shell ::selection {
+  background: var(--admin-nav-on);
+}
+
+@layer components {
+/* Material 3 custom checkboxes & radios scoped to admin shell & modals
+   (excludes .sr-only inputs and .admin-switch toggle switches) */
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch),
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch),
+.admin-shell input[type="radio"]:not(.sr-only),
+.admin-modal input[type="radio"]:not(.sr-only) {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin: 0;
+  vertical-align: middle;
+  background: var(--admin-card);
+  border: 1.5px solid var(--admin-outline);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch),
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch) {
+  border-radius: 5px;
+}
+.admin-shell input[type="radio"]:not(.sr-only),
+.admin-modal input[type="radio"]:not(.sr-only) {
+  border-radius: 9999px;
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):hover:not(:disabled),
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):hover:not(:disabled),
+.admin-shell input[type="radio"]:not(.sr-only):hover:not(:disabled),
+.admin-modal input[type="radio"]:not(.sr-only):hover:not(:disabled) {
+  border-color: var(--admin-text-2);
+  box-shadow: 0 0 0 4px var(--admin-surface-press);
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):focus-visible,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):focus-visible,
+.admin-shell input[type="radio"]:not(.sr-only):focus-visible,
+.admin-modal input[type="radio"]:not(.sr-only):focus-visible {
+  outline: 2px solid var(--admin-blue);
+  outline-offset: 2px;
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch)::after,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch)::after {
+  content: "";
+  width: 5px;
+  height: 9px;
+  border: solid var(--admin-solid-fg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-0.5px, -1px) scale(0);
+  transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1);
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked,
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate {
+  background: var(--admin-nav-on-fg);
+  border-color: var(--admin-nav-on-fg);
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked::after,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked::after {
+  transform: rotate(45deg) translate(-0.5px, -1px) scale(1);
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate::after,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate::after {
+  width: 9px;
+  height: 2px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--admin-solid-fg);
+  transform: scale(1);
+}
+.admin-shell input[type="radio"]:not(.sr-only)::after,
+.admin-modal input[type="radio"]:not(.sr-only)::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--admin-nav-on-fg);
+  transform: scale(0);
+  transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1);
+}
+.admin-shell input[type="radio"]:not(.sr-only):checked,
+.admin-modal input[type="radio"]:not(.sr-only):checked {
+  border-color: var(--admin-nav-on-fg);
+}
+.admin-shell input[type="radio"]:not(.sr-only):checked::after,
+.admin-modal input[type="radio"]:not(.sr-only):checked::after {
+  transform: scale(1);
+}
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):disabled,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):disabled,
+.admin-shell input[type="radio"]:not(.sr-only):disabled,
+.admin-modal input[type="radio"]:not(.sr-only):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Material 3 Toggle Switch (`<input type="checkbox" role="switch" className="admin-switch" />`) */
+.admin-shell input[type="checkbox"].admin-switch,
+.admin-modal input[type="checkbox"].admin-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-block;
+  width: 40px;
+  height: 22px;
+  flex: none;
+  margin: 0;
+  vertical-align: middle;
+  border-radius: 9999px;
+  background: var(--admin-surface-press);
+  border: 1.5px solid var(--admin-outline);
+  cursor: pointer;
+  transition:
+    background-color 0.18s cubic-bezier(0.2, 0, 0, 1),
+    border-color 0.18s cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 0.15s ease;
+}
+.admin-shell input[type="checkbox"].admin-switch::after,
+.admin-modal input[type="checkbox"].admin-switch::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--admin-muted);
+  transform: translate(0, -50%);
+  transition:
+    transform 0.18s cubic-bezier(0.2, 0, 0, 1),
+    width 0.18s cubic-bezier(0.2, 0, 0, 1),
+    height 0.18s cubic-bezier(0.2, 0, 0, 1),
+    background-color 0.18s cubic-bezier(0.2, 0, 0, 1);
+}
+.admin-shell input[type="checkbox"].admin-switch:hover:not(:disabled),
+.admin-modal input[type="checkbox"].admin-switch:hover:not(:disabled) {
+  border-color: var(--admin-text-2);
+  box-shadow: 0 0 0 4px var(--admin-surface-press);
+}
+.admin-shell input[type="checkbox"].admin-switch:focus-visible,
+.admin-modal input[type="checkbox"].admin-switch:focus-visible {
+  outline: 2px solid var(--admin-blue);
+  outline-offset: 2px;
+}
+.admin-shell input[type="checkbox"].admin-switch:checked,
+.admin-modal input[type="checkbox"].admin-switch:checked {
+  background: var(--admin-nav-on-fg);
+  border-color: var(--admin-nav-on-fg);
+}
+.admin-shell input[type="checkbox"].admin-switch:checked::after,
+.admin-modal input[type="checkbox"].admin-switch:checked::after {
+  width: 16px;
+  height: 16px;
+  background: var(--admin-solid-fg);
+  transform: translate(16px, -50%);
+}
+.admin-shell input[type="checkbox"].admin-switch:disabled,
+.admin-modal input[type="checkbox"].admin-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Sidebar: same tonal canvas as page, zero divider border, smooth collapse */
+.admin-sidebar {
+  width: var(--admin-sb-w);
+  flex: 0 0 var(--admin-sb-w);
+  padding: 10px 12px 14px;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  background: var(--admin-bg);
+  transition:
+    width 0.2s cubic-bezier(0.2, 0, 0, 1),
+    flex-basis 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
+.admin-sidebar.is-collapsed {
+  width: var(--admin-sb-w-collapsed);
+  flex-basis: var(--admin-sb-w-collapsed);
+}
+.admin-side-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(var(--admin-topbar-h) - 10px);
+  padding-inline: 2px;
+}
+.admin-icon-btn {
+  cursor: pointer;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--admin-r-pill);
+  color: var(--admin-text-2);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.admin-icon-btn:hover {
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
+}
+.admin-icon-btn:focus-visible {
+  outline: 2px solid var(--admin-blue);
+  outline-offset: 2px;
+}
+.admin-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  color: var(--admin-text);
+  white-space: nowrap;
+  overflow: hidden;
+  border-radius: 10px;
+}
+.admin-spark {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  display: inline-block;
+  background: var(--admin-sweep);
+  clip-path: polygon(
+    50% 0,
+    61% 39%,
+    100% 50%,
+    61% 61%,
+    50% 100%,
+    39% 61%,
+    0 50%,
+    39% 39%
+  );
+}
+.admin-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: var(--admin-r-pill);
+  color: var(--admin-text-2);
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.admin-nav-item svg {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  opacity: 0.78;
+}
+.admin-nav-item:hover {
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
+}
+.admin-nav-item.is-active {
+  background: var(--admin-nav-on);
+  color: var(--admin-nav-on-fg);
+  font-weight: 500;
+}
+.admin-nav-item.is-active svg {
+  opacity: 1;
+}
+.admin-sidebar.is-collapsed .admin-nav-item {
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  margin-inline: auto;
+}
+.admin-side-foot {
+  margin-top: auto;
+  padding: 10px 6px 2px;
+  font-size: 12px;
+  color: var(--admin-muted);
+}
+.admin-sf-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+}
+.admin-sf-row b {
+  color: var(--admin-text-2);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.admin-sf-sep {
+  height: 1px;
+  background: var(--admin-outline-soft);
+  margin: 8px 6px;
+}
+.admin-side-link {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 8px 14px;
+  border-radius: var(--admin-r-pill);
+  color: var(--admin-muted);
+  font-size: 13px;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.admin-side-link:hover {
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
+}
+.admin-side-link.is-active {
+  background: var(--admin-nav-on);
+  color: var(--admin-nav-on-fg);
+  font-weight: 500;
+}
+.admin-side-link.is-danger:hover {
+  background: var(--admin-fail-bg);
+  color: var(--admin-fail);
+}
+.admin-sidebar.is-collapsed .admin-side-foot {
+  padding: 10px 4px 2px;
+}
+.admin-sidebar.is-collapsed .admin-side-link {
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin-inline: auto;
+}
+
+/* Sticky Topbar (portrait / narrow viewports only) */
+.admin-topbar {
+  height: var(--admin-topbar-h);
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--admin-bg) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.admin-page-title {
   font-size: 20px;
-  letter-spacing: -0.25px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  color: var(--admin-text);
 }
+.admin-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--admin-ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--admin-ok) 18%, transparent);
+  flex: none;
+}
+.admin-dot.is-bad {
+  background: var(--admin-fail);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--admin-fail) 18%, transparent);
+}
+
+/* Cards & Panels: borderless pure white on cool blue-white canvas */
+.admin-card {
+  background: var(--admin-card);
+  border-radius: var(--admin-r-card);
+  box-shadow: var(--admin-shadow);
+  border: 1px solid transparent;
+}
+.admin-kpi {
+  background: var(--admin-card);
+  border-radius: var(--admin-r-card);
+  padding: 16px 20px;
+  box-shadow: var(--admin-shadow);
+  border: 1px solid transparent;
+  transition: box-shadow 0.18s ease, transform 0.18s ease;
+}
+button.admin-kpi:hover,
+a.admin-kpi:hover {
+  box-shadow: var(--admin-shadow-hover);
+}
+.admin-kpi-label {
+  color: var(--admin-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.admin-kpi-value {
+  font-size: clamp(21px, 2.4vw, 27px);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--admin-text);
+  font-variant-numeric: tabular-nums;
+}
+.admin-kpi-sub {
+  color: var(--admin-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+}
+
+/* Harmonize existing .bg-panel cards across all 90+ merchant sub-components so
+   no subpage looks like a bordered gray box against the Gemini canvas. */
+.admin-shell
+  :is(section, article, form, div, details).bg-panel.border:not(.border-dashed):not(
+    .border-coral\/30
+  ):not(.border-coral\/35):not(.border-mint\/30):not(.border-mint\/40):not(
+    .border-amber-500\/25
+  ) {
+  border-color: transparent;
+  box-shadow: var(--admin-shadow);
+  border-radius: var(--admin-r-card);
+}
+/* Inside modals, nested cards sit on white so they switch to subtle tonal surface. */
+.admin-modal :is(section, article, form, div, details).bg-panel.border:not(.border-dashed) {
+  background: var(--admin-bg);
+  border-color: var(--admin-outline-soft);
+  box-shadow: none;
+  border-radius: 14px;
+}
+
+@layer components {
+/* Pill Buttons */
+.admin-btn-primary {
+  background: var(--admin-nav-on);
+  color: var(--admin-nav-on-fg);
+  border-color: transparent;
+  font-weight: 500;
+}
+.admin-btn-primary:hover:not(:disabled) {
+  background: var(--admin-nav-on-hover);
+}
+.admin-btn-solid {
+  background: var(--admin-nav-on-fg);
+  color: var(--admin-solid-fg);
+  border-color: transparent;
+  font-weight: 500;
+}
+.admin-btn-solid:hover:not(:disabled) {
+  background: var(--admin-solid-hover);
+}
+.admin-btn-muted {
+  background: var(--admin-surface-hi);
+  color: var(--admin-text-2);
+  border-color: transparent;
+  font-weight: 450;
+}
+.admin-btn-muted:hover:not(:disabled) {
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
+}
+.admin-btn-danger {
+  background: transparent;
+  color: var(--admin-fail);
+  border-color: var(--admin-outline);
+  font-weight: 500;
+}
+.admin-btn-danger:hover:not(:disabled) {
+  background: var(--admin-fail-bg);
+  border-color: transparent;
+}
+
+/* Tonal Inputs & Selects inside Admin Shell & Modals */
+.admin-input {
+  background: var(--admin-surface-hi);
+  color: var(--admin-text);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.admin-input:focus {
+  background: var(--admin-card);
+  border-color: var(--admin-blue);
+  outline: none;
+}
+.admin-shell input[type="file"],
+.admin-modal input[type="file"] {
+  font-size: 13px;
+  color: var(--admin-muted);
+}
+.admin-shell input[type="file"]::file-selector-button,
+.admin-modal input[type="file"]::file-selector-button {
+  margin-right: 10px;
+  padding: 7px 16px;
+  border: none;
+  border-radius: var(--admin-r-pill);
+  background: var(--admin-surface-hi);
+  color: var(--admin-text-2);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.admin-shell input[type="file"]::file-selector-button:hover,
+.admin-modal input[type="file"]::file-selector-button:hover {
+  background: var(--admin-surface-press);
+}
+
+/* Unified Material 3 Segmented Controls */
+.admin-segmented {
+  background: var(--admin-surface-hi);
+  border-radius: var(--admin-r-pill);
+  padding: 3px;
+  gap: 2px;
+}
+.admin-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--admin-r-pill);
+  padding: 6px 14px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  font-weight: 450;
+  color: var(--admin-text-2);
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.admin-seg-btn:hover:not(:disabled) {
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
+}
+.admin-seg-btn:is(
+  .is-active,
+  [aria-pressed="true"],
+  [aria-checked="true"],
+  [aria-selected="true"]
+) {
+  background: var(--admin-nav-on);
+  color: var(--admin-nav-on-fg);
+  font-weight: 500;
+}
+
+/* Unified Pill Tabs & Filter Chips */
+.admin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: var(--admin-r-pill);
+  font-size: 12.5px;
+  font-weight: 450;
+  white-space: nowrap;
+  background: var(--admin-surface-hi);
+  color: var(--admin-text-2);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.admin-chip:hover {
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
+}
+.admin-chip.is-active {
+  background: var(--admin-nav-on);
+  color: var(--admin-nav-on-fg);
+  font-weight: 500;
+}
+.admin-chip.is-danger {
+  background: var(--admin-fail-bg);
+  color: var(--admin-fail);
+}
+.admin-chip.is-danger.is-active {
+  background: var(--admin-fail);
+  color: #ffffff;
+}
+
+/* Badges */
+.admin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: var(--admin-r-pill);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--admin-surface-hi);
+  color: var(--admin-muted);
+}
+.admin-badge.is-ok {
+  background: var(--admin-ok-bg);
+  color: var(--admin-ok);
+}
+.admin-badge.is-fail {
+  background: var(--admin-fail-bg);
+  color: var(--admin-fail);
+}
+.admin-badge.is-warn {
+  background: var(--admin-warn-bg);
+  color: var(--admin-warn);
+}
+.admin-badge.is-info {
+  background: var(--admin-nav-on);
+  color: var(--admin-nav-on-fg);
+}
+
+/* Tables inside Admin Shell */
+.admin-table-wrap {
+  background: var(--admin-card);
+  border-radius: var(--admin-r-card);
+  box-shadow: var(--admin-shadow);
+  overflow-x: auto;
+}
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.admin-table thead th {
+  color: var(--admin-muted);
+  font-weight: 500;
+  font-size: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--admin-outline-soft);
+  white-space: nowrap;
+  background: var(--admin-card);
+}
+.admin-table thead th:not(.text-right):not(.text-center) {
+  text-align: left;
+}
+.admin-table tbody td {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--admin-outline-soft);
+  vertical-align: middle;
+}
+.admin-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.admin-table tbody tr:hover {
+  background: var(--admin-row-hover);
+}
+
+/* Modals */
+.admin-modal {
+  background: var(--admin-card);
+  border-radius: 28px;
+  box-shadow: var(--admin-shadow-modal);
+  border: none;
+}
+.admin-modal::backdrop {
+  background: rgba(32, 33, 36, 0.45);
+  backdrop-filter: blur(2px);
+}
+.admin-modal-header {
+  border-bottom: 1px solid var(--admin-outline-soft);
+  background: var(--admin-card);
+}
+
+/* Subtle Gemini-sweep utilization bar */
+.admin-track {
+  position: relative;
+  height: 6px;
+  border-radius: var(--admin-r-pill);
+  background: var(--admin-surface-press);
+  overflow: hidden;
+}
+.admin-track-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--admin-r-pill);
+  background: var(--admin-sweep);
+  background-size: 320px 100%;
+  transition: width 0.45s cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Shop switcher select inside sidebar */
+.admin-shop-select {
+  background: var(--admin-surface-hi);
+  color: var(--admin-text);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 7px 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.admin-shop-select:hover {
+  background: var(--admin-surface-press);
+}
+.admin-shop-select:focus {
+  background: var(--admin-card);
+  border-color: var(--admin-blue);
+  outline: none;
+}
+}
+
 .merchant-mobile-bar {
-  background: color-mix(in srgb, var(--color-canvas) 82%, transparent);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  background: color-mix(in srgb, var(--admin-bg) 88%, transparent);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
 }
 .merchant-sidebar-account .player-account-menu {
   width: 100%;
@@ -110,20 +932,22 @@ input::placeholder {
   width: 100%;
   max-width: none;
   justify-content: space-between;
-  padding: 8px 12px;
-  border-radius: 12px;
-  color: rgb(var(--color-ink) / 0.8);
+  padding: 8px 14px;
+  border-radius: 999px;
+  color: var(--admin-text-2);
   transition: background-color 150ms ease, color 150ms ease;
 }
 .merchant-sidebar-account .player-account-menu summary:hover {
-  background: rgb(var(--color-ink) / 0.05);
-  color: rgb(var(--color-ink));
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
 }
 .merchant-sidebar-account .player-menu-items {
   top: auto;
   bottom: calc(100% + 6px);
   left: 0;
   right: 0;
+  border-radius: 16px;
+  box-shadow: var(--admin-shadow-modal);
 }
 .scroll-fade {
   position: relative;
@@ -138,21 +962,12 @@ input::placeholder {
   pointer-events: none;
   background: linear-gradient(
     to right,
-    rgb(245 245 247 / 0) 0%,
+    transparent 0%,
     var(--color-canvas) 85%
   );
 }
 .scroll-fade[data-at-end="true"]::after {
   display: none;
-}
-@media (prefers-color-scheme: dark) {
-  .scroll-fade::after {
-    background: linear-gradient(
-      to right,
-      rgb(17 17 19 / 0) 0%,
-      var(--color-canvas) 85%
-    );
-  }
 }
 
 .leaflet-container {
@@ -1334,6 +2149,17 @@ button.credential-row:not(:disabled):active {
 }
 .tour-btn:hover:not(:disabled) {
   filter: brightness(1.06);
+}
+.admin-shell .tour-btn,
+.admin-modal .tour-btn {
+  background: var(--admin-nav-on-fg);
+  color: var(--admin-solid-fg);
+  border-color: transparent;
+}
+.admin-shell .tour-btn:hover:not(:disabled),
+.admin-modal .tour-btn:hover:not(:disabled) {
+  background: var(--admin-solid-hover);
+  filter: none;
 }
 @keyframes tour-ring-pulse {
   0%,

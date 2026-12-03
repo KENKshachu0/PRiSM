@@ -291,22 +291,14 @@ export function PricingEditor({
               ))}
             </select>
           </Field>
-        <label className="flex min-h-11 items-center gap-3 self-end text-sm">
+        <label className="flex min-h-11 cursor-pointer items-center gap-3 self-end text-sm">
           <input
             type="checkbox"
             role="switch"
-            className="peer sr-only"
+            className="admin-switch"
             checked={draft.enabled}
             disabled={draft.status === "archived"}
             onChange={(e) => update({ enabled: e.target.checked })}
-          />
-          <span
-            aria-hidden="true"
-            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-              draft.enabled ? "bg-mint" : "bg-ink/20"
-            } after:absolute after:left-0.5 after:top-0.5 after:size-5 after:rounded-full after:bg-white after:transition-transform ${
-              draft.enabled ? "after:translate-x-5" : ""
-            } peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-mint`}
           />
           <span className="font-medium">
             {t(draft.enabled ? "启用" : "停用")}
@@ -700,9 +692,11 @@ function PeriodCard({
                   )}
                 </p>
               )}
-              <label className="flex gap-2 text-sm">
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm">
                 <input
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   checked={rule.status !== "archived"}
                   onChange={(e) =>
                     onChange({

@@ -127,15 +127,15 @@ export function BotAnnouncementGroups({
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
         {value.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-1" role="tablist" aria-label={t("播报组")}>
+          <div className="admin-segmented flex flex-wrap items-center" role="tablist" aria-label={t("播报组")}>
             {value.map((one) => (
               <button key={one.id} type="button" role="tab" aria-selected={one.id === group?.id}
-                className={`focus-ring rounded-lg px-3 py-1.5 text-xs transition-colors ${one.id === group?.id ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"}`}
+                className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
                 onClick={() => setGroupId(one.id)}>{one.name}</button>
             ))}
           </div>
         )}
-        <button type="button" className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs border-dashed`} onClick={() => add(newGroup(value))}>
+        <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => add(newGroup(value))}>
           <Plus size={14} aria-hidden="true" />
           {t("新建播报组")}
         </button>
@@ -152,9 +152,9 @@ export function BotAnnouncementGroups({
                 <input className={input} maxLength={40} value={group.name} onChange={(e) => change({ name: e.target.value })} />
               </Field>
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs`}
+                <button type="button" className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
                   onClick={() => add({ ...structuredClone(group), id: newGroup(value).id, name: `${group.name}（副本）` })}>{t("复制")}</button>
-                <button type="button" className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs border-coral/25 text-coral hover:bg-coral/5`} onClick={() => {
+                <button type="button" className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs border-coral/25 text-coral hover:bg-coral/5`} onClick={() => {
                   const rest = value.filter((one) => one.id !== group.id);
                   onChange(rest);
                   setGroupId(rest[0]?.id ?? "");
@@ -201,10 +201,11 @@ export function BotAnnouncementGroups({
                   );
                 })}
               </div>
-              <label className="flex items-start gap-2 border-t border-ink/[0.06] pt-3 text-sm">
+              <label className="flex cursor-pointer items-start gap-2.5 border-t border-ink/[0.06] pt-3 text-sm">
                 <input
                   type="checkbox"
-                  className="mt-0.5 shrink-0"
+                  role="switch"
+                  className="admin-switch mt-0.5 shrink-0"
                   checked={!!group.ignorePrivacyMode}
                   disabled={!privacyModeEnabled}
                   onChange={(e) => change({ ignorePrivacyMode: e.target.checked })}
@@ -218,8 +219,8 @@ export function BotAnnouncementGroups({
               </label>
             </div>
             <div className="flex min-w-0 flex-col sm:max-h-[calc(90dvh-14rem)]">
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink/10 px-3">
-                <div className="flex items-center gap-1" role="tablist" aria-label={t("播报设置")}>
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--admin-outline-soft)] px-3 py-2">
+                <div className="admin-segmented inline-flex items-center" role="tablist" aria-label={t("播报设置")}>
                 {([
                   ["events", "事件", enabledEventCount],
                   ["schedules", "定时播报", scheduleCount],
@@ -231,16 +232,12 @@ export function BotAnnouncementGroups({
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      className={`focus-ring -mb-px inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm transition-colors ${
-                        active ? "border-mint font-semibold text-ink" : "border-transparent text-ink/55 hover:text-ink"
-                      }`}
+                      className="focus-ring admin-seg-btn !px-3 !py-1 !text-xs"
                       onClick={() => setSection(key)}
                     >
                       <span>{t(label)}</span>
                       {count > 0 && (
-                        <span className={`rounded-full px-1.5 py-px text-[11px] font-medium tabular-nums ${
-                          active ? "bg-mint/10 text-mint" : "bg-ink/[0.06] text-ink/55"
-                        }`}>
+                        <span className="tabular-nums opacity-75">
                           {count}
                         </span>
                       )}
@@ -249,7 +246,7 @@ export function BotAnnouncementGroups({
                 })}
                 </div>
                 {section === "events" && (
-                  <button type="button" className={`${button} !min-h-8 shrink-0 whitespace-nowrap !rounded-lg !px-2.5 !py-1 !text-xs`}
+                  <button type="button" className={`${button} !min-h-8 shrink-0 whitespace-nowrap !px-3 !py-1 !text-xs`}
                     onClick={() => change({ events: switchAllEvents(group.events, !allOn) })}>
                     {t(allOn ? "取消全选" : "全选所有事件")}
                   </button>
@@ -395,7 +392,7 @@ function ScheduleEditor({ rules, onChange }: { rules: AnnouncementSchedule[]; on
           </div>
           <button
             type="button"
-            className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs border-dashed`}
+            className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
             onClick={addRule}
           >
             <Plus size={14} aria-hidden="true" />
@@ -419,7 +416,7 @@ function ScheduleEditor({ rules, onChange }: { rules: AnnouncementSchedule[]; on
           <button
             type="button"
             disabled={rules.length >= 20}
-            className="focus-ring inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-mint/25 bg-mint/10 px-2 text-xs font-medium text-mint transition-colors hover:bg-mint/15 disabled:opacity-45"
+            className="focus-ring admin-btn-primary inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-xs transition-colors disabled:opacity-45"
             onClick={addRule}
           >
             <Plus size={13} aria-hidden="true" />
@@ -524,7 +521,7 @@ function ScheduleRuleEditor({
         </div>
         <button
           type="button"
-          className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs border-coral/25 text-coral hover:bg-coral/5`}
+          className={`${button} !min-h-8 !px-3 !py-1 !text-xs border-coral/25 text-coral hover:bg-coral/5`}
           onClick={onRemove}
         >
           <Trash2 size={13} aria-hidden="true" />
@@ -533,15 +530,15 @@ function ScheduleRuleEditor({
       </div>
 
       <div className="bill-entry !mb-0 grid gap-3">
-        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink/10 bg-panel px-3.5 py-2.5 text-sm font-medium">
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-[var(--admin-card)] px-3.5 py-2.5 text-sm font-medium">
           <span>{t("启用")}</span>
-          <input type="checkbox" checked={rule.enabled} onChange={(e) => onChange({ enabled: e.target.checked })} />
+          <input type="checkbox" role="switch" className="admin-switch" checked={rule.enabled} onChange={(e) => onChange({ enabled: e.target.checked })} />
         </label>
 
         <div className="grid gap-2">
           <span className="text-sm font-medium">{t("重复方式")}</span>
           <div
-            className="grid grid-cols-3 gap-1 rounded-xl border border-ink/10 bg-panel p-1"
+            className="admin-segmented grid grid-cols-3"
             role="radiogroup"
             aria-label={t("重复方式")}
           >
@@ -551,11 +548,7 @@ function ScheduleRuleEditor({
                 type="button"
                 role="radio"
                 aria-checked={mode === key}
-                className={`focus-ring rounded-lg px-3 py-1.5 text-sm transition-colors ${
-                  mode === key
-                    ? "bg-mint/[0.12] font-medium text-ink shadow-sm"
-                    : "text-ink/60 hover:text-ink"
-                }`}
+                className="focus-ring admin-seg-btn !py-1.5 !text-sm"
                 onClick={() => onChange(switchScheduleMode(rule, key, defaultDate))}
               >
                 {t(label)}
@@ -689,9 +682,9 @@ function ItemEditor({ group, item, change }: { group: AnnouncementGroup; item: I
         const outcome = entry.outcome ? attemptOutcomes.find((one) => one.outcome === entry.outcome)!.label : null;
         return (
           <div key={key} className="bill-entry !mb-0 grid gap-2.5">
-            <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-              <input type="checkbox" checked={!!group.events[key]?.on} onChange={(e) => setEvent(key, e.target.checked)} />
-              {outcome ? t(outcome) : t("播报")}
+            <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
+              <span>{outcome ? t(outcome) : t("播报")}</span>
+              <input type="checkbox" role="switch" className="admin-switch" checked={!!group.events[key]?.on} onChange={(e) => setEvent(key, e.target.checked)} />
             </label>
             {templatesOf(key).map((template) => (
               <Words key={`${group.id}:${template.key}`} templateKey={template.key} label={templatesOf(key).length > 1 ? template.label : null}
@@ -742,11 +735,11 @@ function Words({ templateKey, label, text, onChange }: { templateKey: string; la
           <textarea aria-label={t("文案")} className={`${input} min-h-20 font-mono`} maxLength={2000} value={text} placeholder={definition.text}
             aria-invalid={!!error} onChange={(e) => onChange(e.target.value)} />
           <div className="flex flex-wrap items-center gap-1.5">
-            <button type="button" className={`${button} !min-h-8 !rounded-lg !px-2.5 !py-1 !text-xs`} onClick={() => onChange("")}>{t("恢复默认")}</button>
+            <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => onChange("")}>{t("恢复默认")}</button>
             {Object.keys(definition.samples).map((variable) => {
               const varLabel = definition.paramLabels?.[variable];
               return (
-                <button key={variable} type="button" className="focus-ring rounded-lg border border-ink/15 bg-panel px-2 py-1 text-xs transition-colors hover:border-mint/50 hover:bg-mint/10"
+                <button key={variable} type="button" className="focus-ring admin-btn-muted rounded-full border px-2.5 py-1 text-xs transition-colors"
                   onClick={() => onChange(`${text || definition.text}{${variable}}`)}>
                   <span className="font-mono">{`{${variable}}`}</span>
                   {varLabel && <span className="ml-1 text-ink/55">{t(varLabel)}</span>}

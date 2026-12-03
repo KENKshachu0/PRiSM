@@ -279,9 +279,34 @@ export function ResourcesPage() {
     ? (devices?.find((device) => device.id === acting.id) ?? acting)
     : null;
   return (
-    <div className="grid gap-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <h2 className="text-xl font-semibold">{t("店内资源")}</h2>
+    <div className="grid gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          className="flex flex-wrap gap-1.5"
+          role="group"
+          aria-label={t("资源类型")}
+        >
+          {(
+            [
+              ["all", "全部"],
+              ...capabilityOrder.map((id) => [id, capabilityLabels[id]] as const),
+              ["unconfigured", "未配置"],
+            ] as [Filter, string][]
+          ).filter(([key]) => key === "all" || counts[key]).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`focus-ring admin-chip ${filter === key ? "is-active" : ""}`}
+              aria-pressed={filter === key}
+              onClick={() => setFilter(key)}
+            >
+              {t(label)}
+              {counts[key] ? (
+                <span className="opacity-70 tabular-nums">{counts[key]}</span>
+              ) : null}
+            </button>
+          ))}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           {canAudit && (
           <button
@@ -289,7 +314,7 @@ export function ResourcesPage() {
             className={button}
             onClick={() => setGlobalHistory(true)}
           >
-            <History size={16} aria-hidden="true" />
+            <History size={15} aria-hidden="true" />
             {t("操作记录")}
           </button>
           )}
@@ -300,27 +325,27 @@ export function ResourcesPage() {
               disabled={refreshing || (hasStateDevices && states === null && !statesFailed)}
               onClick={() => void refresh()}
             >
-              <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
+              <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
               {t("刷新设备状态")}
             </button>
           )}
           {canManage && (
             <button data-tour="resources-add-group" className={primary} onClick={() => setGroupEditing("new")}>
-              <Plus size={17} />
+              <Plus size={16} />
               {t("添加资源组")}
             </button>
           )}
         </div>
-      </header>
+      </div>
       {canManage && relayed.length > 0 && (
-        <section className="grid gap-2 rounded-xl border border-mint/30 bg-mint/5 p-4 text-sm" aria-label={t("建议改为直连")}>
-          <p className="font-medium">{t("这些刷卡机台还在用外部中继，建议改为直连本平台")}</p>
-          <p className="text-ink/60">
+        <section className="grid gap-2 rounded-2xl bg-[var(--admin-nav-on)]/50 p-4 text-sm" aria-label={t("建议改为直连")}>
+          <p className="font-medium text-[var(--admin-text)]">{t("这些刷卡机台还在用外部中继，建议改为直连本平台")}</p>
+          <p className="text-[var(--admin-muted)]">
             {t("直连不用另外部署和维护中继服务，刷卡、投币和在线状态都由平台直接处理。在资源的「刷卡 · HINATA IO」里选「直连本平台」，签发设备令牌后把它填进机台。")}
           </p>
           <div className="flex flex-wrap gap-2">
             {relayed.map((device) => (
-              <button key={device.id} type="button" className={`${button} min-h-9 px-3 py-1`} onClick={() => setEditing(device)}>
+              <button key={device.id} type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => setEditing(device)}>
                 {device.name}
               </button>
             ))}
@@ -337,36 +362,6 @@ export function ResourcesPage() {
           onLimit={(limit) => setWatchers((current) => (current ? { ...current, limit } : current))}
         />
       )}
-      <div
-        className="flex flex-wrap gap-2"
-        role="group"
-        aria-label={t("资源类型")}
-      >
-        {(
-          [
-            ["all", "全部"],
-            ...capabilityOrder.map((id) => [id, capabilityLabels[id]] as const),
-            ["unconfigured", "未配置"],
-          ] as [Filter, string][]
-        ).filter(([key]) => key === "all" || counts[key]).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className={`${button} min-h-9 rounded-full px-4 py-1 ${
-              filter === key
-                ? "border-ink/25 bg-ink/10 font-semibold"
-                : "border-transparent text-ink/55 hover:text-ink"
-            }`}
-            aria-pressed={filter === key}
-            onClick={() => setFilter(key)}
-          >
-            {t(label)}
-            {counts[key] ? (
-              <span className="text-xs text-ink/45">{counts[key]}</span>
-            ) : null}
-          </button>
-        ))}
-      </div>
       {resourceGroups.error && (
         <p role="alert" className="flex flex-wrap items-center gap-3 text-sm text-coral">
           {t("资源组读取失败，资源暂按默认资源组显示")}
@@ -387,24 +382,24 @@ export function ResourcesPage() {
                 className="grid gap-3"
                 aria-label={t(group.name)}
               >
-                <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-ink/10 pb-2">
-                  <h3 className="text-base font-semibold">{t(group.name)}</h3>
+                <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--admin-outline-soft)] pb-2.5">
+                  <h3 className="text-[15px] font-medium text-[var(--admin-text)]">{t(group.name)}</h3>
                   {/* Groups that could not be read are not described, nor edited from a stand-in. */}
-                  {!resourceGroups.error && <span className="flex flex-wrap items-center gap-x-3 text-xs text-ink/55">
-                    <span className={plan ? "" : "text-coral"}>{plan ?? t("未设置计费方案")}</span>
+                  {!resourceGroups.error && <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--admin-muted)]">
+                    <span className={`admin-badge ${plan ? "" : "is-fail"}`}>{plan ?? t("未设置计费方案")}</span>
                     <span>{t("{count} 个资源", { count: group.resourceCount })}</span>
-                    {!group.enabled && <span className="text-coral">{t("已停用")}</span>}
+                    {!group.enabled && <span className="admin-badge is-fail">{t("已停用")}</span>}
                   </span>}
                   {canManage && (
-                    <span className="ml-auto flex items-center gap-1">
-                      {!resourceGroups.error && <button type="button" className={`${buttonQuiet} min-h-9 px-2 text-xs`} onClick={() => setGroupEditing(group)}>
-                        <Pencil size={14} aria-hidden="true" />
+                    <span className="ml-auto flex items-center gap-1.5">
+                      {!resourceGroups.error && <button type="button" className={`${buttonQuiet} !min-h-8 !px-3 !text-xs`} onClick={() => setGroupEditing(group)}>
+                        <Pencil size={13} aria-hidden="true" />
                         {t("编辑")}
                       </button>}
                       <button
                         type="button"
                         data-tour={group.isDefault ? "resources-add-btn" : undefined}
-                        className={`${button} min-h-9 px-3 py-1 text-xs`}
+                        className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
                         onClick={() => setEditing({ groupId: group.id })}
                       >
                         <Plus size={14} aria-hidden="true" />
@@ -744,9 +739,7 @@ function ResourceCard({
   const ioLabel = view.io?.tone === "on" ? t("机台在线") : view.io?.tone === "off" ? t("机台离线") : t("连接未知");
   return (
     <article
-      className={`relative flex min-h-44 min-w-0 flex-col gap-2.5 rounded-2xl p-3.5 transition-colors ${
-        view.lit ? "bg-panel shadow-soft ring-1 ring-ink/5 dark:bg-surface" : "bg-ink/[0.035] dark:bg-panel"
-      } ${enabled ? "" : "opacity-45"}`}
+      className={`admin-card relative flex min-h-44 min-w-0 flex-col gap-2.5 p-4 transition-all hover:shadow-[var(--admin-shadow-hover)] ${enabled ? "" : "opacity-45"}`}
     >
       {/* The whole tile opens its operations; the links and the menu sit above this. */}
       <button
@@ -872,7 +865,7 @@ function ResourceCard({
             <button
               type="button"
               data-tour="resource-qr-btn"
-              className="focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-ink/70 ring-1 ring-inset ring-ink/15 hover:bg-ink/5 hover:text-ink"
+              className="focus-ring admin-btn-muted inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-xs transition-colors"
               aria-label={`${t("资源二维码")} ${device.name}`}
               onClick={onQR}
             >

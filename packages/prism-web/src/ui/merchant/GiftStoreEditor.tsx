@@ -62,7 +62,7 @@ type PurchaseChannel = { label: string; url: string };
 
 type ApiOffer = Omit<Offer, "enabled"> & { enabled: boolean | number };
 
-const compactBtn = `${button} !min-h-9 !rounded-xl !px-3 !py-1.5 !text-xs`;
+const compactBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-xs`;
 
 function normalizeOffers(raw: readonly ApiOffer[]): Offer[] {
   return sortStoreOffers(
@@ -475,7 +475,7 @@ export function GiftStoreEditor({
           {sortedOffers.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <div
-                className="inline-flex rounded-xl bg-ink/[0.05] p-0.5"
+                className="admin-segmented inline-flex"
                 role="group"
                 aria-label={t("筛选上架状态")}
               >
@@ -491,11 +491,7 @@ export function GiftStoreEditor({
                     type="button"
                     aria-pressed={statusFilter === value}
                     onClick={() => setStatusFilter(value)}
-                    className={`focus-ring rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                      statusFilter === value
-                        ? "bg-panel text-ink shadow-sm"
-                        : "text-ink/60 hover:text-ink"
-                    }`}
+                    className="focus-ring admin-seg-btn !px-3 !py-1 !text-xs"
                   >
                     {t(label)}
                   </button>
@@ -749,23 +745,15 @@ export function GiftStoreEditor({
                       <div className="flex items-center justify-between gap-2 md:justify-end">
                         <span className="text-xs text-ink/50 md:hidden">{t("上架状态")}</span>
                         {canWrite ? (
-                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                          <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs">
                             <input
                               type="checkbox"
                               role="switch"
-                              className="peer sr-only"
+                              className="admin-switch"
                               checked={offer.enabled}
                               disabled={busy}
                               aria-label={t("上架 {name}", { name: giftName })}
                               onChange={(e) => toggleEnabled(offer.presentId, e.target.checked)}
-                            />
-                            <span
-                              aria-hidden="true"
-                              className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                                offer.enabled ? "bg-mint" : "bg-ink/20"
-                              } after:absolute after:left-0.5 after:top-0.5 after:size-4 after:rounded-full after:bg-white after:transition-transform ${
-                                offer.enabled ? "after:translate-x-4" : ""
-                              } peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-mint`}
                             />
                             <span
                               className={`min-w-[3rem] font-medium ${
@@ -908,7 +896,7 @@ export function GiftStoreEditor({
             <h3 className="mb-4 font-semibold">{t("支付审核设置")}</h3>
             <ActionForm label="保存审核设置" submitDisabled={!canWrite || proofVerificationEnabled === savedVerification} done={() => { setSavedVerification(proofVerificationEnabled); }} submit={() => request("gift-store", "POST", { proofVerificationEnabled })}>
               <p className="max-w-prose text-sm text-ink/55">{t("支付凭证通过审核后自动发放商品，未通过时引导玩家重新上传或联系店员。")}</p>
-              <label className="flex items-center gap-3 text-sm"><input type="checkbox" disabled={!canWrite || (!resource.data.modelConfigured && !proofVerificationEnabled)} checked={proofVerificationEnabled} onChange={e => setProofVerificationEnabled(e.target.checked)} />{t("启用模型审核")}</label>
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm"><span>{t("启用模型审核")}</span><input type="checkbox" role="switch" className="admin-switch" disabled={!canWrite || (!resource.data.modelConfigured && !proofVerificationEnabled)} checked={proofVerificationEnabled} onChange={e => setProofVerificationEnabled(e.target.checked)} /></label>
               <p className="text-sm text-ink/55">{t("收款方规则和识别测试由店主维护。")}</p>
             </ActionForm>
           </section>
@@ -1140,7 +1128,7 @@ function OfferEditorModal({
         </div>
 
         {/* Shelf toggle */}
-        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink/10 bg-ink/[0.02] px-3.5 py-3">
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-[var(--admin-bg)] px-3.5 py-3">
           <span className="min-w-0">
             <span className="block text-sm font-medium text-ink">{t("上架到自助商店")}</span>
             <span className="mt-0.5 block text-xs text-ink/55">
@@ -1150,17 +1138,9 @@ function OfferEditorModal({
           <input
             type="checkbox"
             role="switch"
-            className="peer sr-only"
+            className="admin-switch"
             checked={enabled}
             onChange={(e) => setEnabled(e.target.checked)}
-          />
-          <span
-            aria-hidden="true"
-            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-              enabled ? "bg-mint" : "bg-ink/20"
-            } after:absolute after:left-0.5 after:top-0.5 after:size-5 after:rounded-full after:bg-white after:transition-transform ${
-              enabled ? "after:translate-x-5" : ""
-            } peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-mint`}
           />
         </label>
 

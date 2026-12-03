@@ -489,9 +489,11 @@ export function DoorControls({
       {hasPassage && !advancedPassage && !summary?.passageMode?.advanced && (
         <div className="grid gap-2.5 rounded-xl border border-ink/10 p-3 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <label className="flex cursor-pointer items-center gap-2 font-medium text-ink">
+            <label className="flex cursor-pointer items-center gap-2.5 font-medium text-ink">
               <input
                 type="checkbox"
+                role="switch"
+                className="admin-switch"
                 checked={pmEnabled}
                 disabled={disabled || !!busy || gatewayBlocked || passageDisabledByFeature}
                 onChange={(e) => {
@@ -515,9 +517,11 @@ export function DoorControls({
           )}
           {pmEnabled && !passageDisabledByFeature && (
             <div className="grid gap-2.5 border-t border-ink/[0.08] pt-2.5">
-              <label className="flex cursor-pointer items-center gap-2 text-ink/80">
+              <label className="flex cursor-pointer items-center gap-2.5 text-ink/80">
                 <input
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   checked={pmAllDay}
                   disabled={disabled || !!busy}
                   onChange={(e) => {

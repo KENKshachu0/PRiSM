@@ -58,10 +58,14 @@ function Shell() {
   const { user } = useAuth();
   const { pathname } = useLocation();
   const machineSession = pathname === "/m" || pathname.startsWith("/m/") || /^\/t\/[^/]+\/?$/.test(pathname);
-  const merchantShell = Boolean(user) && (pathname === "/merchant" || pathname.startsWith("/merchant/"));
+  const adminShell =
+    Boolean(user) &&
+    (pathname === "/merchant" ||
+      pathname.startsWith("/merchant/") ||
+      (user?.role === "admin" && (pathname === "/admin" || pathname.startsWith("/admin/"))));
   return (
     <div className="min-h-screen bg-canvas text-ink">
-      {!machineSession && !merchantShell && (
+      {!machineSession && !adminShell && (
         <header className="site-header">
           <div className="site-header-inner">
             <Link to="/" className="site-brand focus-ring">
@@ -120,7 +124,7 @@ function Shell() {
         className={
           machineSession
             ? "session-main"
-            : merchantShell
+            : adminShell
               ? "merchant-shell-main"
               : "site-main"
         }

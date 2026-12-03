@@ -647,7 +647,7 @@ function SetupTourOverlay({
                 type="button"
                 disabled={stepIndex === 0}
                 onClick={prev}
-                className={`${button} !min-h-9 !rounded-xl !px-3 !py-1.5 !text-xs`}
+                className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
               >
                 <ArrowLeft size={14} aria-hidden="true" />
                 {t("上一步")}
@@ -655,7 +655,7 @@ function SetupTourOverlay({
               <button
                 type="button"
                 onClick={next}
-                className={`${button} tour-btn !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs`}
+                className={`${button} tour-btn !min-h-8 !px-3.5 !py-1 !text-xs`}
               >
                 {t(stepIndex === steps.length - 1 ? "完成引导" : "下一步")}
                 {stepIndex < steps.length - 1 && <ArrowRight size={14} aria-hidden="true" />}

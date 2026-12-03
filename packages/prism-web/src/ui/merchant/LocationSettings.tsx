@@ -235,19 +235,20 @@ export function LocationSettings({
               return (
                 <label
                   key={flag}
-                  className={`flex cursor-pointer items-start justify-between gap-3 rounded-xl border px-3.5 py-3 text-sm transition-colors ${
+                  className={`flex cursor-pointer items-start justify-between gap-3 rounded-2xl px-3.5 py-3 text-sm transition-colors ${
                     checked
-                      ? "border-mint/60 bg-mint/[0.06]"
-                      : "border-ink/10 bg-ink/[0.02] hover:bg-ink/[0.04]"
+                      ? "bg-[var(--admin-nav-on)]"
+                      : "bg-[var(--admin-bg)] hover:bg-[var(--admin-surface-hi)]"
                   }`}
                 >
                   <span className="grid gap-0.5">
-                    <span className="font-medium">{t(label)}</span>
-                    <span className="text-xs text-ink/55">{t(desc)}</span>
+                    <span className="font-medium text-[var(--admin-text)]">{t(label)}</span>
+                    <span className="text-xs text-[var(--admin-muted)]">{t(desc)}</span>
                   </span>
                   <input
                     type="checkbox"
-                    className="mt-0.5 size-4 shrink-0 accent-[var(--color-mint)]"
+                    role="switch"
+                    className="admin-switch mt-0.5"
                     checked={checked}
                     onChange={(e) => {
                       setSettings({ ...settings, [flag]: e.target.checked });
@@ -259,7 +260,7 @@ export function LocationSettings({
             })}
           </div>
 
-          <div className="grid gap-3 rounded-xl border border-ink/10 bg-ink/[0.02] p-4">
+          <div className="grid gap-3 rounded-2xl bg-[var(--admin-bg)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-medium">{t("蓝牙信标池（优先）")}</span>
               <span className="text-xs text-ink/55">
@@ -302,9 +303,9 @@ export function LocationSettings({
               <div
                 role="group"
                 aria-label={t("默认蓝牙感应距离")}
-                className="grid min-h-10 grid-cols-3 overflow-hidden rounded-lg border border-ink/20 bg-panel"
+                className="admin-segmented grid min-h-10 grid-cols-3"
               >
-                {RSSI_PRESETS.map((preset, idx) => {
+                {RSSI_PRESETS.map((preset) => {
                   const current = settings.locationRssiThreshold ?? -75;
                   const active =
                     preset.value === -65
@@ -317,13 +318,7 @@ export function LocationSettings({
                       key={preset.value}
                       type="button"
                       aria-pressed={active}
-                      className={`focus-ring px-2 py-2 text-xs font-medium transition-colors ${
-                        idx > 0 ? "border-l border-ink/15" : ""
-                      } ${
-                        active
-                          ? "bg-primary text-primary-foreground"
-                          : "text-ink/70 hover:bg-ink/5 hover:text-ink"
-                      }`}
+                      className="focus-ring admin-seg-btn !py-2 !text-xs"
                       onClick={() => {
                         setSettings({ ...settings, locationRssiThreshold: preset.value });
                         setPolicySaved(false);
