@@ -718,13 +718,23 @@ fn acquire_instance_with_handoff(is_handoff: bool) -> Result<Option<desktop::Sin
     Ok(None)
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     if std::env::args().nth(1).as_deref() == Some("--self-check") {
-        println!("{}", updater::self_check_json());
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", updater::self_check_json());
+        let _ = out.flush();
         return;
     }
 
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed building the Runtime")
+        .block_on(async_main());
+}
+
+async fn async_main() {
     desktop::enable_dpi_awareness();
     let dir = state_dir();
     log::init_logger(dir.join("launcher.log"));

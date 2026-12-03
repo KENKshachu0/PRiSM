@@ -64,8 +64,23 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force staging | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/prism-launcher.exe staging/prism-launcher.exe
-          $selfCheckRaw = & ./staging/prism-launcher.exe --self-check
-          if ($LASTEXITCODE) { throw '--self-check failed' }
+          $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path staging/prism-launcher.exe).Path)
+          $psi.ArgumentList.Add('--self-check')
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          try {
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $selfCheckRaw = $proc.StandardOutput.ReadToEnd()
+            $proc.WaitForExit()
+            $selfCheckErr = $errTask.GetAwaiter().GetResult()
+            if ($proc.ExitCode -ne 0) {
+              throw "--self-check failed with exit code $($proc.ExitCode): $selfCheckErr"
+            }
+          } finally {
+            $proc.Dispose()
+          }
           $selfCheck = $selfCheckRaw | ConvertFrom-Json
           if ($selfCheck.app -ne 'prism-launcher' -or $selfCheck.version -ne '${{ steps.meta.outputs.version }}' -or $selfCheck.target -ne 'x86_64-pc-windows-msvc') {
             throw "Unexpected --self-check output: $selfCheckRaw"
