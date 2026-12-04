@@ -53,8 +53,12 @@ function database() {
   const now = new Date().toISOString();
   sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','Arcade',0,0,80,'u')");
   sqlite.run("INSERT INTO resource_groups(shop_id,id,name,created_at,updated_at) VALUES ('shop','default','Default',?,?)", [now, now]);
-  for (const [id, name] of [["p1", "Alice"], ["p2", "Bob"], ["p3", "Carol"]])
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop',?,?,'active',?)", [id, name, now]);
+  for (const [id, name] of [["p1", "Alice"], ["p2", "Bob"], ["p3", "Carol"]]) {
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop',?,'active',?)", [id, now]);
+    if (name && name !== id) {
+      sqlite.run("INSERT OR IGNORE INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES ('shop',?,'qq',?,?,?)", [id, id, now, JSON.stringify({ default: name })]);
+    }
+  }
   // A two-player cabinet with a directly connected IO.
   sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted,capacity,occupancy_minutes) VALUES ('cab','cab-pub','shop','maimai','',2,15)");
   sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)

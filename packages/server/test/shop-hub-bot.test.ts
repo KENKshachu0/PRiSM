@@ -117,7 +117,7 @@ describe("bot connection", () => {
         [JSON.stringify([{ assetType: "coupon", assetCode: "gift", amount: 1, mergeStrategy: "stack" }])]);
       sqlite.run(`INSERT INTO redeem_codes(shop_id,id,code,present_id,max_use_count) VALUES ('shop','shared','PUBLIC','gift',?)`, [limit]);
       for (let i = 0; i < 20; i++) {
-        sqlite.run(`INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop',?,?,'active','2026-01-01')`, [`p${i}`, `P${i}`]);
+        sqlite.run(`INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop',?,'active','2026-01-01')`, [`p${i}`]);
         sqlite.run(`INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop',?,'onebot',?,'2026-01-01')`, [`p${i}`, `player-${i}`]);
       }
       const redeem = (id: string, subject: string) => hub.webSocketMessage(ws as any, JSON.stringify({
@@ -509,7 +509,7 @@ describe("a bot's commands", () => {
 
   it("shows every kiosk's stock, and lets staff who may change the shop restock a product", async () => {
     const { sqlite, hub, ws, tasks } = await fixture();
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-staff','店长','active','2026-01-01'),('shop','p-viewer','看店的','active','2026-01-01'),('shop','p-player','玩家','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p-staff','active','2026-01-01'),('shop','p-viewer','active','2026-01-01'),('shop','p-player','active','2026-01-01')");
     sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role,permissions_json) VALUES ('m1','shop','u-staff','owner','[]'),('m2','shop','u-viewer','staff','[\"orders.read\"]')");
     sqlite.run("INSERT INTO staff_users(shop_id,id,username,display_name,password_hash,password_salt,role,status,created_at,updated_at) VALUES ('shop','s-viewer','v','看店的','x','y','viewer','active','2026-01-01','2026-01-01')");
     sqlite.run("INSERT INTO shop_staff_accounts(shop_id,user_id,staff_id) VALUES ('shop','u-viewer','s-viewer')");
@@ -575,7 +575,7 @@ describe("a bot's commands", () => {
   it("lets staff add free, optional paid, or paid-only balance with add and addx", async () => {
     const { sqlite, hub, ws } = await fixture();
     sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','paid','猫粮',1,'active'),('shop','currency','free','赠送',1,'active')");
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-staff','店员','active','2026-01-01'),('shop','p-target','玩家二','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p-staff','active','2026-01-01'),('shop','p-target','active','2026-01-01')");
     sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role) VALUES ('m1','shop','u-staff','owner')");
     sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff','web-account','u-staff','2026-01-01'),('shop','p-staff','onebot','10001','2026-01-01'),('shop','p-target','onebot','10002','2026-01-01')");
     botResource(sqlite, { staffCommands: true });
@@ -768,10 +768,11 @@ describe("a bot's commands", () => {
     const { sqlite, hub, ws, tasks } = await fixture();
     sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','paid','猫粮',1,'active')");
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('shop','p1','小明','active',1,'2026-01-01'),('shop','p2','小红','active',0,'2026-01-01')",
+      "INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p1','active',1,'2026-01-01'),('shop','p2','active',0,'2026-01-01')",
     );
     sqlite.run(
-      "INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p1','onebot','10001','2026-01-01'),('shop','p2','onebot','10002','2026-01-01')",
+      "INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES ('shop','p1','onebot','10001','2026-01-01',?),('shop','p2','onebot','10002','2026-01-01',?)",
+      [JSON.stringify({ default: "小明" }), JSON.stringify({ default: "小红" })],
     );
     sqlite.run(
       "INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at) VALUES ('shop','base','time.priority','base',1,'active',?,'2026-01-01','2026-01-01')",
@@ -860,7 +861,7 @@ describe("what a page drawn from /session/page hears", () => {
       [JSON.stringify({ id: "base", timeZone: "UTC", rules: [{ id: "r", label: "全天", priority: 0, timeRange: { start: "00:00", end: "00:00" }, pricing: { unitMinutes: 60, unitPrice: 100, roundGraceMinutes: 0, priceCap: 100000 } }] })],
     );
     sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,created_at,updated_at) VALUES ('shop','default','默认',1,'base','2026-01-01','2026-01-01')");
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','一号','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
     sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES ('shop','u1','p1','2026-01-01', 'web-account')");
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot-res','pub-bot','前台 Bot','')");
     sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','bot-res','bot',?,'{}','2026-01-01','2026-01-01')", [JSON.stringify({ tokenId: "t1" })]);

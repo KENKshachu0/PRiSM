@@ -163,7 +163,9 @@ export function summarizeDashboardDevices(
     const caps = resourceCapabilities(device);
     if (caps.bot) {
       botTotal += 1;
-      if (device.botOnline === true) botOnline += 1;
+      if (device.botOnline === true || (!!device.bot?.qqOfficial && !!device.hasQqOfficialSecret)) {
+        botOnline += 1;
+      }
     }
     const isBotOnly =
       caps.bot &&
@@ -188,7 +190,7 @@ export function summarizeDashboardDevices(
     const alert =
       view.tone === "bad" ||
       (directIo && device.relayOnline === false && view.power?.tone === "on") ||
-      (caps.bot && !!device.hasBotToken && device.botOnline === false) ||
+      (caps.bot && !device.bot?.qqOfficial && !!device.hasBotToken && device.botOnline === false) ||
       !!view.door?.lowBattery;
     const isRunning = view.power?.tone === "on" || view.climate?.tone === "on";
 

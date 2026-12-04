@@ -44,7 +44,7 @@ const liveSeats = liveSeatsSql;
 export async function tableState(c: Pick<C, "env"> | C, machine: ScannedResource, viewer?: { playerId: string }, device?: Resource | null) {
   const config = await tableConfig(c, machine, device);
   if (!config) return null;
-  const result = await c.env.DB.prepare(`SELECT p.id AS playerId, p.display_name AS name,
+  const result = await c.env.DB.prepare(`SELECT p.id AS playerId,
     CASE WHEN ${viewer ? "ts.player_id=?" : "a.user_id=?"} THEN 1 ELSE 0 END AS mine,
     CASE WHEN s.status='active' THEN 1 ELSE 0 END AS playing
     FROM (${liveSeats}) ts
@@ -52,8 +52,9 @@ export async function tableState(c: Pick<C, "env"> | C, machine: ScannedResource
     LEFT JOIN ${ACCOUNT_PROFILES_SQL} a ON a.shop_id=ts.shop_id AND a.player_id=ts.player_id
     LEFT JOIN sessions s ON s.shop_id=ts.shop_id AND s.id=ts.session_id
     WHERE ts.machine_id=? ORDER BY ts.joined_at,ts.player_id`)
-    .bind(viewer?.playerId ?? requireUser(c as C).id,machine.id).all<{playerId:string;name:string;mine:number;playing:number}>();
-  return { capacity: config.capacity, seats: result.results.map(s => ({ playerId:s.playerId, name:s.name, mine:!!s.mine, playing:!!s.playing })) };
+    .bind(viewer?.playerId ?? requireUser(c as C).id,machine.id).all<{playerId:string;mine:number;playing:number}>();
+  const names = await resolveShopPlayerDisplayNames(c.env.DB, machine.shop_id, result.results.map((s) => s.playerId));
+  return { capacity: config.capacity, seats: result.results.map(s => ({ playerId:s.playerId, name:names.get(s.playerId) ?? s.playerId, mine:!!s.mine, playing:!!s.playing })) };
 }
 
 /** A staff member seats a chosen player instead of themselves. */

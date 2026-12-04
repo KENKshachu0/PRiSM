@@ -12,10 +12,11 @@ export async function applyPlayerEffect(effect: EventEffect, event: ShopEvent, p
   if (effect.kind === "player") await players.save(effect.player);
   if (effect.kind === "player_update") {
     if (effect.status !== undefined) await players.updateStatus(event.playerId!, effect.status);
-    if (effect.displayName !== undefined) await players.save({ ...(await players.findById(event.playerId!))!, displayName: effect.displayName });
   }
   if (effect.kind === "player_identity") {
-    if (effect.action === "rename") await identities!.setName?.(effect.provider, effect.subject, effect.displayName);
+    if (effect.action === "rename") {
+      if (effect.displayName !== undefined) await identities!.setName?.(effect.provider, effect.subject, effect.displayName);
+    }
     else if (effect.action === "unbind") await identities!.delete(event.playerId!, effect.provider, effect.subject);
     else await identities!.save({ playerId: event.playerId!, provider: effect.provider, subject: effect.subject, createdAt: effect.createdAt ?? event.occurredAt });
   }

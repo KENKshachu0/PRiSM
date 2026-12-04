@@ -122,8 +122,8 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
   | `asset` | 改 `asset_holdings` | 每笔变化的资产、`delta`、`reason`（`reason` 只用来区分同一事件里的几笔，如优惠券抵扣与扣余额） |
   | `claim` | 写礼物领取记录（`present_claims`）：谁领了哪个礼物，每人限领按它计算；只有用兑换码领取时才记兑换码，购买等其他方式为空 | 礼物编号与兑换码编号（可空） |
   | `player` | 建玩家（含带赠礼建档与普通建档） | 仅类型 |
-  | `player_update` | 改玩家状态、昵称、报表排除或隐私模式（`players`） | 实际改动的字段值 |
-  | `player_identity` | 为玩家绑定或解绑外部身份（`player_identities`） | `bind`／`unbind`、平台与主体编号 |
+  | `player_update` | 改玩家状态、报表排除或隐私模式（`players`） | 实际改动的字段值 |
+  | `player_identity` | 为玩家绑定、解绑外部身份，或更新该身份的扁平多作用域名称表（`player_identities.names_json`） | `bind`／`unbind`／`rename`、平台与主体编号（`namesJson` 不记进事件日志） |
   | `payment` | 用掉一笔转账：写入付款订单号查重表，同一笔不能付两次 | 平台与订单号 |
   | `visit` | 停止（只作用于仍在计费的）、开始、标记已付 `sessions`；唯一索引和版本触发器拒绝时整次提交失败 | 每条场次一条：`closed`／`opened`／`paid`、场次与方案编号 |
   | `seat` | 玩家现在坐在哪张桌（`table_seats`），或不再在座 | 现在的桌、离开的桌 |
@@ -168,7 +168,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
 - 不改变数据的写入（被拒绝的购买保存凭证备查）不走提交。
 - **提交一个带副作用的事件就是一行**：`events.commit(event, effects)`。它在一个事务里写入事件和副作用，记下调用方的来源，然后交给订阅者（Bot 播报、页面刷新与实时活动等），提交返回时 `inline` 订阅者已经听完，`after` 订阅者交给请求的 `waitUntil`。`commitAll` 把多个事件一起提交、一起通知。调用方不需要建仓储、开监听或自己发布。
   - **只有一种仓储**：店铺的仓储只在 `events/shop-repositories.ts` 里创建（`shopRepositories`；只读或只拿锁的地方用没有 `events` 的 `shopReads`）。没有只写库、不通知的版本；唯一例外 `eventStoreForSubscriber` 给分发过程中的订阅者用，它写下的行随即用 `emit` 交回同一次分发。`server/test/event-heard.test.ts` 检查别处没有创建仓储、也没有别人用这个例外。
-  - **来源在入口说一次**（`events/event-origin.ts`）：HTTP 请求在 `app.ts` 按路径声明（`/player`、扫码设备与机台接口为 `page`，`/integration` 为 `api`，其余为 `merchant`），Bot 命令在 ShopHub 里声明为 `bot` 并带上资源编号和发问的聊天窗口。提交时事件自己没写 `via` 就用它；定时任务等没有声明来源的，`via` 为空。桌游换桌按调用方指定的来源记录。
+  - **来源在入口说一次**（`events/event-origin.ts`）：HTTP 请求在 `app.ts` 按路径声明（`/player`、扫码设备与机台接口为 `page`，`/integration` 为 `api`，其余为 `merchant`），所有 Bot 命令统一经过 `resources/bot-channel.ts` 的 `dispatchBotCommand` 入口（WS/Koishi `ShopHub`、QQ 官方机器人 Webhook、以及未来 Telegram/Discord 等适配器共用同一 `IncomingBotCommand` 与 `BotChannelAdapter` 契约），由该入口统一声明 `bot` 来源、绑定 `FactOrigin`、执行 `judgeBotCommand`、同步 `from`/`target` 的昵称与群名片、通过适配器发送回复并写入 `bot.command` 审计事件。提交时事件自己没写 `via` 就用它；定时任务等没有声明来源的，`via` 为空。桌游换桌按调用方指定的来源记录。
   - **经手员工写在事件上**：由提交事件的服务从调用参数里取（`staffId`，或开场时 `metadata.staffId`，见 `application/src/event-actor.ts`），不由外层猜。
 - **守卫**：`server/test/state-ownership.test.ts` 列出只能由事件写入器写的表（资产持有、礼物领取、场次、桌位、账单、付款单号、凭证图片、小卖铺库存、资源、能力、资源组、硬件节点、店铺成员、店员与账号关联、接入密钥、计费方案、计费效果、调价计划、资产定义、礼物、兑换码、充值商品、店铺资料、营业设置、`app_settings`、身份组等），别处直接写这些表测试就失败；例外要在清单里写明为什么它不算发生的事（本地旧库升级、导入旧备份、清理过期凭证、建店和删店、整理已生效价目的列表）。配置写入器按类型拼语句，守卫按它声明的表名认。单行读写的表名写在副作用声明里，同样按声明认。另一条检查要求提交、记录和显示的框架文件里不得按名字区分副作用种类。清单只增不减：每改完一批，就把对应的表加进去。聊天昵称（`player_identity` 的 `rename`）只在实际改变时记事件：只记名字的是 `player.renamed`（不播报），连带把占位玩家名补上时用 `player_update`。撤销平台账号卡也是暂时例外：它一次性收回这张卡在所有店铺的绑定，全成或全不成。机台占用开始与结束都是事件（能力 `occupancy`）：读卡器等信号开始的是 `occupancy.started`（可播报），桌游入座带来的是 `occupancy.held`（上下桌由座位事件播报，它只进记录），超时、离开、被顶替、计费结束是 `occupancy.ended`（带 `reason`，时间是实际结束的时间）。占用状态在读取时才结算，两次读取可能同时发现同一段已结束，事件编号按这段占用固定，只记一次。续期（`last_seen_at`、`expires_at`）从看到玩家的信号推算，不记事件。用绑定验证码绑定时，网页账号与档案的关联、平台身份和用掉的验证码在同一个 `player.changed` 事件里提交；身份类型转换是一个 `identity.converted` 事件。平台账号注销暂时例外：它在一个事务里连账号带它在各店的关联一起删除，而事件按店记录。玩家仓储（`players`、`playerIdentities`）是只读的，玩家建档、状态、身份绑定解绑只能提交事件；身份已被别人绑定时，整次提交失败（`IDENTITY_ALREADY_BOUND`）。
 - 不改变这些数据的业务事实（被拒绝的尝试等）仍由 `publishShopFacts` 事后写入。

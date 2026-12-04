@@ -17,6 +17,7 @@ import {
   buttonQuiet,
   date,
   Field,
+  formatIdentityDisplayName,
   input,
   Modal,
   money,
@@ -108,18 +109,21 @@ const STATUS_DOT_TEXT: Record<StatusTone, string> = {
 };
 
 function identityProviderLabel(provider: string, t: Translate): string {
-  return provider === "web-account" ? t("PRiSM 账号") : provider;
+  if (provider === "web-account") return t("PRiSM 账号");
+  if (provider === "cashier") return t("前台档案");
+  return provider;
 }
 
-function identityValueLabel(identity: NonNullable<Player["identities"]>[number]): string {
-  return identity.displayName ? `${identity.displayName} · ${identity.subject}` : identity.subject;
+function identityValueLabel(identity: NonNullable<Player["identities"]>[number], t: Translate): string {
+  const label = formatIdentityDisplayName(identity, t);
+  return label ? `${label} · ${identity.subject}` : identity.subject;
 }
 
 function formatIdentityText(
   identity: NonNullable<Player["identities"]>[number],
   t: Translate,
 ): string {
-  return `${identityProviderLabel(identity.provider, t)}: ${identityValueLabel(identity)}`;
+  return `${identityProviderLabel(identity.provider, t)}: ${identityValueLabel(identity, t)}`;
 }
 
 function shortfallAmount(player: Row, livePlayer: LivePlayer | null): number {
@@ -2015,7 +2019,8 @@ function PlayerPanel({
               {identities.length ? (
                 identities.map((identity) => {
                   const provider = identityProviderLabel(identity.provider, t);
-                  const { displayName, subject } = identity;
+                  const displayName = formatIdentityDisplayName(identity, t);
+                  const { subject } = identity;
                   return (
                     <div
                       key={JSON.stringify([identity.provider, subject])}

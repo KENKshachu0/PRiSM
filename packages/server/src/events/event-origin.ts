@@ -18,6 +18,8 @@ export type FactOrigin = {
   clientId?: string | null;
   /** Destination where the initiating bot answered this command, so broadcasts skip only that chat. */
   botChannel?: string | null;
+  /** Human-readable group name (or "私聊") where the initiating bot command was run. */
+  botChannelName?: string | null;
   /** The shop hub itself, when it is the one calling: it must not call itself from outside. */
   hub?: HubCalls;
 };

@@ -18,13 +18,25 @@
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { StaffActiveSessionListItem } from "@prism/application";
-import { ANONYMOUS_PLAYER_LABEL, botMessage, buildPricingRelationGraph, isStartablePricingKind, type BotMessage, type BotMessagePlayer, type PricingConfig, type PricingRelationGraph } from "@prism/core";
+import {
+  ANONYMOUS_PLAYER_LABEL,
+  botMessage,
+  buildPricingRelationGraph,
+  isStartablePricingKind,
+  parseIdentityNames,
+  resolveIdentityName,
+  type BotMessage,
+  type BotMessagePlayer,
+  type IdentityNames,
+  type PricingConfig,
+  type PricingRelationGraph,
+} from "@prism/core";
 import type { OccupancyService, ResourceOccupancy } from "./occupancy/service.js";
 
 export type RosterMember = {
   playerId: string;
   displayName: string | null;
-  identities: Array<{ provider: string; subject: string; name?: string }>;
+  identities: Array<{ provider: string; subject: string; name?: string; names?: IdentityNames }>;
   since: Date;
   privacyMode?: boolean;
 };
@@ -114,14 +126,14 @@ export function createRoster(dependencies: {
       .flatMap((occupant) => players.has(occupant.playerId) ? [] : [occupant.playerId]))];
     // Everyone's identities, each with what its platform calls them, for a bot there to say.
     const everyone = [...players.keys(), ...strangers];
-    const identities = new Map<string, Array<{ provider: string; subject: string; name?: string }>>();
+    const identities = new Map<string, Array<{ provider: string; subject: string; name?: string; names?: IdentityNames }>>();
     const privacyById = new Map<string, boolean>();
     if (everyone.length) {
       const [rows, privacyRows] = await Promise.all([
         db.prepare(
-          `SELECT player_id, provider, subject, display_name FROM player_identities
+          `SELECT player_id, provider, subject, names_json FROM player_identities
            WHERE shop_id = ? AND player_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, provider, subject`,
-        ).bind(shopId, JSON.stringify(everyone)).all<{ player_id: string; provider: string; subject: string; display_name: string | null }>(),
+        ).bind(shopId, JSON.stringify(everyone)).all<{ player_id: string; provider: string; subject: string; names_json: string | null }>(),
         db.prepare(
           `SELECT id, privacy_mode FROM players
            WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))`,
@@ -131,8 +143,15 @@ export function createRoster(dependencies: {
         privacyById.set(row.id, Boolean(row.privacy_mode));
       }
       for (const row of rows.results) {
+        const names = parseIdentityNames(row.names_json);
+        const defaultName = resolveIdentityName(names, { preferScope: false });
         identities.set(row.player_id, [...(identities.get(row.player_id) ?? []),
-          { provider: row.provider, subject: row.subject, ...(row.display_name ? { name: row.display_name } : {}) }]);
+          {
+            provider: row.provider,
+            subject: row.subject,
+            ...(defaultName ? { name: defaultName } : {}),
+            ...(Object.keys(names).length ? { names } : {}),
+          }]);
       }
       // A player billing here is listed with their identities as the sessions read them, now with names.
       for (const player of players.values()) {
@@ -288,6 +307,75 @@ export function rosterMessage(roster: Roster, named = false, options: { hidePriv
         index ? ", - " : "- ",
         options.hidePrivate && privacyMode ? ANONYMOUS_PLAYER_LABEL : { playerId, displayName, identities },
       ));
+  }
+  return botMessage(...parts);
+}
+
+/** Rich Markdown version of `rosterMessage` with grouped sections, capacity badges, and durations. */
+export function rosterMarkdown(
+  roster: Roster,
+  named = false,
+  options: { shopName: string; hidePrivate?: boolean; nowMs?: number },
+): BotMessage {
+  const groups: Array<{ icon: string; heading: string; members: RosterMember[] }> = [];
+  const nowMs = options.nowMs ?? Date.now();
+  const fmtDur = (since: Date) => {
+    const mins = Math.max(0, Math.floor((nowMs - since.getTime()) / 60_000));
+    return mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`;
+  };
+  if (named) {
+    const [only] = roster.groups;
+    if (only && !only.members.length && roster.groups.length === 1) {
+      const badge = only.kind === "resource" ? `\`0/${only.capacity}\`` : "`0 人`";
+      return botMessage(`### 👥 ${only.name} · ${options.shopName}\n> 当前暂无玩家（${badge}）`);
+    }
+    for (const group of roster.groups) {
+      const count = group.members.length;
+      groups.push({
+        icon: group.kind === "resource" ? "🕹️" : "📍",
+        heading: group.kind === "resource" ? `${group.name}（\`${count}/${group.capacity}\`）` : `${group.name}（\`${count} 人\`）`,
+        members: group.members,
+      });
+    }
+  } else {
+    for (const group of roster.groups) {
+      if (group.kind !== "resource") continue;
+      groups.push({
+        icon: "🕹️",
+        heading: `${group.name}（\`${group.members.length}/${group.capacity}\`）`,
+        members: group.members,
+      });
+    }
+    const others = roster.groups.flatMap((group) => (group.kind === "plan" ? group.members : []));
+    if (others.length) {
+      groups.push({
+        icon: "📍",
+        heading: `${OTHER_PLAYERS_LABEL}（\`${others.length} 人\`）`,
+        members: others,
+      });
+    }
+  }
+
+  const shown = groups.filter((group) => group.members.length);
+  const total = shown.reduce((sum, group) => sum + group.members.length, 0);
+  if (!total) {
+    return botMessage(`### 👥 在店玩家 · ${options.shopName}\n> 🫥 窝里目前没有玩家呢`);
+  }
+
+  const parts: Array<string | BotMessagePlayer> = [
+    `### 👥 在店玩家 · ${options.shopName}\n> 当前共 **${total}** 人在店\n\n***`,
+  ];
+  for (const group of shown) {
+    parts.push(`\n**${group.icon} ${group.heading}**`);
+    for (const member of group.members) {
+      const hidden = options.hidePrivate && member.privacyMode;
+      parts.push(
+        "\n- ",
+        hidden ? ANONYMOUS_PLAYER_LABEL : { playerId: member.playerId, displayName: member.displayName, identities: member.identities },
+        ` · \`${fmtDur(member.since)}\``,
+      );
+    }
+    parts.push("\n");
   }
   return botMessage(...parts);
 }

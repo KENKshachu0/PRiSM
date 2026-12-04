@@ -40,6 +40,7 @@ describe("sqliteSchema", () => {
       "app_settings",
       "asset_definitions",
       "asset_holdings",
+      "bot_webhook_dedup",
       "cashier_profiles",
       "checkout_timelines",
       "device_capabilities",
@@ -247,8 +248,8 @@ describe("sqliteSchema", () => {
     }
 
     db.run(
-      "INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)",
-      ["player-1", "Neri", "active", "2026-06-07T10:00:00.000Z"],
+      "INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)",
+      ["player-1", "active", "2026-06-07T10:00:00.000Z"],
     );
     db.run(
       "INSERT INTO player_identities (player_id, provider, subject, created_at) VALUES (?, ?, ?, ?)",
@@ -385,7 +386,7 @@ for (const upgrade of ["d1", "sqlite"] as const) {
       db.run("PRAGMA foreign_keys=ON");
       for (const sql of sqliteSchema) db.run(sql);
       db.exec(readFileSync(resolve(import.meta.dir, "../../../migrations/0029_cashier.sql"), "utf8"));
-      db.run("INSERT INTO players(id,display_name,status,created_at) VALUES ('cashier','前台玩家','active','2026-01-01'),('balance','账号玩家','active','2026-01-01')");
+      db.run("INSERT INTO players(id,status,created_at) VALUES ('cashier','active','2026-01-01'),('balance','active','2026-01-01')");
       db.run("INSERT INTO cashier_profiles(player_id,card_kind,card_uid,created_at) VALUES ('cashier','type-a','AABBCCDD','2026-01-01')");
       db.run("INSERT INTO asset_definitions(type,code,name) VALUES ('currency','paid','余额')");
       db.run("INSERT INTO asset_holdings(id,player_id,asset_type,asset_code,quantity) VALUES ('paid','balance','currency','paid',12345)");

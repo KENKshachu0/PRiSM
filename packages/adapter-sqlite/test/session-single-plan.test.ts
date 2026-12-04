@@ -12,7 +12,7 @@ function createDb() {
   const db = new Database(":memory:");
   db.run("PRAGMA foreign_keys = ON");
   for (const statement of sqliteSchema) db.run(statement);
-  db.run("INSERT INTO players (id, display_name, status, created_at) VALUES ('player-1', 'Neri', 'active', ?)", [at.toISOString()]);
+  db.run("INSERT INTO players (id, status, created_at) VALUES ('player-1', 'active', ?)", [at.toISOString()]);
   return db;
 }
 

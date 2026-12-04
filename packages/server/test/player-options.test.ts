@@ -44,7 +44,7 @@ async function optionsFixture() {
     "INSERT INTO shop_billing_settings(shop_id,billing_enabled,auto_register,identity_binding_required) VALUES ('shop-1',1,1,0)",
   );
   sqlite.run(
-    "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop-1','p-1','Player One','active',?)",
+    "INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop-1','p-1','active',?)",
     [NOW],
   );
   sqlite.run(

@@ -546,9 +546,27 @@ export function initializeLocalDatabase(
     if (!exists) db.run(`ALTER TABLE machines ADD COLUMN ${column} ${type}`);
   }
 
-  // What each chat platform calls a player (migration 0057).
-  const identityNamed = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'display_name'").get();
-  if (!identityNamed) db.run("ALTER TABLE player_identities ADD COLUMN display_name TEXT");
+  // Flat scoped identity names (migration 20261203074112 replacing migration 0057 display_name).
+  const identityNamesJson = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'names_json'").get();
+  if (!identityNamesJson) db.run("ALTER TABLE player_identities ADD COLUMN names_json TEXT");
+  const legacyIdentityDisplayName = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'display_name'").get();
+  if (legacyIdentityDisplayName) {
+    db.run(`UPDATE player_identities
+      SET names_json = json_object('default', TRIM(display_name))
+      WHERE display_name IS NOT NULL AND TRIM(display_name) <> '' AND names_json IS NULL`);
+    db.run("ALTER TABLE player_identities DROP COLUMN display_name");
+  }
+  const legacyPlayerDisplayName = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name = 'display_name'").get();
+  if (legacyPlayerDisplayName) {
+    db.run(`INSERT OR IGNORE INTO player_identities (shop_id, player_id, provider, subject, created_at, names_json)
+      SELECT cp.shop_id, cp.player_id, 'cashier', cp.player_id, cp.created_at,
+             CASE WHEN p.display_name IS NOT NULL AND TRIM(p.display_name) <> ''
+                  THEN json_object('default', TRIM(p.display_name))
+                  ELSE NULL END
+      FROM cashier_profiles cp
+      JOIN players p ON p.shop_id = cp.shop_id AND p.id = cp.player_id`);
+    db.run("ALTER TABLE players DROP COLUMN display_name");
+  }
 
   // Fine-grained member permissions (migration 20261201171957).
   const memberPermissions = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('shop_members') WHERE name = 'permissions_json'").get();
@@ -762,11 +780,17 @@ export function createLocalServer(
 
   // Device software connects through the embedded relay on the Worker; this
   // local runtime only serves the HTTP API.
+  const localExecutionCtx = {
+    waitUntil(promise: Promise<unknown>) {
+      Promise.resolve(promise).catch(() => undefined);
+    },
+    passThroughOnException() {},
+  };
   const server = Bun.serve({
     port,
     hostname: options.hostname,
     fetch(request) {
-      return app.fetch(request, env);
+      return app.fetch(request, env, localExecutionCtx as unknown as ExecutionContext);
     },
   });
 

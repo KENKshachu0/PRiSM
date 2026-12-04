@@ -47,6 +47,7 @@ import { getShop, getShopDeps } from "../../middleware/tenant.js";
 import { runPlayerOperation } from "./player-operation.js";
 import { listShopOperationEvents } from "../../events/operation-history.js";
 import { listShopOrders, markShopOrder } from "../../resources/orders.js";
+import { listShopIdentityNameSources, resolveShopPlayerDisplayNames } from "../../resources/player-names.js";
 import { withPrismAccountIdentities } from "./shop-player-identities.js";
 import {
   toGrantAssetsView,
@@ -231,7 +232,7 @@ function reportExcludedPlayers(raw: string | undefined): string[] {
 }
 
 async function reportPlayerFlags(db: import("@prism/adapter-d1").D1DatabaseLike, shopId: string, playerId?: string) {
-  const result = await db.prepare(`SELECT p.id, p.display_name AS displayName, p.report_excluded AS excluded,
+  const result = await db.prepare(`SELECT p.id, p.report_excluded AS excluded,
     p.privacy_mode AS privacyMode,
     EXISTS (SELECT 1 FROM ${ACCOUNT_PROFILES_SQL} a
       WHERE a.shop_id=p.shop_id AND a.player_id=p.id AND (
@@ -241,8 +242,9 @@ async function reportPlayerFlags(db: import("@prism/adapter-d1").D1DatabaseLike,
           WHERE sa.shop_id=a.shop_id AND sa.user_id=a.user_id AND su.status='active')
       )) AS isStaff
     FROM players p WHERE p.shop_id=? ${playerId ? "AND p.id=?" : ""} ORDER BY p.id`)
-    .bind(shopId, ...(playerId ? [playerId] : [])).all<{ id: string; displayName: string; isStaff: number; excluded: number; privacyMode: number }>();
-  return result.results.map(p => ({ ...p, isStaff: Boolean(p.isStaff), excluded: Boolean(p.excluded), privacyMode: Boolean(p.privacyMode) }));
+    .bind(shopId, ...(playerId ? [playerId] : [])).all<{ id: string; isStaff: number; excluded: number; privacyMode: number }>();
+  const names = await resolveShopPlayerDisplayNames(db, shopId, result.results.map((p) => p.id));
+  return result.results.map(p => ({ ...p, displayName: names.get(p.id) ?? p.id, isStaff: Boolean(p.isStaff), excluded: Boolean(p.excluded), privacyMode: Boolean(p.privacyMode) }));
 }
 export async function reportExclusions(db: import("@prism/adapter-d1").D1DatabaseLike, shopId: string) {
   return (await reportPlayerFlags(db, shopId)).filter(p => p.isStaff || p.excluded).map(p => p.id);
@@ -1093,8 +1095,13 @@ staffRouter.post("/resources/:resourceId/stock", async (c) => {
 
 staffRouter.get("/settings", async (c) => {
   // This settings DTO contains HA / TTLock access tokens and Hinata passwords.
-  await requireShopOwner(c, getShop(c), "Owner principal required.");
-  return c.json({ settings: await getShopDeps(c).staffSettingsCommands.getSettings() });
+  const shop = getShop(c);
+  await requireShopOwner(c, shop, "Owner principal required.");
+  const [settings, identityNameSources] = await Promise.all([
+    getShopDeps(c).staffSettingsCommands.getSettings(),
+    listShopIdentityNameSources(c.env.DB, shop.id),
+  ]);
+  return c.json({ settings, identityNameSources });
 });
 staffRouter.put("/settings", async (c) => {
   const principal = await requireShopOwner(c, getShop(c), "Owner principal required.", { ensureStaffRow: true });

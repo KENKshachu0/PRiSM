@@ -1,6 +1,6 @@
 import { ShopProductsEditor } from "./ShopProductsEditor";
 import type { ShopProduct } from "../../api";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   AirVent,
@@ -20,7 +20,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { botReplyTemplateError, keyTextFromVk, vkFromKeyText } from "@prism/core";
+import {
+  botReplyTemplateError,
+  keyTextFromVk,
+  vkFromKeyText,
+} from "@prism/core";
 import {
   Api,
   api,
@@ -30,6 +34,7 @@ import {
   type CoinFeedbackSignal,
   type HostProgram,
   type HostUpdateSource,
+  type QqOfficialBotSettings,
   type Resource,
   type ResourceLocationMode,
   type ShopNodeBinding,
@@ -49,6 +54,7 @@ import {
 } from "./resource-capabilities";
 import { BotReplyEditor } from "./BotReplyEditor";
 import { BotAnnouncementGroups } from "./BotAnnouncementGroups";
+import { QqOfficialBotFields } from "./QqOfficialBotFields";
 import { isScheduleRuleInvalid } from "./bot-schedules";
 import { RotateTokenConfirm } from "./RotateTokenConfirm";
 import { HaEntityFields, NEW_CONNECTION, haBody, useHaConnections, type HaDraft } from "./HaEntityFields";
@@ -351,6 +357,7 @@ export function ResourceEditor({
   const [botPane, setBotPane] = useState<"permissions" | "broadcasts" | "replies" | "connection">("permissions");
   const [bot, setBot] = useState<BotSettings>(() => ({ ...defaultBotSettings, ...(value?.bot ?? {}) }));
   const changeBot = (patch: Partial<BotSettings>) => setBot((current) => ({ ...current, ...patch }));
+  const [qqOfficialSecret, setQqOfficialSecret] = useState("");
   const [botToken, setBotToken] = useState<string | null>(null);
   const doors = shopResources.filter((m) => m.ttlockLockId).map((m) => ({ id: m.id, name: m.name }));
 
@@ -702,6 +709,16 @@ export function ResourceEditor({
           setPane("hinata_io");
           throw new Error(t("请先签发设备令牌，或改为外部中继。"));
         }
+        if (caps.bot && bot.qqOfficial && !bot.qqOfficial.appId.trim()) {
+          setPane("bot");
+          setBotPane("connection");
+          throw new Error(t("请填写 QQ 官方机器人 AppID"));
+        }
+        if (caps.bot && bot.qqOfficial && !live?.hasQqOfficialSecret && !qqOfficialSecret.trim()) {
+          setPane("bot");
+          setBotPane("connection");
+          throw new Error(t("请填写 QQ 官方机器人 AppSecret"));
+        }
         const saved = await api<{ machine: Resource }>(`/api/v1/merchant/machines${value ? `/${value.id}` : ""}`, {
           method: value ? "PATCH" : "POST",
           body: JSON.stringify({
@@ -720,7 +737,35 @@ export function ResourceEditor({
                 }
               : null,
             shop: caps.shop ? { products } : null,
-            bot: caps.bot ? bot : null,
+            bot: caps.bot
+              ? {
+                  ...bot,
+                  qqOfficial: bot.qqOfficial?.appId.trim()
+                    ? {
+                        appId: bot.qqOfficial.appId.trim(),
+                        sandbox: !!bot.qqOfficial.sandbox,
+                        richMessages: bot.qqOfficial.richMessages !== false,
+                        welcomeEnabled: bot.qqOfficial.welcomeEnabled !== false,
+                        nameDisplayMode: bot.qqOfficial.nameDisplayMode ?? "group_card",
+                        ...(bot.qqOfficial.quickActions !== undefined
+                          ? { quickActions: bot.qqOfficial.quickActions }
+                          : {}),
+                        broadcastQuickActions: bot.qqOfficial.broadcastQuickActions !== false,
+                        ...(bot.qqOfficial.knownGroups?.length
+                          ? {
+                              knownGroups: bot.qqOfficial.knownGroups.map((g) => ({
+                                groupOpenId: g.groupOpenId,
+                                ...(g.name?.trim() ? { name: g.name.trim() } : {}),
+                                showAdminCommands: !!g.showAdminCommands,
+                              })),
+                            }
+                          : {}),
+                      }
+                    : null,
+                }
+              : null,
+            ...(caps.bot && bot.qqOfficial && qqOfficialSecret.trim() ? { qqOfficialSecret: qqOfficialSecret.trim() } : {}),
+            ...(caps.bot && !bot.qqOfficial && live?.hasQqOfficialSecret ? { qqOfficialSecret: null } : {}),
             ...(caps.bot && intent === "rotate-bot" ? { rotateBotToken: true } : {}),
             resourceGroupId: groupId,
             pricingConfigOverrideId: overrideId || null,
@@ -1956,7 +2001,7 @@ export function ResourceEditor({
         <CapabilityPane meta={capabilityMeta.bot} problem={incomplete("bot")}>
           <nav aria-label={t("Bot 设置")} className="flex flex-wrap gap-1.5">
             {([
-              ["permissions", "使用权限"], ["broadcasts", "播报"], ["replies", "命令回复"], ["connection", "接入凭据"],
+              ["permissions", "使用权限"], ["broadcasts", "播报"], ["replies", "命令"], ["connection", "接入凭据"],
             ] as const).map(([id, label]) => (
               <button key={id} type="button" aria-pressed={botPane === id}
                 className={`focus-ring admin-chip ${botPane === id ? "is-active" : ""}`}
@@ -2068,11 +2113,23 @@ export function ResourceEditor({
               onChange={(replyTemplates) => changeBot({ replyTemplates })}
               groups={bot.replyGroups ?? []}
               onGroupsChange={(replyGroups) => changeBot({ replyGroups })}
+              commandAliases={bot.commandAliases ?? {}}
+              onCommandAliasesChange={(commandAliases) => changeBot({ commandAliases })}
               privacyModeEnabled={privacyModeEnabled}
             />
           </div>
           <div hidden={botPane !== "connection"}>
-            <BotTokenPanel live={live} hasBotToken={!!live?.hasBotToken} />
+            <BotTokenPanel
+              live={live}
+              hasBotToken={!!live?.hasBotToken}
+              qqOfficial={bot.qqOfficial ?? null}
+              onChangeQqOfficial={(qqOfficial) => {
+                changeBot({ qqOfficial });
+                if (!qqOfficial) setQqOfficialSecret("");
+              }}
+              qqOfficialSecret={qqOfficialSecret}
+              onChangeQqOfficialSecret={setQqOfficialSecret}
+            />
           </div>
         </CapabilityPane>
       )}
@@ -2309,37 +2366,93 @@ function EdgeTokenPanel({
 }
 
 function BotTokenPanel({
-  live: _live,
+  live,
   hasBotToken,
+  qqOfficial,
+  onChangeQqOfficial,
+  qqOfficialSecret,
+  onChangeQqOfficialSecret,
 }: {
   live: Resource | null;
   hasBotToken: boolean;
+  qqOfficial: QqOfficialBotSettings | null;
+  onChangeQqOfficial: (next: QqOfficialBotSettings | null) => void;
+  qqOfficialSecret: string;
+  onChangeQqOfficialSecret: (value: string) => void;
 }) {
   const { t } = useI18n();
+  const lastQqRef = useRef<QqOfficialBotSettings | null>(qqOfficial);
+  if (qqOfficial) lastQqRef.current = qqOfficial;
+  const mode: "koishi" | "qq" = qqOfficial !== null ? "qq" : "koishi";
+
   return (
-    <div className="bill-entry !mb-0 grid gap-3">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-ink/60">{t("接入凭据")}</span>
-        <span className={`${statusPill} ${hasBotToken ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
-          {t(hasBotToken ? "已签发" : "未签发")}
-        </span>
-      </div>
-      <p className="text-xs leading-relaxed text-ink/60">
-        {t("凭据自己指明店铺，Koishi 里只需要接口地址和凭据。")}
-      </p>
-      {hasBotToken ? (
-        <RotateTokenConfirm
-          label="轮换 Bot 凭据"
-          warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
-        >
-          <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}>
-            {t("确认轮换 Bot 凭据")}
-          </button>
-        </RotateTokenConfirm>
+    <div className="grid gap-4">
+      <fieldset className="bill-entry !mb-0 grid gap-2.5">
+        <legend className="mb-0.5 text-sm font-medium">{t("接入方式")}</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className={`${optionCardClass(mode === "qq")} !items-start`}>
+            <input
+              type="radio"
+              name="bot-connection-mode"
+              className="mt-0.5"
+              checked={mode === "qq"}
+              onChange={() => onChangeQqOfficial(lastQqRef.current ?? { appId: "", sandbox: false })}
+            />
+            <span className="grid gap-0.5">
+              <span className="font-medium text-ink">{t("QQ 官方机器人")}</span>
+              <span className="text-xs text-ink/55">{t("直连 QQ 开放平台，无需部署 Koishi")}</span>
+            </span>
+          </label>
+          <label className={`${optionCardClass(mode === "koishi")} !items-start`}>
+            <input
+              type="radio"
+              name="bot-connection-mode"
+              className="mt-0.5"
+              checked={mode === "koishi"}
+              onChange={() => onChangeQqOfficial(null)}
+            />
+            <span className="grid gap-0.5">
+              <span className="font-medium text-ink">{t("Koishi 插件")}</span>
+              <span className="text-xs text-ink/55">{t("通过自建 Koishi 接入，支持 OneBot 等平台")}</span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+
+      {mode === "koishi" ? (
+        <div className="bill-entry !mb-0 grid gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-medium text-ink">{t("Koishi 接入凭据")}</span>
+            <span className={`${statusPill} ${hasBotToken ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
+              {t(hasBotToken ? "已签发" : "未签发")}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-ink/60">
+            {t("凭据自己指明店铺，Koishi 里只需要接口地址和凭据。")}
+          </p>
+          {hasBotToken ? (
+            <RotateTokenConfirm
+              label="轮换 Bot 凭据"
+              warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
+            >
+              <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}>
+                {t("确认轮换 Bot 凭据")}
+              </button>
+            </RotateTokenConfirm>
+          ) : (
+            <button type="submit" name="intent" value="rotate-bot" className={`${compactActionBtn} justify-self-start`}>
+              {t("签发 Bot 凭据")}
+            </button>
+          )}
+        </div>
       ) : (
-        <button type="submit" name="intent" value="rotate-bot" className={`${compactActionBtn} justify-self-start`}>
-          {t("签发 Bot 凭据")}
-        </button>
+        <QqOfficialBotFields
+          live={live}
+          value={qqOfficial!}
+          onChange={onChangeQqOfficial}
+          secret={qqOfficialSecret}
+          onChangeSecret={onChangeQqOfficialSecret}
+        />
       )}
     </div>
   );

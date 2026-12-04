@@ -136,8 +136,8 @@ export type PlayerIdentity = {
   provider: string;
   subject: string;
   createdAt: Date;
-  /** What this identity's platform calls the player, as it last said. */
-  displayName?: string | null;
+  /** Flat scoped names map (e.g. `{ default: "...", "group:<id>": "..." }`). */
+  names?: Record<string, string>;
 };
 
 export type PlayerRepository = {

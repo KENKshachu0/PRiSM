@@ -1,5 +1,6 @@
 export * from "./assets";
 export * from "./bot-announcements";
+export * from "./bot-command-catalog.js";
 export * from "./bot-message";
 export * from "./bot-reply-template.js";
 export * from "./config-changes";
@@ -10,6 +11,7 @@ export * from "./device-events";
 export * from "./device-legacy";
 export * from "./errors";
 export * from "./identity";
+export * from "./identity-display-names.js";
 export * from "./identity-groups";
 export * from "./location-time-zone";
 export * from "./money";

@@ -107,7 +107,7 @@ describe("migration 0063: every profile identity lives in player_identities", ()
     const sqlite = new Database(":memory:");
     initializeLocalDatabase(sqlite);
     sqlite.run("INSERT INTO users(id, role, created_at, updated_at) VALUES ('u1','user',?,?)", [NOW, NOW]);
-    sqlite.run("INSERT INTO players(shop_id, id, display_name, status, created_at) VALUES ('default','p1','Alice','active',?)", [NOW]);
+    sqlite.run("INSERT INTO players(shop_id, id, status, created_at) VALUES ('default','p1','active',?)", [NOW]);
     sqlite.run("CREATE TABLE shop_player_accounts (shop_id TEXT, user_id TEXT, player_id TEXT, verified_at TEXT, PRIMARY KEY(shop_id, user_id))");
     sqlite.run("INSERT INTO shop_player_accounts VALUES ('default','u1','p1',?)", [NOW]);
     sqlite.run(

@@ -7,7 +7,8 @@ export const player = effect<"player">()({
       log: "show",
       fields: {
         id: { log: "omit", column: "id" },
-        displayName: { log: "omit", column: "display_name" },
+        // Display names are never stored statically on `players`; resolved dynamically from `player_identities.names_json`.
+        displayName: { log: "omit", column: null },
         status: { log: "omit", column: "status" },
         createdAt: { log: "omit", column: "created_at" },
         // Told by the cashier profile, not by a column of the player's.
@@ -27,7 +28,6 @@ const PLAYER_STATUS_TEXT: Record<PlayerStatus, string> = { active: "已启用", 
 export const player_update = effect<"player_update">()({
   fields: {
     status: { log: "show", column: "status" },
-    displayName: { log: "show", column: "display_name" },
     reportExcluded: { log: "show", column: "report_excluded" },
     privacyMode: { log: "show", column: "privacy_mode" },
   },
@@ -43,7 +43,6 @@ export const player_update = effect<"player_update">()({
       params[name] = text;
     };
     if (record.status !== undefined) say("status", "状态", PLAYER_STATUS_TEXT[record.status] ?? record.status);
-    if (record.displayName !== undefined) say("displayName", "昵称", record.displayName);
     if (record.reportExcluded !== undefined) say("reportExcluded", "报表", record.reportExcluded ? "排除" : "计入");
     if (record.privacyMode !== undefined) say("privacyMode", "隐私模式", record.privacyMode ? "开启" : "关闭");
     params.changes = parts.join("，") || "更新资料";
@@ -57,6 +56,7 @@ export const player_identity = effect<"player_identity">()({
     provider: { log: "show" },
     subject: { log: "show" },
     displayName: { log: "show" },
+    namesJson: { log: "omit" },
     createdAt: { log: "omit" },
   },
   record: kept,
@@ -65,7 +65,10 @@ export const player_identity = effect<"player_identity">()({
   label: "外部身份",
   describe: (record): { template: string; params: Record<string, string> } => {
     const params = { provider: record.provider, subject: record.subject, action: record.action === "bind" ? "绑定" : record.action === "unbind" ? "解绑" : "改名" };
-    if (record.action === "rename") return { template: "{provider}:{subject} 昵称改为 {name}", params: { ...params, name: record.displayName } };
+    if (record.action === "rename") {
+      if (record.displayName) return { template: "{provider}:{subject} 称呼更新为 {name}", params: { ...params, name: record.displayName } };
+      return { template: "{provider}:{subject} 更新了身份名称", params };
+    }
     // A web account is known by an id nobody reads.
     if (record.provider === "web-account") return { template: record.action === "bind" ? "关联网页账号" : "解除网页账号关联", params };
     return { template: record.action === "bind" ? "绑定 {provider}:{subject}" : "解绑 {provider}:{subject}", params };

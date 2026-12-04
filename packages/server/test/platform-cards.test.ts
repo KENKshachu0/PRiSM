@@ -34,7 +34,7 @@ async function fixture() {
   for (const shop of ["shop1", "shop2", "shop3"]) {
     sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES (?,?,?,0,0,80,'u1')", [shop, shop, shop]);
     for (const player of ["p1", "p2"])
-      sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',?)", [shop, player, player, new Date().toISOString()]);
+      sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',?)", [shop, player, new Date().toISOString()]);
   }
   for (const shop of ["shop1", "shop2"])
     sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?,'u1','p1',CURRENT_TIMESTAMP, 'web-account')", [shop]);

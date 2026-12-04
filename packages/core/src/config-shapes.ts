@@ -70,6 +70,23 @@ export const capabilityShapes = {
       },
     },
     idleReminderMinutes: show,
+    commandAliases: show,
+    qqOfficial: {
+      log: "show",
+      fields: {
+        appId: show,
+        sandbox: show,
+        richMessages: show,
+        welcomeEnabled: show,
+        nameDisplayMode: show,
+        quickActions: show,
+        broadcastQuickActions: show,
+        knownGroups: {
+          log: "show",
+          each: { groupOpenId: show, name: show, showAdminCommands: show },
+        },
+      },
+    },
   },
   shop: {
     products: {
@@ -113,6 +130,12 @@ export const settingRules = {
   },
   "player.registration": { log: "show", fields: { defaultPresentId: show } },
   "player.privacy": { log: "show", fields: { enabled: show } },
+  "player.display_name_rule": {
+    log: "show",
+    fields: {
+      sources: { log: "show", each: { provider: show, scope: show } },
+    },
+  },
   "cashier.settings": { log: "show", fields: { enabled: show, resourceId: show } },
   "reports.settings": { log: "show", fields: { stayCapHours: show } },
   "ai.model": { log: "show", fields: { endpoint: show, model: show, apiKey: mask, maxTokens: show, contextWindow: show } },

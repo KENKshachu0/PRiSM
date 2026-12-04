@@ -12,6 +12,7 @@ import {
 import type { Env } from "./bindings.js";
 import { sha256 } from "./crypto.js";
 import { shopHub } from "./durable-objects/shop-hub-client.js";
+import { deliverQqOfficialMaintenance } from "./resources/qq-bot/index.js";
 import {
   migrateShopLocationTimeZones,
   shopLocationTimeZoneMigrationId,
@@ -247,7 +248,10 @@ async function maintenanceNotice(input: Record<string, unknown>, env: Env): Prom
   // A shop whose hub cannot be reached misses it; the deployment goes on.
   await Promise.all(shops.map(async ({ id }) => {
     try {
-      await shopHub(env, id)?.maintenance(notice);
+      await Promise.all([
+        shopHub(env, id)?.maintenance(notice),
+        deliverQqOfficialMaintenance(env, id, notice),
+      ]);
       told += 1;
     } catch (error) {
       log.error("maintenance notice failed", { event: "maintenance_notice_failed", shopId: id, error });

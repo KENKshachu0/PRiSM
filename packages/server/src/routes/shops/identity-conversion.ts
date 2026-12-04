@@ -8,6 +8,7 @@ import { jsonError } from "../../http.js";
 import { runPlayerOperation } from "./player-operation.js";
 import type { AppBindings } from "../../bindings.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
+import { resolveShopPlayerDisplayNames } from "../../resources/player-names.js";
 
 type C = Context<AppBindings>;
 const provider = z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9_-]{0,63}$/)
@@ -16,20 +17,22 @@ const conversionSchema = z.object({ sourceProvider: provider, targetProvider: pr
   .refine(value => value.sourceProvider !== value.targetProvider, "原标识和目标标识不能相同");
 
 async function snapshot(c: C, shopId: string, source: string, target: string) {
-  const identities = await c.env.DB.prepare(`SELECT i.player_id AS playerId,i.provider,i.subject,p.display_name AS displayName,
+  const identities = await c.env.DB.prepare(`SELECT i.player_id AS playerId,i.provider,i.subject,
       EXISTS(SELECT 1 FROM ${ACCOUNT_PROFILES_SQL} a WHERE a.shop_id=i.shop_id AND a.player_id=i.player_id) AS owned
     FROM player_identities i JOIN players p ON p.shop_id=i.shop_id AND p.id=i.player_id
     WHERE i.shop_id=? AND i.provider IN (?,?) ORDER BY i.provider,i.subject`).bind(shopId,source,target)
-    .all<{ playerId:string;provider:string;subject:string;displayName:string;owned:number }>();
+    .all<{ playerId:string;provider:string;subject:string;owned:number }>();
   const rows = identities.results.filter(row => row.provider === source);
   const targets = new Map(identities.results.filter(row => row.provider === target).map(row => [row.subject,row.playerId]));
   const conflicts = rows.filter(row => targets.has(row.subject) && targets.get(row.subject) !== row.playerId)
     .map(row => ({ subject:row.subject,reason:"目标身份已属于其他玩家" }));
+  const sampleRows = rows.slice(0, 20);
+  const sampleNames = await resolveShopPlayerDisplayNames(c.env.DB, shopId, sampleRows.map((row) => row.playerId));
   return { sourceProvider:source,targetProvider:target,identityCount:rows.length,
     playerCount:new Set(rows.map(row=>row.playerId)).size,
     // Identities on profiles a PRiSM account owns: what the account sees as its bound platform identities.
     bindingCount:rows.filter(row => row.owned).length,conflicts,
-    samples:rows.slice(0,20).map(row=>({ playerId:row.playerId,displayName:row.displayName,from:`${source}:${row.subject}`,to:`${target}:${row.subject}` })),
+    samples:sampleRows.map(row=>({ playerId:row.playerId,displayName:sampleNames.get(row.playerId) ?? row.playerId,from:`${source}:${row.subject}`,to:`${target}:${row.subject}` })),
     fingerprint:await sha256(JSON.stringify([source,target,identities.results])) };
 }
 

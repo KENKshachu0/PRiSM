@@ -10,6 +10,7 @@ import {
 import { createDeviceEventRepository, RECORDED_HISTORY_EVENT } from "@prism/storage-sql";
 import { effectResourceIds, resolveEffectLabelContext } from "./effect-context.js";
 import { jsonError } from "../http.js";
+import { resolveShopPlayerDisplayNames } from "../resources/player-names.js";
 
 export type OperationHistoryCategory = "all" | EventLogCategory;
 
@@ -159,15 +160,7 @@ export async function presentOperationEvents(
   const playerOf = (event: DeviceEvent) =>
     event.playerId ?? (typeof event.payload.forPlayerId === "string" ? event.payload.forPlayerId : null);
   const playerIds = [...new Set(page.map(playerOf).filter((id): id is string => !!id))];
-  const players = new Map(
-    playerIds.length
-      ? (await db
-          .prepare("SELECT id, display_name FROM players WHERE shop_id=? AND id IN (SELECT value FROM json_each(?))")
-          .bind(shopId, JSON.stringify(playerIds))
-          .all<{ id: string; display_name: string | null }>())
-          .results.map((row) => [row.id, row.display_name])
-      : [],
-  );
+  const players = await resolveShopPlayerDisplayNames(db, shopId, playerIds);
 
   const staffIds = [...new Set(page.map((event) => event.staffId).filter((id): id is string => !!id))];
   const staffNames = new Map<string, string | null>();

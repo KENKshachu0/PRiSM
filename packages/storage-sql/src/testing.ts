@@ -26,8 +26,8 @@ const seed = (repositories: SqlRepositories, effects: EventEffect[], playerId = 
 export const seedPlayer = (repositories: SqlRepositories, player: Player) => seed(repositories, [{ kind: "player", player }], player.id);
 export const seedPlayerStatus = (repositories: SqlRepositories, playerId: string, status: PlayerStatus) =>
   seed(repositories, [{ kind: "player_update", status }], playerId);
-export const seedIdentity = (repositories: SqlRepositories, { playerId, provider, subject, createdAt }: PlayerIdentity) =>
-  seed(repositories, [{ kind: "player_identity", action: "bind", provider, subject, createdAt }], playerId);
+export const seedIdentity = (repositories: SqlRepositories, { playerId, provider, subject, createdAt, namesJson, displayName }: PlayerIdentity & { namesJson?: string; displayName?: string }) =>
+  seed(repositories, [{ kind: "player_identity", action: "bind", provider, subject, createdAt, ...(namesJson ? { namesJson } : {}), ...(displayName ? { displayName } : {}) }], playerId);
 
 /** A plan as saving it leaves it: added, or edited into this. */
 export const seedPricingConfig = async (repositories: SqlRepositories, config: PricingConfig) =>

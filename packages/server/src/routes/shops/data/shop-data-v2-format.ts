@@ -513,8 +513,23 @@ export function validateRows(table: FullTable, rows: DataRow[], version: FormatV
     .join(",");
   for (const [index, row] of rows.entries()) {
     if (table === "players") {
+      // Strip legacy static `display_name` column from older backups (names now live on `player_identities.names_json`).
+      if ("display_name" in row) delete row.display_name;
       if (schema.columns.some(c => c.name === "report_excluded") && row.report_excluded === undefined) row.report_excluded = 0;
       if (schema.columns.some(c => c.name === "privacy_mode") && row.privacy_mode === undefined) row.privacy_mode = 0;
+    }
+    if (table === "player_identities") {
+      // Upgrade legacy backups that stored a plain-text `display_name` column into flat `names_json`.
+      if ("display_name" in row) {
+        if (row.names_json === undefined) {
+          const legacy = typeof row.display_name === "string" ? row.display_name.trim() : "";
+          row.names_json = legacy ? JSON.stringify({ default: legacy }) : null;
+        }
+        delete row.display_name;
+      }
+      if (schema.columns.some(c => c.name === "names_json") && row.names_json === undefined) {
+        row.names_json = null;
+      }
     }
     if (Object.keys(row).sort().join(",") !== columns) {
       errors.push(`${table} 第 ${index + 1} 行字段不完整或含未知字段`);

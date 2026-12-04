@@ -16,18 +16,21 @@ export const playerWrites: CustomWrites<"player_card" | "player_identity" | "ide
     statements: (effect, { shop, event, playerId }) => {
       const { provider, subject } = effect;
       const where = `shop_id = ${shop} AND player_id = ? AND provider = ? AND subject = ?`;
-      if (effect.action === "rename")
-        return [{ sql: `UPDATE player_identities SET display_name = ? WHERE ${where}`, params: [effect.displayName, playerId(), provider, subject] }];
+      if (effect.action === "rename") {
+        return [{ sql: `UPDATE player_identities SET names_json = ? WHERE ${where}`, params: [effect.namesJson, playerId(), provider, subject] }];
+      }
       if (effect.action === "unbind")
         return [{ sql: `DELETE FROM player_identities WHERE ${where}`, params: [playerId(), provider, subject] }];
+      const initialNamesJson = effect.namesJson ?? (effect.displayName?.trim() ? JSON.stringify({ default: effect.displayName.trim() }) : null);
       return [{
         // Bound to this player already, nothing changes. Someone else's, the row is made
         // impossible and the whole commit fails: an event never says a binding that is not there.
-        sql: `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
-              VALUES (${shop}, ?, ?, ?, ?)
+        sql: `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at, names_json)
+              VALUES (${shop}, ?, ?, ?, ?, ?)
               ON CONFLICT(shop_id, provider, subject) DO UPDATE SET
-                player_id = CASE WHEN player_identities.player_id = excluded.player_id THEN player_identities.player_id END`,
-        params: [playerId(), provider, subject, (effect.createdAt ?? event.occurredAt).toISOString()],
+                player_id = CASE WHEN player_identities.player_id = excluded.player_id THEN player_identities.player_id END,
+                names_json = COALESCE(player_identities.names_json, excluded.names_json)`,
+        params: [playerId(), provider, subject, (effect.createdAt ?? event.occurredAt).toISOString(), initialNamesJson],
       }];
     },
     refusals: [{

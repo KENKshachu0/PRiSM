@@ -1,4 +1,4 @@
-import { formatApiDateTime, type ShopPermission } from "@prism/core";
+import { collectIdentityNames, formatApiDateTime, type ShopPermission } from "@prism/core";
 import {
   createContext,
   useCallback,
@@ -431,12 +431,29 @@ export type Player = {
   paymentMode?: "cashier";
   id: string;
   displayName: string;
+  /** Dynamically referenced display name resolved by the shop's `player.display_name_rule`. */
+  defaultName?: string;
   walletTotal: number;
   status: string;
   activeSessionId: string | null;
   hasUnpaidSession?: boolean;
-  identities?: { provider: string; subject: string; displayName?: string }[];
+  identities?: { provider: string; subject: string; names?: Record<string, string>; displayName?: string }[];
 };
+
+/** Format a player identity's flat scoped names for merchant UI display. */
+export function formatIdentityDisplayName(
+  identity: { names?: Record<string, string>; displayName?: string },
+  t: ReturnType<typeof useI18n>["t"],
+): string | undefined {
+  const flat = identity.names ?? (identity.displayName ? { default: identity.displayName } : undefined);
+  const { defaultName, extraNames } = collectIdentityNames(flat);
+  if (defaultName && extraNames.length === 0) return defaultName;
+  if (defaultName && extraNames.length === 1) return `${defaultName} / ${extraNames[0]}`;
+  if (defaultName && extraNames.length > 1) return `${defaultName} (${t("+{count} 个别名", { count: extraNames.length })})`;
+  if (extraNames.length === 1) return extraNames[0];
+  if (extraNames.length > 1) return `${extraNames[0]} (${t("+{count} 个别名", { count: extraNames.length - 1 })})`;
+  return undefined;
+}
 /**
  * Who is in the shop and where, as the server lists them: each person once, at
  * the resource they occupy or their most specific plan.
@@ -458,9 +475,11 @@ export type LivePlayer = {
   paymentMode?: "cashier";
   timeline?: import("@prism/core").BillTimeline;
   status: string;
-  identities?: { provider: string; subject: string; displayName?: string }[];
+  identities?: { provider: string; subject: string; names?: Record<string, string>; displayName?: string }[];
   playerId: string;
   displayName: string;
+  /** Dynamically referenced display name resolved by the shop's `player.display_name_rule`. */
+  defaultName?: string;
   walletTotal: number;
   stayDurationMinutes: number;
   estimatedTotal: number | null;

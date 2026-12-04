@@ -267,6 +267,10 @@ export type Resource = {
   botLastUsedAt?: string | null;
   /** A current authenticated Bot WebSocket; null when the hub cannot be queried. */
   botOnline?: boolean | null;
+  /** Whether a QQ Official Bot Webhook secret is stored for this bot resource. */
+  hasQqOfficialSecret?: boolean;
+  /** The HTTPS Webhook callback URL to paste into QQ Open Platform when `bot.qqOfficial` is set. */
+  qqOfficialWebhookUrl?: string | null;
   /** The group whose default plan this resource bills; "default" for the shop's default group. */
   resourceGroupId?: string;
   /** A plan of its own that replaces the group's; null to follow the group. */
@@ -602,9 +606,27 @@ export type HostCommandInput =
   | { action: "archive.cancel"; taskId?: string };
 
 /** What a shop bot offers players and staff; everything else it is told comes from the platform. */
+export type QqOfficialBotSettings = {
+  appId: string;
+  sandbox?: boolean;
+  richMessages?: boolean;
+  welcomeEnabled?: boolean;
+  nameDisplayMode?: "group_card" | "nickname";
+  quickActions?: import("@prism/core").BotQuickActionId[];
+  broadcastQuickActions?: boolean;
+  knownGroups?: Array<{
+    groupOpenId: string;
+    name?: string;
+    joinedAt: string;
+    rejectProactive?: boolean;
+    showAdminCommands?: boolean;
+  }>;
+};
+
 export type BotSettings = {
   replyTemplates?: Record<string, string>;
   replyGroups?: import("@prism/core").BotReplyGroup[];
+  commandAliases?: import("@prism/core").BotCommandAliasMap;
   playerCommands: "all" | "readonly";
   readOnlyNotice: string;
   staffCommands: boolean;
@@ -616,6 +638,8 @@ export type BotSettings = {
   announceGroups: import("@prism/core").AnnouncementGroup[];
   /** Minutes before an idle power-off its warning is said; 0 for never. */
   idleReminderMinutes: number;
+  /** Optional QQ Official Bot Webhook config (stateless HTTP callback, no WebSocket/DO). */
+  qqOfficial?: QqOfficialBotSettings | null;
 };
 
 /** Ordered identity matches select a plan at session start; null means free. */

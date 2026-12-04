@@ -14,6 +14,7 @@ import {
   button,
   cell,
   date,
+  formatIdentityDisplayName,
   input,
   money,
   primary,
@@ -61,10 +62,16 @@ export function Players({ live = false }: { live?: boolean }) {
   const canReadPlayers = can("players.read");
   const canManagePlayers = can("players.manage");
   const canOperateSessions = can("sessions.operate");
-  const identityText = (identity: NonNullable<Player["identities"]>[number]) =>
-    `${identity.provider === "web-account" ? t("PRiSM 账号") : identity.provider}: ${
-      identity.displayName ? `${identity.displayName} · ` : ""
-    }${identity.subject}`;
+  const identityText = (identity: NonNullable<Player["identities"]>[number]) => {
+    const label = formatIdentityDisplayName(identity, t);
+    const providerLabel =
+      identity.provider === "web-account"
+        ? t("PRiSM 账号")
+        : identity.provider === "cashier"
+          ? t("前台档案")
+          : identity.provider;
+    return `${providerLabel}: ${label ? `${label} · ` : ""}${identity.subject}`;
+  };
   const request = useStaffApi();
   const list = useResource<{ players: Player[] }>(live ? null : "players");
   const onSite = useResource<{ players: LivePlayer[]; billingSnapshot?: unknown }>(live ? "live-players" : null);
@@ -73,11 +80,12 @@ export function Players({ live = false }: { live?: boolean }) {
   const [bind, setBind] = useState(false);
   const [params, setParams] = useSearchParams();
   const players: Player[] | undefined = live ? onSite.data?.players.map(p => ({
-    id: p.playerId, paymentMode: p.paymentMode, displayName: p.displayName, status: p.status, walletTotal: p.walletTotal,
+    id: p.playerId, paymentMode: p.paymentMode, displayName: p.displayName, defaultName: p.defaultName, status: p.status, walletTotal: p.walletTotal,
     identities: p.identities, activeSessionId: p.sessions.find(s => !s.endedAt)?.id ?? null,
   })) : list.data?.players;
+  const playerParam = params.get("player");
   const selected = players?.find(
-    (p) => p.id === params.get("player"),
+    (p) => p.id === playerParam || (!!playerParam && (p.displayName === playerParam || p.defaultName === playerParam)),
   );
   const refresh = () => {
     list.reload();
@@ -85,7 +93,7 @@ export function Players({ live = false }: { live?: boolean }) {
   };
   const rows = players?.filter(
     (player) =>
-      `${player.displayName} ${player.identities?.map((i) => `${identityText(i)} ${i.provider}:${i.subject}`).join(" ")}`
+      `${player.id} ${player.defaultName ?? ""} ${player.displayName} ${player.identities?.map((i) => `${identityText(i)} ${i.provider}:${i.subject}`).join(" ")}`
         .toLowerCase()
         .includes(search.toLowerCase()),
   );

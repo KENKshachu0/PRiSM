@@ -95,7 +95,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("imports a v6 backup with mahjong_seats and mahjong capability/session metadata into table schema",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now="2026-01-01T00:00:00.000Z";
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','Alice','active',?)",[now]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','p1','active',?)",[now]);
     sqlite.run(
       "INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled,created_at,updated_at,kind,aliases_json,capacity) VALUES ('source','m1','m1-pub','Table 1','',1,?,?,'machine','[]',4)",
       [now,now],
@@ -186,7 +186,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("streams a full business backup, records completion and enforces the export quota",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','player-v2','Example Player','active',?)",
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','player-v2','active',?)",
       [new Date().toISOString()],
     );
     const endpoint="https://prism.test/api/v1/shops/source/data";
@@ -222,7 +222,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("restores a full business backup through staged parts and an atomic import",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','staged-player','Staged Player','active',?)",
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','staged-player','active',?)",
       [new Date().toISOString()],
     );
     const source="https://prism.test/api/v1/shops/source/data";
@@ -263,7 +263,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     // The target must remain unchanged between preview and apply; a stale
     // fingerprint cannot overwrite a store that has acquired business rows.
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('destination','concurrent-player','Concurrent','active',?)",
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES ('destination','concurrent-player','active',?)",
       [new Date().toISOString()],
     );
     const stale=await post(`${destination}/imports/${jobId}/apply`,{
@@ -295,9 +295,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     expect(conflicting.status).toBe(409);
     expect(((await conflicting.json()) as {error:{code:string}}).error.code).toBe("OPERATION_CONFLICT");
     const migrated=sqlite.query(
-      "SELECT id,display_name FROM players WHERE shop_id='destination' AND id='staged-player'",
-    ).get() as {id:string;display_name:string}|null;
-    expect(migrated?.display_name).toBe("Staged Player");
+      "SELECT id FROM players WHERE shop_id='destination' AND id='staged-player'",
+    ).get() as {id:string}|null;
+    expect(migrated?.id).toBe("staged-player");
     const job=sqlite.query("SELECT status FROM shop_data_jobs WHERE id=?").get(jobId) as {status:string}|null;
     expect(job?.status).toBe("completed");
     sqlite.close();
@@ -434,11 +434,11 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now=new Date().toISOString();
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','replacement-player','Restored Player','active',?)",
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','replacement-player','active',?)",
       [now],
     );
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('destination','old-player','Previous Player','active',?)",
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES ('destination','old-player','active',?)",
       [now],
     );
     const beforeSessions=sqlite.query("SELECT COUNT(*) AS count FROM auth_sessions").get() as {count:number};
@@ -479,8 +479,8 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     });
     expect(denied.status).toBe(409);
     expect(((await denied.json()) as {error:{code:string}}).error.code).toBe("IMPORT_OVERWRITE_REQUIRED");
-    const unchanged = sqlite.query("SELECT display_name FROM players WHERE shop_id='destination' AND id='old-player'").get() as {display_name:string}|null;
-    expect(unchanged?.display_name).toBe("Previous Player");
+    const unchanged = sqlite.query("SELECT id FROM players WHERE shop_id='destination' AND id='old-player'").get() as {id:string}|null;
+    expect(unchanged?.id).toBe("old-player");
     const applied=await request(target+`/imports/${jobId}/apply`,{
       fingerprint:preview.fingerprint,operationId,overwrite:true,
     });
@@ -544,7 +544,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   /** A launcher whose games open to a group, its nodes, the gift store and an open table seat. */
   async function gamesAndGifts(sqlite:Database){
     const now="2026-01-01T00:00:00.000Z";
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','Alice','active',?)",[now]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','p1','active',?)",[now]);
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled,created_at,updated_at,kind,aliases_json) VALUES ('source','m1','pub-m1','Cabinet','',1,?,?,'machine','[]')",[now,now]);
     for(const [id,kind,channel,hash] of [["io_m1","hinata_io","m_source","hash-io"],["ln_m1","launcher","ln_source","hash-ln"],["spare","iot","iot_source","hash-iot"]])
       sqlite.run("INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES ('source',?,?,?,1,?,?,'{}',?,?)",[id!,kind!,`node ${id}`,channel!,hash!,now,now]);
@@ -733,7 +733,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("keeps who had which present, from a current file and from one that called it redeem_records",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const at="2026-01-02T00:00:00.000Z";
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','P','active',?)",[at]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','p1','active',?)",[at]);
     sqlite.run("INSERT INTO presents(shop_id,id,name,once_per_player,status,grants_json) VALUES ('source','gift','礼包',0,'active','[]')");
     sqlite.run("INSERT INTO redeem_codes(shop_id,id,code,present_id,max_use_count) VALUES ('source','c1','SUMMER','gift',5)");
     sqlite.run("INSERT INTO present_claims(shop_id,id,player_id,present_id,code_id,claimed_at) VALUES ('source','by-code','p1','gift','c1',?),('source','bought','p1','gift',NULL,?)",[at,at]);
@@ -757,7 +757,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("carries device capabilities, secrets and history, and gives a copy its own relay identity",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now=new Date().toISOString();
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','P','active',?)",[now]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','p1','active',?)",[now]);
     sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted) VALUES ('m1','pub-m1','source','Cabinet','')");
     sqlite.run(
       `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
@@ -857,7 +857,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("turns the asset history of a v8 file into events, which still explain its checkouts",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now="2026-11-01T10:00:00.000Z";
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','Alice','active',?)",[now]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','p1','active',?)",[now]);
     sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable) VALUES ('source','currency','paid','余额',1)");
     const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
     const current=await exported.json() as {tables:Tables;[key:string]:unknown};
@@ -899,7 +899,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("converts a v2 file's machine columns and command history into the device model",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now=new Date().toISOString();
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('source','p1','P','active',?)",[now]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','p1','active',?)",[now]);
     const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);
     const current=await exported.json() as {tables:Tables;[key:string]:unknown};
     const {device_capabilities:_c,device_operations:_o,device_events:_e,device_state:_s,resource_groups:_g,table_seats:v2Seats,...tables}=v7Tables(current.tables);
@@ -949,7 +949,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
   it("preserves player privacy_mode and shop player.privacy setting on backup export/import and defaults missing privacy_mode to 0",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     const now=new Date().toISOString();
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('source','p-priv','Private Player','active',1,?)",[now]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('source','p-priv','active',1,?)",[now]);
     sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('source','player.privacy',?,?)",[JSON.stringify({enabled:true}),now]);
 
     const exported=await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=business",{headers}),env);

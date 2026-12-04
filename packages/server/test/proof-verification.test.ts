@@ -13,6 +13,7 @@ import {
 import { expect, spyOn, test } from "bun:test";
 import {
   PROOF_MODEL_MAX_TOKENS,
+  buildProofSystemPrompt,
   extractOrderNumberDate,
   reviewPaymentProofs,
   validateReceipt,
@@ -66,9 +67,64 @@ test("recipient keywords apply to both platforms and require visible recipient d
   expect(() => validateReceipt({ ...receipt, recipient: "收款方：月见游戏室" }, "Asia/Tokyo", now, recipients)).not.toThrow();
   expect(() => validateReceipt({ ...receipt, recipient: "ＳＨＯＰ－ＩＤ" }, "Asia/Tokyo", now, recipients)).not.toThrow();
   expect(() => validateReceipt(receipt, "Asia/Tokyo", now, recipients)).toThrow("重新上传");
+  // Even if the model claims match, a missing recipient still asks for a complete screenshot.
+  expect(() => validateReceipt({ ...receipt, recipient: null, recipientMatch: "match" }, "Asia/Tokyo", now, recipients)).toThrow("重新上传");
   expect(() => validateReceipt({ ...receipt, recipient: "支付宝店名" }, "Asia/Tokyo", now, recipients)).not.toThrow();
   expect(() => validateReceipt({ ...receipt, platform: "alipay", recipient: "月见游戏室" }, "Asia/Tokyo", now, recipients)).not.toThrow();
+  // Model-assisted visual match accepts font/OCR or masked-name variants when literal recipient is present.
+  expect(() => validateReceipt({
+    ...receipt,
+    recipient: "月见游成室",
+    recipientMatch: "match",
+    recipientMatchReason: "花体字体导致个别字形差异，与“月见游戏室”相符",
+  }, "Asia/Tokyo", now, recipients)).not.toThrow();
+  expect(() => validateReceipt({
+    ...receipt,
+    platform: "alipay",
+    recipient: "支付宝*名",
+    recipientMatch: "match",
+    recipientMatchReason: "星号脱敏与“支付宝店名”相符",
+  }, "Asia/Tokyo", now, recipients)).not.toThrow();
   expect(() => validateReceipt({ ...receipt, recipient: "其他店铺" }, "Asia/Tokyo", now, recipients)).toThrow("staff");
+  expect(() => validateReceipt({
+    ...receipt,
+    recipient: "其他店铺",
+    recipientMatch: "mismatch",
+    recipientMatchReason: "名称完全不同",
+  }, "Asia/Tokyo", now, recipients)).toThrow("staff");
+});
+
+test("buildProofSystemPrompt structures rules and embeds configured recipient keywords", () => {
+  const withKeywords = buildProofSystemPrompt({ keywords: ["月见游戏室", "SHOP-ID"] });
+  expect(withKeywords).toContain("### 1. SynthID 水印检测");
+  expect(withKeywords).toContain("### 4. 收款方提取与核对");
+  expect(withKeywords).toContain(JSON.stringify(["月见游戏室", "SHOP-ID"]));
+  expect(withKeywords).toContain("recipientMatch");
+  expect(withKeywords).toContain('"status":"invalid","reason"');
+  expect(withKeywords).toContain('"status":"incomplete","reason"');
+
+  const withoutKeywords = buildProofSystemPrompt({ keywords: [] });
+  expect(withoutKeywords).toContain("### 4. 收款方提取");
+  expect(withoutKeywords).toContain("当前未配置收款方名单");
+});
+
+test("model-provided failure reasons are appended to rejection details", () => {
+  const captureReason = (fn: () => unknown) => {
+    try {
+      fn();
+      return null;
+    } catch (error) {
+      return (error as { reason?: string }).reason ?? null;
+    }
+  };
+  expect(captureReason(() => validateReceipt({ status: "invalid", reason: "截图为退款页面" }, "Asia/Tokyo", now)))
+    .toBe("不是有效的微信或支付宝成功支付凭证（截图为退款页面）");
+  expect(captureReason(() => validateReceipt({ status: "incomplete", reason: "缺少完整订单号" }, "Asia/Tokyo", now)))
+    .toBe("缺少或无法识别完整的支付信息，请重新上传（缺少完整订单号）");
+  expect(captureReason(() => validateReceipt({ ...receipt, tampering: "suspected", reason: "金额区域有涂抹痕迹" }, "Asia/Tokyo", now)))
+    .toBe("模型发现疑似篡改迹象（金额区域有涂抹痕迹）");
+  expect(captureReason(() => validateReceipt({ ...receipt, orderNumberTime: "mismatch", reason: "订单号日期与支付时间相差两天" }, "Asia/Tokyo", now)))
+    .toBe("订单号内含的时间与支付时间不符（订单号日期与支付时间相差两天）");
 });
 
 test("an order number must agree with the payment time, and SynthID counts only when the model can check it", () => {
@@ -168,7 +224,13 @@ test("extractProof defaults to 32K max_tokens, respects custom maxTokens, and re
     ),
   );
   try {
-    const dummyDb = {} as Parameters<typeof reviewPaymentProofs>[0];
+    const dummyDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => ({ value_json: JSON.stringify({ keywords: ["月见游戏室"] }) }),
+        }),
+      }),
+    } as unknown as Parameters<typeof reviewPaymentProofs>[0];
     const reviewed = await reviewPaymentProofs(
       dummyDb,
       "shop-1",
@@ -180,6 +242,7 @@ test("extractProof defaults to 32K max_tokens, respects custom maxTokens, and re
     expect(sentBodies[0]?.max_tokens).toBe(PROOF_MODEL_MAX_TOKENS);
     expect(PROOF_MODEL_MAX_TOKENS).toBe(DEFAULT_SHOP_MODEL_MAX_TOKENS);
     expect(DEFAULT_SHOP_MODEL_MAX_TOKENS).toBe(32768);
+    expect((sentBodies[0]?.messages as Array<{ content: string }>)[0]?.content).toContain("月见游戏室");
     expect(reviewed.passed).toBe(false);
     expect(reviewed.reasons).toEqual(["模型请求失败或返回格式无效，请检查模型连接"]);
     expect("errorDetail" in reviewed ? reviewed.errorDetail : undefined).toBe("模型思考内容占满了输出上限，未返回正文");
