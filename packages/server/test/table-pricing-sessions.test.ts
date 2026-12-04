@@ -371,6 +371,23 @@ describe("a table seat that waits on its own plan", () => {
     expect(seats()).toEqual([]);
   });
 
+  it("does not pin the resource group on a waiting session of a table with its own plan", async () => {
+    const { sqlite, act, active } = await fixture("table-play", "table-wait");
+    expect((await act("table.join", 1, undefined, { consent: true })).status).toBe(200);
+    expect(active("p1").map((s) => s.plan)).toEqual(["table-wait"]);
+    const metadata = JSON.parse((sqlite.query("SELECT metadata_json AS m FROM sessions WHERE player_id='p1' AND status='active'").get() as { m: string }).m);
+    expect(metadata).toMatchObject({ resourceId: "table-1", resourcePricingConfigId: "table-wait" });
+    expect(metadata.resourceGroupId).toBeUndefined();
+  });
+
+  it("pins the resource group on a waiting session of a table that follows the group's plan", async () => {
+    const { sqlite, act, active } = await fixture("table-play");
+    expect((await act("table.join", 1, undefined, { consent: true })).status).toBe(200);
+    expect(active("p1").map((s) => s.plan)).toEqual(["normal-play"]);
+    const metadata = JSON.parse((sqlite.query("SELECT metadata_json AS m FROM sessions WHERE player_id='p1' AND status='active'").get() as { m: string }).m);
+    expect(metadata).toMatchObject({ resourceId: "table-1", resourceGroupId: "default", resourcePricingConfigId: "normal-play" });
+  });
+
   it("keeps a plan the player was already billing elsewhere when they get up from a waiting table", async () => {
     const { enter, act, active } = await fixture();
     await enter("p1");

@@ -260,6 +260,10 @@ export async function moveTable(
 
       const changedSeats: Seat[] = [];
       const prepared = new Map<string, Awaited<ReturnType<typeof deps.pricingSessions.prepare>>>();
+      // A waiting session pins the resource's group only when the resource follows the group's plan, as `activation.ts` does:
+      // a resource's own plan must not make this session look like the group's plan to its siblings.
+      const billable = await findBillableResource(c.env.DB, shop.id, machine.id);
+      const groupPin = billable && !billable.pricingConfigOverrideId ? { resourceGroupId: resourceGroupIdOf(billable) } : {};
       const newcomers = joining ? (playing ? [...here.filter(s => !s.playing), null] : [null]) : [null];
       for (const seat of newcomers) {
         const playerId = seat?.playerId ?? player.id;
@@ -267,8 +271,7 @@ export async function moveTable(
         const result = await prepareSeatBilling(deps.pricingSessions, {
           playerId, desired, old: playerId === player.id ? old : undefined, joining, at,
           ...(playerId === player.id ? { expectedRevision } : {}),
-          metadata: playing ? { tableDeviceId: machine.id } : { resourceId: machine.id,
-            resourceGroupId: resourceGroupIdOf((await findBillableResource(c.env.DB, shop.id, machine.id))!), resourcePricingConfigId: desired },
+          metadata: playing ? { tableDeviceId: machine.id } : { resourceId: machine.id, ...groupPin, resourcePricingConfigId: desired },
         });
         prepared.set(playerId, result);
         if (joining) {

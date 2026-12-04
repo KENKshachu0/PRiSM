@@ -48,6 +48,7 @@
 选择顺序：资源专属方案优先；否则按资源组的身份组计费规则从上到下匹配，第一条命中即使用；都未命中时使用「所有人」方案（原 `default_pricing_config_id`）。代码见 `packages/server/src/resources/billing.ts`（`resolveResourcePlanId`、`resourceGroupIdOf`）。
 
 - 专属方案**替换**资源组的方案，不会把两者叠加。需要叠加时，在计费页让专属方案 `requires` 另一个方案。
+- 资源开始的会话（扫码开始计费、桌游等位）会在 metadata 里记下 `resourceId` 和 `resourcePricingConfigId`；只有资源跟随资源组方案时才额外记下 `resourceGroupId`。资源有专属方案时不记资源组，否则同组其他跟随资源组方案的资源会把这个会话当成自己锁定的方案，沿用专属方案计费。代码见 `resources/activation.ts` 和 `routes/platform/table.ts`。
 - 资源组（含默认资源组）没有设置方案、资源也没有专属方案时，资源**免费使用**：扫码页 `gate` 直接为 `ready`、`billing` 为 `null`，玩家无需确认，也不会开始任何计费。不会退回任何默认方案，也不会自动挑选「唯一的计时方案」。对免费资源调用开始计费（`session/start`、Bot 的 `/login` 等）返回 `409 RESOURCE_NOT_BILLED`。
 - 给资源组或资源设置方案时（`assertBillablePlan`），方案须为有效的可开始方案，且店铺须有有效的余额货币，否则分别返回 `RESOURCE_PRICING_INVALID`、`BILLING_CONFIGURATION_REQUIRED`。清空方案总是允许，未结账单仍按已锁定的计费版本结账。
 - 资源所属的资源组已删除时返回 `RESOURCE_GROUP_NOT_FOUND`，停用时返回 `RESOURCE_GROUP_DISABLED`。
