@@ -24,6 +24,7 @@ function fixture(memberPlan: string | null = "member-plan") {
   sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p','Player','active',?)", [timestamp]);
   sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,identity_pricing_rules_json,created_at,updated_at) VALUES ('shop','default','Default',1,'ordinary',?,?,?)", [JSON.stringify([{ identityGroupIds: ["member"], pricingConfigId: memberPlan }]), timestamp, timestamp]);
   for (const id of ["r", "r2"]) sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted) VALUES (?,?,'shop',?,'')", [id, id + "-public", id]);
+  sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p','qq','10001',?)", [timestamp]);
   sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','member','Member',?,?,?)", [JSON.stringify([{ type: "pass", code: "month" }]), timestamp, timestamp]);
   sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','pass','month','Monthly',1,'active')");
   sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity,active_at,expires_at) VALUES ('shop','card','p','pass','month',1,NULL,NULL)");
@@ -106,6 +107,21 @@ describe("identity resource billing activation", () => {
     expect(await billing.planOf("r", "p")).toBeNull();
     expect(await billing.admits({ resourceId: "r", playerId: "p" })).toBe(true);
     await expect(billing.preview({ resourceId: "r", playerId: "p" })).rejects.toMatchObject({ code: "RESOURCE_NOT_BILLED" });
+  });
+
+  it("does not let a free identity rule cover a disabled player", async () => {
+    const { billing, sqlite } = fixture(null);
+    expect(await billing.planOf("r", "p")).toBeNull();
+    sqlite.run("UPDATE players SET status='disabled' WHERE id='p'");
+    expect(await billing.planOf("r", "p")).toBe("ordinary");
+  });
+
+  it("does not let a free identity rule cover a player missing the platform identity the shop requires", async () => {
+    const { billing, sqlite } = fixture(null);
+    sqlite.run("DELETE FROM player_identities WHERE player_id='p'");
+    expect(await billing.planOf("r", "p")).toBe("ordinary");
+    sqlite.run("INSERT INTO shop_billing_settings(shop_id,identity_binding_required) VALUES ('shop',0)");
+    expect(await billing.planOf("r", "p")).toBeNull();
   });
 
   it("reports potentially billed resources even with a free fallback, and clears rules when making a shop free", async () => {

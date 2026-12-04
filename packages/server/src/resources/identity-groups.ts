@@ -1,4 +1,5 @@
 import { shopReads } from "../events/shop-repositories.js";
+import { platformIdentitySql } from "./platform-identities.js";
 /**
  * Which identity groups a player is in. This is the one place the platform
  * answers that: a feature that is open to some players only names group ids and
@@ -20,6 +21,15 @@ export async function listIdentityGroups(db: D1DatabaseLike, shopId: string): Pr
  * effect (not yet, expired, archived, used up) does not.
  */
 export async function playerIdentityGroupIds(db: D1DatabaseLike, shopId: string, playerId: string, now = new Date()): Promise<Set<string>> {
+  // A disabled or unknown player, or one the shop requires to bind a platform identity and who has none, has no
+  // standing here: no group, and so no free identity rule, applies. Their plan falls back to the group's own, and
+  // the entry checks on that path (disabled, binding required) then refuse them as for any billed resource.
+  const player = await db.prepare(
+    `SELECT p.status AS status, COALESCE(b.identity_binding_required, 1) AS required,
+      EXISTS(SELECT 1 FROM player_identities pi WHERE pi.shop_id=p.shop_id AND pi.player_id=p.id AND ${platformIdentitySql("pi")}) AS bound
+     FROM players p LEFT JOIN shop_billing_settings b ON b.shop_id=p.shop_id WHERE p.shop_id=? AND p.id=?`,
+  ).bind(shopId, playerId).first<{ status: string; required: number; bound: number }>();
+  if (player?.status !== "active" || (player.required && !player.bound)) return new Set();
   const groups = await listIdentityGroups(db, shopId);
   if (!groups.length) return new Set();
   const repos = shopReads({ db, shopId, now: () => now });
