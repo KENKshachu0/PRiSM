@@ -21,7 +21,7 @@ function fixture(memberPlan: string | null = "member-plan") {
   const at = new Date("2026-12-02T00:00:00Z");
   const timestamp = at.toISOString();
   sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','Shop',0,0,80,'owner')");
-  sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p','Player','active',?)", [timestamp]);
+  sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p','active',?)", [timestamp]);
   sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,identity_pricing_rules_json,created_at,updated_at) VALUES ('shop','default','Default',1,'ordinary',?,?,?)", [JSON.stringify([{ identityGroupIds: ["member"], pricingConfigId: memberPlan }]), timestamp, timestamp]);
   for (const id of ["r", "r2"]) sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted) VALUES (?,?,'shop',?,'')", [id, id + "-public", id]);
   sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p','qq','10001',?)", [timestamp]);
