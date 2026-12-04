@@ -74,18 +74,18 @@ export function IdlePowerSettings() {
         }
       >
         <div className="grid gap-4">
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={emptyOn} onChange={(e) => setEmptyOn(e.target.checked)} />
-            {t("店内无人自动关机")}
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+            <span>{t("店内无人自动关机")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={emptyOn} onChange={(e) => setEmptyOn(e.target.checked)} />
           </label>
           {emptyOn && (
             <Field label="店内无人后等待时长" unit="分钟">
               <input className={input} type="number" min="1" max="1440" name="emptyMinutes" defaultValue={settings.shopEmpty.minutes} required />
             </Field>
           )}
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={deviceOn} onChange={(e) => setDeviceOn(e.target.checked)} />
-            {t("设备闲置自动处理")}
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+            <span>{t("设备闲置自动处理")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={deviceOn} onChange={(e) => setDeviceOn(e.target.checked)} />
           </label>
           {deviceOn && (
             <div className="grid gap-3 sm:grid-cols-2">

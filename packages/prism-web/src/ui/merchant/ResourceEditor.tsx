@@ -29,6 +29,7 @@ import {
   type CoinFeedbackEdge,
   type CoinFeedbackSignal,
   type HostProgram,
+  type HostUpdateSource,
   type Resource,
   type ResourceLocationMode,
   type ShopNodeBinding,
@@ -36,7 +37,7 @@ import {
 } from "../../api";
 import { shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { useI18n } from "../../i18n";
-import { ActionForm, Field, button, buttonQuiet, input, primary, staffMessage, useMerchant, useResource } from "./shared";
+import { ActionForm, Field, button, buttonDanger, buttonQuiet, input, primary, staffMessage, useMerchant, useResource } from "./shared";
 import { useBillablePlans, useResourceGroups } from "./ResourceGroups";
 import {
   capabilityRequires,
@@ -242,6 +243,15 @@ export function ResourceEditor({
   // Host (PRiSM Launcher) state
   const [hostPrograms, setHostPrograms] = useState<HostProgram[]>(value?.host?.programs ?? []);
   const [hostDefaultProgram, setHostDefaultProgram] = useState<string>(value?.host?.defaultProgram ?? "");
+  const [hostUpdateMode, setHostUpdateMode] = useState<HostUpdateSource["mode"]>(
+    value?.host?.updateSource?.mode ?? "platform",
+  );
+  const [hostUpdatePrefix, setHostUpdatePrefix] = useState<string>(
+    value?.host?.updateSource?.mode === "mirror" ? value.host.updateSource.prefix : "",
+  );
+  const [hostUpdateManifestUrl, setHostUpdateManifestUrl] = useState<string>(
+    value?.host?.updateSource?.mode === "custom" ? value.host.updateSource.manifestUrl : "",
+  );
 
   // Unified cabinet buttons (`keys`) state
   const [buttons, setButtons] = useState<ResourceButtonDraft[]>(() =>
@@ -417,6 +427,16 @@ export function ResourceEditor({
       }
       if (hostDefaultProgram && !hostPrograms.some((p) => p.name === hostDefaultProgram))
         return t("默认启动游戏必须在列表中");
+      if (hostUpdateMode === "mirror") {
+        let valid = false;
+        try { valid = new URL(hostUpdatePrefix.trim()).protocol === "https:"; } catch { valid = false; }
+        if (!valid) return t("请填写有效的 HTTPS 镜像前缀");
+      }
+      if (hostUpdateMode === "custom") {
+        let valid = false;
+        try { valid = new URL(hostUpdateManifestUrl.trim()).protocol === "https:"; } catch { valid = false; }
+        if (!valid) return t("请填写有效的 HTTPS 清单地址");
+      }
     }
     if (id === "door" && !(Number(lockId) > 0)) return t("请填写门锁 ID");
     if (id === "bot") {
@@ -745,6 +765,12 @@ export function ResourceEditor({
                       ...(dataDirs.length ? { dataDirs } : { dataDirs: undefined }),
                     };
                   }),
+                  updateSource:
+                    hostUpdateMode === "mirror"
+                      ? { mode: "mirror", prefix: hostUpdatePrefix.trim() }
+                      : hostUpdateMode === "custom"
+                        ? { mode: "custom", manifestUrl: hostUpdateManifestUrl.trim() }
+                        : { mode: hostUpdateMode },
                 }
               : null,
             ...(caps.host && issuingHost ? { rotateHostToken: true } : {}),
@@ -781,8 +807,8 @@ export function ResourceEditor({
         return saved;
       }}
     >
-      <div className="grid gap-5 sm:min-h-[28rem] sm:grid-cols-[12rem_minmax(0,1fr)] sm:divide-x sm:divide-ink/10">
-        <nav aria-label={t("资源设置")} className="flex gap-1 overflow-x-auto pb-1 sm:flex-col sm:self-start sm:pr-3">
+      <div className="grid gap-5 sm:min-h-[28rem] sm:grid-cols-[12.5rem_minmax(0,1fr)] sm:divide-x sm:divide-[var(--admin-outline-soft)]">
+        <nav aria-label={t("资源设置")} className="flex gap-1 overflow-x-auto pb-1 sm:flex-col sm:self-start sm:pr-4">
           {sections.map((section) => {
             const cap = section.capability;
             const blockedBy = cap ? dependentCapabilities(cap, caps).map((d) => t(capabilityMeta[d].label)) : [];
@@ -791,15 +817,23 @@ export function ResourceEditor({
             return (
               <div
                 key={section.id}
-                className={`flex shrink-0 items-center rounded-xl transition-colors ${active ? "bg-mint/10" : "hover:bg-ink/5"}`}
+                className={`flex shrink-0 items-center rounded-full transition-colors ${
+                  confirming
+                    ? "bg-[var(--admin-fail-bg)]"
+                    : active
+                      ? "bg-[var(--admin-nav-on)] text-[var(--admin-nav-on-fg)]"
+                      : "text-[var(--admin-text-2)] hover:bg-[var(--admin-surface-press)] hover:text-[var(--admin-text)]"
+                }`}
               >
                 {confirming ? (
-                  <div role="alertdialog" aria-label={t("确认移除")} className="flex items-center gap-1.5 px-2 py-1.5">
-                    <span className="whitespace-nowrap pl-1 text-sm text-coral">{t("移除{name}？", { name: t(section.label) })}</span>
+                  <div role="alertdialog" aria-label={t("确认移除")} className="flex items-center gap-1.5 px-2.5 py-1.5">
+                    <span className="whitespace-nowrap pl-1 text-xs font-medium text-[var(--admin-fail)]">
+                      {t("移除{name}？", { name: t(section.label) })}
+                    </span>
                     <button
                       type="button"
                       autoFocus
-                      className="focus-ring rounded-lg bg-coral px-2 py-1 text-xs font-medium text-white"
+                      className="focus-ring rounded-full bg-[var(--admin-fail)] px-2.5 py-1 text-xs font-medium text-white"
                       onClick={() => {
                         setConfirmRemoveId(null);
                         remove(cap);
@@ -809,7 +843,7 @@ export function ResourceEditor({
                     </button>
                     <button
                       type="button"
-                      className="focus-ring rounded-lg px-2 py-1 text-xs text-ink/60 hover:bg-ink/5"
+                      className="focus-ring rounded-full px-2 py-1 text-xs text-[var(--admin-text-2)] hover:bg-[var(--admin-surface-press)]"
                       onClick={() => setConfirmRemoveId(null)}
                     >
                       {t("取消")}
@@ -820,12 +854,23 @@ export function ResourceEditor({
                     <button
                       type="button"
                       aria-current={active ? "page" : undefined}
-                      className={`focus-ring flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm ${active ? "font-semibold text-ink" : "text-ink/60 hover:text-ink"}`}
+                      className={`focus-ring flex min-w-0 flex-1 items-center gap-2.5 rounded-full px-3.5 py-2 text-left text-[13.5px] ${
+                        active ? "font-medium text-[var(--admin-nav-on-fg)]" : "text-inherit"
+                      }`}
                       onClick={() => setPane(section.id)}
                     >
-                      <section.icon size={16} aria-hidden="true" />
+                      <section.icon
+                        size={17}
+                        className={active ? "opacity-100" : "opacity-75"}
+                        aria-hidden="true"
+                      />
                       <span className="truncate">{t(section.label)}</span>
-                      {section.problem && <span className="ml-auto size-2 shrink-0 rounded-full bg-coral" aria-label={t("待配置")} />}
+                      {section.problem && (
+                        <span
+                          className="ml-auto size-2 shrink-0 rounded-full bg-[var(--admin-fail)]"
+                          aria-label={t("待配置")}
+                        />
+                      )}
                     </button>
                     {cap && (
                       <button
@@ -833,7 +878,11 @@ export function ResourceEditor({
                         disabled={blockedBy.length > 0}
                         aria-label={`${t("移除")} ${t(section.label)}`}
                         title={blockedBy.length > 0 ? t("需先移除「{names}」", { names: blockedBy.join("、") }) : t("移除")}
-                        className="focus-ring mr-1.5 grid size-7 shrink-0 place-items-center rounded-lg text-ink/40 transition-colors hover:bg-coral/10 hover:text-coral disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ink/40"
+                        className={`focus-ring mr-1.5 grid size-7 shrink-0 place-items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent ${
+                          active
+                            ? "text-[var(--admin-nav-on-fg)]/70 hover:bg-[var(--admin-fail-bg)] hover:text-[var(--admin-fail)]"
+                            : "text-[var(--admin-muted)] hover:bg-[var(--admin-fail-bg)] hover:text-[var(--admin-fail)]"
+                        }`}
                         onClick={() => setConfirmRemoveId(cap)}
                       >
                         <Trash2 size={14} aria-hidden="true" />
@@ -952,7 +1001,7 @@ export function ResourceEditor({
                   <div
                     role="group"
                     aria-label={t("感应距离覆盖")}
-                    className="grid min-h-11 grid-cols-4 overflow-hidden rounded-lg border border-ink/20 bg-panel"
+                    className="admin-segmented grid min-h-10 grid-cols-4"
                   >
                     {(
                       [
@@ -961,7 +1010,7 @@ export function ResourceEditor({
                         { value: -75, label: "标准" },
                         { value: -85, label: "远" },
                       ] as const
-                    ).map((preset, idx) => {
+                    ).map((preset) => {
                       const active =
                         preset.value === null
                           ? locRssiThreshold === null
@@ -976,13 +1025,7 @@ export function ResourceEditor({
                           key={String(preset.value)}
                           type="button"
                           aria-pressed={active}
-                          className={`focus-ring px-1.5 py-2 text-xs font-medium transition-colors ${
-                            idx > 0 ? "border-l border-ink/15" : ""
-                          } ${
-                            active
-                              ? "bg-primary text-primary-foreground"
-                              : "text-ink/70 hover:bg-ink/5 hover:text-ink"
-                          }`}
+                          className="focus-ring admin-seg-btn !px-1.5 !py-1.5 !text-xs"
                           onClick={() => setLocRssiThreshold(preset.value)}
                         >
                           {t(preset.label)}
@@ -1001,7 +1044,7 @@ export function ResourceEditor({
         })()}
         <label className="bill-entry !mb-0 flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium">
           <span>{t("启用")}</span>
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          <input type="checkbox" role="switch" className="admin-switch" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         </label>
         {value && (
           <button type="button" className={`${dangerActionBtn} justify-self-start`} onClick={() => setConfirmDelete(true)}>
@@ -1088,9 +1131,9 @@ export function ResourceEditor({
               reload={ha.reload}
             />
           </div>
-          <label className="bill-entry !mb-0 flex cursor-pointer items-center gap-2.5 px-3.5 py-3 text-sm font-medium">
-            <input type="checkbox" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
-            {t("从不自动关机")}
+          <label className="bill-entry !mb-0 flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium">
+            <span>{t("从不自动关机")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
           </label>
         </CapabilityPane>
       )}
@@ -1113,9 +1156,9 @@ export function ResourceEditor({
             )}
             <Hint>{t("可选的模式、风速和温度范围以空调实体自己上报的为准。")}</Hint>
           </div>
-          <label className="bill-entry !mb-0 flex cursor-pointer items-center gap-2.5 px-3.5 py-3 text-sm font-medium">
-            <input type="checkbox" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
-            {t("从不自动关机")}
+          <label className="bill-entry !mb-0 flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium">
+            <span>{t("从不自动关机")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
           </label>
         </CapabilityPane>
       )}
@@ -1351,9 +1394,11 @@ export function ResourceEditor({
                                 />
                                 <span>ms</span>
                               </label>
-                              <label className="flex cursor-pointer items-center gap-2">
+                              <label className="flex cursor-pointer items-center gap-2.5">
                                 <input
                                   type="checkbox"
+                                  role="switch"
+                                  className="admin-switch"
                                   checked={one.activeLow}
                                   onChange={(e) => set({ activeLow: e.target.checked })}
                                 />
@@ -1421,13 +1466,15 @@ export function ResourceEditor({
                   />
                 </Field>
                 <label className={toggleRowClass}>
+                  <span>{t("自动投币：游戏取走玩家的卡后自动投一枚币")}</span>
                   <input
                     type="checkbox"
+                    role="switch"
+                    className="admin-switch"
                     disabled={!embedded || !(Number(coinCap) > 0)}
                     checked={embedded && Number(coinCap) > 0 && coinAfterSwipe}
                     onChange={(e) => setCoinAfterSwipe(e.target.checked)}
                   />
-                  <span>{t("自动投币：游戏取走玩家的卡后自动投一枚币")}</span>
                 </label>
                 <Hint>
                   {embedded
@@ -1440,8 +1487,11 @@ export function ResourceEditor({
             {isGpioCoin && (
               <div className="bill-entry !mb-0 grid gap-3">
                 <label className={toggleRowClass}>
+                  <span>{t("接入实体投币回报引脚")}</span>
                   <input
                     type="checkbox"
+                    role="switch"
+                    className="admin-switch"
                     checked={coinFeedbackEnabled}
                     onChange={(e) => {
                       const nextEnabled = e.target.checked;
@@ -1451,7 +1501,6 @@ export function ResourceEditor({
                       }
                     }}
                   />
-                  <span>{t("接入实体投币回报引脚")}</span>
                 </label>
                 {coinFeedbackEnabled ? (
                   <>
@@ -1594,6 +1643,42 @@ export function ResourceEditor({
                 <Hint>{t("还没有添加游戏。也可以不添加，仅用于远程截屏、发送文字或开关机；固定按键请在「机台按键」中配置。")}</Hint>
               )}
               <Hint>{t("保存后，游戏列表会自动推送到机台上的 prism-launcher，无需在机台本地维护配置。")}</Hint>
+            </div>
+
+            <div className="bill-entry !mb-0 grid gap-3">
+              <Field label="启动器更新源">
+                <select
+                  className={input}
+                  value={hostUpdateMode}
+                  onChange={(e) => setHostUpdateMode(e.target.value as HostUpdateSource["mode"])}
+                >
+                  <option value="platform">{t("跟随 PRiSM 平台中转（推荐，国内可用）")}</option>
+                  <option value="github">{t("GitHub 官方直连")}</option>
+                  <option value="mirror">{t("GitHub 加速镜像前缀")}</option>
+                  <option value="custom">{t("自定义清单 URL")}</option>
+                </select>
+              </Field>
+              {hostUpdateMode === "mirror" && (
+                <Field label="镜像前缀">
+                  <input
+                    className={`${input} font-mono text-xs`}
+                    placeholder="https://ghproxy.example/"
+                    value={hostUpdatePrefix}
+                    onChange={(e) => setHostUpdatePrefix(e.target.value)}
+                  />
+                </Field>
+              )}
+              {hostUpdateMode === "custom" && (
+                <Field label="清单 JSON 地址">
+                  <input
+                    className={`${input} font-mono text-xs`}
+                    placeholder="https://cdn.example.com/launcher-update.json"
+                    value={hostUpdateManifestUrl}
+                    onChange={(e) => setHostUpdateManifestUrl(e.target.value)}
+                  />
+                </Field>
+              )}
+              <Hint>{t("保存后自动下发到机台；默认通过平台中转 GitHub 发布源，无需在机台单独配置代理。")}</Hint>
             </div>
           </div>
         </CapabilityPane>
@@ -1869,12 +1954,12 @@ export function ResourceEditor({
       )}
       {pane === "bot" && caps.bot && (
         <CapabilityPane meta={capabilityMeta.bot} problem={incomplete("bot")}>
-          <nav aria-label={t("Bot 设置")} className="flex flex-wrap gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-1">
+          <nav aria-label={t("Bot 设置")} className="flex flex-wrap gap-1.5">
             {([
               ["permissions", "使用权限"], ["broadcasts", "播报"], ["replies", "命令回复"], ["connection", "接入凭据"],
             ] as const).map(([id, label]) => (
               <button key={id} type="button" aria-pressed={botPane === id}
-                className={`focus-ring rounded-lg px-3 py-1.5 text-xs transition-colors ${botPane === id ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"}`}
+                className={`focus-ring admin-chip ${botPane === id ? "is-active" : ""}`}
                 onClick={() => setBotPane(id)}>{t(label)}</button>
             ))}
           </nav>
@@ -1912,8 +1997,8 @@ export function ResourceEditor({
               <div className="grid gap-2 sm:grid-cols-2">
                 {([["staffCommands", "店员代为操作"], ["powerOffStaffOnly", "仅店员可关机"]] as const).map(([key, label]) => (
                   <label key={key} className={toggleRowClass}>
-                    <input type="checkbox" checked={bot[key]} onChange={(e) => changeBot({ [key]: e.target.checked })} />
                     <span>{t(label)}</span>
+                    <input type="checkbox" role="switch" className="admin-switch" checked={bot[key]} onChange={(e) => changeBot({ [key]: e.target.checked })} />
                   </label>
                 ))}
               </div>
@@ -1921,12 +2006,14 @@ export function ResourceEditor({
             <fieldset className="bill-entry !mb-0 grid gap-2.5">
               <legend className="mb-0.5 text-sm font-medium">{t("入场与门锁")}</legend>
               <label className={toggleRowClass}>
+                <span>{t("入场后自动获取门锁密码")}</span>
                 <input
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   checked={bot.doorPasswordOnEntry}
                   onChange={(e) => changeBot({ doorPasswordOnEntry: e.target.checked })}
                 />
-                <span>{t("入场后自动获取门锁密码")}</span>
               </label>
               <Field label="默认门锁">
                 <select
@@ -2001,32 +2088,32 @@ export function ResourceEditor({
               return (
                 <li
                   key={id}
-                  className={`flex items-center gap-3.5 rounded-2xl border border-ink/10 bg-ink/[0.015] p-3.5 transition-colors ${
-                    blocked ? "opacity-55" : "hover:border-ink/20 hover:bg-ink/[0.03]"
+                  className={`flex items-center gap-3.5 rounded-2xl bg-[var(--admin-bg)] p-3.5 transition-colors ${
+                    blocked ? "opacity-55" : "hover:bg-[var(--admin-surface-hi)]"
                   }`}
                 >
-                  <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-mint/10 text-mint">
+                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-[var(--admin-nav-on)] text-[var(--admin-nav-on-fg)]">
                     <item.icon size={18} aria-hidden="true" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                    <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--admin-text)]">
                       <span>{t(item.label)}</span>
                       {blocked && (
-                        <span className="rounded-full bg-coral/10 px-2 py-0.5 text-[11px] font-medium text-coral">
+                        <span className="admin-badge is-fail">
                           {t("与「{names}」冲突", {
                             names: conflicts.map((c) => t(capabilityMeta[c].label)).join("、"),
                           })}
                         </span>
                       )}
                       {!blocked && missingReqs.length > 0 && (
-                        <span className="rounded-full bg-mint/10 px-2 py-0.5 text-[11px] font-medium text-mint">
+                        <span className="admin-badge is-info">
                           {t("将同时启用「{names}」", {
                             names: missingReqs.map((r) => t(capabilityMeta[r].label)).join("、"),
                           })}
                         </span>
                       )}
                     </span>
-                    <span className="mt-0.5 block text-xs text-ink/55">{t(item.description)}</span>
+                    <span className="mt-0.5 block text-xs text-[var(--admin-muted)]">{t(item.description)}</span>
                   </span>
                   <button
                     type="button"
@@ -2049,12 +2136,14 @@ export function ResourceEditor({
   );
 }
 
-const compactActionBtn = `${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs`;
-const dangerActionBtn = `${compactActionBtn} border-coral/25 text-coral hover:bg-coral/5`;
-const toggleRowClass = "flex cursor-pointer items-center gap-2.5 rounded-xl border border-ink/10 bg-panel px-3.5 py-2.5 text-sm";
+const compactActionBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-xs`;
+const dangerActionBtn = `${buttonDanger} !min-h-8 !px-3.5 !py-1 !text-xs`;
+const toggleRowClass = "flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-[var(--admin-card)] px-3.5 py-2.5 text-sm transition-colors hover:bg-[var(--admin-surface-hi)]";
 const optionCardClass = (selected: boolean) =>
-  `flex cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
-    selected ? "border-mint bg-mint/[0.08] font-medium" : "border-ink/10 bg-panel hover:bg-ink/[0.02]"
+  `flex cursor-pointer items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm transition-colors ${
+    selected
+      ? "bg-[var(--admin-nav-on)] font-medium text-[var(--admin-nav-on-fg)]"
+      : "bg-[var(--admin-card)] text-[var(--admin-text)] hover:bg-[var(--admin-surface-hi)]"
   }`;
 const statusPill = "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium";
 
@@ -2110,15 +2199,15 @@ function PaneHeader({
 }) {
   const { t } = useI18n();
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-ink/10 pb-3.5">
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--admin-outline-soft)] pb-3.5">
       <div className="flex min-w-0 items-center gap-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-mint/10 text-mint">
+        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[var(--admin-nav-on)] text-[var(--admin-nav-on-fg)]">
           <Icon size={18} aria-hidden="true" />
         </span>
         <div className="min-w-0">
-          <h3 className="text-base font-semibold">{t(title)}</h3>
+          <h3 className="text-[15px] font-medium text-[var(--admin-text)]">{t(title)}</h3>
           {description && (
-            <p className="mt-0.5 text-xs text-ink/55">{t(description)}</p>
+            <p className="mt-0.5 text-xs text-[var(--admin-muted)]">{t(description)}</p>
           )}
         </div>
       </div>
@@ -2200,7 +2289,7 @@ function EdgeTokenPanel({
             type="submit"
             name="intent"
             value={intent}
-            className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}
+            className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}
           >
             {t(rotateConfirmLabel)}
           </button>
@@ -2243,7 +2332,7 @@ function BotTokenPanel({
           label="轮换 Bot 凭据"
           warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
         >
-          <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
+          <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}>
             {t("确认轮换 Bot 凭据")}
           </button>
         </RotateTokenConfirm>
@@ -2291,7 +2380,7 @@ function DirectConnectPanel({
           label="轮换设备令牌"
           warn="轮换后机台上的旧令牌立即失效，机台会掉线，需要把新令牌重新写进 INI 并重启才能连上。"
         >
-          <button type="submit" name="intent" value="issue" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
+          <button type="submit" name="intent" value="issue" className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}>
             {t("确认轮换设备令牌")}
           </button>
         </RotateTokenConfirm>
@@ -2346,7 +2435,7 @@ function Segmented({
     <div className="grid gap-2">
       <span className="text-sm font-medium">{label}</span>
       <div
-        className="grid grid-cols-2 gap-1 rounded-xl border border-ink/10 bg-panel p-1"
+        className="admin-segmented grid grid-cols-2"
         role="radiogroup"
         aria-label={label}
       >
@@ -2356,11 +2445,7 @@ function Segmented({
             type="button"
             role="radio"
             aria-checked={value === key}
-            className={`focus-ring rounded-lg px-3 py-2 text-sm transition-colors ${
-              value === key
-                ? "bg-mint/[0.12] font-medium text-ink shadow-sm"
-                : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !py-1.5 !text-sm"
             onClick={() => onChange(key)}
           >
             {text}

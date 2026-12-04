@@ -129,6 +129,8 @@ export type Env = {
   PRISM_WORKER_NAME?: string;
   ASSETS?: Fetcher;
   PRISM_SQLITE_PATH?: string;
+  LAUNCHER_UPDATE_REPO?: string;
+  LAUNCHER_UPDATE_MIRROR_PREFIX?: string;
 };
 
 export type Variables = {

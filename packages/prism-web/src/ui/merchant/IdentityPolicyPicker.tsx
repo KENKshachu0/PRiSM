@@ -25,7 +25,13 @@ export function IdentityPolicyPicker({
     description: string,
     extra?: ReactNode,
   ) => (
-    <div className={`rounded-lg border p-3 text-sm ${checked ? "border-mint bg-mint/5" : "border-ink/15"}`}>
+    <div
+      className={`rounded-2xl p-3.5 text-sm transition-colors ${
+        checked
+          ? "bg-[var(--admin-nav-on)]"
+          : "bg-[var(--admin-surface-hi)] hover:bg-[var(--admin-surface-press)]"
+      }`}
+    >
       <label className="flex cursor-pointer gap-3">
         <input className="mt-1" type="radio" name={name} checked={checked} onChange={select} />
         <span>
@@ -44,10 +50,11 @@ export function IdentityPolicyPicker({
         "要求绑定平台身份（推荐）",
         "玩家第一次进店前，把网页上的绑定码发给店铺 Bot。店家因此知道每位玩家的 QQ 号等身份；Bot 只在店铺群里响应时，只有群成员能进店。需要接入 Bot。",
         binding && (
-          <label className="ml-7 mt-3 flex cursor-pointer gap-2 border-t border-ink/10 pt-3">
+          <label className="ml-7 mt-3 flex cursor-pointer items-start gap-2.5 border-t border-[var(--admin-outline-soft)] pt-3">
             <input
-              className="mt-0.5"
+              className="admin-switch mt-0.5"
               type="checkbox"
+              role="switch"
               checked={value === "existing"}
               onChange={(event) => change(event.target.checked ? "existing" : "bot")}
             />

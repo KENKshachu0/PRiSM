@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   X,
 } from "lucide-react";
@@ -27,6 +28,7 @@ import {
   type HostDownloadTask,
   type HostPowerShellResult,
   type HostStatus,
+  type HostUpdateSource,
   type Resource,
 } from "../../api";
 import { useI18n } from "../../i18n";
@@ -98,6 +100,10 @@ function isExtractableArchive(name: string): boolean {
   return /\.(opt|app|zip|7z)$/i.test(name.trim());
 }
 
+function isExecutableFile(name: string): boolean {
+  return /\.exe$/i.test(name.trim());
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -164,11 +170,35 @@ export function HostControls({
 
   const [arcTask, setArcTask] = useState<HostArchiveTask | null>(null);
 
+  // Update source & manual update panel state
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [updateSourceSaving, setUpdateSourceSaving] = useState(false);
+  const [updateMode, setUpdateMode] = useState<HostUpdateSource["mode"]>(
+    device.host?.updateSource?.mode ?? "platform",
+  );
+  const [updatePrefix, setUpdatePrefix] = useState(
+    device.host?.updateSource?.mode === "mirror" ? device.host.updateSource.prefix : "",
+  );
+  const [updateManifestUrl, setUpdateManifestUrl] = useState(
+    device.host?.updateSource?.mode === "custom" ? device.host.updateSource.manifestUrl : "",
+  );
+  const [manualMode, setManualMode] = useState<"url" | "path">("url");
+  const [manualUrl, setManualUrl] = useState("");
+  const [manualPath, setManualPath] = useState("");
+  const [manualSha256, setManualSha256] = useState("");
+  const [manualForce, setManualForce] = useState(false);
+
   const loadStatus = useCallback(async () => {
     setLoading(true);
     try {
       const next = await Api.hostStatus(device.id);
       setStatus(next);
+      if (next.config) {
+        const src = next.config.updateSource;
+        setUpdateMode(src?.mode ?? "platform");
+        setUpdatePrefix(src?.mode === "mirror" ? src.prefix : "");
+        setUpdateManifestUrl(src?.mode === "custom" ? src.manifestUrl : "");
+      }
       const fallbackDir = next.config?.allowedRoots?.[0] || "C:\\";
       setFsPath((prev) => prev || fallbackDir);
       setDlDestDir((prev) => prev || fallbackDir);
@@ -219,6 +249,14 @@ export function HostControls({
                 : "已是最新版本",
           ),
         );
+      } else if (command.action === "update.apply") {
+        const version = typeof res.result?.version === "string" ? res.result.version : "";
+        setMessage(
+          version
+            ? t("新版 v{version} 已校验并写入，下次启动生效", { version })
+            : t("新版已校验并写入，下次启动生效"),
+        );
+        void loadStatus();
       } else if (command.action === "screenshot") {
         const mime = typeof res.result?.mime === "string" ? res.result.mime : "image/jpeg";
         const data = typeof res.result?.data === "string" ? res.result.data : "";
@@ -295,6 +333,102 @@ export function HostControls({
   function openArchiveExtract(filePath: string) {
     setPendingExtractPath(filePath);
     setTab("files");
+  }
+
+  function openManualUpdatePath(filePath: string) {
+    setManualMode("path");
+    setManualPath(filePath);
+    setUpdateOpen(true);
+  }
+
+  async function saveUpdateSource() {
+    if (disabled || updateSourceSaving) return;
+    setError("");
+    setMessage("");
+    let updateSource: HostUpdateSource;
+    if (updateMode === "mirror") {
+      const prefix = updatePrefix.trim();
+      let valid = false;
+      try { valid = new URL(prefix).protocol === "https:"; } catch { valid = false; }
+      if (!valid) {
+        setError(t("请填写有效的 HTTPS 镜像前缀"));
+        return;
+      }
+      updateSource = { mode: "mirror", prefix };
+    } else if (updateMode === "custom") {
+      const manifestUrl = updateManifestUrl.trim();
+      let valid = false;
+      try { valid = new URL(manifestUrl).protocol === "https:"; } catch { valid = false; }
+      if (!valid) {
+        setError(t("请填写有效的 HTTPS 清单地址"));
+        return;
+      }
+      updateSource = { mode: "custom", manifestUrl };
+    } else {
+      updateSource = { mode: updateMode };
+    }
+
+    const effectivePrograms = status?.config?.programs ?? device.host?.programs ?? [];
+    const effectiveDefault =
+      status?.config ? status.config.default : (device.host?.defaultProgram ?? null);
+    const effectiveRoots = status?.config?.allowedRoots ?? device.host?.allowedRoots;
+    const nodeId = status?.nodeId ?? device.host?.nodeId ?? undefined;
+
+    setUpdateSourceSaving(true);
+    try {
+      await Api.hostConfigUpdate(device.id, {
+        ...(nodeId ? { nodeId } : {}),
+        defaultProgram: effectiveDefault,
+        programs: effectivePrograms,
+        ...(effectiveRoots?.length ? { allowedRoots: effectiveRoots } : {}),
+        updateSource,
+      });
+      setMessage(t("更新源已保存并同步到机台"));
+      await loadStatus();
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("指令执行失败"));
+    } finally {
+      setUpdateSourceSaving(false);
+    }
+  }
+
+  async function applyManualUpdate() {
+    if (disabled || offline || !!busy) return;
+    setError("");
+    setMessage("");
+    const sha = manualSha256.trim();
+    if (sha && !/^[0-9a-fA-F]{64}$/.test(sha)) {
+      setError(t("SHA-256 须为 64 位十六进制字符"));
+      return;
+    }
+    if (manualMode === "url") {
+      const url = manualUrl.trim();
+      let valid = false;
+      try { valid = new URL(url).protocol === "https:"; } catch { valid = false; }
+      if (!valid) {
+        setError(t("请输入有效的 HTTPS 下载链接"));
+        return;
+      }
+      await run("update.apply", {
+        action: "update.apply",
+        url,
+        ...(sha ? { sha256: sha.toLowerCase() } : {}),
+        ...(manualForce ? { force: true } : {}),
+      });
+      return;
+    }
+    const path = manualPath.trim();
+    if (!path) {
+      setError(t("请输入机台本地 EXE 文件路径"));
+      return;
+    }
+    await run("update.apply", {
+      action: "update.apply",
+      path,
+      ...(sha ? { sha256: sha.toLowerCase() } : {}),
+      ...(manualForce ? { force: true } : {}),
+    });
   }
 
   useEffect(() => {
@@ -457,6 +591,18 @@ export function HostControls({
           </button>
           <button
             type="button"
+            className={`${buttonQuiet} min-h-8 border px-2.5 text-xs ${
+              updateOpen ? "border-mint/40 bg-mint/10 text-ink" : "border-ink/10"
+            }`}
+            aria-expanded={updateOpen}
+            disabled={disabled}
+            onClick={() => setUpdateOpen((v) => !v)}
+          >
+            <SlidersHorizontal size={13} aria-hidden="true" />
+            {t("更新管理")}
+          </button>
+          <button
+            type="button"
             className={`${buttonQuiet} min-h-8 px-2.5 text-xs`}
             disabled={loading}
             onClick={() => void loadStatus()}
@@ -467,10 +613,145 @@ export function HostControls({
         </div>
       </div>
 
+      {/* Collapsible update source & manual installation drawer */}
+      {updateOpen && (
+        <div className={`grid gap-3 border-b border-ink/[0.08] bg-ink/[0.02] py-3 ${padX}`}>
+          <div className="grid gap-3 lg:grid-cols-2">
+            <section className="grid content-start gap-2 rounded-xl border border-ink/10 bg-panel p-3">
+              <span className="text-xs font-medium text-ink/75">{t("更新下载源")}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  className={`${input} min-h-8 min-w-0 flex-1 text-xs`}
+                  value={updateMode}
+                  disabled={disabled || updateSourceSaving}
+                  onChange={(e) => setUpdateMode(e.target.value as HostUpdateSource["mode"])}
+                >
+                  <option value="platform">{t("跟随 PRiSM 平台中转（推荐，国内可用）")}</option>
+                  <option value="github">{t("GitHub 官方直连")}</option>
+                  <option value="mirror">{t("GitHub 加速镜像前缀")}</option>
+                  <option value="custom">{t("自定义清单 URL")}</option>
+                </select>
+                <button
+                  type="button"
+                  className={`${button} min-h-8 shrink-0 px-3 text-xs`}
+                  disabled={disabled || updateSourceSaving}
+                  onClick={() => void saveUpdateSource()}
+                >
+                  {updateSourceSaving ? t("保存中…") : t("保存更新源")}
+                </button>
+              </div>
+              {updateMode === "mirror" && (
+                <input
+                  className={`${input} min-h-8 font-mono text-xs`}
+                  placeholder="https://ghproxy.example/"
+                  value={updatePrefix}
+                  disabled={disabled || updateSourceSaving}
+                  onChange={(e) => setUpdatePrefix(e.target.value)}
+                />
+              )}
+              {updateMode === "custom" && (
+                <input
+                  className={`${input} min-h-8 font-mono text-xs`}
+                  placeholder="https://cdn.example.com/launcher-update.json"
+                  value={updateManifestUrl}
+                  disabled={disabled || updateSourceSaving}
+                  onChange={(e) => setUpdateManifestUrl(e.target.value)}
+                />
+              )}
+            </section>
+
+            <section className="grid content-start gap-2 rounded-xl border border-ink/10 bg-panel p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink/75">{t("手动安装更新")}</span>
+                <div className="inline-flex rounded-lg border border-ink/10 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    className={`rounded-md px-2 py-0.5 transition-colors ${
+                      manualMode === "url" ? "bg-ink/10 font-medium text-ink" : "text-ink/55 hover:text-ink"
+                    }`}
+                    onClick={() => setManualMode("url")}
+                  >
+                    {t("HTTPS 直链")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`rounded-md px-2 py-0.5 transition-colors ${
+                      manualMode === "path" ? "bg-ink/10 font-medium text-ink" : "text-ink/55 hover:text-ink"
+                    }`}
+                    onClick={() => setManualMode("path")}
+                  >
+                    {t("机台本地文件")}
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {manualMode === "url" ? (
+                  <input
+                    className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
+                    placeholder="https://.../prism-launcher.exe"
+                    value={manualUrl}
+                    disabled={disabled || offline}
+                    onChange={(e) => setManualUrl(e.target.value)}
+                  />
+                ) : (
+                  <input
+                    className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
+                    placeholder={t("填入本地 prism-launcher.exe 路径，如 D:\\Games\\prism-launcher.exe")}
+                    value={manualPath}
+                    disabled={disabled || offline}
+                    onChange={(e) => setManualPath(e.target.value)}
+                  />
+                )}
+                <button
+                  type="button"
+                  className={`${primary} min-h-8 shrink-0 px-3 text-xs`}
+                  disabled={disabled || offline || !!busy}
+                  onClick={() => void applyManualUpdate()}
+                >
+                  {busy === "update.apply"
+                    ? t("安装中…")
+                    : manualMode === "url"
+                      ? t("下载并安装")
+                      : t("校验并安装")}
+                </button>
+              </div>
+              <details className="text-[11px] text-ink/60">
+                <summary className="cursor-pointer select-none hover:text-ink">
+                  {t("高级选项（SHA-256 / 强制安装）")}
+                </summary>
+                <div className="mt-2 grid gap-2">
+                  <input
+                    className={`${input} min-h-7 font-mono text-[11px]`}
+                    placeholder={t("可选：SHA-256（64 位十六进制）")}
+                    value={manualSha256}
+                    disabled={disabled || offline}
+                    onChange={(e) => setManualSha256(e.target.value)}
+                  />
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={manualForce}
+                      disabled={disabled || offline}
+                      onChange={(e) => setManualForce(e.target.checked)}
+                    />
+                    <span>{t("允许覆盖同版本或降级安装（强制）")}</span>
+                  </label>
+                </div>
+              </details>
+            </section>
+          </div>
+          <p className="text-[11px] leading-relaxed text-ink/50">
+            {t(
+              "安装前会先运行 --self-check 自检防砖；替换后当前游戏不中断，下次启动生效。彻底断网时也可直接将 prism-launcher.exe.new 放到主程序旁，下次启动自动替换。",
+            )}
+          </p>
+        </div>
+      )}
+
       {/* Sub-tab switcher */}
       <div className={`pt-3 ${padX}`}>
         <div
-          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-1"
+          className="admin-segmented inline-flex flex-wrap items-center"
           role="tablist"
           aria-label={t("启动器功能")}
         >
@@ -478,9 +759,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "control"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "control" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("control")}
           >
             <Gamepad2 size={14} aria-hidden="true" />
@@ -490,9 +769,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "files"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "files" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("files")}
           >
             <Folder size={14} aria-hidden="true" />
@@ -510,9 +787,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "downloads"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "downloads" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("downloads")}
           >
             <CloudDownload size={14} aria-hidden="true" />
@@ -536,9 +811,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "terminal"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "terminal" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("terminal")}
           >
             <Terminal size={14} aria-hidden="true" />
@@ -554,9 +827,7 @@ export function HostControls({
             type="button"
             role="tab"
             aria-selected={tab === "tasks"}
-            className={`focus-ring inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors ${
-              tab === "tasks" ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
             onClick={() => setTab("tasks")}
           >
             <ListTodo size={14} aria-hidden="true" />
@@ -830,6 +1101,7 @@ export function HostControls({
             pendingExtractPath={pendingExtractPath}
             onPendingExtractConsumed={() => setPendingExtractPath(null)}
             onActivePathChange={setFsPath}
+            onApplyUpdatePath={openManualUpdatePath}
             run={run}
             setMessage={setMessage}
             setError={setError}
@@ -1217,6 +1489,21 @@ export function HostControls({
                           >
                             <PackageOpen size={11} aria-hidden="true" />
                             {t("解包")}
+                          </button>
+                        )}
+                        {f.status === "completed" && isExecutableFile(f.relativePath) && (
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded bg-mint/10 px-1.5 py-0.5 text-[11px] font-medium text-mint hover:bg-mint/20"
+                            disabled={disabled || offline || !!busy}
+                            onClick={() =>
+                              openManualUpdatePath(
+                                joinChildPath(dlTask.destDir, f.relativePath.replace(/\//g, "\\")),
+                              )
+                            }
+                          >
+                            <RefreshCw size={11} aria-hidden="true" />
+                            {t("更新启动器")}
                           </button>
                         )}
                         {f.error && <span className="text-coral">{f.error}</span>}

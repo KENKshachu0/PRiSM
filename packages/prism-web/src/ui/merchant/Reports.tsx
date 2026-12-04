@@ -245,11 +245,29 @@ function ReportsContent() {
   }
 
   return (
-    <div className="grid gap-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-baseline gap-2.5">
-          <h2 className="text-xl font-semibold">{t("历史")}</h2>
-          <span className="text-xs text-ink/50 tabular-nums">
+    <div className="grid gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {availableViews.length > 1 && (
+            <div
+              role="group"
+              aria-label={t("历史视图")}
+              className="flex flex-wrap gap-1.5"
+            >
+              {availableViews.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={view === key}
+                  onClick={() => setView(key)}
+                  className={`focus-ring admin-chip ${view === key ? "is-active" : ""}`}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="text-xs text-[var(--admin-muted)] tabular-nums">
             {valid
               ? `${from} – ${to} · ${t("{days} 天", { days: spanDays })}`
               : t("请选择有效日期")}
@@ -259,7 +277,7 @@ function ReportsContent() {
           {view === "overview" && (
             <button type="button" className={button} disabled={exporting || !analytics || !traffic}
               onClick={() => void exportSelected()}>
-              <Download size={15} aria-hidden="true" />
+              <Download size={14} aria-hidden="true" />
               {t(exporting ? "正在导出..." : "导出 Excel")}
             </button>
           )}
@@ -271,50 +289,27 @@ function ReportsContent() {
             onClick={() => void refreshAll()}
           >
             <RefreshCw
-              size={15}
+              size={14}
               className={refreshing ? "animate-spin" : ""}
               aria-hidden="true"
             />
             {t("刷新")}
           </button>
         </div>
-      </header>
-      {availableViews.length > 1 && (
-      <div
-        role="group"
-        aria-label={t("历史视图")}
-        className="inline-flex w-fit flex-wrap rounded-xl bg-ink/[0.045] p-0.5 text-xs"
-      >
-        {availableViews.map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={view === key}
-            onClick={() => setView(key)}
-            className={`focus-ring rounded-[10px] px-3 py-1.5 font-medium transition-colors ${
-              view === key
-                ? "bg-primary text-primary-foreground"
-                : "text-ink/65 hover:text-ink"
-            }`}
-          >
-            {t(label)}
-          </button>
-        ))}
       </div>
-      )}
-      {exportError && <p role="alert" className="text-sm text-coral">{exportError}</p>}
+      {exportError && <p role="alert" className="text-sm text-[var(--admin-fail)]">{exportError}</p>}
 
       {view === "orders" ? (
-        <section className="grid gap-4 rounded-2xl border border-ink/10 bg-panel p-5 shadow-soft" aria-label={t("订单")}>
-          <h3 className="text-base font-semibold">{t("订单")}</h3>
+        <section className="admin-card grid gap-4 p-5 sm:p-6" aria-label={t("订单")}>
+          <h3 className="text-[15px] font-medium text-[var(--admin-text)]">{t("订单")}</h3>
           <ShopOrders refreshSignal={refreshSignal} />
         </section>
       ) : view === "operations" ? (
         <section
-          className="grid gap-4 rounded-2xl border border-ink/10 bg-panel p-5 shadow-soft"
+          className="admin-card grid gap-4 p-5 sm:p-6"
           aria-label={t("事件日志")}
         >
-          <h3 className="text-base font-semibold">{t("事件日志")}</h3>
+          <h3 className="text-[15px] font-medium text-[var(--admin-text)]">{t("事件日志")}</h3>
           <ShopOperationHistory
             shopId={shopId}
             shopCode={shopCode}
@@ -325,11 +320,11 @@ function ReportsContent() {
       ) : (
         <>
       {/* Unified Time Range Selector driving both historical analytics charts and checkout records */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-ink/10 bg-panel p-3 shadow-soft">
+      <div className="admin-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div
           role="group"
           aria-label={t("统计周期")}
-          className="inline-flex flex-wrap rounded-xl bg-ink/[0.045] p-0.5 text-xs"
+          className="flex flex-wrap gap-1.5"
         >
           {(
             [
@@ -345,11 +340,7 @@ function ReportsContent() {
               type="button"
               aria-pressed={preset === option}
               onClick={() => selectPreset(option)}
-              className={`focus-ring rounded-[10px] px-3 py-1.5 font-medium transition-colors ${
-                preset === option
-                  ? "bg-primary text-primary-foreground"
-                  : "text-ink/65 hover:text-ink"
-              }`}
+              className={`focus-ring admin-chip ${preset === option ? "is-active" : ""}`}
             >
               {typeof option === "string" ? t(label) : t(label, { days: option })}
             </button>
@@ -358,7 +349,7 @@ function ReportsContent() {
 
         {isCustom && <div className="flex flex-wrap items-center gap-2 text-xs">
           <label className="inline-flex items-center gap-1.5">
-            <span className="text-ink/60">{t("从")}</span>
+            <span className="text-[var(--admin-muted)]">{t("从")}</span>
             <input
               ref={fromInputRef}
               type="date"
@@ -371,14 +362,12 @@ function ReportsContent() {
                 setFrom(e.target.value);
                 setOffset(0);
               }}
-              className={`focus-ring min-h-9 rounded-lg border bg-canvas px-2.5 py-1 text-sm text-ink dark:bg-surface ${
-                isCustom ? "border-mint/60" : "border-ink/15"
-              }`}
+              className="focus-ring admin-input min-h-9 px-2.5 py-1 text-sm"
             />
           </label>
-          <span className="text-ink/40" aria-hidden="true">–</span>
+          <span className="text-[var(--admin-muted)]" aria-hidden="true">–</span>
           <label className="inline-flex items-center gap-1.5">
-            <span className="text-ink/60">{t("至")}</span>
+            <span className="text-[var(--admin-muted)]">{t("至")}</span>
             <input
               type="date"
               required
@@ -390,9 +379,7 @@ function ReportsContent() {
                 setTo(e.target.value);
                 setOffset(0);
               }}
-              className={`focus-ring min-h-9 rounded-lg border bg-canvas px-2.5 py-1 text-sm text-ink dark:bg-surface ${
-                isCustom ? "border-mint/60" : "border-ink/15"
-              }`}
+              className="focus-ring admin-input min-h-9 px-2.5 py-1 text-sm"
             />
           </label>
         </div>}
@@ -406,59 +393,53 @@ function ReportsContent() {
         <>
           {/* Historical period summary KPI strip. */}
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-            <div className="grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 shadow-soft">
+            <div className="admin-kpi grid content-between gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink/60">
+                <span className="admin-kpi-label">
                   {isCalendarRange ? t("所选时段营收") : t("近 {days} 天营收", { days: periodDays })}
                 </span>
-                <span className="grid size-7 place-items-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                  <Wallet size={15} aria-hidden="true" />
-                </span>
+                <Wallet size={15} className="text-[var(--admin-ok)] opacity-85" aria-hidden="true" />
               </div>
               <div className="flex flex-wrap items-baseline gap-2 tabular-nums">
-                <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                <strong className="admin-kpi-value">
                   {analytics ? `¥${money(analytics.period.revenueTotal)}` : "—"}
                 </strong>
                 {periodDelta && <DeltaBadge delta={periodDelta} label={t("较上期")} />}
               </div>
-              <p className="truncate text-xs text-ink/55 tabular-nums">
+              <p className="admin-kpi-sub truncate">
                 {analytics
                   ? `${t("中位")} ¥${money(analytics.period.medianTicket)} · ${t("均单")} ¥${money(analytics.period.avgTicket)} · ${analytics.period.checkoutCount} ${t("笔")}`
                   : "—"}
               </p>
             </div>
 
-            <div className="grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 shadow-soft">
+            <div className="admin-kpi grid content-between gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink/60">
+                <span className="admin-kpi-label">
                   {isCalendarRange ? t("所选时段客流") : t("近 {days} 天客流", { days: periodDays })}
                 </span>
-                <span className="grid size-7 place-items-center rounded-full bg-mint/10 text-mint">
-                  <Users size={15} aria-hidden="true" />
-                </span>
+                <Users size={15} className="text-[var(--admin-nav-on-fg)] opacity-85" aria-hidden="true" />
               </div>
               <div className="flex items-baseline gap-1.5 tabular-nums">
-                <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                <strong className="admin-kpi-value">
                   {analytics ? analytics.period.visitCount : "—"}
                 </strong>
-                <span className="text-xs text-ink/55">{t("人次")}</span>
+                <span className="text-xs text-[var(--admin-muted)]">{t("人次")}</span>
               </div>
-              <p className="truncate text-xs text-ink/55 tabular-nums">
+              <p className="admin-kpi-sub truncate">
                 {analytics
                   ? `${t("活跃玩家")} ${analytics.period.uniquePlayerCount} · ${t("新注册玩家")} ${analytics.period.newPlayerCount}`
                   : "—"}
               </p>
             </div>
 
-            <div className="grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 shadow-soft">
+            <div className="admin-kpi grid content-between gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink/60">{t("中位有效在店时长")}</span>
-                <span className="grid size-7 place-items-center rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400">
-                  <Clock size={15} aria-hidden="true" />
-                </span>
+                <span className="admin-kpi-label">{t("中位有效在店时长")}</span>
+                <Clock size={15} className="text-[var(--admin-blue)] opacity-85" aria-hidden="true" />
               </div>
               <div className="flex items-baseline gap-1.5 tabular-nums">
-                <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                <strong className="admin-kpi-value">
                   {analytics
                     ? medianDuration
                       ? medianDuration.hours
@@ -469,7 +450,7 @@ function ReportsContent() {
                 </strong>
               </div>
               <p
-                className="truncate text-xs text-ink/55 tabular-nums"
+                className="admin-kpi-sub truncate"
                 title={
                   analytics
                     ? t(
@@ -495,22 +476,20 @@ function ReportsContent() {
               </p>
             </div>
 
-            <div className="grid content-between gap-2.5 rounded-2xl border border-ink/10 bg-panel p-4 shadow-soft">
+            <div className="admin-kpi grid content-between gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-ink/60">
+                <span className="admin-kpi-label">
                   {isCalendarRange ? t("所选时段投币") : t("近 {days} 天投币", { days: periodDays })}
                 </span>
-                <span className="grid size-7 place-items-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                  <Coins size={15} aria-hidden="true" />
-                </span>
+                <Coins size={15} className="text-[var(--admin-warn)] opacity-85" aria-hidden="true" />
               </div>
               <div className="flex items-baseline gap-1.5 tabular-nums">
-                <strong className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                <strong className="admin-kpi-value">
                   {analytics ? analytics.period.coinCount : "—"}
                 </strong>
-                <span className="text-xs text-ink/55">{t("币")}</span>
+                <span className="text-xs text-[var(--admin-muted)]">{t("币")}</span>
               </div>
-              <p className="truncate text-xs text-ink/55 tabular-nums">
+              <p className="admin-kpi-sub truncate">
                 {analytics
                   ? peak
                     ? `${t("高峰时段")} ${peak.label}`
@@ -580,7 +559,7 @@ function ReportsContent() {
                 </span>
                 <select
                   aria-label={t("归档筛选")}
-                  className="focus-ring min-h-10 rounded-lg border border-ink/15 bg-panel px-3 py-1.5 text-sm font-normal"
+                  className="focus-ring admin-input min-h-9 px-3 py-1.5 text-[13px] font-normal"
                   value={archive}
                   onChange={(e) => {
                     setArchive(e.target.value as ReportArchiveFilter);
@@ -648,7 +627,7 @@ function ReportResults({
     if (offset && archive !== "all" && checkouts.data?.records.length === 1)
       setOffset(Math.max(0, offset - 50));
   }
-  const actionBtn = `${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`;
+  const actionBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-[12.5px]`;
   const open = (record: StaffReportCheckout) => (
     <button className={actionBtn} onClick={() => setSelected(record.checkoutId)}>
       {t("账单详情")}
@@ -809,7 +788,7 @@ function ReportArchiveAction({
   return (
     <div className="grid gap-1">
       <button
-        className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`}
+        className={`${button} !min-h-8 !px-3.5 !py-1 !text-[13px]`}
         disabled={busy}
         onClick={() => void change()}
         title={t(

@@ -259,7 +259,7 @@ function HistoryPager({
       <div className="flex items-center gap-2">
         <button
           type="button"
-          className={`${button} !min-h-9 !rounded-xl !px-3 !py-1.5 !text-[13px]`}
+          className={`${button} !min-h-8 !px-3.5 !py-1 !text-[12.5px]`}
           disabled={offset === 0}
           onClick={() => onChange(Math.max(0, offset - pageSize))}
         >
@@ -268,7 +268,7 @@ function HistoryPager({
         </button>
         <button
           type="button"
-          className={`${button} !min-h-9 !rounded-xl !px-3 !py-1.5 !text-[13px]`}
+          className={`${button} !min-h-8 !px-3.5 !py-1 !text-[12.5px]`}
           disabled={!hasMore}
           onClick={() => onChange(offset + pageSize)}
         >
@@ -588,17 +588,14 @@ export function PlayerWorkspace({
             )}
           </h3>
         ) : (
-          <div className="flex flex-wrap items-baseline gap-2.5">
-            <h2 className="text-xl font-semibold">
-              {t(live ? "在店玩家" : "玩家")}
-              {rows && (
-                <span className="ml-2 text-base font-normal text-ink/50 tabular-nums">
-                  {live ? present : visible.length}
-                </span>
-              )}
-            </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {rows && (
+              <span className="admin-badge is-info tabular-nums">
+                {t(live ? "在店玩家" : "玩家")} {live ? present : visible.length}
+              </span>
+            )}
             {live && rows && unpaid > 0 && (
-              <span className="text-sm text-ink/50 tabular-nums">
+              <span className="admin-badge is-warn tabular-nums">
                 {t("待结账")} {unpaid}
               </span>
             )}
@@ -689,18 +686,18 @@ export function PlayerWorkspace({
           </Link>
         </div>
       ) : (
-        <div className="grid overflow-hidden rounded-2xl border border-ink/10 bg-panel xl:h-[min(78vh,50rem)] xl:grid-cols-[minmax(18.5rem,0.78fr)_minmax(0,1.22fr)] xl:divide-x xl:divide-ink/10">
+        <div className="admin-card grid overflow-hidden xl:h-[min(78vh,50rem)] xl:grid-cols-[minmax(18.5rem,0.78fr)_minmax(0,1.22fr)] xl:divide-x xl:divide-[var(--admin-outline-soft)]">
           {/* Left Pane: fixed search + filter tabs and independently scrollable list */}
-          <div className="flex min-h-0 flex-col border-b border-ink/10 xl:h-full xl:border-b-0">
-            <div className="grid shrink-0 gap-2.5 border-b border-ink/10 p-3.5">
+          <div className="flex min-h-0 flex-col border-b border-[var(--admin-outline-soft)] xl:h-full xl:border-b-0">
+            <div className="grid shrink-0 gap-2.5 border-b border-[var(--admin-outline-soft)] p-3.5">
               <label className="relative block w-full min-w-0">
                 <Search
                   size={15}
-                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink/35"
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--admin-muted)]"
                   aria-hidden="true"
                 />
                 <input
-                  className={`${input} pl-9 ${search ? "pr-9" : ""}`}
+                  className={`${input} !rounded-full pl-9 ${search ? "pr-9" : ""}`}
                   type="search"
                   placeholder={t("搜索昵称或平台身份")}
                   aria-label={t("搜索玩家")}
@@ -710,7 +707,7 @@ export function PlayerWorkspace({
                 {search && (
                   <button
                     type="button"
-                    className="focus-ring absolute right-2 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-lg text-ink/45 hover:bg-ink/5 hover:text-ink"
+                    className="focus-ring absolute right-2 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-full text-[var(--admin-muted)] hover:bg-[var(--admin-surface-press)] hover:text-[var(--admin-text)]"
                     aria-label={t("清除搜索")}
                     onClick={() => setSearch("")}
                   >
@@ -735,14 +732,12 @@ export function PlayerWorkspace({
                         type="button"
                         aria-current={quickFilter === key ? "true" : undefined}
                         onClick={() => setQuickFilter(key)}
-                        className={`focus-ring inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                          quickFilter === key
-                            ? "bg-ink/10 font-semibold text-ink"
-                            : "bg-ink/[0.04] text-ink/60 hover:text-ink"
+                        className={`focus-ring admin-chip !px-3 !py-1 !text-xs ${
+                          quickFilter === key ? "is-active" : ""
                         }`}
                       >
                         {t(label)}
-                        <span className="opacity-65 tabular-nums">{count}</span>
+                        <span className="opacity-70 tabular-nums">{count}</span>
                       </button>
                     ))}
                 </div>
@@ -768,7 +763,7 @@ export function PlayerWorkspace({
                   )}
                 </div>
               ) : (
-                <div className="divide-y divide-ink/10">
+                <div className="py-1.5">
                   {visible.map((player) => {
                     const isPicked = picked.has(player.id);
                     const active = player.id === selected?.id;
@@ -785,24 +780,13 @@ export function PlayerWorkspace({
                         player.hasUnpaidSession ||
                         player.status !== "active");
                     return (
-                      <div
-                        key={player.id}
-                        className={`relative ${isPicked ? "bg-mint/[0.06]" : ""}`}
-                      >
-                        {(isPicked || active) && (
-                          <span
-                            className={`absolute inset-y-0 left-0 w-[3px] ${
-                              isPicked ? "bg-mint" : "bg-primary"
-                            }`}
-                            aria-hidden="true"
-                          />
-                        )}
+                      <div key={player.id} className="px-2 py-1">
                         <button
                           type="button"
-                          className={`focus-ring block w-full px-4 py-3 text-left transition-colors ${
-                            active
-                              ? "bg-mint/[0.05] dark:bg-mint/[0.08]"
-                              : "hover:bg-ink/[0.025]"
+                          className={`focus-ring block w-full rounded-2xl px-3.5 py-2.5 text-left transition-colors ${
+                            isPicked || active
+                              ? "bg-[var(--admin-nav-on)] text-[var(--admin-text)]"
+                              : "hover:bg-[var(--admin-row-hover)]"
                           }`}
                           aria-pressed={active}
                           onClick={(event) => {
@@ -1225,9 +1209,9 @@ function PlayerPanel({
     setAction((cur) => (cur === next ? null : next));
   };
 
-  const compactButton = `${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`;
-  const compactPrimary = `${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`;
-  const compactActive = `${compactButton} !border-mint/50 bg-mint/10 text-mint hover:bg-mint/15`;
+  const compactButton = `${button} !min-h-8 !px-3.5 !py-1 !text-[13px]`;
+  const compactPrimary = `${primary} !min-h-8 !px-3.5 !py-1 !text-[13px]`;
+  const compactActive = `${primary} !min-h-8 !px-3.5 !py-1 !text-[13px]`;
 
   const tabItems: Array<readonly [ProfileTab, string, number | null]> = [
     ...(hasBillTab ? ([["bill", "账单", null]] as const) : []),
@@ -1646,7 +1630,7 @@ function PlayerPanel({
                         {canOperateSessions && (
                           <button
                             type="button"
-                            className="focus-ring min-h-8 shrink-0 rounded-lg border border-ink/20 bg-panel px-2.5 py-1 text-xs font-medium text-ink/80 hover:bg-ink/5 hover:text-ink"
+                            className={`${button} !min-h-7 !px-3 !py-0.5 !text-xs`}
                             onClick={() =>
                               void request(
                                 `players/${segment(player.id)}/sessions/${segment(session.id)}/stop`,
@@ -1815,11 +1799,11 @@ function PlayerPanel({
         </Modal>
       )}
 
-      {/* Layer 3: Top-Docked Single-Line Underline Tabs (always above timeline) */}
+      {/* Layer 3: Single-Line Pill Tabs (always above timeline) */}
       <div
         role="tablist"
         aria-label={t("资料分类")}
-        className="flex gap-1 overflow-x-auto overflow-y-hidden px-5 shadow-[inset_0_-1px_0_rgb(var(--color-ink)/0.1)] sm:px-6"
+        className="flex gap-1.5 overflow-x-auto overflow-y-hidden border-b border-[var(--admin-outline-soft)] px-5 py-2.5 sm:px-6"
       >
         {tabItems.map(([key, label, count]) => {
           const activeTab = effectiveTab === key;
@@ -1831,17 +1815,15 @@ function PlayerPanel({
               aria-selected={activeTab}
               aria-label={t(label)}
               onClick={() => setProfileTab(key)}
-              className={`focus-ring inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-2.5 py-2.5 text-sm transition-colors sm:gap-1.5 sm:px-3 sm:py-3 ${
-                activeTab
-                  ? "border-mint font-semibold text-ink"
-                  : "border-transparent font-medium text-ink/55 hover:text-ink"
+              className={`focus-ring admin-chip shrink-0 !px-3.5 !py-1.5 !text-[13px] ${
+                activeTab ? "is-active" : ""
               }`}
             >
               <span>{t(label)}</span>
               {count !== null && count > 0 && (
                 <span
                   aria-hidden="true"
-                  className="text-xs font-normal text-ink/45 tabular-nums"
+                  className="text-xs opacity-70 tabular-nums"
                 >
                   {count}
                 </span>
@@ -2185,7 +2167,8 @@ function PlayerPanel({
                   </span>
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--color-mint)]"
+                    role="switch"
+                    className="admin-switch"
                     checked={playerOptions.data.options.excludeFromReports}
                     disabled={
                       !canManagePlayers || optionSaving || playerOptions.data.meta.isStaff
@@ -2202,7 +2185,8 @@ function PlayerPanel({
                   </span>
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--color-mint)]"
+                    role="switch"
+                    className="admin-switch"
                     checked={playerOptions.data.options.privacyMode}
                     disabled={!canManagePlayers || optionSaving}
                     onChange={(e) => void updatePlayerOption({ privacyMode: e.target.checked })}

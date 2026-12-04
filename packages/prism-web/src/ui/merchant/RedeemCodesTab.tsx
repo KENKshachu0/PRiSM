@@ -31,7 +31,7 @@ import {
 } from "./shared";
 
 const REDEEM_CODE_PAGE_SIZE = 30;
-const tableBtn = `${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`;
+const tableBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-[13px]`;
 
 type RedeemCodesPageResponse = {
   redeemCodes: RedeemCode[];

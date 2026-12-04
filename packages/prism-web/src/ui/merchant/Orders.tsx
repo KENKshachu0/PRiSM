@@ -39,10 +39,10 @@ function Choices<Value extends string>({ label, options, value, onChange }: {
 }) {
   const { t } = useI18n();
   return (
-    <div role="group" aria-label={label} className="inline-flex flex-wrap rounded-xl bg-ink/[0.045] p-0.5 text-xs">
+    <div role="group" aria-label={label} className="admin-segmented inline-flex flex-wrap">
       {options.map(([key, name]) => (
         <button key={key} type="button" aria-pressed={value === key} onClick={() => onChange(key)}
-          className={`focus-ring rounded-[10px] px-3 py-1.5 font-medium transition-colors ${value === key ? "bg-primary text-primary-foreground" : "text-ink/65 hover:text-ink"}`}>
+          className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs">
           {t(name)}
         </button>
       ))}

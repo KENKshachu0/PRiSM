@@ -261,6 +261,7 @@ type HostRpcMethod =
   | "host.tasks.retry"
   | "host.maintenance.set"
   | "host.update.check"
+  | "host.update.apply"
   | "host.screenshot"
   | "host.reboot"
   | "host.shutdown"
@@ -450,6 +451,23 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "host.tasks.retry": hostRunner(runtime, "host.tasks.retry", p => typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : null, () => 90_000),
     "host.maintenance.set": hostRunner(runtime, "host.maintenance.set", p => typeof p.enabled === "boolean" ? { enabled: p.enabled } : null),
     "host.update.check": hostRunner(runtime, "host.update.check", () => ({}), () => 90_000),
+    "host.update.apply": hostRunner(
+      runtime,
+      "host.update.apply",
+      (p) => {
+        const path = typeof p.path === "string" && p.path.trim() ? p.path.trim() : undefined;
+        const url = typeof p.url === "string" && p.url.trim() ? p.url.trim() : undefined;
+        if (Boolean(path) === Boolean(url)) return null;
+        return {
+          ...(path ? { path } : {}),
+          ...(url ? { url } : {}),
+          ...(typeof p.sha256 === "string" && p.sha256.trim() ? { sha256: p.sha256.trim() } : {}),
+          ...(typeof p.signature === "string" && p.signature.trim() ? { signature: p.signature.trim() } : {}),
+          ...(p.force === true ? { force: true } : {}),
+        };
+      },
+      () => 120_000,
+    ),
     "host.screenshot": hostRunner(runtime, "host.screenshot", (p) => (typeof p.monitor === "number" ? { monitor: p.monitor } : {})),
     "host.reboot": hostRunner(runtime, "host.reboot", () => ({})),
     "host.shutdown": hostRunner(runtime, "host.shutdown", () => ({})),

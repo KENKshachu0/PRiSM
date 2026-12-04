@@ -34,7 +34,7 @@ import {
   type Asset,
 } from "./shared";
 
-const tableBtn = `${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`;
+const tableBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-[12.5px]`;
 
 function StatusPill({
   item,
@@ -48,25 +48,10 @@ function StatusPill({
     !archived && Boolean(item.expiresAt && Date.parse(item.expiresAt) <= Date.now());
   const pending =
     !archived && !expired && Boolean(item.activeAt && Date.parse(item.activeAt) > Date.now());
-  const tone = archived
-    ? "bg-ink/5 text-ink/50"
-    : expired
-      ? "bg-coral/10 text-coral"
-      : pending
-        ? "bg-amber-500/10 text-amber-700 dark:text-amber-400"
-        : "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400";
-  const dot = archived
-    ? "bg-ink/35"
-    : expired
-      ? "bg-coral"
-      : pending
-        ? "bg-amber-500"
-        : "bg-[#23815d] dark:bg-emerald-400";
+  const tone = archived ? "" : expired ? "is-fail" : pending ? "is-warn" : "is-ok";
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${tone}`}
-    >
-      <span className={`size-1.5 rounded-full ${dot}`} aria-hidden="true" />
+    <span className={`admin-badge ${tone}`}>
+      <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
       {label}
     </span>
   );
@@ -171,26 +156,13 @@ export function AssetsPage() {
     else setCode(true);
   }
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <h2 className="text-xl font-semibold">{t("资产与兑换")}</h2>
-        {canWrite && tab !== "store" && (
-          <button
-            data-tour="assets-create-btn"
-            className={primary}
-            onClick={startCreate}
-          >
-            <Plus size={16} />
-            {t(createLabel)}
-          </button>
-        )}
-      </header>
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="scroll-fade min-w-0 flex-1">
           <nav
             ref={tabRef}
             data-tour="assets-nav"
-            className="flex gap-1 overflow-x-auto border-b border-ink/10"
+            className="flex gap-1.5 overflow-x-auto py-0.5"
             aria-label={t("资产分类")}
           >
             {[
@@ -203,7 +175,8 @@ export function AssetsPage() {
             ].map(([key, label]) => (
               <button
                 key={key}
-                className={`focus-ring whitespace-nowrap border-b-2 px-4 py-3 text-sm ${tab === key ? "border-mint font-semibold text-ink" : "border-transparent text-ink/55 hover:text-ink"}`}
+                type="button"
+                className={`focus-ring admin-chip ${tab === key ? "is-active" : ""}`}
                 onClick={() => setTab(key!)}
                 aria-current={tab === key ? "page" : undefined}
               >
@@ -212,16 +185,30 @@ export function AssetsPage() {
             ))}
           </nav>
         </div>
-        {tab !== "codes" && tab !== "store" && tab !== "identities" && (
-          <label className="flex shrink-0 items-center gap-2 pb-1 text-sm">
-            <input
-              type="checkbox"
-              checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
-            />
-            {t("显示已归档")}
-          </label>
-        )}
+        <div className="flex shrink-0 flex-wrap items-center gap-3">
+          {tab !== "codes" && tab !== "store" && tab !== "identities" && (
+            <label className="flex shrink-0 cursor-pointer items-center gap-2 text-[13px] text-[var(--admin-text-2)]">
+              <input
+                type="checkbox"
+                role="switch"
+                className="admin-switch"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+              />
+              {t("显示已归档")}
+            </label>
+          )}
+          {canWrite && tab !== "store" && (
+            <button
+              data-tour="assets-create-btn"
+              className={primary}
+              onClick={startCreate}
+            >
+              <Plus size={15} />
+              {t(createLabel)}
+            </button>
+          )}
+        </div>
       </div>
       {tab === "assets" &&
         (!assets.data ? (
@@ -606,13 +593,15 @@ export function AssetsPage() {
                     ))}
                 </select>
               </Field>
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                <span>{t("数量可叠加（同一玩家可以持有多份）")}</span>
                 <input
                   name="stackable"
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   defaultChecked={editing.stackable}
                 />
-                {t("数量可叠加（同一玩家可以持有多份）")}
               </label>
               {editing.type === "pass" && (
                 <p className="text-sm leading-relaxed text-ink/60">{t("通行证可用于身份组匹配。有效期在「玩家 → 发放资产」中按玩家设置，不要通过资产定义的到期时间统一限制所有人的月卡。")}</p>
@@ -674,9 +663,11 @@ export function AssetsPage() {
                 defaultValue={effect.limitPerDay ?? ""}
               />
             </Field>
-            <label className="flex gap-2 text-sm">
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm">
               <input
                 type="checkbox"
+                role="switch"
+                className="admin-switch"
                 name="consumable"
                 defaultChecked={effect.consumable}
               />
@@ -820,9 +811,9 @@ function GiftForm({ assets, done }: { assets: Asset[]; done: () => void }) {
       <Field label="名称">
         <input className={input} name="name" required />
       </Field>
-      <label className="flex gap-2 text-sm">
-        <input type="checkbox" name="once" defaultChecked />
-        {t("每位玩家仅限一次")}
+      <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+        <span>{t("每位玩家仅限一次")}</span>
+        <input type="checkbox" role="switch" className="admin-switch" name="once" defaultChecked />
       </label>
       {grants.map((g, index) => (
         <div

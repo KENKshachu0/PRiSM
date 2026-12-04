@@ -11,17 +11,17 @@ import { PlanChangeLine, usersOfPlan, type PricingBindingsView, type PricingName
 import { money } from "./shared";
 
 const actionButton =
-  "focus-ring inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-ink/15 bg-panel px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-mint/40 hover:text-mint sm:min-h-8";
+  "focus-ring admin-btn-muted inline-flex min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1 text-xs transition-colors";
 const quietButton =
-  "focus-ring inline-flex min-h-9 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium text-ink/60 transition-colors hover:bg-ink/5 hover:text-ink sm:min-h-8";
+  "focus-ring inline-flex min-h-8 items-center justify-center gap-1 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-surface-press)] hover:text-[var(--admin-text)]";
 
 /** A titled block in the right pane. */
 function Block({ title, icon, aside, children }: { title: string; icon: ReactNode; aside?: ReactNode; children: ReactNode }) {
   return (
-    <section className="grid content-start gap-3 rounded-xl border border-ink/10 p-4">
+    <section className="grid content-start gap-3 rounded-2xl bg-[var(--admin-bg)] p-4">
       <div className="flex items-center gap-2">
-        <span className="text-ink/45" aria-hidden="true">{icon}</span>
-        <h4 className="text-sm font-semibold text-ink">{title}</h4>
+        <span className="text-[var(--admin-muted)]" aria-hidden="true">{icon}</span>
+        <h4 className="text-[14px] font-medium text-[var(--admin-text)]">{title}</h4>
         <span className="flex-1" />
         {aside}
       </div>

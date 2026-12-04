@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
-  Link,
-  NavLink,
   Navigate,
   useNavigate,
   useParams,
@@ -9,27 +7,23 @@ import {
 } from "react-router-dom";
 import {
   BarChart3,
+  ChevronDown,
   Compass,
   Cpu,
-  Gamepad2,
-  IdCard,
   LayoutDashboard,
-  Menu,
   Plus,
   Receipt,
   Settings,
   Shield,
   Store,
   Ticket,
-  UserRound,
   Users,
-  X,
   type LucideIcon,
 } from "lucide-react";
 import { Api, api, type Shop } from "../api";
 import { useI18n } from "../i18n";
+import { AdminShell } from "./AdminShell";
 import { useAuth } from "./AuthContext";
-import { PlayerAccountMenu } from "./PlayerAccountMenu";
 import { RequireLogin } from "./RequireLogin";
 import { shopApi } from "./BillingPages";
 import {
@@ -145,6 +139,8 @@ function MerchantShellLayout({
   shops = [],
   section,
   tabs = [],
+  timeZone,
+  cashierEnabled,
   create,
   children,
 }: {
@@ -152,203 +148,101 @@ function MerchantShellLayout({
   shops?: Shop[];
   section?: string;
   tabs?: MerchantTab[];
+  timeZone?: string;
+  cashierEnabled?: boolean;
   create?: () => void;
   children: ReactNode;
 }) {
   const { t } = useI18n();
-  const { user } = useAuth();
   const navigate = useNavigate();
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  useEffect(() => {
-    setMobileNavOpen(false);
-  }, [shop?.publicId, section]);
-
-  useEffect(() => {
-    if (!mobileNavOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileNavOpen(false);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [mobileNavOpen]);
+  const activeTab = tabs.find((tab) => tab.key === section);
+  const pageTitle = activeTab
+    ? t(activeTab.label)
+    : shop
+      ? shop.name
+      : t("店家");
 
   const shopSwitcher = shop && (
     <div className="flex min-w-0 items-center gap-1.5">
-      <select
-        aria-label={t("切换店铺")}
-        className="focus-ring min-w-0 flex-1 truncate rounded-lg border border-ink/15 bg-canvas/70 px-2.5 py-1.5 text-sm font-semibold text-ink"
-        value={shop.publicId}
-        onChange={(e) => navigate(`/merchant/${e.target.value}`)}
-      >
-        {shops.map((s) => (
-          <option value={s.publicId} key={s.id}>
-            {s.name}
-          </option>
-        ))}
-      </select>
+      <div className="relative min-w-0 flex-1">
+        <select
+          aria-label={t("切换店铺")}
+          className="focus-ring admin-shop-select w-full cursor-pointer appearance-none truncate pr-8"
+          value={shop.publicId}
+          onChange={(e) => navigate(`/merchant/${e.target.value}`)}
+        >
+          {shops.map((s) => (
+            <option value={s.publicId} key={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          size={15}
+          className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--admin-muted)]"
+          aria-hidden="true"
+        />
+      </div>
       {create && (
         <button
           type="button"
-          className="focus-ring grid size-8 shrink-0 place-items-center rounded-lg border border-ink/15 text-ink/65 transition-colors hover:bg-ink/5 hover:text-ink"
+          className="focus-ring admin-icon-btn !size-9 bg-[var(--admin-surface-hi)] hover:!bg-[var(--admin-surface-press)]"
           aria-label={t("新建店铺")}
           title={t("新建店铺")}
           onClick={create}
         >
-          <Plus size={15} />
+          <Plus size={16} />
         </button>
       )}
     </div>
   );
 
-  const merchantNav = shop && tabs.length > 0 ? (
-    <nav
-      aria-label={t("店家导航")}
-      className="flex-1 space-y-1 overflow-y-auto px-3 py-3"
-    >
-      {tabs.map(({ key, label, icon: Icon }) => (
-        <NavLink
-          key={key}
-          to={`/merchant/${shop.publicId}/${key}`}
-          aria-current={section === key ? "page" : undefined}
-          onClick={() => setMobileNavOpen(false)}
-          className={`focus-ring flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors ${
-            section === key
-              ? "bg-mint/10 font-semibold text-mint"
-              : "text-ink/70 hover:bg-ink/5 hover:text-ink"
-          }`}
-        >
-          <Icon size={17} className="shrink-0" aria-hidden="true" />
-          <span className="truncate">{t(label)}</span>
-        </NavLink>
-      ))}
-    </nav>
-  ) : null;
-
-  const siteLinks = (
-    <nav aria-label={t("主导航")} className="space-y-0.5">
-      <Link
-        to="/cards"
-        onClick={() => setMobileNavOpen(false)}
-        className="focus-ring flex items-center gap-2.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink/60 transition-colors hover:bg-ink/5 hover:text-ink"
-      >
-        <IdCard size={15} className="shrink-0" aria-hidden="true" />
-        <span>{t("卡片")}</span>
-      </Link>
-      {user?.role === "admin" && (
-        <Link
-          to="/admin"
-          onClick={() => setMobileNavOpen(false)}
-          className="focus-ring flex items-center gap-2.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink/60 transition-colors hover:bg-ink/5 hover:text-ink"
-        >
-          <Shield size={15} className="shrink-0" aria-hidden="true" />
-          <span>{t("管理")}</span>
-        </Link>
-      )}
-      {user && (
-        <Link
-          to="/settings"
-          onClick={() => setMobileNavOpen(false)}
-          className="focus-ring flex items-center gap-2.5 rounded-xl px-3 py-1.5 text-xs font-medium text-ink/60 transition-colors hover:bg-ink/5 hover:text-ink"
-        >
-          <UserRound size={15} className="shrink-0" aria-hidden="true" />
-          <span>{t("账号")}</span>
-        </Link>
-      )}
-    </nav>
-  );
+  const statusRows: Array<[string, string]> = shop
+    ? [
+        ["店铺编号", shop.publicId],
+        ...(timeZone ? ([["时区", timeZone]] as Array<[string, string]>) : []),
+        ...(cashierEnabled !== undefined
+          ? ([["模式", t(cashierEnabled ? "前台收银" : "自助计费")]] as Array<[string, string]>)
+          : []),
+      ]
+    : [];
 
   return (
-    <div className="min-h-dvh lg:flex">
-      {/* Desktop persistent left sidebar — replaces both global and merchant top bars. */}
-      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-ink/10 lg:bg-panel">
-        <div className="space-y-3 border-b border-ink/10 px-4 py-4">
-          <Link to="/" className="site-brand focus-ring w-fit">
-            <span className="grid size-8 place-items-center rounded-xl bg-mint text-white">
-              <Gamepad2 size={17} />
-            </span>
-            PRiSM
-          </Link>
-          {shopSwitcher}
-        </div>
-        {merchantNav ?? <div className="flex-1" />}
-        <div className="space-y-2 border-t border-ink/10 px-3 py-3">
-          {siteLinks}
-          {user && (
-            <div className="merchant-sidebar-account pt-1">
-              <PlayerAccountMenu />
-            </div>
-          )}
-        </div>
-      </aside>
-
-      {/* Mobile / tablet single compact top bar + slide-over navigation drawer. */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="merchant-mobile-bar sticky top-0 z-20 flex items-center gap-2 border-b border-ink/10 px-3 py-2 lg:hidden">
-          <button
-            type="button"
-            className="focus-ring grid size-9 shrink-0 place-items-center rounded-xl text-ink/75 hover:bg-ink/5 hover:text-ink"
-            aria-label={t("打开菜单")}
-            aria-expanded={mobileNavOpen}
-            onClick={() => setMobileNavOpen(true)}
-          >
-            <Menu size={19} aria-hidden="true" />
-          </button>
-          <div className="min-w-0 flex-1">
-            {shopSwitcher ?? (
-              <Link to="/" className="site-brand focus-ring w-fit">
-                <span className="grid size-7 place-items-center rounded-lg bg-mint text-white">
-                  <Gamepad2 size={15} />
-                </span>
-                PRiSM
-              </Link>
-            )}
-          </div>
-          {user && <PlayerAccountMenu />}
-        </header>
-
-        {mobileNavOpen && (
-          <>
-            <div
-              className="fixed inset-0 z-40 bg-black/40 lg:hidden"
-              aria-hidden="true"
-              onClick={() => setMobileNavOpen(false)}
-            />
-            <aside
-              aria-label={t("店家导航")}
-              className="fixed inset-y-0 left-0 z-50 flex w-64 max-w-[82vw] flex-col border-r border-ink/10 bg-panel shadow-xl lg:hidden"
-            >
-              <div className="flex items-center justify-between border-b border-ink/10 px-4 py-3.5">
-                <Link
-                  to="/"
-                  onClick={() => setMobileNavOpen(false)}
-                  className="site-brand focus-ring w-fit"
-                >
-                  <span className="grid size-8 place-items-center rounded-xl bg-mint text-white">
-                    <Gamepad2 size={17} />
-                  </span>
-                  PRiSM
-                </Link>
-                <button
-                  type="button"
-                  className="focus-ring grid size-8 place-items-center rounded-lg text-ink/60 hover:bg-ink/5 hover:text-ink"
-                  aria-label={t("关闭菜单")}
-                  onClick={() => setMobileNavOpen(false)}
-                >
-                  <X size={17} aria-hidden="true" />
-                </button>
-              </div>
-              {merchantNav ?? <div className="flex-1" />}
-              <div className="border-t border-ink/10 px-3 py-3">{siteLinks}</div>
-            </aside>
-          </>
-        )}
-
-        <div className="min-w-0 flex-1 px-4 py-4 sm:px-6 sm:py-5 lg:px-8 lg:py-6">
-          <div className="mx-auto w-full max-w-[1440px] min-w-0">{children}</div>
-        </div>
-      </div>
-    </div>
+    <AdminShell
+      title={pageTitle}
+      navLabel="店家导航"
+      navItems={
+        shop
+          ? tabs.map(({ key, label, icon }) => ({
+              key,
+              label,
+              icon,
+              to: `/merchant/${shop.publicId}/${key}`,
+              active: section === key,
+            }))
+          : []
+      }
+      sidebarHeaderExtra={shopSwitcher}
+      sidebarCollapsedHeaderExtra={
+        shop
+          ? (expand) => (
+              <button
+                type="button"
+                onClick={expand}
+                className="focus-ring admin-icon-btn bg-[var(--admin-surface-hi)]"
+                title={`${shop.name} · ${t("切换店铺")}`}
+                aria-label={t("切换店铺")}
+              >
+                <Store size={18} aria-hidden="true" />
+              </button>
+            )
+          : undefined
+      }
+      statusRows={statusRows}
+    >
+      {children}
+    </AdminShell>
   );
 }
 
@@ -505,6 +399,8 @@ function Workspace({
             shops={shops}
             section={section}
             tabs={tabs}
+            timeZone={state.timeZone}
+            cashierEnabled={state.cashierEnabled}
             create={create}
           >
             <div key={section}>
@@ -525,11 +421,11 @@ function Workspace({
               ) : section === "history" && canHistory ? (
                 <ReportsPage />
               ) : section === "settings" && canSettings ? (
-                <div className="mx-auto w-full max-w-5xl">
+                <div className="mx-auto w-full max-w-6xl">
                   <SettingsPage
                     shop={shop}
                     onShopSaved={async () => { await reload(); }}
-                    shopDetails={<section className="rounded-xl border border-ink/10 bg-panel p-5">
+                    shopDetails={<section className="admin-card p-6">
                       <ShopForm shop={shop} hideLocation onSaved={async () => { await reload(); }} />
                     </section>}
                     members={state.owner ? <StaffMembers shopId={shop.id} /> : null}
@@ -694,9 +590,9 @@ function ShopWizard({ done }: { done: (shop: Shop) => Promise<void> }) {
             {t("先用一条全天规则开张，之后可以在「计费」页按时段细调。")}
           </p>
           <BillingSetupFields value={setup} change={value => setSetup({ ...setup, ...value })} />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={setup.createBotToken} onChange={event => setSetup({ ...setup, createBotToken: event.target.checked })} />
-            {t("同时创建 Bot 接入凭据")}
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+            <span>{t("同时创建 Bot 接入凭据")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={setup.createBotToken} onChange={event => setSetup({ ...setup, createBotToken: event.target.checked })} />
           </label>
           <div className="flex justify-between gap-3">
             <button type="button" className={button} onClick={() => setStep(0)}>

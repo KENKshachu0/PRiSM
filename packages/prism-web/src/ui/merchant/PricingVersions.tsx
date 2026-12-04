@@ -263,7 +263,7 @@ export function VersionBar({
               <li className="flex shrink-0 items-center">
                 <button
                   type="button"
-                  className="focus-ring inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-dashed border-sky-500/45 bg-panel/60 px-3 py-2 text-xs font-medium text-sky-700 transition-colors hover:border-sky-500 hover:bg-sky-500/[0.07] dark:text-sky-300"
+                  className="focus-ring inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-dashed border-sky-500/45 bg-panel/60 px-3.5 py-2 text-xs font-medium text-sky-700 transition-colors hover:border-sky-500 hover:bg-sky-500/[0.07] dark:text-sky-300"
                   onClick={onAddFuture}
                 >
                   <Plus size={13} aria-hidden="true" />
@@ -279,7 +279,7 @@ export function VersionBar({
 }
 
 const bannerButton =
-  "focus-ring inline-flex min-h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-ink/15 bg-panel px-2.5 text-xs font-medium text-ink transition-colors hover:border-mint/40 hover:text-mint disabled:opacity-50";
+  "focus-ring admin-btn-muted inline-flex min-h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs transition-colors disabled:opacity-50";
 
 /** What a non-current version is, what it changed, and what can be done with it. */
 export function VersionBanner({

@@ -96,27 +96,21 @@ export function MapPicker({ latitude, longitude, onChange }: MapPickerProps) {
   };
 
   return (
-    <div className="shop-map overflow-hidden rounded border border-ink/10 bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ink/10 bg-panel/80 px-3 py-2 text-xs">
-        <div className="inline-flex rounded-md border border-ink/10 bg-surface p-0.5">
+    <div className="shop-map overflow-hidden rounded-2xl border border-[var(--admin-outline-soft,rgb(var(--color-ink)/0.1))] bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--admin-outline-soft,rgb(var(--color-ink)/0.1))] bg-[var(--admin-bg,var(--color-panel))] px-3 py-2 text-xs">
+        <div className="admin-segmented inline-flex" role="group" aria-label={t("地图源")}>
           <button
             type="button"
+            aria-pressed={provider === "amap"}
             onClick={() => handleSwitchProvider("amap")}
-            className={`rounded px-2.5 py-1 font-medium transition-colors ${
-              provider === "amap"
-                ? "bg-ink text-canvas shadow-xs"
-                : "text-ink/70 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1 !text-xs"
           >
             {t("高德 (国内)")}</button>
           <button
             type="button"
+            aria-pressed={provider === "osm"}
             onClick={() => handleSwitchProvider("osm")}
-            className={`rounded px-2.5 py-1 font-medium transition-colors ${
-              provider === "osm"
-                ? "bg-ink text-canvas shadow-xs"
-                : "text-ink/70 hover:text-ink"
-            }`}
+            className="focus-ring admin-seg-btn !px-3 !py-1 !text-xs"
           >
             {t("Carto (国际)")}</button>
         </div>
@@ -126,7 +120,7 @@ export function MapPicker({ latitude, longitude, onChange }: MapPickerProps) {
             <button
               type="button"
               onClick={handleCenterMarker}
-              className="focus-ring inline-flex items-center rounded border border-ink/15 bg-surface px-2 py-1 text-ink/70 hover:bg-ink/5 hover:text-ink"
+              className="focus-ring admin-btn-muted inline-flex items-center rounded-full px-3 py-1 text-xs transition-colors"
               title={t("将地图视角移动到当前标记点")}
             >
               {t("居中标记")}</button>
@@ -135,7 +129,7 @@ export function MapPicker({ latitude, longitude, onChange }: MapPickerProps) {
             type="button"
             onClick={handleLocate}
             disabled={locating}
-            className="focus-ring inline-flex items-center gap-1.5 rounded border border-ink/15 bg-surface px-2.5 py-1 font-medium text-ink hover:bg-ink/5 disabled:opacity-50"
+            className="focus-ring admin-btn-muted inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors disabled:opacity-50"
             title={t("获取当前 GPS 定位并填入")}
           >
             {locating ? <Loader2 size={13} className="animate-spin" /> : <LocateFixed size={13} />}

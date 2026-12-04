@@ -13,6 +13,7 @@ import {
   hostCommandSchema,
   launcherProgramSchema,
   launcherRootSchema,
+  launcherUpdateSourceSchema,
   programNameSchema,
 } from "../../hardware/node-protocol.js";
 import { vkFromKeyText } from "@prism/core";
@@ -556,6 +557,7 @@ merchantResourceRouter.get("/machines/:id/host", async (c) => {
       default: host.defaultProgram,
       programs: host.programs,
       ...(host.allowedRoots?.length ? { allowedRoots: host.allowedRoots } : {}),
+      ...(host.updateSource ? { updateSource: host.updateSource } : {}),
     },
   });
 });
@@ -566,6 +568,7 @@ const hostConfigPutSchema = z.object({
   defaultProgram: programNameSchema.nullable().optional(),
   programs: z.array(launcherProgramSchema).max(64),
   allowedRoots: z.array(launcherRootSchema).max(32).optional(),
+  updateSource: launcherUpdateSourceSchema.nullable().optional(),
 });
 
 merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
@@ -583,11 +586,17 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
       ? parsed.data.default
       : existing?.defaultProgram ?? null;
   const allowedRoots = parsed.data.allowedRoots !== undefined ? parsed.data.allowedRoots : existing?.allowedRoots;
+  const updateSource = parsed.data.updateSource === null
+    ? undefined
+    : parsed.data.updateSource !== undefined
+      ? parsed.data.updateSource
+      : existing?.updateSource;
   const nextHost = capabilities.host.config.safeParse({
     nodeId,
     defaultProgram,
     programs: parsed.data.programs,
     ...(allowedRoots !== undefined ? { allowedRoots } : {}),
+    ...(updateSource !== undefined ? { updateSource } : {}),
   });
   if (!nextHost.success) jsonError(422, "默认程序必须存在于程序列表中且程序名必须唯一", "INVALID_HOST_CONFIG");
   if (!await programGroupsExist(c.env.DB, shopId, nextHost.data.programs)) jsonError(422, "所选身份组不存在", "IDENTITY_GROUP_NOT_FOUND");
@@ -700,6 +709,22 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
       }
     }
   }
+  if (cmd.action === "update.apply") {
+    if (Boolean(cmd.path) === Boolean(cmd.url)) {
+      jsonError(422, "请提供本地路径或 HTTPS 下载链接", "INVALID_HOST_COMMAND");
+    }
+    if (cmd.url) {
+      let parsedUrl: URL | null = null;
+      try {
+        parsedUrl = new URL(cmd.url);
+      } catch {
+        parsedUrl = null;
+      }
+      if (!parsedUrl || parsedUrl.protocol !== "https:") {
+        jsonError(422, "仅支持 HTTPS 下载链接", "INVALID_HOST_COMMAND");
+      }
+    }
+  }
   const action = `host.${cmd.action}` as
     | "host.stop"
     | "host.switch"
@@ -710,6 +735,7 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.tasks.retry"
     | "host.maintenance.set"
     | "host.update.check"
+    | "host.update.apply"
     | "host.screenshot"
     | "host.reboot"
     | "host.shutdown"
@@ -795,6 +821,18 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
       break;
     case "maintenance.set":
       payload = { enabled: cmd.enabled };
+      break;
+    case "update.apply":
+      payload = {
+        mode: cmd.path ? "path" : "url",
+        ...(cmd.path ? { path: cmd.path } : {}),
+        ...(cmd.force ? { force: true } : {}),
+      };
+      transient = {
+        ...(cmd.url ? { url: cmd.url } : {}),
+        ...(cmd.sha256 ? { sha256: cmd.sha256 } : {}),
+        ...(cmd.signature ? { signature: cmd.signature } : {}),
+      };
       break;
     case "download.status":
       payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
@@ -1030,6 +1068,7 @@ const machineInput = z.object({
     default: programNameSchema.nullable().optional(),
     programs: z.array(launcherProgramSchema).max(64).default([]),
     allowedRoots: z.array(launcherRootSchema).max(32).optional(),
+    updateSource: launcherUpdateSourceSchema.nullable().optional(),
   }).nullable().optional(),
   rotateHostToken: z.boolean().optional(),
   /** Hardware-agnostic IoT controller capability (`iot`) — auto-owns a 1:1 `iot` node. */
@@ -1335,11 +1374,17 @@ async function nextCapabilities(
         ? body.host.default
         : hostBefore?.defaultProgram ?? null;
     const allowedRoots = body.host?.allowedRoots !== undefined ? body.host.allowedRoots : hostBefore?.allowedRoots;
+    const updateSource = body.host?.updateSource === null
+      ? undefined
+      : body.host?.updateSource !== undefined
+        ? body.host.updateSource
+        : hostBefore?.updateSource;
     const parsedHost = capabilities.host.config.safeParse({
       nodeId,
       defaultProgram,
       programs,
       ...(allowedRoots !== undefined ? { allowedRoots } : {}),
+      ...(updateSource !== undefined ? { updateSource } : {}),
     });
     if (!parsedHost.success) jsonError(422, "主机启动配置无效", "INVALID_HOST_CONFIG");
     if (!await programGroupsExist(c.env.DB, shopId, parsedHost.data.programs)) jsonError(422, "所选身份组不存在", "IDENTITY_GROUP_NOT_FOUND");

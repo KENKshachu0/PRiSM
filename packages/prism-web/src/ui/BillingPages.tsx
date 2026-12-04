@@ -241,10 +241,13 @@ export function BillingSettings({
                 </Link>
               </p>
               <div data-tour="settings-billing-cashier" className="grid gap-4">
-                <label className="grid gap-2">
-                  <span className="flex items-center gap-3">
+                <label className="grid cursor-pointer gap-2">
+                  <span className="flex items-center justify-between gap-3">
+                    <span className="font-medium">{t("启用前台收银")}</span>
                     <input
                       type="checkbox"
+                      role="switch"
+                      className="admin-switch"
                       checked={settings.cashierEnabled}
                       onChange={(e) =>
                         setSettings({
@@ -253,9 +256,8 @@ export function BillingSettings({
                         })
                       }
                     />
-                    {t("启用前台收银")}
                   </span>
-                  <span className="pl-7 text-sm leading-relaxed text-ink/60">
+                  <span className="text-sm leading-relaxed text-ink/60">
                     {t(
                       "默认关闭。开启后，在「在店」页面连接读卡器，使用卡片昵称档案计时并现场收款。关闭前须结清前台账单。",
                     )}

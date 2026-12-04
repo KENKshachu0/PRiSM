@@ -164,19 +164,18 @@ export function SettingsPage({
   }
   if (!group) return null;
   return (
-    <div className="grid gap-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <h2 className="text-xl font-semibold">{t("店铺设置")}</h2>
-        {owner && guide && (
+    <div className="grid gap-4">
+      {owner && guide && (
+        <div className="flex justify-end">
           <Link
-            className="text-sm text-ink/60 underline hover:text-ink"
+            className={button}
             to={`/merchant/${segment(shopCode)}/guide`}
           >
             {t("开店指引")}
           </Link>
-        )}
-      </header>
-      <div className="grid gap-5 lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-8">
+        </div>
+      )}
+      <div className="grid gap-5 lg:grid-cols-[12.5rem_minmax(0,1fr)] lg:gap-7">
         <nav
           aria-label={t("设置分类")}
           className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:self-start"
@@ -184,28 +183,29 @@ export function SettingsPage({
           {visibleGroups.map((item) => {
             const next = new URLSearchParams(params);
             next.set("group", item.id);
+            const active = group.id === item.id;
             return (
               <Link
                 key={item.id}
                 to={`?${next}`}
-                aria-current={group.id === item.id ? "page" : undefined}
-                className={`focus-ring flex shrink-0 items-center gap-2 rounded-lg px-3 py-3 text-sm ${group.id === item.id ? "bg-mint/10 font-semibold text-ink" : "text-ink/60 hover:bg-ink/5 hover:text-ink"}`}
+                aria-current={active ? "page" : undefined}
+                className={`focus-ring admin-nav-item shrink-0 !py-2.5 !text-[13.5px] ${active ? "is-active" : ""}`}
               >
-                <item.icon size={18} aria-hidden="true" />
+                <item.icon size={17} aria-hidden="true" />
                 {t(item.label)}
               </Link>
             );
           })}
         </nav>
-        <div className="min-w-0 space-y-5">
-          <header>
-            <h3 className="text-lg font-semibold">{t(group.label)}</h3>
-            <p className="mt-1 text-sm leading-relaxed text-ink/60">
+        <div className="min-w-0 space-y-4">
+          <header className="pb-1">
+            <h2 className="text-[16px] font-medium text-[var(--admin-text)]">{t(group.label)}</h2>
+            <p className="mt-1 text-[13px] leading-relaxed text-[var(--admin-muted)]">
               {t(group.description)}
             </p>
           </header>
           {notice === group.id && (
-            <p role="status" className="text-sm text-mint">
+            <p role="status" className="admin-badge is-ok">
               {t("已保存")}
             </p>
           )}
@@ -441,19 +441,20 @@ function PrivacyModeSettings({
         done={() => {}}
         submit={() => onSave(checked)}
       >
-        <label className="flex items-start gap-3 text-sm">
-          <input
-            type="checkbox"
-            className="mt-0.5 size-4 accent-[var(--color-mint)]"
-            checked={checked}
-            onChange={(event) => setChecked(event.target.checked)}
-          />
+        <label className="flex cursor-pointer items-start justify-between gap-4 text-sm">
           <span className="grid gap-1">
             <span className="font-medium">{t("允许玩家开启隐私模式")}</span>
             <span className="text-xs leading-relaxed text-ink/55">
               {t("开启后，玩家可在个人「选项」中开启隐私模式，机器人在未开启「忽略玩家隐私模式」的群播报和查人列表中将隐藏其昵称。关闭时，所有玩家的隐私模式均不生效。")}
             </span>
           </span>
+          <input
+            type="checkbox"
+            role="switch"
+            className="admin-switch mt-0.5"
+            checked={checked}
+            onChange={(event) => setChecked(event.target.checked)}
+          />
         </label>
       </ActionForm>
     </section>

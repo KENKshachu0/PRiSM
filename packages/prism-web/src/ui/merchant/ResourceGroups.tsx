@@ -185,9 +185,9 @@ export function ResourceGroupEditor({ group, done }: { group?: ResourceGroup; do
         </div>
       </section>
       {group && (
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-          {t("启用")}
+        <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+          <span>{t("启用")}</span>
+          <input type="checkbox" role="switch" className="admin-switch" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         </label>
       )}
       {error && <p role="alert" className="text-sm text-coral">{error}</p>}

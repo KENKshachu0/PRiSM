@@ -255,6 +255,7 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   programs: "游戏程序",
   defaultProgram: "默认程序",
   allowedRoots: "允许目录",
+  updateSource: "更新下载源",
   buttons: "按键",
   entityId: "实体",
   connectionId: "连接",

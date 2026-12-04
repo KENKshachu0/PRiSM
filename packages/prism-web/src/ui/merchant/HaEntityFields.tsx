@@ -197,7 +197,7 @@ function LiveStateStatus({ shopId, connection, reload }: { shopId: string; conne
             value={adminToken}
             onChange={(e) => setAdminToken(e.target.value)}
           />
-          <button type="button" className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs shrink-0`} disabled={busy} onClick={() => void retry()}>
+          <button type="button" className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs shrink-0`} disabled={busy} onClick={() => void retry()}>
             {t(connection.readAccess === "failed" && !adminToken ? "重试" : "启用")}
           </button>
         </div>

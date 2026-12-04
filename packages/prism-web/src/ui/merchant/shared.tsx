@@ -52,13 +52,18 @@ export const MerchantContext = createContext<MerchantContextValue>({
 });
 export const useMerchant = () => useContext(MerchantContext);
 export const button =
-  "focus-ring inline-flex whitespace-nowrap min-h-11 items-center justify-center gap-2 rounded-xl border border-ink/20 px-4 py-2 text-sm font-medium transition-colors hover:bg-ink/5 disabled:opacity-50";
-/** A borderless button for dense rows, where a full outline reads as a primary action. */
+  "focus-ring admin-btn-muted inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
+/** A borderless button for dense rows, where a full fill reads as a primary action. */
 export const buttonQuiet =
-  "focus-ring inline-flex whitespace-nowrap items-center gap-1.5 rounded-lg border border-transparent text-sm text-ink/65 transition-colors hover:bg-ink/5 hover:text-ink disabled:opacity-50";
-export const primary = `${button} border-transparent bg-primary text-primary-foreground hover:opacity-90`;
+  "focus-ring inline-flex whitespace-nowrap items-center gap-1.5 rounded-full border border-transparent px-3 py-1.5 text-[13px] text-[var(--admin-muted,rgb(var(--color-ink)/0.65))] transition-colors hover:bg-[var(--admin-surface-press,rgb(var(--color-ink)/0.06))] hover:text-[var(--admin-text,rgb(var(--color-ink)))] disabled:opacity-40";
+export const primary =
+  "focus-ring admin-btn-primary inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
+export const buttonSolid =
+  "focus-ring admin-btn-solid inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
+export const buttonDanger =
+  "focus-ring admin-btn-danger inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
 export const input =
-  "focus-ring min-h-11 w-full rounded-lg border border-ink/20 bg-panel px-3 py-2 text-sm font-normal disabled:opacity-60";
+  "focus-ring admin-input min-h-10 w-full px-3 py-2 text-[13.5px] font-normal disabled:opacity-55";
 export const money = (value: number | null | undefined) =>
   value == null
     ? "—"
@@ -146,7 +151,7 @@ export function Field({
 }) {
   const { t } = useI18n();
   return (
-    <label className="grid min-w-0 gap-2 text-sm font-medium">
+    <label className="grid min-w-0 gap-1.5 text-[12.5px] font-medium text-[var(--admin-text-2,rgb(var(--color-ink)/0.8))]">
       {t(label)}
       {unit ? (
         <span className="relative block [&>input]:pr-16">
@@ -210,14 +215,14 @@ export function Modal({
     <dialog
       ref={ref}
       onCancel={event => { if (dismissDisabled) event.preventDefault(); else close(); }}
-      className={`m-auto max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl bg-panel p-0 text-ink transition-[max-width] duration-150 backdrop:bg-black/35 ${xl ? "max-w-7xl" : lg ? "max-w-4xl" : wide ? "max-w-2xl" : "max-w-xl"}`}
+      className={`admin-modal m-auto max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto p-0 text-ink transition-[max-width] duration-150 ${xl ? "max-w-7xl" : lg ? "max-w-4xl" : wide ? "max-w-2xl" : "max-w-xl"}`}
       aria-label={t(title)}
     >
-      <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-ink/10 bg-panel px-5 py-4">
-        <h2 className="text-lg font-semibold">{t(title)}</h2>
+      <header className="admin-modal-header sticky top-0 z-10 flex items-center justify-between gap-4 px-6 py-4">
+        <h2 className="text-[17px] font-medium tracking-[-0.01em]">{t(title)}</h2>
         <button
           type="button"
-          className={button}
+          className="admin-icon-btn -mr-2"
           onClick={close}
           disabled={dismissDisabled}
           aria-label={t("关闭")}
@@ -226,7 +231,7 @@ export function Modal({
         </button>
       </header>
       <TourModalBanner />
-      <div className="p-5">{children}</div>
+      <div className="p-6">{children}</div>
     </dialog>
   );
 }
@@ -301,7 +306,7 @@ export function ActionForm({
         <div
           className={
             sticky
-              ? "sticky bottom-0 -mx-5 -mb-5 mt-1 border-t border-ink/10 bg-panel px-5 py-4"
+              ? "sticky bottom-0 -mx-6 -mb-6 mt-2 border-t border-[var(--admin-outline-soft,rgb(var(--color-ink)/0.1))] bg-panel px-6 py-4"
               : undefined
           }
         >
@@ -327,23 +332,21 @@ export function Table({
 }) {
   const { t } = useI18n();
   return (
-    <div className="overflow-x-auto rounded-2xl border border-ink/10 bg-panel">
-      <table className="w-full min-w-[34rem] text-left text-sm tabular-nums">
-        <thead className="border-b border-ink/10 bg-ink/[0.02] text-xs text-ink/60">
+    <div className="admin-table-wrap">
+      <table className="admin-table min-w-[34rem]">
+        <thead>
           <tr>
             {headers.map((h) => (
-              <th key={h} className="whitespace-nowrap px-4 py-3 font-medium">
-                {t(h)}
-              </th>
+              <th key={h}>{t(h)}</th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-ink/10">{children}</tbody>
+        <tbody>{children}</tbody>
       </table>
     </div>
   );
 }
-export const cell = "px-4 py-3.5 align-middle";
+export const cell = "px-4 py-3 align-middle";
 /** Copy with visible feedback; `failed` keeps the value selectable when denied. */
 export function useCopy() {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");

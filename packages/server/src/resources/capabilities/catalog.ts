@@ -16,7 +16,12 @@
  */
 import { z } from "zod";
 import { botReplyTemplateError, isAnnouncementKey, isShopAnnouncementSource } from "@prism/core";
-import { launcherProgramSchema, launcherRootSchema, programNameSchema } from "../../hardware/node-protocol.js";
+import {
+  launcherProgramSchema,
+  launcherRootSchema,
+  launcherUpdateSourceSchema,
+  programNameSchema,
+} from "../../hardware/node-protocol.js";
 
 export const botReplyTemplatesSchema = z.record(z.string(), z.string()).superRefine((templates, ctx) => {
   for (const [key, text] of Object.entries(templates)) {
@@ -60,6 +65,7 @@ export type ActionName =
   | "host.tasks.retry"
   | "host.maintenance.set"
   | "host.update.check"
+  | "host.update.apply"
   | "host.screenshot"
   | "host.reboot"
   | "host.shutdown"
@@ -259,6 +265,7 @@ const hostConfig = z.object({
   defaultProgram: programNameSchema.nullable().default(null),
   programs: z.array(launcherProgramSchema).max(64).default([]),
   allowedRoots: z.array(launcherRootSchema).max(32).optional(),
+  updateSource: launcherUpdateSourceSchema.optional(),
 }).refine(
   (cfg) =>
     new Set(cfg.programs.map((p) => p.name)).size === cfg.programs.length &&
@@ -484,6 +491,7 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.tasks.retry": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.maintenance.set": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.update.check": { countsAsPlay: false, staffOnly: true },
+    "host.update.apply": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.screenshot": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.reboot": { countsAsPlay: false, staffOnly: true },
     "host.shutdown": { countsAsPlay: false, staffOnly: true },

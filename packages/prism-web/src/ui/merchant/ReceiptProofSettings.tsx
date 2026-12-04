@@ -56,7 +56,7 @@ export function ReceiptProofSettings() {
     </header>
     <div className="py-5">
       <ActionForm label="保存审核设置" done={() => { setSaved(true); setResult(null); current.reload(); }} submit={() => request("model/receipt-settings", "PUT", { ...(modelConfigured || enabled ? { enabled } : {}), keywords: cleanKeywords(keywords) })}>
-        <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-1 size-4 accent-[var(--color-mint)]" checked={enabled} disabled={!modelConfigured && !enabled} onChange={e => { setEnabled(e.target.checked); setSaved(false); }} /><span><span className="block font-medium">{t("启用模型审核")}</span><span className="mt-1 block text-xs leading-relaxed text-ink/55">{t("检查金额、支付时间、订单号与时间是否匹配、收款方、订单重复及可见篡改迹象；模型带有 SynthID 检测工具时一并检测 AI 生成水印。")}</span></span></label>
+        <label className="flex cursor-pointer items-start justify-between gap-4 text-sm"><span><span className="block font-medium">{t("启用模型审核")}</span><span className="mt-1 block text-xs leading-relaxed text-ink/55">{t("检查金额、支付时间、订单号与时间是否匹配、收款方、订单重复及可见篡改迹象；模型带有 SynthID 检测工具时一并检测 AI 生成水印。")}</span></span><input type="checkbox" role="switch" className="admin-switch mt-0.5" checked={enabled} disabled={!modelConfigured && !enabled} onChange={e => { setEnabled(e.target.checked); setSaved(false); }} /></label>
         {!modelConfigured && <p className="text-sm text-coral">{t("请先保存大模型连接")}</p>}
         <div className="mt-1 border-t border-ink/10 pt-4">
           <h4 className="text-sm font-medium">{t("收款方关键词")}</h4>

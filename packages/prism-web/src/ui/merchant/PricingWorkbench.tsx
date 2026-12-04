@@ -66,7 +66,7 @@ type BindingKey = `${BindingSection}:${string}`;
 type Snapshot = { configs: Pricing[]; bindings: PricingBindingsView | null };
 
 const listAction =
-  "focus-ring inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-mint/25 bg-mint/10 px-2.5 text-xs font-medium text-mint transition-colors hover:bg-mint/15";
+  "focus-ring admin-btn-primary inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-full px-3.5 py-1 text-xs transition-colors";
 
 /** Oldest first, so a save neither moves a rule nor changes its color, which follows its place. */
 const byAge = (plans: Pricing[]) =>
@@ -497,8 +497,10 @@ export function PricingPage() {
   };
 
   const rowClass = (selected: boolean) =>
-    `focus-ring flex w-full min-w-0 items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
-      selected ? "bg-mint/[0.08] ring-1 ring-mint/25" : "hover:bg-ink/[0.03]"
+    `focus-ring flex w-full min-w-0 items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-colors ${
+      selected
+        ? "bg-[var(--admin-nav-on)] text-[var(--admin-nav-on-fg)] font-medium"
+        : "hover:bg-[var(--admin-surface-hi)]"
     }`;
   const markTag = (mark: "new" | "changed" | "archived" | undefined) =>
     mark && (
@@ -531,7 +533,7 @@ export function PricingPage() {
     <div className="grid gap-3">
       {/* One workbench, sized to fill the desktop viewport without outer scroll:
           the list on the left and the detail/editor on the right each scroll. */}
-      <div data-tour="pricing-workbench" className="flex flex-col overflow-hidden rounded-2xl border border-ink/10 bg-panel shadow-soft lg:h-[calc(100dvh-8.75rem)] lg:min-h-[36rem]">
+      <div data-tour="pricing-workbench" className="admin-card flex flex-col overflow-hidden lg:h-[calc(100dvh-6.25rem)] lg:min-h-[36rem]">
         <VersionBar
           model={changes}
           selected={shown}
@@ -576,7 +578,7 @@ export function PricingPage() {
             <span className="flex-1" />
             <button
               type="button"
-              className="focus-ring inline-flex min-h-8 items-center rounded-lg px-2.5 text-xs font-medium text-ink/65 transition-colors hover:bg-ink/5 hover:text-ink disabled:opacity-50"
+              className="focus-ring inline-flex min-h-8 items-center rounded-full px-3 text-xs font-medium text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-surface-press)] hover:text-[var(--admin-text)] disabled:opacity-50"
               disabled={busy}
               onClick={discardDraft}
             >
@@ -584,7 +586,7 @@ export function PricingPage() {
             </button>
             <button
               type="button"
-              className="focus-ring inline-flex min-h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs`}
               disabled={busy || Boolean(edit)}
               title={edit ? t("请先完成当前方案的编辑") : undefined}
               onClick={commitDraft}
@@ -598,10 +600,10 @@ export function PricingPage() {
         {!working ? (
           <div className="p-5"><State error={detail.error || resource.error} /></div>
         ) : (
-          <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(17rem,21rem)_minmax(0,1fr)] lg:divide-x lg:divide-ink/10">
-            <div className="flex min-h-0 flex-col border-b border-ink/10 lg:border-b-0">
-              <div className="shrink-0 border-b border-ink/10 p-2">
-                <div className="grid grid-cols-2 gap-1 rounded-xl bg-ink/[0.04] p-1" role="tablist" aria-label={t("计费计划")}>
+          <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(17rem,21rem)_minmax(0,1fr)] lg:divide-x lg:divide-[var(--admin-outline-soft)]">
+            <div className="flex min-h-0 flex-col border-b border-[var(--admin-outline-soft)] lg:border-b-0">
+              <div className="shrink-0 border-b border-[var(--admin-outline-soft)] p-2.5">
+                <div className="admin-segmented grid grid-cols-2" role="tablist" aria-label={t("计费计划")}>
                   {([["plans", "方案", rows.length], ["bindings", "资源计费", Object.keys(bindings?.groups ?? {}).length]] as const).map(([key, label, count]) => (
                     <button
                       key={key}
@@ -609,16 +611,14 @@ export function PricingPage() {
                       role="tab"
                       data-tour={key === "plans" ? "pricing-tab-plans" : "pricing-tab-bindings"}
                       aria-selected={tab === key}
-                      className={`focus-ring inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[13px] font-medium transition-colors ${
-                        tab === key ? "bg-panel text-ink shadow-sm" : "text-ink/55 hover:text-ink"
-                      }`}
+                      className="focus-ring admin-seg-btn justify-center !py-1.5 !text-[13px]"
                       onClick={() => leaveEditor(() => {
                         setTab(key);
                         if (pick?.kind === "simulator") setPick(null);
                       })}
                     >
                       {t(label)}
-                      <span className="text-[11px] tabular-nums opacity-60">{count}</span>
+                      <span className="text-[11px] tabular-nums opacity-70">{count}</span>
                     </button>
                   ))}
                 </div>
