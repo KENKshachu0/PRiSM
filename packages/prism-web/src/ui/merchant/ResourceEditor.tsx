@@ -348,9 +348,11 @@ export function ResourceEditor({
   const [overrideId, setOverrideId] = useState(value?.pricingConfigOverrideId ?? "");
   const { groups } = useResourceGroups(shopId);
   const billablePlans = useBillablePlans(shopCode);
-  const groupPlanId = groups?.find((group) => group.id === groupId)?.defaultPricingConfigId ?? null;
+  const pickedGroup = groups?.find((group) => group.id === groupId);
+  const groupPlanId = pickedGroup?.defaultPricingConfigId ?? null;
   const groupPlanName = groupPlanId ? billablePlans.find((plan) => plan.id === groupPlanId)?.name ?? null : null;
-  const billed = !!overrideId || !!groupPlanId;
+  // A group with no fallback plan still bills when an identity rule names one, as the server counts it.
+  const billed = !!overrideId || !!groupPlanId || !!pickedGroup?.identityPricingRules?.some((rule) => !!rule.pricingConfigId);
 
   const [issued, setIssued] = useState<IssuedCredential | null>(null);
   const [live, setLive] = useState<Resource | null>(value ?? null);

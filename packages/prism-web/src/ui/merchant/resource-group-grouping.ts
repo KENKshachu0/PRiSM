@@ -51,6 +51,7 @@ export function groupResourcesByGroup<T extends Pick<Resource, "id" | "name" | "
 export type EffectiveResourcePlan<P extends { id: string; name: string }> =
   | { kind: "override"; planId: string; plan: P | null }
   | { kind: "group"; planId: string; plan: P | null; groupDisabled: boolean }
+  | { kind: "identity"; groupDisabled: boolean }
   | { kind: "free"; groupDisabled: boolean };
 
 /**
@@ -59,7 +60,7 @@ export type EffectiveResourcePlan<P extends { id: string; name: string }> =
  */
 export function effectiveResourcePlan<P extends { id: string; name: string }>(
   resource: Pick<Resource, "pricingConfigOverrideId">,
-  group: Pick<ResourceGroup, "enabled" | "defaultPricingConfigId"> | null,
+  group: Pick<ResourceGroup, "enabled" | "defaultPricingConfigId" | "identityPricingRules"> | null,
   plans: readonly P[],
 ): EffectiveResourcePlan<P> {
   const findPlan = (id: string) => plans.find((plan) => plan.id === id) ?? null;
@@ -77,6 +78,10 @@ export function effectiveResourcePlan<P extends { id: string; name: string }>(
       plan: findPlan(group.defaultPricingConfigId),
       groupDisabled: !group.enabled,
     };
+  }
+  // No fallback plan, but an identity rule names one: it bills by who the player is, so there is no single plan to show.
+  if (group?.identityPricingRules?.some((rule) => !!rule.pricingConfigId)) {
+    return { kind: "identity", groupDisabled: !group.enabled };
   }
   return { kind: "free", groupDisabled: group ? !group.enabled : false };
 }

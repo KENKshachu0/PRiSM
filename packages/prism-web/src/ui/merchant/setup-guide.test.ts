@@ -277,6 +277,16 @@ describe("setup guide", () => {
     expect(shopBills([free], [machine({ pricingConfigOverrideId: "vip" })])).toBe(true);
   });
 
+  it("counts a group that bills only through an identity rule, as the server does", () => {
+    const byIdentity = { id: "default", defaultPricingConfigId: null, enabled: true, identityPricingRules: [{ identityGroupIds: ["vip"], pricingConfigId: "p1" }] };
+    const freeRuleOnly = { id: "default", defaultPricingConfigId: null, enabled: true, identityPricingRules: [{ identityGroupIds: ["vip"], pricingConfigId: null }] };
+    expect(shopBills([byIdentity], [])).toBe(true);
+    expect(shopBills([freeRuleOnly], [])).toBe(false);
+    expect(resourceBilled(machine(), [byIdentity])).toBe(true);
+    expect(resourceBilled(machine(), [freeRuleOnly])).toBe(false);
+    expect(resourceBilled(machine(), [{ ...byIdentity, enabled: false }])).toBe(false);
+  });
+
   it("completes a configured self-service shop once someone has played", () => {
     const status = setupStatus(signals({
       billing: true, settings: settings({ billingConfiguration: ready }),

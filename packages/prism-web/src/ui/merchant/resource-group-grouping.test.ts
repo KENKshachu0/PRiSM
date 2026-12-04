@@ -106,6 +106,18 @@ describe("effectiveResourcePlan", () => {
       groupDisabled: false,
     });
   });
+
+  it("bills by identity when the group has no fallback plan but an identity rule names one", () => {
+    const group = makeGroup({ identityPricingRules: [{ identityGroupIds: ["vip"], pricingConfigId: "p2" }] });
+    expect(effectiveResourcePlan(makeResource(), group, plans)).toEqual({ kind: "identity", groupDisabled: false });
+    expect(effectiveResourcePlan(makeResource(), { ...group, enabled: false }, plans)).toEqual({ kind: "identity", groupDisabled: true });
+    // A free rule alone (no plan) does not make the group bill.
+    const freeRule = makeGroup({ identityPricingRules: [{ identityGroupIds: ["vip"], pricingConfigId: null }] });
+    expect(effectiveResourcePlan(makeResource(), freeRule, plans)).toEqual({ kind: "free", groupDisabled: false });
+    // The fallback plan still leads, and the resource's own plan still replaces both.
+    expect(effectiveResourcePlan(makeResource(), { ...group, defaultPricingConfigId: "p1" }, plans).kind).toBe("group");
+    expect(effectiveResourcePlan(makeResource({ pricingConfigOverrideId: "p1" }), group, plans).kind).toBe("override");
+  });
 });
 
 describe("buildPricingBindingTree", () => {

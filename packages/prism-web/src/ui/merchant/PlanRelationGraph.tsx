@@ -76,7 +76,9 @@ export function PlanRelationGraph({
 
   if (layout.live.length < 2) return null;
   const startedBy = (planId: string) =>
-    groups.filter((group) => group.defaultPricingConfigId === planId).map((group) => t(group.name));
+    groups
+      .filter((group) => group.defaultPricingConfigId === planId || !!group.identityPricingRules?.some((rule) => rule.pricingConfigId === planId))
+      .map((group) => t(group.name));
   const center = (id: string) => {
     const p = layout.position.get(id)!;
     return { x: p.x + NODE_W / 2, y: p.y + NODE_H / 2 };

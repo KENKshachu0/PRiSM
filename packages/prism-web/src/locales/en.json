@@ -1830,6 +1830,7 @@
   "所属资源组": "Resource group",
   "跟随资源组（{plan}）": "Follow the group ({plan})",
   "跟随资源组（资源组未设置方案）": "Follow the group (the group has no plan)",
+  "跟随资源组（按身份计费）": "Follow the group (billed by identity)",
   "默认": "Default",
   "暂时无法使用": "Not available right now",
   "资源组": "Resource group",

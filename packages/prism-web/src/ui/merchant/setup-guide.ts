@@ -32,24 +32,38 @@ export const operatingMode = (
 ): OperatingMode =>
   !input.billing ? "devices" : input.cashierEnabled ? "desk" : "self";
 
+type PricingRuleLike = { pricingConfigId: string | null };
+
 export type SetupResourceGroup = {
   id: string;
   defaultPricingConfigId: string | null;
+  identityPricingRules?: readonly PricingRuleLike[];
   enabled?: boolean;
 };
 
 /**
+ * Whether a resource group bills: it has a fallback plan, or an identity rule
+ * that names a plan. The server counts it the same way (`resourceBilledSql`).
+ */
+export const groupBills = (group: {
+  defaultPricingConfigId: string | null;
+  identityPricingRules?: readonly PricingRuleLike[];
+}): boolean => !!group.defaultPricingConfigId || !!group.identityPricingRules?.some((rule) => !!rule.pricingConfigId);
+
+/**
  * Whether any resource bills: a resource group (the default group's plan is
- * the shop default) or a resource of its own has a plan.
+ * the shop default, and an identity rule with a plan counts) or a resource of
+ * its own has a plan.
  */
 export const shopBills = (
-  groups: { defaultPricingConfigId: string | null }[],
+  groups: { defaultPricingConfigId: string | null; identityPricingRules?: readonly PricingRuleLike[] }[],
   machines: Pick<Resource, "pricingConfigOverrideId">[],
-) => groups.some((group) => !!group.defaultPricingConfigId) || machines.some((machine) => !!machine.pricingConfigOverrideId);
+) => groups.some(groupBills) || machines.some((machine) => !!machine.pricingConfigOverrideId);
 
 /**
  * Whether a single resource actually starts a billing plan when used: either it
- * has its own override plan, or its group is enabled and has a default plan.
+ * has its own override plan, or its group is enabled and bills (a default plan
+ * or an identity rule with a plan).
  */
 export const resourceBilled = (
   machine: Pick<Resource, "resourceGroupId" | "pricingConfigOverrideId">,
@@ -57,7 +71,7 @@ export const resourceBilled = (
 ): boolean => {
   if (machine.pricingConfigOverrideId) return true;
   const group = groups.find((g) => g.id === (machine.resourceGroupId ?? "default"));
-  return !!group && group.enabled !== false && !!group.defaultPricingConfigId;
+  return !!group && group.enabled !== false && groupBills(group);
 };
 
 export type SetupSignals = {

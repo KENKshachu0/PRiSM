@@ -943,6 +943,11 @@ export function PricingPage() {
                           {t("跟随资源组（{plan}）", { plan: pickedEffectivePlan.plan?.name ?? t("未知方案") })}
                           {pickedEffectivePlan.groupDisabled ? ` · ${t("资源组已停用")}` : ""}
                         </p>
+                      ) : pickedEffectivePlan?.kind === "identity" ? (
+                        <p className="text-xs text-ink/60">
+                          {t("跟随资源组（按身份计费）")}
+                          {pickedEffectivePlan.groupDisabled ? ` · ${t("资源组已停用")}` : ""}
+                        </p>
                       ) : pickedEffectivePlan?.kind === "free" && pickedGroup ? (
                         <p className="text-xs text-ink/60">{t("跟随资源组（资源组未设置方案）")}</p>
                       ) : null}
