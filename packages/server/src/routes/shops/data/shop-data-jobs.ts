@@ -786,7 +786,7 @@ async function applyJob(
     if (table === "device_state")
       expressions[cols.indexOf("value_json")] =
         `CASE WHEN json_extract(payload_json,'$.key')='link' THEN '"offline"' ELSE json_extract(payload_json,'$.value_json') END`;
-    let conflict = header.scope === "configuration" ? configurationConflict(targetTable) : "";
+    let conflict = header.scope === "configuration" ? configurationConflict(targetTable, cols) : "";
     if (table === "app_settings")
       conflict =
         " ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at";

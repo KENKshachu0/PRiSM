@@ -845,6 +845,25 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     sqlite.close();
   });
 
+  it("keeps a destination group's identity rules when a v13 configuration file, which has none, overwrites the group",async()=>{
+    const from=await transferFixture(),to=await transferFixture();
+    const now=new Date().toISOString();
+    from.sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,created_at,updated_at) VALUES ('source','rest','休息区',1,NULL,?,?)",[now,now]);
+    to.sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','vip','VIP','[]',?,?)",[now,now]);
+    const rules=JSON.stringify([{identityGroupIds:["vip"],pricingConfigId:null}]);
+    to.sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,identity_pricing_rules_json,created_at,updated_at) VALUES ('destination','rest','旧名',1,NULL,?,?,?)",[rules,now,now]);
+    const backup=await exportBackup(from.app,from.env,from.headers,"configuration");
+    expect(backup.tables.resource_groups).toEqual([expect.objectContaining({id:"rest",name:"休息区"})]);
+    // A v13 file differs from a v14 one only in that its resource groups have no identity rules.
+    const v13={...backup,version:13,tables:{...backup.tables,
+      resource_groups:backup.tables.resource_groups!.map(({identity_pricing_rules_json:_rules,...row})=>row)}};
+    await restore(to.app,to.env,to.headers,"destination",v13);
+    // The file's group overwrites the name, but cannot say anything about rules it never had.
+    expect(to.sqlite.query("SELECT name,identity_pricing_rules_json AS rules FROM resource_groups WHERE shop_id='destination' AND id='rest'").get())
+      .toEqual({name:"休息区",rules});
+    from.sqlite.close();to.sqlite.close();
+  });
+
   it("refuses a file whose resource names a group it does not carry",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
     sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted,resource_group_id) VALUES ('orphan','orphan-pub','source','Orphan','','missing')");
