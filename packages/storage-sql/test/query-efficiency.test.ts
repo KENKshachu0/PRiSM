@@ -120,6 +120,50 @@ test("shop_events queries use name and asset-effect partial indexes", async () =
   expect(explain(executed[0]!)).toContain("shop_events_asset_effects");
 });
 
+test("staffQueries.listPlayers stays within D1 100-variable bind limit for >100 players", async () => {
+  const db = new Database(":memory:");
+  for (const statement of sqliteSchema) db.run(statement);
+  const now = new Date("2026-12-04T00:00:00.000Z");
+  const count = 150;
+  for (let i = 1; i <= count; i++) {
+    const id = `p_${String(i).padStart(4, "0")}`;
+    db.run("INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)", [
+      id, "active", now.toISOString(),
+    ]);
+    db.run(
+      "INSERT INTO player_identities (player_id, provider, subject, names_json, created_at) VALUES (?, ?, ?, ?, ?)",
+      [id, "qq", `qq_${i}`, JSON.stringify({ default: `Player ${i}` }), now.toISOString()],
+    );
+  }
+
+  const base = sqliteExecutor(db);
+  const assertD1ParamLimit = (params?: readonly SqlValue[]) => {
+    if ((params?.length ?? 0) > 100) {
+      throw new Error(`D1_ERROR: too many SQL variables (${params?.length})`);
+    }
+  };
+  const d1LimitedExecutor: SqlExecutor = {
+    async first(sql, params = []) { assertD1ParamLimit(params); return base.first(sql, params); },
+    async all(sql, params = []) { assertD1ParamLimit(params); return base.all(sql, params); },
+    async run(sql, params = []) { assertD1ParamLimit(params); return base.run(sql, params); },
+    async batch(batch) {
+      for (const s of batch) assertD1ParamLimit(s.params);
+      return base.batch(batch);
+    },
+  };
+
+  const readModels = createSqlReadModels({ executor: d1LimitedExecutor, now: () => now });
+  const repositories = createSqlRepositories({ executor: d1LimitedExecutor, id: () => crypto.randomUUID(), now: () => now });
+
+  const listed = await readModels.staffQueries.listPlayers();
+  expect(listed).toHaveLength(count);
+  expect(listed.find((p) => p.id === "p_0150")?.displayName).toBe("Player 150");
+
+  const repoListed = await repositories.players.listPlayers();
+  expect(repoListed).toHaveLength(count);
+  expect(repoListed.find((p) => p.id === "p_0150")?.displayName).toBe("Player 150");
+});
+
 function sqliteExecutor(db: Database): SqlExecutor {
   return {
     async first<T>(sql: string, params: readonly SqlValue[] = []) {

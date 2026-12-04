@@ -34,7 +34,6 @@ export async function resolveSqlPlayerDisplayNames(
   if (!uniqueIds.length) return result;
 
   const shopLit = shopLiteral(executor);
-  const placeholders = uniqueIds.map(() => "?").join(", ");
   const [ruleRow, identityRows] = await Promise.all([
     executor.first<SettingRow>(
       `SELECT value_json FROM app_settings WHERE shop_id = ${shopLit} AND key = ? LIMIT 1`,
@@ -44,9 +43,9 @@ export async function resolveSqlPlayerDisplayNames(
       `SELECT player_id, provider, names_json
        FROM player_identities
        WHERE shop_id = ${shopLit}
-         AND player_id IN (${placeholders})
+         AND player_id IN (SELECT value FROM json_each(?))
        ORDER BY created_at ASC`,
-      uniqueIds,
+      [JSON.stringify(uniqueIds)],
     ),
   ]);
 
