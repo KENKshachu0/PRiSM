@@ -132,6 +132,46 @@ describe("createStaffAssetService", () => {
     ]);
   });
 
+  it("commits no event and no ledger entry when a renewal meets a permanent pass", async () => {
+    const permanent = {
+      id: "pass-1",
+      assetType: "pass",
+      assetCode: "monthly",
+      quantity: integerFixture(1),
+      activeAt: null,
+      expiresAt: null,
+    };
+    const assets = new MemoryAssetRepository([permanent]);
+    const service = createStaffAssetService({
+      events: assets,
+      assets,
+      availableAssets: testAvailableAssets(assets, () => new Date("2026-12-04T10:00:00.000Z")),
+      id: () => "holding-new",
+      now: () => new Date("2026-12-04T10:00:00.000Z"),
+    });
+
+    const result = await service.grantAssets({
+      staffId: "staff-1",
+      playerId: "player-1",
+      grants: [
+        {
+          assetType: "pass",
+          assetCode: "monthly",
+          amount: 1,
+          mergeStrategy: "extend-time",
+          durationMs: 30 * 86_400_000,
+          activeAt: null,
+          expiresAt: null,
+        },
+      ],
+    });
+
+    expect(result.holdings).toEqual([permanent]);
+    expect(result.assetLedgerEntries).toEqual([]);
+    expect(assets.events).toEqual([]);
+    expect(assets.ledgerEntries).toEqual([]);
+  });
+
   it("adjusts assets for deductions and expiration", async () => {
     const assets = new MemoryAssetRepository([
       {

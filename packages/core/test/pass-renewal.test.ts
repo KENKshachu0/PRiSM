@@ -32,6 +32,19 @@ describe("pass renewal boundaries", () => {
     expect(result.holdings[0]!.expiresAt).toBeNull();
     expect(result.holdings[1]!.expiresAt).toEqual(new Date(now.getTime() + day));
   });
+  it("writes no ledger entry when a permanent entitlement leaves the renewal with nothing to grant", () => {
+    expect(renew([holding("permanent", null)]).assetLedgerEntries).toEqual([]);
+    expect(renew([holding("finite", new Date(now.getTime() + day))]).assetLedgerEntries).toHaveLength(1);
+    expect(renew([]).assetLedgerEntries).toHaveLength(1);
+  });
+  it("stacks a permanent grant whose dates are absent onto an existing permanent holding", () => {
+    const result = grantAssets({
+      playerId: "p", existingHoldings: [holding("permanent", null)], now, idFactory: () => "new",
+      grants: [{ assetType: "pass", assetCode: "monthly", amount: 1, mergeStrategy: "stack", activeAt: undefined as unknown as null, expiresAt: undefined as unknown as null, reason: "grant", refId: "staff" }],
+    });
+    expect(result.holdings).toHaveLength(1);
+    expect(result.holdings[0]!.quantity).toBe(assetQuantityOf("pass", 2));
+  });
   it("rejects invalid and overflowing durations", () => {
     for (const duration of [0, -1, NaN, Infinity, 0.5, Number.MAX_SAFE_INTEGER]) expect(() => renew([], duration)).toThrow();
     expect(() => renew([holding("far", new Date(8640000000000000))], day)).toThrow();

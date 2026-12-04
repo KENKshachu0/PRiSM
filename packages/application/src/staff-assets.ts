@@ -107,6 +107,8 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
         idFactory: dependencies.id,
         now,
       });
+      // Nothing was granted (a renewal that met a permanent holding): no event, no ledger.
+      if (!result.assetLedgerEntries.length) return result;
       const transactionId = assetTransactionId(
         "staff.asset.grant",
         input.staffId,

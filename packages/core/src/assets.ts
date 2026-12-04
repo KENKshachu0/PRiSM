@@ -242,7 +242,8 @@ export function grantAssets(input: GrantAssetsInput): GrantAssetsResult {
         holdings.push(createGrantedAsset(input.idFactory(), grant, amount));
       }
     } else if (grant.mergeStrategy === "extend-time") {
-      applyExtendTimeGrant(holdings, grant, input.idFactory, input.now ?? new Date(0), amount);
+      // A permanent holding is left as it is: nothing was granted, so no ledger entry is written.
+      if (!applyExtendTimeGrant(holdings, grant, input.idFactory, input.now ?? new Date(0), amount)) continue;
     } else if (grant.mergeStrategy === "replace") {
       applyReplaceGrant(holdings, grant, input.idFactory, amount);
     } else {
@@ -323,7 +324,7 @@ function applyExtendTimeGrant(
   idFactory: () => string,
   now: Date,
   amount: number,
-): void {
+): boolean {
   const durationMs = grant.durationMs;
   if (typeof durationMs !== "number" || !Number.isSafeInteger(durationMs) || durationMs <= 0) {
     throw new PrismDomainError("Extend-time asset grant requires a positive integer duration.", "INVALID_ASSET_GRANT_DURATION");
@@ -333,7 +334,7 @@ function applyExtendTimeGrant(
     asset.assetType === grant.assetType && asset.assetCode === grant.assetCode && asset.quantity > 0);
   // A time-limited renewal must never turn a permanent entitlement into one
   // that expires. Depleted holdings are history, not renewal targets.
-  if (matching.some((asset) => !asset.expiresAt)) return;
+  if (matching.some((asset) => !asset.expiresAt)) return false;
   const target = matching.sort((a, b) => getTime(b.expiresAt ?? null) - getTime(a.expiresAt ?? null))[0];
 
   if (!target) {
@@ -346,11 +347,12 @@ function applyExtendTimeGrant(
       activeAt: grant.activeAt ?? now,
       expiresAt: extendAssetExpiry(base, durationMs),
     });
-    return;
+    return true;
   }
 
   const base = target.expiresAt && target.expiresAt > now ? target.expiresAt : now;
   target.expiresAt = extendAssetExpiry(base, durationMs);
+  return true;
 }
 
 function extendAssetExpiry(base: Date, durationMs: number): Date {
@@ -365,8 +367,8 @@ function canStackAsset(asset: AssetHolding, grant: AssetGrant): boolean {
   return (
     asset.assetType === grant.assetType &&
     asset.assetCode === grant.assetCode &&
-    sameInstant(asset.activeAt ?? null, grant.activeAt) &&
-    sameInstant(asset.expiresAt ?? null, grant.expiresAt)
+    sameInstant(asset.activeAt ?? null, grant.activeAt ?? null) &&
+    sameInstant(asset.expiresAt ?? null, grant.expiresAt ?? null)
   );
 }
 
@@ -386,8 +388,8 @@ function createGrantedAsset(id: string, grant: AssetGrant, amount: number): Asse
     assetType: grant.assetType,
     assetCode: grant.assetCode,
     quantity: amount,
-    activeAt: grant.activeAt,
-    expiresAt: grant.expiresAt,
+    activeAt: grant.activeAt ?? null,
+    expiresAt: grant.expiresAt ?? null,
   };
 }
 

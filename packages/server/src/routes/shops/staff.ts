@@ -428,10 +428,11 @@ staffRouter.post("/players/:playerId/assets/grants", async (c) => {
     const result = await deps.staffAssetCommands.grantAssets({
       staffId: staff.staffId,
       playerId: c.req.param("playerId"),
+      reason: body.reason,
       grants: (body.grants ?? []).map((g) => ({
         ...g,
-        activeAt: g.activeAt ? new Date(g.activeAt) : undefined,
-        expiresAt: g.expiresAt ? new Date(g.expiresAt) : undefined,
+        activeAt: g.activeAt ? new Date(g.activeAt) : null,
+        expiresAt: g.expiresAt ? new Date(g.expiresAt) : null,
       })),
     });
     return c.json(toGrantAssetsView(result));
