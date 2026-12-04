@@ -5,6 +5,7 @@ import {
   effectiveResourcePlan,
   groupResourcesByGroup,
   resolveResourceGroup,
+  versionResourceGroups,
 } from "./resource-group-grouping";
 
 const makeGroup = (over: Partial<ResourceGroup> = {}): ResourceGroup => ({
@@ -117,6 +118,34 @@ describe("effectiveResourcePlan", () => {
     // The fallback plan still leads, and the resource's own plan still replaces both.
     expect(effectiveResourcePlan(makeResource(), { ...group, defaultPricingConfigId: "p1" }, plans).kind).toBe("group");
     expect(effectiveResourcePlan(makeResource({ pricingConfigOverrideId: "p1" }), group, plans).kind).toBe("override");
+  });
+});
+
+describe("versionResourceGroups", () => {
+  const now = [{ identityGroupIds: ["vip"], pricingConfigId: "p2" }];
+  const later = [{ identityGroupIds: ["vip"], pricingConfigId: "p3" }];
+
+  it("replaces the current identity rules with the ones the version binds", () => {
+    const groups = [makeGroup({ id: "room", identityPricingRules: now })];
+    const result = versionResourceGroups(groups, { groups: {}, groupIdentityPricingRules: { room: later } });
+    expect(result[0]!.identityPricingRules).toEqual(later);
+    // A version that clears the rules clears them here too.
+    expect(versionResourceGroups(groups, { groupIdentityPricingRules: { room: [] } })[0]!.identityPricingRules).toEqual([]);
+  });
+
+  it("keeps the current identity rules for a group the version does not mention", () => {
+    const groups = [makeGroup({ id: "room", identityPricingRules: now }), makeGroup({ id: "hall" })];
+    const result = versionResourceGroups(groups, { groups: {}, groupIdentityPricingRules: { hall: later } });
+    expect(result[0]!.identityPricingRules).toEqual(now);
+    expect(result[1]!.identityPricingRules).toEqual(later);
+    expect(versionResourceGroups(groups, null)[0]!.identityPricingRules).toEqual(now);
+  });
+
+  it("still overrides the fallback plan from the version's group bindings", () => {
+    const groups = [makeGroup({ id: "room", defaultPricingConfigId: "p1" })];
+    expect(versionResourceGroups(groups, { groups: { room: "p2" } })[0]!.defaultPricingConfigId).toBe("p2");
+    expect(versionResourceGroups(groups, { groups: { room: null } })[0]!.defaultPricingConfigId).toBeNull();
+    expect(versionResourceGroups(groups, { groups: {} })[0]!.defaultPricingConfigId).toBe("p1");
   });
 });
 

@@ -109,6 +109,30 @@ export type PricingBindingsMap = {
   tables: Record<string, string | null>;
 };
 
+/**
+ * Groups as a pricing version binds them: the version's fallback plan and its
+ * identity rules replace the current ones, and a group the version does not
+ * mention keeps its current values.
+ */
+export function versionResourceGroups(
+  groups: readonly ResourceGroup[],
+  bindings: {
+    groups?: Record<string, string | null>;
+    groupIdentityPricingRules?: Record<string, NonNullable<ResourceGroup["identityPricingRules"]>>;
+  } | null,
+): ResourceGroup[] {
+  return groups.map((group) => ({
+    ...group,
+    defaultPricingConfigId:
+      bindings?.groups && group.id in bindings.groups
+        ? (bindings.groups[group.id] ?? null)
+        : group.defaultPricingConfigId,
+    ...(bindings?.groupIdentityPricingRules && group.id in bindings.groupIdentityPricingRules
+      ? { identityPricingRules: bindings.groupIdentityPricingRules[group.id] }
+      : {}),
+  }));
+}
+
 export type BuildPricingBindingTreeInput = {
   bindings: PricingBindingsMap | null;
   groups: readonly ResourceGroup[];

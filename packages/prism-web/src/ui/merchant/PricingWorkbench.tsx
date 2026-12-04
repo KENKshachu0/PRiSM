@@ -34,6 +34,7 @@ import {
   buildPricingBindingTree,
   effectiveResourcePlan,
   resolveResourceGroup,
+  versionResourceGroups,
 } from "./resource-group-grouping";
 import {
   State,
@@ -210,13 +211,7 @@ export function PricingPage() {
   const rows = all.filter((row) => row.status !== "archived");
   const timePlans = rows.filter((row) => row.kind === "time.priority");
   /** Groups as this version (including staged edits) binds them, for the relation graph and resource grouping. */
-  const versionGroups: ResourceGroup[] = (resourceGroups.groups ?? []).map((group) => ({
-    ...group,
-    defaultPricingConfigId:
-      bindings?.groups && group.id in bindings.groups
-        ? (bindings.groups[group.id] ?? null)
-        : group.defaultPricingConfigId,
-  }));
+  const versionGroups: ResourceGroup[] = versionResourceGroups(resourceGroups.groups ?? [], bindings);
 
   const reloadAll = () => {
     resource.reload();
