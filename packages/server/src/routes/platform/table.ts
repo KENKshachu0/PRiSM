@@ -19,6 +19,7 @@ import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { createOccupancy } from "../../resources/occupancy/service.js";
 import { logger } from "../../log.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
+import { resolveShopPlayerDisplayNames } from "../../resources/player-names.js";
 import { findBillableResource } from "../../resources/repository.js";
 import { resourceGroupIdOf } from "../../resources/billing.js";
 
