@@ -91,6 +91,7 @@ export async function tellShopEvents(runtime: FactRuntime, origin: FactOrigin, e
         db: runtime.db, env: runtime.env, shopId: runtime.shopId, initiatorClientId: origin.clientId ?? null,
         ...(runtime.hub ? { hub: runtime.hub } : {}),
         ...(origin.botChannel ? { botChannel: origin.botChannel } : {}),
+        ...(origin.botChannelName ? { botChannelName: origin.botChannelName } : {}),
         ...(origin.defer ? { later: origin.defer } : {}),
       },
       ...(origin.defer ? { defer: origin.defer } : {}),

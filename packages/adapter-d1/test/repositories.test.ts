@@ -57,8 +57,8 @@ function createDb() {
   db.run("PRAGMA foreign_keys = ON");
   for (const statement of sqliteSchema) db.run(statement);
   db.run(
-    "INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)",
-    ["player-1", "Neri", "active", "2026-06-07T09:00:00.000Z"],
+    "INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)",
+    ["player-1", "active", "2026-06-07T09:00:00.000Z"],
   );
   db.run(
     "INSERT INTO asset_definitions (type, code, name, stackable) VALUES (?, ?, ?, ?)",
@@ -374,7 +374,7 @@ describe("createD1Repositories", () => {
 
     await expect(repositories.players.findById("player-2")).resolves.toEqual({
       id: "player-2",
-      displayName: "Guest",
+      displayName: "player-2",
       status: "banned",
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
     });
@@ -398,7 +398,7 @@ describe("createD1Repositories", () => {
       repositories.playerIdentities.findPlayerByIdentity("qq", "10001"),
     ).resolves.toEqual({
       id: "player-1",
-      displayName: "Neri",
+      displayName: "player-1",
       status: "active",
       createdAt: new Date("2026-06-07T09:00:00.000Z"),
     });

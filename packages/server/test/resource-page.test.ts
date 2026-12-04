@@ -243,8 +243,9 @@ async function fixture() {
     [await sha256(TOKEN), new Date(Date.now() + 86_400_000).toISOString()]);
   sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','Arcade',0,0,80,'u1')");
   sqlite.run("INSERT INTO shop_billing_settings(shop_id,billing_enabled,auto_register,identity_binding_required) VALUES ('shop',1,1,0)");
-  sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','一号','active',?)", [NOW]);
+  sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active',?)", [NOW]);
   sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES ('shop','u1','p1',?, 'web-account')", [NOW]);
+  sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider, names_json) VALUES ('shop','10001','p1',?, 'onebot', ?)", [NOW, JSON.stringify({ default: "一号" })]);
   sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','paid','猫粮',1,'active')");
   sqlite.run(
     `INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)

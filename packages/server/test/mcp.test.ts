@@ -282,7 +282,7 @@ async function callTool(token: string, name: string, args: Record<string, unknow
 
 test("read tools use real shop services and preserve currency units and tenant boundaries", async () => {
   const { tokens } = await offlineTokens();
-  db.run("INSERT INTO players (shop_id,id,display_name,status,created_at) VALUES ('a','p','Alice','active','2026-01-01'),('b','p','Secret other shop','active','2026-01-01')");
+  db.run("INSERT INTO players (shop_id,id,status,created_at) VALUES ('a','p','active','2026-01-01'),('b','p','active','2026-01-01')");
   db.run("INSERT INTO asset_definitions (shop_id,type,code,name) VALUES ('a','currency','paid','Paid balance')");
   db.run("INSERT INTO asset_holdings (shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('a','balance','p','currency','paid',1234)");
   db.run("INSERT INTO sessions (shop_id,id,player_id,started_at,status) VALUES ('a','session-p','p','2026-01-01','active')");
@@ -348,7 +348,7 @@ test("read tools use real shop services and preserve currency units and tenant b
 
 test("unified list_events supports time-range, names, onlyEffects, and omits raw payload while list_event_types exposes catalog", async () => {
   const { tokens } = await offlineTokens();
-  db.run("INSERT INTO players (shop_id,id,display_name,status,created_at) VALUES ('a','p1','Alice','active','2026-01-01')");
+  db.run("INSERT INTO players (shop_id,id,status,created_at) VALUES ('a','p1','active','2026-01-01')");
   db.run(
     "INSERT INTO shop_events (shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at,effects_json) VALUES " +
       "('a','e1',NULL,'shop','signal','gift.redeemed','platform','p1','{\"secret\":\"hidden\",\"presentName\":\"VIP\"}','2026-05-01T10:00:00.000Z','[{\"kind\":\"claim\",\"presentId\":\"pr1\",\"codeId\":\"c1\"}]')," +
@@ -542,7 +542,7 @@ test("catalogue, pricing, resource and cashier write tools use their normal API 
 
 test("a lost MCP result cannot cause a second debit", async () => {
   const { tokens } = await writerTokens();
-  db.run("INSERT INTO players (shop_id,id,display_name,status,created_at) VALUES ('a','p','Player','active','2026-01-01')");
+  db.run("INSERT INTO players (shop_id,id,status,created_at) VALUES ('a','p','active','2026-01-01')");
   db.run("INSERT INTO asset_definitions (shop_id,type,code,name) VALUES ('a','currency','free','Free balance')");
   const body = { action: "adjust_wallet", playerId: "p", amount: 5, reason: "Lost result", operationId: crypto.randomUUID() };
   db.run("CREATE TRIGGER reject_mcp_result BEFORE UPDATE ON player_operations WHEN NEW.kind LIKE 'mcp/%' AND NEW.status='completed' BEGIN SELECT RAISE(ABORT,'test lost result'); END");

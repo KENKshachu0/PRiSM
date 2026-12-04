@@ -9,8 +9,8 @@ test("SQL repositories batch repeated reads and writes", async () => {
   const db = new Database(":memory:");
   for (const statement of sqliteSchema) db.run(statement);
   const now = new Date("2026-07-14T00:00:00.000Z");
-  db.run("INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)", [
-    "player-1", "Player", "active", now.toISOString(),
+  db.run("INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)", [
+    "player-1", "active", now.toISOString(),
   ]);
   db.run("INSERT INTO sessions (id, player_id, started_at, ended_at, status, payment_status) VALUES (?, ?, ?, ?, ?, ?)", [
     "session-1", "player-1", now.toISOString(), now.toISOString(), "closed", "unpaid",

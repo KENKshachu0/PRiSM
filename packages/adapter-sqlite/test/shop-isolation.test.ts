@@ -34,6 +34,7 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
       playerId: "same-player",
       provider: "qq",
       subject: "12345",
+      namesJson: JSON.stringify({ default: name }),
       createdAt: now(),
     });
     await seedAssetDefinition(r, {

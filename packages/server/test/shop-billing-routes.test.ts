@@ -278,7 +278,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const { db, sqlite, env } = createTestContext();
     const { shopId, publicId, staffUserId, staffSessionToken } = await setupShopFixture(db, sqlite);
     sqlite.exec(await Bun.file(new URL("../../../migrations/0025_live_activity_push_tokens.sql", import.meta.url)).text()); sqlite.exec(await Bun.file(new URL("../../../migrations/0055_live_activity_token_client.sql", import.meta.url)).text());
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,'player','Player','active',CURRENT_TIMESTAMP)", [shopId]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,'player','active',CURRENT_TIMESTAMP)", [shopId]);
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES (?,'visit','player',?,'active','unpaid','[]')", [shopId, new Date().toISOString()]);
     sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?,?,'player',CURRENT_TIMESTAMP, 'web-account')", [shopId, staffUserId]);
     sqlite.run(`INSERT INTO live_activity_tokens(id,shop_id,user_id,activity_id,token,environment,bundle_id,session_id,attributes_json,created_at,updated_at)
@@ -332,7 +332,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     sqlite.run(`UPDATE pricing_configs SET provider_json=json_set(provider_json,
       '$.rules[0].pricing.unitMinutes',2,'$.rules[0].pricing.unitPrice',200,
       '$.rules[0].pricing.roundGraceMinutes',2) WHERE shop_id=? AND kind='time.priority'`, [shopId]);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,'forecast','Player','active',?)", [shopId, start.toISOString()]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,'forecast','active',?)", [shopId, start.toISOString()]);
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES (?,'forecast-visit','forecast',?,'active','unpaid','[]')", [shopId, start.toISOString()]);
     sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES (?,'balance','forecast','currency','paid',100000)", [shopId]);
     try {
@@ -376,7 +376,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     sqlite.run(`UPDATE pricing_configs SET provider_json=json_set(provider_json,
       '$.rules[0].pricing.unitMinutes',2,'$.rules[0].pricing.unitPrice',200,
       '$.rules[0].pricing.roundGraceMinutes',2,'$.rules[0].pricing.priceCap',400) WHERE shop_id=? AND kind='time.priority'`, [shopId]);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,'events','Player','active',?)", [shopId, start.toISOString()]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,'events','active',?)", [shopId, start.toISOString()]);
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES (?,'events-visit','events',?,'active','unpaid','[]')", [shopId, start.toISOString()]);
     try {
       const entered = await activityBill(env, shopId, "events", start);
@@ -404,7 +404,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       const { shopId, publicId, staffUserId, staffSessionToken } = await setupShopFixture(db, sqlite);
       sqlite.exec(await Bun.file(new URL("../../../migrations/0025_live_activity_push_tokens.sql", import.meta.url)).text()); sqlite.exec(await Bun.file(new URL("../../../migrations/0055_live_activity_token_client.sql", import.meta.url)).text());
       sqlite.exec(await Bun.file(new URL("../../../migrations/0026_live_activity_start_tokens.sql", import.meta.url)).text());
-      sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,'clip-player','Clip Player','active',CURRENT_TIMESTAMP)", [shopId]);
+      sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,'clip-player','active',CURRENT_TIMESTAMP)", [shopId]);
       sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?,?,'clip-player',CURRENT_TIMESTAMP, 'web-account')", [shopId, staffUserId]);
       if (checkout !== "cashier") sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES (?,'balance','clip-player','currency','paid',1000000000)", [shopId]);
       const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -649,7 +649,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     expect(updated.status).toBe(200);
     const result = await updated.json() as { data: { player: typeof payload.data.player } };
     expect(result.data.player).toEqual({
-      ...payload.data.player, status: "disabled",
+      ...payload.data.player, displayName: payload.data.player.id, status: "disabled",
     });
     sqlite.close();
   });
@@ -660,7 +660,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const app = createApp();
 
     sqlite.run(
-      "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, 'funded', '有余额玩家', 'active', CURRENT_TIMESTAMP), (?, 'empty', '零余额玩家', 'active', CURRENT_TIMESTAMP)",
+      "INSERT INTO players (shop_id, id, status, created_at) VALUES (?, 'funded', 'active', CURRENT_TIMESTAMP), (?, 'empty', 'active', CURRENT_TIMESTAMP)",
       [shopId, shopId],
     );
     sqlite.run(
@@ -811,8 +811,12 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const { publicId, shopId, staffSessionToken } = await setupShopFixture(db, sqlite);
     const app = createTestApp();
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?, 'on-site-player', '在店玩家示例', 'active', CURRENT_TIMESTAMP)",
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES (?, 'on-site-player', 'active', CURRENT_TIMESTAMP)",
       [shopId],
+    );
+    sqlite.run(
+      "INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES (?, 'on-site-player', 'onebot', '90001', '2026-10-02T02:00:00Z', ?)",
+      [shopId, JSON.stringify({ default: "在店玩家示例" })],
     );
     sqlite.run(
       "INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES (?, 'active-visit', 'on-site-player', '2026-10-02T02:08:00Z', 'active', 'unpaid', '[]')",
@@ -889,7 +893,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     // Create an active player
     const playerId = "player_alice";
     sqlite.run(
-      "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, ?, 'Alice', 'active', CURRENT_TIMESTAMP)",
+      "INSERT INTO players (shop_id, id, status, created_at) VALUES (?, ?, 'active', CURRENT_TIMESTAMP)",
       [shopId, playerId],
     );
     // Grant balance to Alice so checkout succeeds
@@ -1003,7 +1007,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
 
     const victimPlayerId = "player_victim";
     sqlite.run(
-      "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, ?, 'Victim', 'active', CURRENT_TIMESTAMP)",
+      "INSERT INTO players (shop_id, id, status, created_at) VALUES (?, ?, 'active', CURRENT_TIMESTAMP)",
       [shopId, victimPlayerId],
     );
 
@@ -1088,6 +1092,26 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     expect(regData.profile.uid).toBe("11223344");
     const cashierPlayerId = regData.profile.id;
 
+    // Cashier registration binds a special `cashier` identity (never exposing raw card UID)
+    // so `defaultName` automatically resolves to the front-desk name via the unified identity rule.
+    const cashierPlayersRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players`, { headers: authHeaders }),
+      env,
+    );
+    expect(cashierPlayersRes.status).toBe(200);
+    const cashierPlayersBody = (await cashierPlayersRes.json()) as {
+      players: Array<{ id: string; defaultName?: string; displayName: string; identities?: Array<{ provider: string; subject: string; names?: Record<string, string> }> }>;
+    };
+    const listedCashier = cashierPlayersBody.players.find((p) => p.id === cashierPlayerId);
+    expect(listedCashier?.defaultName).toBe("Cashier Player Bob");
+    expect(listedCashier?.identities).toContainEqual(
+      expect.objectContaining({
+        provider: "cashier",
+        subject: cashierPlayerId,
+        names: { default: "Cashier Player Bob" },
+      }),
+    );
+
     // 2. Lookup Cashier Card via POST /lookup
     const lookupRes = await app.fetch(
       new Request(`https://prism.test/api/v1/shops/${publicId}/cashier/lookup`, {
@@ -1165,7 +1189,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
 
     // Create players
     sqlite.run(
-      "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, 'p_staff_test', 'Staff Test Player', 'active', CURRENT_TIMESTAMP)",
+      "INSERT INTO players (shop_id, id, status, created_at) VALUES (?, 'p_staff_test', 'active', CURRENT_TIMESTAMP)",
       [shopId],
     );
 
@@ -1500,7 +1524,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       [bobUserId, bobTokenHash, futureExpiry],
     );
     sqlite.run(
-      "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, ?, 'Bob', 'active', CURRENT_TIMESTAMP)",
+      "INSERT INTO players (shop_id, id, status, created_at) VALUES (?, ?, 'active', CURRENT_TIMESTAMP)",
       [shopId, bobPlayerId],
     );
     sqlite.run(
@@ -1737,7 +1761,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const { publicId, shopId, staffSessionToken } = await setupShopFixture(db, sqlite);
     const app = createTestApp();
     for (const id of ["mine", "other"]) {
-      sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',CURRENT_TIMESTAMP)", [shopId, id, id]);
+      sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',CURRENT_TIMESTAMP)", [shopId, id]);
     }
     const checkout = (id: string, player: string, settledAt: string, total: number) =>
       sqlite.run(
@@ -1833,12 +1857,12 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const prevPeriodNoonUtc = new Date(parseLocalDateTime(prevPeriodLocal, "12:00", "Asia/Shanghai").getTime()).toISOString();
 
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',?)",
-      [shopId, "p_a", "Player A", todayEarlyUtc],
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',?)",
+      [shopId, "p_a", todayEarlyUtc],
     );
     sqlite.run(
-      "INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',?)",
-      [shopId, "p_b", "Player B", yesterdayAfternoonUtc],
+      "INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',?)",
+      [shopId, "p_b", yesterdayAfternoonUtc],
     );
 
     // Sessions for visit and hourly distribution
@@ -2076,9 +2100,9 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const todayStartMs = parseLocalDateTime(todayLocal, "10:00", "Asia/Shanghai").getTime();
     const isoAt = (ms: number) => new Date(ms).toISOString();
 
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',?)", [shopId, "p_norm", "Normal", isoAt(todayStartMs - 86_400_000)]);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',?)", [shopId, "p_zomb", "Zombie", isoAt(todayStartMs - 5 * 86_400_000)]);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',?)", [shopId, "p_short", "Short", isoAt(todayStartMs - 86_400_000)]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',?)", [shopId, "p_norm", isoAt(todayStartMs - 86_400_000)]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',?)", [shopId, "p_zomb", isoAt(todayStartMs - 5 * 86_400_000)]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',?)", [shopId, "p_short", isoAt(todayStartMs - 86_400_000)]);
 
     // 1) Normal 90m session with a coin at +40m and a valid resource.visited at +45m -> 90m effective, 0 inactive
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,ended_at,status,payment_status) VALUES (?,?,?,?,?,'closed','paid')", [shopId, "s_norm", "p_norm", isoAt(todayStartMs), isoAt(todayStartMs + 90 * 60_000)]);
@@ -2189,7 +2213,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     const isoAt = (ms: number) => new Date(ms).toISOString();
 
     // A 5h stay, e.g. one mahjong table round on the platform and then arcade games it never sees.
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active',?)", [shopId, "p_desk", "Desk", isoAt(startMs - 86_400_000)]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active',?)", [shopId, "p_desk", isoAt(startMs - 86_400_000)]);
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,ended_at,status,payment_status) VALUES (?,?,?,?,?,'closed','paid')", [shopId, "s_desk", "p_desk", isoAt(startMs), isoAt(startMs + 5 * 3_600_000)]);
     sqlite.run("INSERT INTO player_checkouts(shop_id,id,player_id,subtotal,total,status,settled_at) VALUES (?,?,?,?,?,'settled',?)", [shopId, "co_desk", "p_desk", 9000, 9000, isoAt(startMs + 5 * 3_600_000)]);
     sqlite.run("INSERT INTO settlements(shop_id,id,session_id,checkout_id,subtotal,total,status,settled_at) VALUES (?,?,?,?,?,?,'settled',?)", [shopId, "st_desk", "s_desk", "co_desk", 9000, 9000, isoAt(startMs + 5 * 3_600_000)]);
@@ -2232,7 +2256,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     ] as const) {
       sqlite.run("INSERT INTO users (id, role, created_at, updated_at) VALUES (?, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)", [uid]);
       sqlite.run("INSERT INTO auth_sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)", [`sess_${uid}`, uid, await sha256(token), futureExpiry]);
-      sqlite.run("INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, ?, ?, 'active', CURRENT_TIMESTAMP)", [shopId, playerId, name]);
+      sqlite.run("INSERT INTO players (shop_id, id, status, created_at) VALUES (?, ?, 'active', CURRENT_TIMESTAMP)", [shopId, playerId]);
       sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'web-account')", [shopId, uid, playerId]);
     }
 
@@ -2389,7 +2413,7 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       body: JSON.stringify(body),
     }), env);
     for (const player of ["unlink", "keep"]) {
-      sqlite.run("INSERT INTO players(shop_id, id, display_name, status, created_at) VALUES (?, ?, ?, 'active', CURRENT_TIMESTAMP)", [shopId, player, player]);
+      sqlite.run("INSERT INTO players(shop_id, id, status, created_at) VALUES (?, ?, 'active', CURRENT_TIMESTAMP)", [shopId, player]);
     }
     const keys = [
       { provider: "web-account", subject: "old-account" },
@@ -2431,8 +2455,12 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       [shopId, shopId],
     );
     sqlite.run(
-      "INSERT INTO players(shop_id, id, display_name, status, created_at) VALUES (?, 'p_redeemer', '领奖玩家', 'active', CURRENT_TIMESTAMP)",
+      "INSERT INTO players(shop_id, id, status, created_at) VALUES (?, 'p_redeemer', 'active', CURRENT_TIMESTAMP)",
       [shopId],
+    );
+    sqlite.run(
+      "INSERT INTO player_identities(shop_id, player_id, provider, subject, names_json, created_at) VALUES (?, 'p_redeemer', 'onebot', '90001', ?, CURRENT_TIMESTAMP)",
+      [shopId, JSON.stringify({ default: "领奖玩家" })],
     );
 
     // 1. Custom redeem code creation & validation

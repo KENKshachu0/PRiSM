@@ -7,7 +7,8 @@ import { listHaConnections } from "../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../resources/capabilities/ha-read-access.js";
 import { DEFAULT_WATCHERS, MAX_WATCHERS, readWatcherLimit } from "../resources/capabilities/ha-watchers.js";
 import { loadResource } from "../resources/resource.js";
-import { announcementFrame, announcementMessage, idleReminderMessage, maintenanceMessage, type Announcement } from "../resources/shop-events.js";
+import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyActiveForAnnouncement, maintenanceMessage, type Announcement } from "../resources/shop-events.js";
+import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
 import { announcementDeliveries, botMessage, maskBotMessagePlayers, type BotMessage } from "@prism/core";
@@ -42,7 +43,8 @@ import {
 } from "./shop-hub-idle.js";
 import { recordChatNames } from "../resources/player-names.js";
 import { DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type SayFrame } from "./shop-hub-bot.js";
-import { botCommandRecord, judgeBotCommand, type BotCommandOutcome, type BotView } from "../resources/bot-commands.js";
+import { dispatchBotCommand } from "../resources/bot-channel.js";
+import type { BotView } from "../resources/bot-commands.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
 import { fromOrigin } from "../events/event-origin.js";
 import { botConfigView, type BotResource } from "../resources/bot.js";
@@ -708,24 +710,10 @@ export class ShopHub extends BaseDurableObject<Env> {
    * the chat where it already answered (`botChannel`) is skipped while other
    * destinations still receive it; commands without `botChannel` skip the bot.
    */
-  private async isPrivacyActiveForEvent(shopId: string, announcement: Announcement): Promise<boolean> {
-    const playerId = announcement.player?.playerId;
-    if (!shopId || !playerId) return false;
-    const setting = await this.env.DB.prepare(
-      "SELECT json_extract(value_json, '$.enabled') AS enabled FROM app_settings WHERE shop_id = ? AND key = 'player.privacy'",
-    ).bind(shopId).first<{ enabled: number | boolean | null }>();
-    if (!setting || (setting.enabled !== 1 && setting.enabled !== true)) return false;
-    if (announcement.player?.privacyMode !== undefined) return !!announcement.player.privacyMode;
-    const row = await this.env.DB.prepare(
-      "SELECT privacy_mode FROM players WHERE shop_id = ? AND id = ?",
-    ).bind(shopId, playerId).first<{ privacy_mode: number }>();
-    return Boolean(row?.privacy_mode);
-  }
-
   async shopEvent(event: Record<string, unknown>): Promise<void> {
     const announcement = event as unknown as Announcement;
     const shopId = (await this.shopId()) ?? "";
-    const privacyActive = await this.isPrivacyActiveForEvent(shopId, announcement);
+    const privacyActive = await isPrivacyActiveForAnnouncement(this.env.DB, shopId, announcement);
     for (const ws of this.bots()) {
       const attachment = ws.deserializeAttachment() as BotAttachment | null;
       if (!attachment?.commands) continue;
@@ -931,70 +919,49 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (replay) return send(replay.frames);
     if (this.running.has(frame.id)) return;
     this.running.add(frame.id);
-    let frames: SayFrame[];
-    // What the bot's history keeps of this command, once it is known whose bot it is.
-    let record: { shopId: string; botId: string; outcome: BotCommandOutcome } | null = null;
-    // Known as soon as they are read, so a failure says whose command it was.
     let shopId = "";
-    let botId: string | null = null;
     try {
       shopId = (await this.shopId()) ?? "";
       const found = await this.botOf(shopId, attachment.token);
-      botId = found?.bot.id ?? null;
-      const shopRow = found ? await readTenantShop(this.env.DB, shopId) : null;
-      if (!found || !shopRow) {
+      if (!found) {
         // Its credential no longer stands: the connection ends with this answer.
-        frames = [sayFrame(botMessage("Bot 凭据已失效"), { replyTo: frame.id, done: true })];
-        send(frames);
+        send([sayFrame(botMessage("Bot 凭据已失效"), { replyTo: frame.id, done: true })]);
         ws.close(4003, "credentials revoked");
         return;
       }
-      const shop = tenantShop(shopRow);
-      // What the command's services do is published as coming through this bot.
-      const botChannel = frame.channel.startsWith("private:") ? `${frame.from.provider}:${frame.channel}` : frame.channel;
-      const origin: FactOrigin = {
-        via: { channel: "bot", resourceId: found.bot.id },
-        botChannel,
-        defer: (work) => this.ctx.waitUntil(work),
-      };
-      const { says, outcome } = found.bot.enabled
-        ? await fromOrigin({ ...origin, hub: this }, () => judgeBotCommand({
+      const dispatched = await dispatchBotCommand(
+        {
           env: this.env,
-          waitUntil: (promise) => this.ctx.waitUntil(promise),
-          shop,
-          deps: withOrigin(
-            getOrCreateShopDependencies(this.env.DB, shop, this.env.URL_ENCRYPTION_KEY, this.env),
-            { db: this.env.DB, env: this.env, shopId, hub: this },
-            origin,
-          ),
+          shopId,
           bot: found.bot,
           view: found.view,
-          from: frame.from,
-          channel: frame.channel,
-          name: frame.name,
+          hub: this,
+          waitUntil: (promise) => this.ctx.waitUntil(promise),
+        },
+        {
+          command: frame.name,
           args: frame.args,
+          from: frame.from,
           ...(frame.target ? { target: frame.target } : {}),
-        }))
-        : { says: [{ message: botMessage("Bot 已被店铺停用") }], outcome: { status: "refused" as const, code: "BOT_DISABLED" } };
-      record = { shopId, botId: found.bot.id, outcome };
-      frames = says.map((said, index) => sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }));
-    } catch (error) {
-      log.error(`bot command ${frame.name} failed`, { event: "bot_command_failed", shopId, botId, command: frame.name, error });
-      frames = [sayFrame(botMessage("操作失败，请稍后再试。"), { replyTo: frame.id, done: true })];
-      if (record) record.outcome = { status: "failed" };
+          channel: frame.channel,
+        },
+        {
+          deliver: async ({ says }) => {
+            const frames = says.map((said, index) =>
+              sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }),
+            );
+            await this.remember(replayKey, { frames } as never);
+            send(frames);
+          },
+        },
+      );
+      if (dispatched.kind === "shop_not_found") {
+        send([sayFrame(botMessage("Bot 凭据已失效"), { replyTo: frame.id, done: true })]);
+        ws.close(4003, "credentials revoked");
+        return;
+      }
     } finally {
       this.running.delete(frame.id);
-    }
-    await this.remember(replayKey, { frames } as never);
-    send(frames);
-    // The command is an event of the bot's own, written after it is answered:
-    // losing the row must not cost the player their answer.
-    if (record) {
-      await createRuntimeBus({
-        db: this.env.DB, env: this.env, shopId: record.shopId, hub: this,
-        via: { channel: "bot", resourceId: record.botId },
-      }).signal({ device: { id: record.botId }, capability: "bot", name: "bot.command", payload: botCommandRecord(frame, record.outcome) })
-        .catch((error) => log.error(`could not record bot command ${frame.name}`, { event: "bot_command_record_failed", shopId: record.shopId, botId: record.botId, command: frame.name, error }));
     }
     // The command's own events have moved the timers; the alarm is set for them as they now stand.
     const hubShop = await this.shopId();
@@ -1703,6 +1670,9 @@ export class ShopHub extends BaseDurableObject<Env> {
           // A bot that left misses it; the power-off happens regardless.
         }
       }
+    }
+    if (shopId && notices.length) {
+      await deliverQqOfficialIdleReminders(this.env, shopId, notices).catch(() => {});
     }
   }
 

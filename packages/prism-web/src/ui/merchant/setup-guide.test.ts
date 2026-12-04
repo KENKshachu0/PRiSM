@@ -230,6 +230,33 @@ describe("setup guide", () => {
     }
     expect(status([bot({ hasBotToken: false, botOnline: true })]).botConnected).toBe(false);
     expect(status([bot({ enabled: false }), bot({ id: "other-bot" })]).botConnected).toBe(true);
+
+    // Configured stateless QQ Official Bot (no Koishi integration token) still counts as active & connected.
+    const qqBot = bot({
+      id: "qq-bot",
+      hasBotToken: false,
+      botLastUsedAt: null,
+      botOnline: null,
+      hasQqOfficialSecret: true,
+      bot: {
+        playerCommands: "all",
+        readOnlyNotice: "",
+        staffCommands: true,
+        powerOffStaffOnly: false,
+        doorResourceId: null,
+        doorPasswordOnEntry: false,
+        announceGroups: [],
+        idleReminderMinutes: 5,
+        qqOfficial: { appId: "11111111", sandbox: false },
+      },
+    });
+    expect(status([qqBot])).toMatchObject({ botIssued: true, botConnected: true });
+    expect(status([qqBot]).steps.find((s) => s.id === "identity")!.done).toBe(true);
+    // Without the secret it is not considered ready yet.
+    expect(status([bot({ ...qqBot, hasQqOfficialSecret: false })])).toMatchObject({
+      botIssued: false,
+      botConnected: false,
+    });
   });
 
   it("explains why billing is not ready: only a missing balance asset stops it", () => {

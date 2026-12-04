@@ -11,6 +11,7 @@
  * (`aime`) is a platform identity.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import { parseIdentityNames, resolveIdentityName, type IdentityNames } from "@prism/core";
 import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
 
 export const NON_PLATFORM_PROVIDERS = ["web-account", "aime"] as const;
@@ -46,6 +47,7 @@ export type AccountPlatformIdentity = {
   provider: string;
   subject: string;
   displayName?: string;
+  names?: IdentityNames;
   verifiedAt: string;
 };
 
@@ -57,13 +59,27 @@ export async function listAccountPlatformIdentities(
 ): Promise<AccountPlatformIdentity[]> {
   const rows = await db
     .prepare(
-      `SELECT pa.player_id AS playerId, pi.provider, pi.subject, pi.display_name AS displayName, pi.created_at AS verifiedAt
+      `SELECT pa.player_id AS playerId, pi.provider, pi.subject, pi.names_json AS namesJson, pi.created_at AS verifiedAt
        FROM ${ACCOUNT_PROFILES_SQL} pa
        JOIN player_identities pi ON pi.shop_id = pa.shop_id AND pi.player_id = pa.player_id
        WHERE pa.shop_id = ? AND pa.user_id = ? AND ${platformIdentitySql("pi")}
        ORDER BY pi.provider, pi.subject`,
     )
     .bind(shopId, userId)
-    .all<{ playerId: string; provider: string; subject: string; displayName: string | null; verifiedAt: string }>();
-  return rows.results.map(({ displayName, ...row }) => ({ ...row, ...(displayName ? { displayName } : {}) }));
+    .all<{
+      playerId: string;
+      provider: string;
+      subject: string;
+      namesJson: string | null;
+      verifiedAt: string;
+    }>();
+  return rows.results.map(({ namesJson, ...row }) => {
+    const names = parseIdentityNames(namesJson);
+    const resolved = resolveIdentityName(names, { preferScope: false });
+    return {
+      ...row,
+      ...(resolved ? { displayName: resolved } : {}),
+      ...(Object.keys(names).length ? { names } : {}),
+    };
+  });
 }

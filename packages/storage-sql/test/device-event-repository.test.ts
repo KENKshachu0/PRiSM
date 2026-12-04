@@ -27,7 +27,7 @@ function executorFor(db: Database): SqlExecutor {
 function fixture() {
   const db = new Database(":memory:");
   for (const statement of sqliteSchema) db.run(statement);
-  db.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','P1','active','2026-01-01T00:00:00.000Z')");
+  db.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01T00:00:00.000Z')");
   return { db, repo: createDeviceEventRepository(executorFor(db)) };
 }
 

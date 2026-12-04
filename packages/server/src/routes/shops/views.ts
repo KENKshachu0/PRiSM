@@ -518,6 +518,7 @@ export function toStaffPlayerListView(player: StaffPlayerListItem) {
       provider: identity.provider,
       subject: identity.subject,
       ...(identity.displayName ? { displayName: identity.displayName } : {}),
+      ...(identity.names && Object.keys(identity.names).length ? { names: identity.names } : {}),
       createdAt: identity.createdAt.toISOString(),
     })),
   };

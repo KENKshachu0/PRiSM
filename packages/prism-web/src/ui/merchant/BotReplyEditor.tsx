@@ -1,15 +1,22 @@
 import { useId, useState } from "react";
 import {
+  BOT_COMMAND_CATALOG,
+  applyChineseDefaultAliases,
+  botCommandDisplayLabel,
   botMessage,
   botMessageText,
   botReplyCommands,
   botReplyTemplates,
   botReplyTemplateError,
   renderBotReplyTemplate,
+  resetDefaultAliasesToEnglish,
+  type BotCommandAliasMap,
   type BotReplyGroup,
 } from "@prism/core";
 import { useI18n } from "../../i18n";
 import { Field, button, input, useMerchant } from "./shared";
+
+const catalogByRuntimeKey = new Map(BOT_COMMAND_CATALOG.map((entry) => [entry.runtimeKey, entry]));
 
 const newReplyGroup = (groups: readonly BotReplyGroup[]): BotReplyGroup => ({
   id: `reply-${Date.now().toString(36)}`,
@@ -24,15 +31,19 @@ export function BotReplyEditor({
   onChange,
   groups = [],
   onGroupsChange,
+  commandAliases = {},
+  onCommandAliasesChange,
   privacyModeEnabled: privacyModeProp,
 }: {
   value: Record<string, string>;
   onChange: (value: Record<string, string>) => void;
   groups?: BotReplyGroup[];
   onGroupsChange?: (groups: BotReplyGroup[]) => void;
+  commandAliases?: BotCommandAliasMap;
+  onCommandAliasesChange?: (aliases: BotCommandAliasMap) => void;
   privacyModeEnabled?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const merchant = useMerchant();
   const privacyModeEnabled = privacyModeProp ?? merchant.privacyModeEnabled;
   const helpId = useId();
@@ -68,6 +79,52 @@ export function BotReplyEditor({
     else delete next[definition.key];
     if (group) changeGroup({ templates: next });
     else onChange(next);
+  };
+
+  const activeCatalogEntry = catalogByRuntimeKey.get(command);
+  const activeAliasRule = activeCatalogEntry ? commandAliases[activeCatalogEntry.id] : undefined;
+  const activeDisplayAlias = activeCatalogEntry
+    ? botCommandDisplayLabel(activeCatalogEntry.id, commandAliases)
+    : command;
+  const hasAnyCustomDefaultAlias = BOT_COMMAND_CATALOG.some((entry) => !!commandAliases[entry.id]?.label?.trim());
+  const activeArgsText = activeCatalogEntry?.args
+    ? (locale === "en" ? activeCatalogEntry.args.en : activeCatalogEntry.args.zh)
+    : "";
+  const activeTargetToken =
+    activeCatalogEntry?.target === "required"
+      ? (locale === "en" ? "<@player>" : "<@玩家>")
+      : activeCatalogEntry?.target === "optional"
+        ? (locale === "en" ? "[@player]" : "[@玩家]")
+        : "";
+  const activeUsageParts = [`/${activeDisplayAlias}`];
+  if (activeCatalogEntry?.target === "required" && activeTargetToken) {
+    activeUsageParts.push(activeTargetToken);
+  }
+  if (activeArgsText) {
+    activeUsageParts.push(activeArgsText);
+  }
+  if (activeCatalogEntry?.target === "optional" && activeTargetToken) {
+    activeUsageParts.push(activeTargetToken);
+  }
+  const activeUsage = activeUsageParts.join(" ");
+
+  const updateActiveAlias = (patch: { label?: string; aliases?: string[] }) => {
+    if (!activeCatalogEntry || !onCommandAliasesChange) return;
+    const nextMap: BotCommandAliasMap = { ...commandAliases };
+    const merged = { ...(activeAliasRule ?? {}), ...patch };
+    const cleanLabel = merged.label?.trim().replace(/^\/+/, "");
+    const cleanAliases = (merged.aliases ?? [])
+      .map((s) => s.trim().replace(/^\/+/, ""))
+      .filter(Boolean);
+    if (!cleanLabel && cleanAliases.length === 0) {
+      delete nextMap[activeCatalogEntry.id];
+    } else {
+      nextMap[activeCatalogEntry.id] = {
+        ...(cleanLabel ? { label: cleanLabel } : {}),
+        ...(cleanAliases.length > 0 ? { aliases: cleanAliases } : {}),
+      };
+    }
+    onCommandAliasesChange(nextMap);
   };
 
   const preview = renderBotReplyTemplate(
@@ -108,6 +165,26 @@ export function BotReplyEditor({
           <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => addGroup(newReplyGroup(groups))}>
             {t("新建回复组")}
           </button>
+          {!group && onCommandAliasesChange && (
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs`}
+                onClick={() => onCommandAliasesChange(applyChineseDefaultAliases(commandAliases))}
+              >
+                {t("默认别名批量设为中文")}
+              </button>
+              {hasAnyCustomDefaultAlias && (
+                <button
+                  type="button"
+                  className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs text-ink/70`}
+                  onClick={() => onCommandAliasesChange(resetDefaultAliasesToEnglish(commandAliases))}
+                >
+                  {t("恢复英文默认")}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
       {group ? (
@@ -187,12 +264,19 @@ export function BotReplyEditor({
       <p className="text-xs leading-relaxed text-ink/55">
         {t("仅修改当前 Bot 的消息。留空使用系统默认；预览为示例数据，保存资源后生效。")}
       </p>
-      <div className="grid overflow-hidden rounded-2xl border border-ink/10 bg-panel sm:grid-cols-[14rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-ink/10">
+      <div className="grid overflow-hidden rounded-2xl border border-ink/10 bg-panel sm:grid-cols-[16rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-ink/10">
         <nav aria-label={t("命令")} className={`grid content-start gap-1 p-2.5 ${paneScroll}`}>
           <div className="px-2.5 py-1 text-xs font-medium text-ink/50">{t("命令")}</div>
           {commands.map(([key, label]) => {
             const active = command === key;
-            const customized = Object.keys(activeTemplates).some(k => k.startsWith(`${key}.`) && !!activeTemplates[k]?.trim());
+            const entry = catalogByRuntimeKey.get(key);
+            const aliasRule = entry ? commandAliases[entry.id] : undefined;
+            const hasAliasCustom = !group && !!(aliasRule?.label || (aliasRule?.aliases?.length ?? 0) > 0);
+            const customized =
+              hasAliasCustom ||
+              Object.keys(activeTemplates).some(k => k.startsWith(`${key}.`) && !!activeTemplates[k]?.trim());
+            const displayAlias = entry ? botCommandDisplayLabel(entry.id, commandAliases) : key;
+            const shortTitle = entry ? t(entry.shortDesc) : t(label);
             return (
               <button
                 key={key}
@@ -207,16 +291,80 @@ export function BotReplyEditor({
                   active ? "bg-mint/10 font-semibold text-ink" : "text-ink/70 hover:bg-ink/[0.04] hover:text-ink"
                 }`}
               >
-                <span className="truncate">{t(label)}</span>
+                <span className="truncate">{shortTitle}</span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {customized && <span className="size-1.5 rounded-full bg-mint" aria-label={t("已自定义")} />}
-                  <code className="font-mono text-[11px] font-normal text-ink/45">{key}</code>
+                  <code className="font-mono text-[11px] font-normal text-ink/50">/{displayAlias}</code>
                 </span>
               </button>
             );
           })}
         </nav>
         <div className={`grid min-w-0 content-start gap-3.5 bg-ink/[0.01] p-4 ${paneScroll}`}>
+          {activeCatalogEntry && (
+            <div className="bill-entry !mb-0 grid gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-ink">{t(activeCatalogEntry.shortDesc)}</div>
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-ink/10 bg-ink/[0.03] px-2 py-0.5 text-xs text-ink/60">
+                  <span>{t("命令名")}</span>
+                  <code className="font-mono font-medium text-ink/80">{activeCatalogEntry.id}</code>
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-ink/70">{t(activeCatalogEntry.fullDesc)}</p>
+              <div className="grid gap-1">
+                <span className="text-xs font-medium text-ink/55">{t("命令用法")}</span>
+                <code className="rounded-lg border border-ink/10 bg-ink/[0.025] px-3 py-2 font-mono text-xs text-ink/85">
+                  {activeUsage}
+                </code>
+                {(activeCatalogEntry.target || activeCatalogEntry.args) && (
+                  <p className="text-[11px] leading-relaxed text-ink/50">
+                    {activeCatalogEntry.target === "required"
+                      ? t("需由店员 @ 指定目标玩家（须在「使用权限」开启「店员代为操作」）；<尖括号> 为必填，[方括号] 为可选。")
+                      : activeCatalogEntry.target === "optional"
+                        ? t("默认操作发送者本人；开启「店员代为操作」后，店员可附加 @玩家 代他人执行。<尖括号> 为必填，[方括号] 为可选。")
+                        : t("<尖括号> 为必填参数，[方括号] 为可选参数。")}
+                  </p>
+                )}
+              </div>
+              {!group && onCommandAliasesChange && (
+                <div className="grid gap-2.5 border-t border-ink/[0.07] pt-3">
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    <Field label="默认别名">
+                      <input
+                        className={input}
+                        placeholder={activeCatalogEntry.defaultLabel}
+                        maxLength={12}
+                        value={activeAliasRule?.label ?? ""}
+                        onChange={(e) => updateActiveAlias({ label: e.target.value })}
+                      />
+                    </Field>
+                    <Field label="额外别名">
+                      <input
+                        className={input}
+                        placeholder={t("用逗号分隔（如：签到, 上机）")}
+                        value={(activeAliasRule?.aliases ?? []).join(", ")}
+                        onChange={(e) =>
+                          updateActiveAlias({
+                            aliases: e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+                          })
+                        }
+                      />
+                    </Field>
+                  </div>
+                  <p className="text-xs leading-relaxed text-ink/55">
+                    {t("所有展示位置均显示默认别名；命令名 {id} 不可修改且始终可用。", {
+                      id: activeCatalogEntry.id,
+                    })}
+                    {activeCatalogEntry.builtinAliases.length > 0 &&
+                      ` ${t("内置别名：{aliases}。", {
+                        aliases: activeCatalogEntry.builtinAliases.join("、"),
+                      })}`}
+                    {activeCatalogEntry.playerMenu ? ` ${t("保存后可在「接入凭据」同步到 QQ 指令面板。")}` : ""}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
           <div className="grid gap-1.5">
             <span className="text-xs font-medium text-ink/55">{t("回复场景")}</span>
             <div role="tablist" aria-label={t("回复场景")} className="admin-segmented inline-flex flex-wrap items-center">

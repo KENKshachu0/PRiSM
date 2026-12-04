@@ -1,6 +1,13 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "@prism/application";
+import {
+  CASHIER_IDENTITY_PROVIDER,
+  DEFAULT_IDENTITY_NAME_SCOPE,
+  parseIdentityNames,
+  resolveIdentityName,
+  serializeIdentityNames,
+} from "@prism/core";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { jsonError } from "../../http.js";
 import { requireShopPermission } from "../../middleware/auth.js";
@@ -40,32 +47,37 @@ async function getCashierProfile(
   playerId: string,
 ) {
   const found = await c.env.DB.prepare(
-    `SELECT p.id, p.display_name AS displayName, p.status,
-            cp.card_kind AS kind, cp.card_uid AS uid
+    `SELECT p.id, p.status,
+            cp.card_kind AS kind, cp.card_uid AS uid,
+            pi.names_json AS cashierNamesJson
      FROM cashier_profiles cp
      JOIN players p ON p.shop_id = cp.shop_id AND p.id = cp.player_id
+     LEFT JOIN player_identities pi
+       ON pi.shop_id = cp.shop_id AND pi.player_id = cp.player_id AND pi.provider = '${CASHIER_IDENTITY_PROVIDER}'
      WHERE cp.shop_id = ? AND cp.player_id = ?`,
   )
     .bind(shop.id, playerId)
     .first<{
       id: string;
-      displayName: string;
       status: string;
       kind: string;
       uid: string;
+      cashierNamesJson: string | null;
     }>();
 
   if (!found) {
     jsonError(404, "没有找到前台卡片档案", "CASHIER_PROFILE_NOT_FOUND");
   }
 
+  const cashierName = resolveIdentityName(parseIdentityNames(found.cashierNamesJson), { preferScope: false });
   const deps = getShopDeps(c);
   const activeSessions = await deps.repositories.sessions.findActiveByPlayerId(playerId);
   const unpaidSessions =
     (await deps.repositories.sessions.findUnpaidClosedByPlayerId?.(playerId)) ?? [];
   const sessions = [...activeSessions, ...unpaidSessions];
 
-  return { ...found, paymentMode: "cashier" as const, sessions };
+  const { cashierNamesJson: _ignore, ...profile } = found;
+  return { ...profile, displayName: cashierName ?? profile.id, paymentMode: "cashier" as const, sessions };
 }
 
 export const cashierRouter = new Hono<AppBindings>();
@@ -149,13 +161,18 @@ cashierRouter.post("/register", async (c) => {
 
       const id = crypto.randomUUID();
       const now = new Date();
-      // The player and the card that finds them: both or neither.
+      const cashierNamesJson = serializeIdentityNames({ [DEFAULT_IDENTITY_NAME_SCOPE]: body.displayName });
+      // The player, card lookup row, and special `cashier` identity (holding the front-desk name for dynamic `defaultName` resolution): all or none.
       await getShopDeps(c).repositories.events.commit({
         id: `player.created:${id}`, name: "player.changed", playerId: id, staffId: staff.staffId, occurredAt: now,
         payload: { action: "cashier.register", cardKind: body.card.kind },
       }, [
         { kind: "player", player: { id, displayName: body.displayName, status: "active", createdAt: now } },
         { kind: "cashier_card", cardKind: body.card.kind, cardUid: body.card.uid },
+        { kind: "player_identity", action: "bind", provider: CASHIER_IDENTITY_PROVIDER, subject: id, createdAt: now },
+        ...(cashierNamesJson
+          ? [{ kind: "player_identity" as const, action: "rename" as const, provider: CASHIER_IDENTITY_PROVIDER, subject: id, namesJson: cashierNamesJson, displayName: body.displayName }]
+          : []),
       ]);
 
       return c.json({ profile: await getCashierProfile(c, shop, id) }, 201);

@@ -77,12 +77,16 @@ async function seedShop(sqlite: Database) {
     "INSERT INTO asset_definitions(shop_id, type, code, name, stackable, status) VALUES ('shop-1','currency','paid','充值余额',1,'active'),('shop-1','currency','free','赠送余额',1,'active')",
   );
   sqlite.run(
-    "INSERT INTO players(shop_id, id, display_name, status, created_at) VALUES ('shop-1','player-1','小明','active',?)",
+    "INSERT INTO players(shop_id, id, status, created_at) VALUES ('shop-1','player-1','active',?)",
     [now],
   );
   sqlite.run(
     "INSERT INTO player_identities(shop_id, player_id, provider, subject, created_at) VALUES ('shop-1','player-1','web-account','player-u1',?)",
     [now],
+  );
+  sqlite.run(
+    "INSERT INTO player_identities(shop_id, player_id, provider, subject, names_json, created_at) VALUES ('shop-1','player-1','onebot','10001',?,?)",
+    [JSON.stringify({ default: "小明" }), now],
   );
   sqlite.run(
     "INSERT INTO pricing_configs(shop_id, id, kind, name, enabled, status, provider_json, created_at, updated_at) VALUES ('shop-1','plan-1','charge.fixed','入场费',1,'active',?,?,?)",

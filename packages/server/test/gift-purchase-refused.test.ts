@@ -34,7 +34,7 @@ async function fixture() {
     [await sha256("token"), new Date(Date.now() + 3600_000).toISOString(), NOW]);
   sqlite.run("INSERT INTO shops(id, public_id, name, latitude, longitude, radius_meters, created_by, created_at, updated_at) VALUES ('shop','shop-pub','店',0,0,80,'u1',?,?)", [NOW, NOW]);
   sqlite.run("INSERT INTO shop_billing_settings(shop_id, auto_register, identity_binding_required, checkin_geo, checkout_geo, machine_geo, bot_contact) VALUES ('shop',1,0,0,0,0,'')");
-  sqlite.run("INSERT INTO players(shop_id, id, display_name, status, created_at) VALUES ('shop','p1','小明','active',?)", [NOW]);
+  sqlite.run("INSERT INTO players(shop_id, id, status, created_at) VALUES ('shop','p1','active',?)", [NOW]);
   sqlite.run("INSERT INTO player_identities(shop_id, player_id, provider, subject, created_at) VALUES ('shop','p1','web-account','u1',?)", [NOW]);
   const repos = createD1Repositories({ db, shopId: "shop", now: () => new Date(), id: () => crypto.randomUUID() });
   await seedAssetDefinition(repos, { type: "currency", code: "balance", name: "余额", stackable: true, status: "active", metadata: {} });

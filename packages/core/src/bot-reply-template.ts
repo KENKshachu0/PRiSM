@@ -1,4 +1,5 @@
 import { announcementCatalog, announcementLabel, announcementParamsOf, type AnnouncementParam } from "./shop-events";
+import { BOT_COMMAND_CATALOG, resolveBotCommand } from "./bot-command-catalog.js";
 import { botMessage, type BotMessage, type BotMessagePlayer } from "./bot-message";
 
 export type BotReplyTemplate = {
@@ -17,18 +18,16 @@ const reply = (key: string, label: string, text: string, samples: Record<string,
 const block = (key: string, label: string, variable: string, sample: string) =>
   reply(key, label, `{${variable}}`, { [variable]: sample }, [variable]);
 
-export const botReplyCommands = [
-  ["bind", "绑定"], ["login", "入场"], ["logout", "退场"], ["billing", "账单"],
-  ["wallet", "钱包"], ["items", "物品"], ["history", "历史记录"], ["redeem", "兑换"],
-  ["add", "增加余额"], ["addx", "增加付费余额"], ["del", "扣除余额"], ["overwrite", "调价结账"],
-  ["list", "查人"], ["show", "设备状态"], ["麻将列表", "桌游列表"],
-  ["上桌", "上桌"], ["下桌", "下桌"], ["lock", "开门"], ["on", "开机"],
-  ["off", "关机"], ["keep", "延迟关机"], ["coin", "投币"], ["scan", "刷卡"],
-  ["库存", "小卖铺库存"], ["补货", "小卖铺补货"],
-] as const;
+/**
+ * Derived directly from `BOT_COMMAND_CATALOG` so the reply template editor and
+ * command catalog share one single source of truth.
+ */
+export const botReplyCommands: ReadonlyArray<readonly [string, string]> = BOT_COMMAND_CATALOG.map(
+  (entry) => [entry.runtimeKey, entry.shortDesc] as const,
+);
 
 export const canonicalBotCommand = (name: string): string =>
-  ({ "prism.bind": "bind", "入场": "login", table: "上桌", mahjong: "上桌", "桌游列表": "麻将列表" } as Record<string, string>)[name] ?? name;
+  resolveBotCommand(name)?.runtimeKey ?? name;
 
 export const botReplyTemplates: BotReplyTemplate[] = [
   reply("bind.success", "绑定成功", "绑定成功，请返回网页继续操作"),
@@ -39,7 +38,7 @@ export const botReplyTemplates: BotReplyTemplate[] = [
   reply("login.free", "无需入场", "这里不计费，无需入场"),
   reply("wallet.success", "钱包余额", "💰 --- 钱包余额 ---\n可用: {balance} {currency} (共 {balance})\n  - 付费: {paid}\n  - 免费: {free}", { balance: "100", currency: "猫粮", paid: "80", free: "20" }, ["balance", "currency"]),
   ...["billing", "logout", "overwrite"].map(key => block(`${key}.success`, "账单内容", "receipt", "【结算账单】\n玩家：小明\n计费总价：20猫粮\n扣款后余额：80猫粮")),
-  ...[["items", "物品列表", "🎒 --- 您拥有的物品 ---\n- 免费券 (x1)"], ["history", "历史记录", "📜 最近 1 条记录：\n- 2026/11/09 12:00 → 14:00 (20 猫粮)"], ["redeem", "兑换成功", "✅ 兑换成功！您获得了以下物品：\n- 免费券 x1"], ["add", "增加余额", "✅ 已为用户 小明 增加 免费 10 猫粮"], ["addx", "增加付费余额", "✅ 已为用户 小明 增加 付费 10 猫粮"], ["del", "扣除余额", "✅ 已为用户 小明 扣除 10 猫粮"], ["list", "玩家列表", "[总计 1 人]\n音游区：小明"], ["show", "设备状态", "舞萌：🟢 开机"], ["麻将列表", "桌位列表", "🎲 桌游桌列表（1 桌）\n- 桌游 A 桌｜空闲"], ["上桌", "加入桌位", "已加入 桌游 A 桌，当前 1/4 人，满 4 人开始计费。"], ["下桌", "离开桌位", "已离开 桌游 A 桌，桌游计费已停止。\n仍在计费：音游区"]].map(([key, label, sample]) => block(`${key}.success`, label!, "result", sample!)),
+  ...[["items", "物品列表", "🎒 --- 您拥有的物品 ---\n- 免费券 (x1)"], ["history", "历史记录", "📜 最近 1 条记录：\n- 2026/11/09 12:00 → 14:00 (20 猫粮)"], ["redeem", "兑换成功", "✅ 兑换成功！您获得了以下物品：\n- 免费券 x1"], ["add", "增加余额", "✅ 已为用户 小明 增加 免费 10 猫粮"], ["addx", "增加付费余额", "✅ 已为用户 小明 增加 付费 10 猫粮"], ["del", "扣除余额", "✅ 已为用户 小明 扣除 10 猫粮"], ["list", "玩家列表", "[总计 1 人]\n音游区：小明"], ["show", "设备状态", "舞萌：🟢 开机"], ["麻将列表", "桌位列表", "🎲 桌游桌列表（1 桌）\n- 桌游 A 桌｜空闲"], ["上桌", "加入桌位", "已加入 桌游 A 桌，当前 1/4 人，满 4 人开始计费。"], ["下桌", "离开桌位", "已离开 桌游 A 桌，桌游计费已停止。\n仍在计费：音游区"], ["events", "近期动态", "📋 店铺 · 近期动态（最近 1 条）\n14:22 入场 · 小明"], ["group.name", "群备注设置", "已将当前群备注设为「玩家群」"]].map(([key, label, sample]) => block(`${key}.success`, label!, "result", sample!)),
   block("库存.success", "库存列表", "result", "📦 小卖铺库存\n【前台小卖铺】\n- 可乐：12\n- 薯片：已售罄"),
   block("库存.empty", "没有小卖铺", "result", "本店还没有小卖铺"),
   block("补货.success", "补货成功", "result", "✅ 前台小卖铺「可乐」补货 +12，现有 15 件"),

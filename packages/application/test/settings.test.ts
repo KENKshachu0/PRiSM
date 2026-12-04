@@ -30,6 +30,12 @@ describe("createSettingsService", () => {
       },
       registration: { defaultPresentId: null },
       privacyModeEnabled: false,
+      playerDisplayNameRule: {
+        sources: [
+          { provider: "*", scope: "default" },
+          { provider: "*", scope: "*" },
+        ],
+      },
     });
 
     await expect(
@@ -72,6 +78,12 @@ describe("createSettingsService", () => {
       },
       registration: { defaultPresentId: "present-welcome" },
       privacyModeEnabled: false,
+      playerDisplayNameRule: {
+        sources: [
+          { provider: "*", scope: "default" },
+          { provider: "*", scope: "*" },
+        ],
+      },
     });
     await expect(system.getAppSetting("store.profile")).resolves.toEqual({
       name: "音游窝",
@@ -91,9 +103,20 @@ describe("createSettingsService", () => {
         homeAssistantConnection: { url: "", token: "" },
         registration: { defaultPresentId: null },
         privacyModeEnabled: true,
+        playerDisplayNameRule: {
+          sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
+        },
       }),
-    ).resolves.toMatchObject({ privacyModeEnabled: true });
+    ).resolves.toMatchObject({
+      privacyModeEnabled: true,
+      playerDisplayNameRule: {
+        sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
+      },
+    });
     await expect(system.getAppSetting("player.privacy")).resolves.toEqual({ enabled: true });
+    await expect(system.getAppSetting("player.display_name_rule")).resolves.toEqual({
+      sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
+    });
   });
 
   it("rejects invalid operation settings", async () => {

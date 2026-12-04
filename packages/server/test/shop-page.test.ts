@@ -462,7 +462,7 @@ async function createShopPageFixture() {
   sqlite.run(
     "INSERT INTO shop_billing_settings(shop_id,billing_enabled,auto_register,identity_binding_required) VALUES ('shop',1,1,0)",
   );
-  sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','一号','active',?)", [NOW]);
+  sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active',?)", [NOW]);
   sqlite.run(
     "INSERT INTO player_identities(shop_id,subject,player_id,created_at,provider) VALUES ('shop','u1','p1',?, 'web-account')",
     [NOW],

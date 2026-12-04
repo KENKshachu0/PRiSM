@@ -9,8 +9,8 @@ const NOW = new Date("2026-09-15T00:00:00.000Z");
 function setup(playerId: string) {
   const db = new Database(":memory:");
   for (const statement of sqliteSchema) db.run(statement);
-  db.run("INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)", [
-    playerId, "Player", "active", NOW.toISOString(),
+  db.run("INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)", [
+    playerId, "active", NOW.toISOString(),
   ]);
   db.run(
     "INSERT INTO asset_definitions (type, code, name, stackable, status) VALUES ('currency', 'free', 'Free', 1, 'active')",

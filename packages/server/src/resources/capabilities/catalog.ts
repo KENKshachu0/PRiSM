@@ -15,7 +15,7 @@
  *             Assistant itself, without recording the answer (see `device-state.ts`)
  */
 import { z } from "zod";
-import { botReplyTemplateError, isAnnouncementKey, isShopAnnouncementSource } from "@prism/core";
+import { botReplyTemplateError, isAnnouncementKey, isBotCommandId, isBotQuickActionId, isShopAnnouncementSource, type BotQuickActionId } from "@prism/core";
 import {
   launcherProgramSchema,
   launcherRootSchema,
@@ -636,6 +636,41 @@ export const replyGroupSchema = z.object({
   ignorePrivacyMode: z.boolean().optional(),
 });
 
+export const qqKnownGroupSchema = z.object({
+  groupOpenId: z.string().trim().min(1).max(128),
+  name: z.string().trim().max(64).optional(),
+  showAdminCommands: z.boolean().default(false),
+});
+export type QqKnownGroup = z.infer<typeof qqKnownGroupSchema>;
+
+export const qqOfficialBotConfigSchema = z.object({
+  appId: z.string().trim().min(1).max(64),
+  sandbox: z.boolean().default(false),
+  /** Enable custom Markdown cards & inline message keyboard buttons (auto-falls back on permission errors). */
+  richMessages: z.boolean().default(true),
+  /** Send an automatic welcome card with quick buttons when added to a group or by a friend. */
+  welcomeEnabled: z.boolean().default(true),
+  /** Whether QQ bot replies show the player's group card or QQ nickname before their PRiSM ID. */
+  nameDisplayMode: z.enum(["group_card", "nickname"]).default("group_card"),
+  /** Ordered quick-action inline buttons shown on replies & broadcasts; omitted uses default preset, empty array hides them. */
+  quickActions: z.array(z.string().refine((value): value is BotQuickActionId => isBotQuickActionId(value), "未知的快捷操作")).max(10).optional(),
+  /** Attach quick-action inline buttons to proactive shop broadcasts (when richMessages is enabled). */
+  broadcastQuickActions: z.boolean().default(true),
+  /** Merchant-configured group metadata (remark name, admin command panel toggle); observed join/reject state lives in `device_state`. */
+  knownGroups: z.array(qqKnownGroupSchema).max(100).default([]),
+});
+export type QqOfficialBotConfig = z.infer<typeof qqOfficialBotConfigSchema>;
+
+export const botCommandAliasRuleSchema = z.object({
+  label: z.string().trim().min(1).max(12).optional(),
+  aliases: z.array(z.string().trim().min(1).max(16)).max(8).optional(),
+});
+
+export const botCommandAliasesSchema = z.record(
+  z.string().refine((value): boolean => isBotCommandId(value), "未知的命令 ID"),
+  botCommandAliasRuleSchema,
+);
+
 const botConfig = z.object({
   replyTemplates: botReplyTemplatesSchema.refine(
     (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
@@ -643,7 +678,10 @@ const botConfig = z.object({
   ).default({}),
   /** Optional command reply groups for target chat filtering, custom per-group replies, and privacy overrides. */
   replyGroups: z.array(replyGroupSchema).max(10).default([]),
-  tokenId: z.string().min(1),
+  /** Optional shop-level command display labels & aliases keyed by canonical English command ID. */
+  commandAliases: botCommandAliasesSchema.default({}),
+  /** Present for Koishi / WebSocket integration bots; omitted for stateless QQ Official Bots. */
+  tokenId: z.string().min(1).optional(),
   playerCommands: z.enum(["all", "readonly"]).default("all"),
   readOnlyNotice: z.string().max(200).default("请扫描店内二维码或碰 NFC，在网页或 App Clip 里入场、结账和操作设备。"),
   staffCommands: z.boolean().default(true),
@@ -652,6 +690,8 @@ const botConfig = z.object({
   doorPasswordOnEntry: z.boolean().default(false),
   announceGroups: z.array(announceGroupSchema).max(10).default([]),
   idleReminderMinutes: z.number().int().min(0).max(120).default(5),
+  /** Optional QQ Official Bot Webhook configuration (stateless HTTP callback, no WebSocket/DO). */
+  qqOfficial: qqOfficialBotConfigSchema.nullable().optional(),
 });
 export type BotConfig = z.infer<typeof botConfig>;
 
@@ -661,7 +701,7 @@ const entriesWhere = (value: unknown, keep: (key: string, entry: unknown) => boo
 const eachRecord = (value: unknown, change: (item: Record<string, unknown>) => Record<string, unknown>) =>
   Array.isArray(value) ? value.map((item) => (isRecord(item) ? change(item) : item)) : value;
 
-/** A bot's broadcast groups name events, sources and wordings from the catalog, which releases add to and retire. */
+/** A bot's broadcast groups, command aliases, and quick actions name catalog items, which releases add to and retire. */
 function currentBotConfig(config: Record<string, unknown>): Record<string, unknown> {
   // A wording that is no longer valid is already not said: the catalog's own is (`renderBotReplyTemplate`).
   const wordings = (value: unknown) => entriesWhere(value, (key, text) => typeof text === "string" && !botReplyTemplateError(key, text));
@@ -673,9 +713,25 @@ function currentBotConfig(config: Record<string, unknown>): Record<string, unkno
       ? present(rule, "sources", (sources) => (Array.isArray(sources) ? sources.filter((source) => isShopAnnouncementSource(String(source))) : sources))
       : rule])) : known;
   });
-  return present(present(present(config, "replyTemplates", wordings),
-    "replyGroups", (groups) => eachRecord(groups, (item) => present(item, "templates", wordings))),
-    "announceGroups", (groups) => eachRecord(groups, group));
+  const qqOfficial = (value: unknown) => {
+    if (!isRecord(value)) return value;
+    let next = present(value, "quickActions", (actions) =>
+      Array.isArray(actions) ? actions.filter((id) => isBotQuickActionId(String(id))) : actions,
+    );
+    next = present(next, "knownGroups", (groups) =>
+      eachRecord(groups, (item) => {
+        const { joinedAt: _j, rejectProactive: _r, ...rest } = item;
+        return rest;
+      }),
+    );
+    return next;
+  };
+  let next = present(config, "replyTemplates", wordings);
+  next = present(next, "replyGroups", (groups) => eachRecord(groups, (item) => present(item, "templates", wordings)));
+  next = present(next, "announceGroups", (groups) => eachRecord(groups, group));
+  next = present(next, "commandAliases", (aliases) => entriesWhere(aliases, (key) => isBotCommandId(key)));
+  next = present(next, "qqOfficial", qqOfficial);
+  return next;
 }
 
 export const bot: CapabilitySpec<BotConfig> = {
@@ -687,10 +743,13 @@ export const bot: CapabilitySpec<BotConfig> = {
   legacyExecutor: "machine_ws",
   legacyTargetKind: "facility",
   config: botConfig,
-  secrets: [],
+  secrets: ["qqOfficialSecret"],
   actions: {},
   signals: { "bot.command": { activity: false, store: true } },
-  state: {},
+  state: {
+    qq_groups: { authority: "external" },
+    qq_status: { authority: "external" },
+  },
   available: () => false,
 };
 

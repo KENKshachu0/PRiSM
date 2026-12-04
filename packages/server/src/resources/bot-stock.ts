@@ -31,6 +31,21 @@ export function stockMessage(kiosks: Kiosk[]): BotMessage {
   return botMessage(["📦 小卖铺库存", ...sections].join("\n"));
 }
 
+export function stockMarkdown(kiosks: Kiosk[], options: { shopName: string }): BotMessage {
+  const sections = kiosks.map(({ resource, products, stock }) => {
+    const title = `**🏪 ${resource.name}${resource.enabled ? "" : "（已停用）"}**`;
+    const rows = products.length
+      ? products.map((product) => {
+          const qty = stock[product.id];
+          const badge = qty === undefined ? "`不限量`" : qty > 0 ? `**\`${qty} 件\`**` : "⚠️ **已售罄**";
+          return `- ${product.name} · ${badge}`;
+        })
+      : ["- 还没有商品"];
+    return [title, ...rows].join("\n");
+  });
+  return botMessage(`### 📦 小卖铺库存 · ${options.shopName}\n\n***\n${sections.join("\n\n")}`);
+}
+
 export const RESTOCK_USAGE = "用法：/补货 [小卖铺] 商品 数量，例如 /补货 可乐 12。商品名用 /库存 查看。";
 
 export type RestockRequest = { kiosk: Kiosk; product: Product; count: number } | { problem: string };

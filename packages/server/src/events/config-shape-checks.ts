@@ -5,7 +5,7 @@
 import type {
   HomeAssistantConnectionConfig, PlayerRegistrationSettings, StoreSettings, TTLockConnectionConfig,
 } from "@prism/application";
-import { capabilityShapes, haConnectionRule, locationRule, nodeShape, settingRules, type Rule, type Shape } from "@prism/core";
+import { capabilityShapes, haConnectionRule, locationRule, nodeShape, settingRules, type PlayerDisplayNameRule, type Rule, type Shape } from "@prism/core";
 import type { z } from "zod";
 import type { HinataNodeConfig, IotNodeConfig, LauncherNodeConfig } from "../hardware/node-protocol.js";
 import type {
@@ -47,6 +47,7 @@ type SettingValues = {
   "devices.idle_power": IdleSettings;
   "player.registration": PlayerRegistrationSettings;
   "player.privacy": { enabled: boolean };
+  "player.display_name_rule": PlayerDisplayNameRule;
   "cashier.settings": { enabled: boolean; resourceId?: string | null };
   "reports.settings": { stayCapHours: number };
   "ai.model": ShopModel;

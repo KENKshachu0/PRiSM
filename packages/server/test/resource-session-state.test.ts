@@ -435,7 +435,7 @@ describe("telling bots what happened", () => {
     const { db, env, hub, sqlite } = await fixture();
     const ha = homeAssistant();
     try {
-      sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop-id','p1','Alice','active',?)", [new Date().toISOString()]);
+      sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop-id','p1','active',?)", [new Date().toISOString()]);
       const device = (await loadResource(db, "shop-id", "cab"))!;
       const bus = createRuntimeBus({ db, env, shopId: "shop-id" });
       await bus.perform({ device, action: "power.on", actor: { type: "player", playerId: "p1" }, via: { channel: "bot", resourceId: "bot-1" } });

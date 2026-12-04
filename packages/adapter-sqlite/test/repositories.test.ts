@@ -11,8 +11,8 @@ function createDb() {
   db.run("PRAGMA foreign_keys = ON");
   for (const statement of sqliteSchema) db.run(statement);
   db.run(
-    "INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)",
-    ["player-1", "Neri", "active", "2026-06-07T09:00:00.000Z"],
+    "INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)",
+    ["player-1", "active", "2026-06-07T09:00:00.000Z"],
   );
   db.run(
     "INSERT INTO asset_definitions (type, code, name, stackable) VALUES (?, ?, ?, ?)",
@@ -482,8 +482,8 @@ describe("createSqliteRepositories", () => {
   it("persists pricing history entries and sums them by player and rule anchor", async () => {
     const db = createDb();
     db.run(
-      "INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)",
-      ["player-2", "Rin", "active", "2026-06-07T09:00:00.000Z"],
+      "INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)",
+      ["player-2", "active", "2026-06-07T09:00:00.000Z"],
     );
     const repositories = createSqliteRepositories({
       db,
@@ -618,20 +618,20 @@ describe("createSqliteRepositories", () => {
 
     await expect(repositories.players.findById("player-2")).resolves.toEqual({
       id: "player-2",
-      displayName: "Guest",
+      displayName: "player-2",
       status: "disabled",
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
     });
     await expect(repositories.players.listPlayers()).resolves.toEqual([
       {
         id: "player-2",
-        displayName: "Guest",
+        displayName: "player-2",
         status: "disabled",
         createdAt: new Date("2026-06-07T10:00:00.000Z"),
       },
       {
         id: "player-1",
-        displayName: "Neri",
+        displayName: "player-1",
         status: "active",
         createdAt: new Date("2026-06-07T09:00:00.000Z"),
       },
@@ -662,7 +662,7 @@ describe("createSqliteRepositories", () => {
       repositories.playerIdentities.findPlayerByIdentity("qq", "10001"),
     ).resolves.toEqual({
       id: "player-1",
-      displayName: "Neri",
+      displayName: "player-1",
       status: "active",
       createdAt: new Date("2026-06-07T09:00:00.000Z"),
     });

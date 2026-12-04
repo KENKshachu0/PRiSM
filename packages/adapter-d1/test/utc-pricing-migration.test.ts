@@ -12,7 +12,7 @@ test("real D1 migrates IANA rules, preserves bindings and restores immutable gua
     await db.prepare("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES('shop','store.profile','{\"timeZone\":\"Asia/Shanghai\"}','2026-10-02T02:00:00Z')").run();
     const provider = { id: "provider", rules: [{ id: "base", label: "Base", priority: 1, timeRange: { start: "10:00", end: "03:00" }, pricing: { unitMinutes: 60, unitPrice: 1800, roundGraceMinutes: 10, priceCap: 9000 } }] };
     await db.prepare("INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at) VALUES('shop','rate','time.priority','Rate',1,'active',?,'2026-10-02T02:00:00Z','2026-10-02T02:00:00Z')").bind(JSON.stringify(provider)).run();
-    await db.prepare("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES('shop','p','P','active','2026-10-02T02:00:00Z')").run();
+    await db.prepare("INSERT INTO players(shop_id,id,status,created_at) VALUES('shop','p','active','2026-10-02T02:00:00Z')").run();
     await db.prepare("INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES('shop','s','p','2026-10-02T02:08:00Z','active','unpaid','[\"rate\"]')").run();
     const binding = await db.prepare("SELECT * FROM session_pricing_releases").all();
     for (const sql of utcPricingSchema) await db.prepare(sql).run();

@@ -137,6 +137,9 @@ export type StaffPlayerListItem = {
   identities?: Array<{
     provider: string;
     subject: string;
+    /** Flat scoped names map (e.g. `{ default: "...", "group:<id>": "..." }`). */
+    names?: Record<string, string>;
+    /** Derived default plain-text name for convenience. */
     displayName?: string;
     createdAt: Date;
   }>;

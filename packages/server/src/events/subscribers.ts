@@ -55,6 +55,8 @@ export type EventContext = {
   initiatorClientId?: string | null;
   /** Destination where the initiating bot already answered this command, so announcements skip only that chat. */
   botChannel?: string | null;
+  /** Human-readable group name (or "私聊") where the initiating bot command was run. */
+  botChannelName?: string | null;
   /** Runs work after the caller is answered (the request's `waitUntil`), apart from the other listeners. */
   later?: (work: Promise<unknown>) => void;
 };
@@ -224,7 +226,11 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
         via: event.via?.channel ?? null,
         // A bot has answered its own command already and does not announce it again in that chat.
         ...(event.via?.channel === "bot" && event.via.resourceId
-          ? { botId: event.via.resourceId, ...(context.botChannel ? { botChannel: context.botChannel } : {}) }
+          ? {
+              botId: event.via.resourceId,
+              ...(context.botChannel ? { botChannel: context.botChannel } : {}),
+              ...(context.botChannelName ? { botChannelName: context.botChannelName } : {}),
+            }
           : {}),
         ...(Object.keys(values).length ? { values } : {}),
       }, context.hub, event.occurredAt);

@@ -27,8 +27,19 @@ export type BotFrame =
   /** What the chat calls people, read from a group's member list: kept for the shop's players among them. */
   | { type: "names"; names: ChatName[] };
 
-/** A chat identity: the platform (`onebot`) and who on it. `name` is what the chat calls them. */
-export type ChatIdentity = { provider: string; subject: string; name?: string };
+/**
+ * A chat identity: the platform (`onebot`, `qqbot`, etc.) and who on it.
+ * `nickname` is the platform global nickname (`default` scope), `groupCard` is
+ * the group/guild card in the current channel (`group:<id>` scope), and `name`
+ * is kept for backwards compatibility with older bot plugins.
+ */
+export type ChatIdentity = {
+  provider: string;
+  subject: string;
+  name?: string;
+  nickname?: string;
+  groupCard?: string;
+};
 
 /**
  * A player's command. `id` is the bot's own and the same when it sends it
@@ -117,7 +128,15 @@ function chatIdentity(value: unknown): ChatIdentity | null {
   const subject = text(record.subject, 256);
   if (!provider || !/^[a-z][a-z0-9_-]{0,63}$/.test(provider) || !subject) return null;
   const name = text(record.name, 100);
-  return { provider, subject, ...(name ? { name } : {}) };
+  const nickname = text(record.nickname, 100);
+  const groupCard = text(record.groupCard, 100);
+  return {
+    provider,
+    subject,
+    ...(name ? { name } : {}),
+    ...(nickname ? { nickname } : {}),
+    ...(groupCard ? { groupCard } : {}),
+  };
 }
 
 function parseCommand(value: Record<string, unknown>): BotCommandFrame | null {

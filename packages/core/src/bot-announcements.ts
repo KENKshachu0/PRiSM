@@ -6,11 +6,19 @@
  */
 
 /** How where something came from reads before its verb: 小明 在扫码页开启了 舞萌. */
-export function announcementWhere(via: string | null | undefined): string {
+export function announcementWhere(
+  via: string | null | undefined,
+  botChannelName?: string | null,
+): string {
   switch (via) {
     case "page": return "在扫码页";
     case "merchant": return "在后台";
-    case "bot": return "通过 Bot ";
+    case "bot": {
+      const label = botChannelName?.trim();
+      if (!label) return "通过 Bot ";
+      if (label === "私聊") return "通过 Bot 私聊";
+      return `在群「${label}」通过 Bot `;
+    }
     case "api": return "通过接口";
     default: return "";
   }

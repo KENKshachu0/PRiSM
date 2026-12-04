@@ -282,7 +282,8 @@ describe("shop facts", () => {
   it("tells a card bound without its number, and where a coin or a card came from", async () => {
     const { sqlite, runtime } = fixture();
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','m1','pub-m1','舞萌','')");
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     let seq = 0;
@@ -343,7 +344,8 @@ describe("shop facts", () => {
 
   it("tells a refused checkout why, and the bill as it stands when there is one", async () => {
     const { sqlite, runtime } = fixture();
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     const refused = (payload: Record<string, unknown>): Heard => ({
@@ -374,7 +376,8 @@ describe("shop facts", () => {
     const { sqlite, runtime } = fixture();
     sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','A',0,0,80,'u')");
     sqlite.run(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','store.profile','{"timeZone":"Asia/Shanghai"}','2026-01-01')`);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     const bill = {
@@ -405,7 +408,8 @@ describe("shop facts", () => {
     const { sqlite, runtime } = fixture();
     sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','A',0,0,80,'u')");
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','m1','pub-m1','舞萌','')");
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     let seq = 0;

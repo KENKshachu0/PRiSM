@@ -146,8 +146,18 @@ export function setupStatus(signals: SetupSignals): SetupStatus {
     (machine) => isUnconfigured(machine) && !resourceBilled(machine, groups),
   ).length;
   const doorDevices = caps.filter((c) => c.door).length;
-  const activeBots = machines.filter((machine) => machine.enabled && machine.bot && machine.hasBotToken);
-  const botConnected = activeBots.some((machine) => machine.botOnline === true || !!machine.botLastUsedAt);
+  const activeBots = machines.filter(
+    (machine) =>
+      machine.enabled &&
+      machine.bot &&
+      (machine.hasBotToken || (!!machine.bot.qqOfficial && !!machine.hasQqOfficialSecret)),
+  );
+  const botConnected = activeBots.some(
+    (machine) =>
+      machine.botOnline === true ||
+      !!machine.botLastUsedAt ||
+      (!!machine.bot?.qqOfficial && !!machine.hasQqOfficialSecret),
+  );
   const botAnnounceGroups = activeBots.reduce(
     (sum, machine) => sum + (machine.bot?.announceGroups?.length ?? 0),
     0,

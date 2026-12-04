@@ -228,4 +228,29 @@ describe("dashboard metrics", () => {
     expect(summary.alertCount).toBe(1);
     expect(summary.items[0]?.alert).toBe(true);
   });
+
+  it("counts configured stateless QQ Official Bots as online without raising offline alerts", () => {
+    const qqBot = machine({
+      id: "qq-bot",
+      name: "QQ 官方机器人",
+      hasBotToken: false,
+      hasQqOfficialSecret: true,
+      botOnline: null,
+      bot: {
+        playerCommands: "all",
+        readOnlyNotice: "",
+        staffCommands: true,
+        powerOffStaffOnly: false,
+        doorResourceId: null,
+        doorPasswordOnEntry: false,
+        announceGroups: [],
+        idleReminderMinutes: 5,
+        qqOfficial: { appId: "11111111", sandbox: false },
+      },
+    });
+    const summary = summarizeDashboardDevices([qqBot], null, {}, {}, false);
+    expect(summary.botTotal).toBe(1);
+    expect(summary.botOnline).toBe(1);
+    expect(summary.alertCount).toBe(0);
+  });
 });

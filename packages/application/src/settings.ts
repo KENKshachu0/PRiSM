@@ -1,4 +1,12 @@
-import { PrismDomainError, type ShopEventStore, type SystemRepository } from "@prism/core";
+import {
+  DEFAULT_PLAYER_DISPLAY_NAME_RULE,
+  PLAYER_DISPLAY_NAME_RULE_KEY,
+  PrismDomainError,
+  normalizePlayerDisplayNameRule,
+  type PlayerDisplayNameRule,
+  type ShopEventStore,
+  type SystemRepository,
+} from "@prism/core";
 import { appSettingEffects, appSettingTitle, commitSetupEdit } from "./config-commit";
 
 export type HomeAssistantConnectionConfig = {
@@ -34,6 +42,7 @@ export type StoreSettings = {
   ttLockConnection?: TTLockConnectionConfig;
   registration: PlayerRegistrationSettings;
   privacyModeEnabled?: boolean;
+  playerDisplayNameRule?: PlayerDisplayNameRule;
 };
 
 export type SettingsServiceDependencies = {
@@ -58,6 +67,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
       const ttLockConnection = settings.get("devices.ttlock_connection");
       const registration = settings.get("player.registration");
       const privacy = settings.get("player.privacy");
+      const displayNameRule = settings.get(PLAYER_DISPLAY_NAME_RULE_KEY);
 
       return {
         store: {
@@ -74,6 +84,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
         ttLockConnection: normalizeTTLockConnectionConfig(ttLockConnection),
         registration: normalizeRegistrationSettings(registration),
         privacyModeEnabled: normalizePrivacyModeEnabled(privacy),
+        playerDisplayNameRule: normalizePlayerDisplayNameRule(displayNameRule),
       };
     },
 
@@ -99,6 +110,9 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
       const privacyModeEnabled = input.privacyModeEnabled === undefined
         ? normalizePrivacyModeEnabled(await dependencies.system.getAppSetting("player.privacy"))
         : input.privacyModeEnabled;
+      const playerDisplayNameRule = input.playerDisplayNameRule === undefined
+        ? normalizePlayerDisplayNameRule(await dependencies.system.getAppSetting(PLAYER_DISPLAY_NAME_RULE_KEY))
+        : normalizePlayerDisplayNameRule(input.playerDisplayNameRule);
 
       const settings = [
         { key: "store.profile", value: next.store, unset: UNSET_STORE },
@@ -107,6 +121,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
         { key: "devices.ttlock_connection", value: ttLockConnection, unset: normalizeTTLockConnectionConfig(undefined) },
         { key: "player.registration", value: registration, unset: normalizeRegistrationSettings(undefined) },
         { key: "player.privacy", value: { enabled: privacyModeEnabled }, unset: { enabled: false } },
+        { key: PLAYER_DISPLAY_NAME_RULE_KEY, value: playerDisplayNameRule, unset: DEFAULT_PLAYER_DISPLAY_NAME_RULE },
       ];
       const effects = await appSettingEffects(dependencies.system, settings);
       if (effects.length) {
@@ -118,6 +133,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
         ttLockConnection,
         registration,
         privacyModeEnabled,
+        playerDisplayNameRule,
       };
     },
   };

@@ -20,6 +20,7 @@ import type { CapabilityId } from "../capabilities/catalog.js";
 import { heldProviders, occupancyProviderFor, type HeldOccupant } from "./providers.js";
 import { planObservation, type OpenOccupancy } from "./rules.js";
 import { resolveResourcePlanId, resourceGroupIdOf } from "../billing.js";
+import { resolveShopPlayerDisplayNames } from "../player-names.js";
 import { findBillableResource, findResourceGroup } from "../repository.js";
 
 export type Occupant = {
@@ -281,13 +282,13 @@ export function createOccupancy(deps: { db: D1DatabaseLike; env: Env; shopId: st
       await syncHeld(at);
       const resources = await settings();
       const rows = (await db.prepare(
-        `SELECT o.*, p.display_name,
+        `SELECT o.*,
            EXISTS (SELECT 1 FROM sessions s WHERE s.shop_id = o.shop_id AND s.player_id = o.player_id AND s.status = 'active') AS billing
          FROM resource_occupancies o
-         LEFT JOIN players p ON p.shop_id = o.shop_id AND p.id = o.player_id
          WHERE o.shop_id = ? AND o.ended_at IS NULL AND (o.expires_at IS NULL OR o.expires_at > ?)
          ORDER BY o.started_at, o.rowid`,
       ).bind(shopId, at.toISOString()).all<Row>()).results;
+      const names = await resolveShopPlayerDisplayNames(db, shopId, rows.map((r) => r.player_id));
       return resources.map((resource) => ({
         resourceId: resource.id,
         name: resource.name,
@@ -297,7 +298,7 @@ export function createOccupancy(deps: { db: D1DatabaseLike; env: Env; shopId: st
           .filter((row) => row.resource_id === resource.id && row.source === resource.provider.capability)
           .map((row) => ({
             playerId: row.player_id,
-            displayName: row.display_name ?? null,
+            displayName: names.get(row.player_id) ?? row.player_id,
             since: new Date(row.started_at),
             lastSeenAt: new Date(row.last_seen_at),
             expiresAt: row.expires_at ? new Date(row.expires_at) : null,
@@ -312,15 +313,15 @@ export function createOccupancy(deps: { db: D1DatabaseLike; env: Env; shopId: st
       await syncHeld(at);
       await closeTimedOut(at, resourceId);
       const rows = (await db.prepare(
-        `SELECT o.*, p.display_name FROM resource_occupancies o
-         LEFT JOIN players p ON p.shop_id = o.shop_id AND p.id = o.player_id
+        `SELECT o.* FROM resource_occupancies o
          WHERE o.shop_id = ? AND o.resource_id = ? AND o.started_at < ?
          ORDER BY o.started_at DESC, o.rowid DESC LIMIT ?`,
       ).bind(shopId, resourceId, options.before?.toISOString() ?? "9999-12-31T23:59:59.999Z", Math.min(options.limit ?? 50, 200)).all<Row>()).results;
+      const names = await resolveShopPlayerDisplayNames(db, shopId, rows.map((r) => r.player_id));
       return rows.map((row) => ({
         id: row.id,
         playerId: row.player_id,
-        displayName: row.display_name ?? null,
+        displayName: names.get(row.player_id) ?? row.player_id,
         source: row.source,
         startedAt: new Date(row.started_at),
         lastSeenAt: new Date(row.last_seen_at),

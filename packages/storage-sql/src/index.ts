@@ -55,7 +55,6 @@ export const sqliteSchema = [
   `CREATE TABLE IF NOT EXISTS players (
     shop_id TEXT NOT NULL DEFAULT 'legacy',
     id TEXT NOT NULL,
-    display_name TEXT NOT NULL,
     report_excluded INTEGER NOT NULL DEFAULT 0 CHECK (report_excluded IN (0, 1)),
     privacy_mode INTEGER NOT NULL DEFAULT 0 CHECK (privacy_mode IN (0, 1)),
     status TEXT NOT NULL CHECK (status IN ('active', 'disabled', 'banned')),
@@ -68,7 +67,7 @@ export const sqliteSchema = [
     provider TEXT NOT NULL,
     subject TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    display_name TEXT,
+    names_json TEXT,
     PRIMARY KEY (shop_id, provider, subject),
     FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id)
   )`,
@@ -326,6 +325,13 @@ export const sqliteSchema = [
   `CREATE INDEX IF NOT EXISTS idx_admin_sessions_token ON admin_sessions(shop_id, token_hash)`,
   `CREATE INDEX IF NOT EXISTS idx_api_tokens_role_status ON api_tokens(shop_id, role, status)`,
   `CREATE INDEX IF NOT EXISTS idx_operation_locks_expires_at ON operation_locks(shop_id, expires_at)`,
+  `CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+    bot_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (bot_id, event_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_webhook_dedup_expires ON bot_webhook_dedup(expires_at)`,
   ...pricingVersionSchema,
   ...pricingChangeSchema,
   ...utcPricingSchema,

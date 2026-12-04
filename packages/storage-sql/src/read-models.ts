@@ -11,6 +11,8 @@ import {
   rankReportDevices,
   formatLocalDate,
   formatOffsetTimestamp,
+  parseIdentityNames,
+  resolveIdentityName,
   parseLocalDateTime,
   parseReportTimestampMs,
   sumCents,
@@ -21,6 +23,7 @@ import {
 } from "@prism/core";
 import { buildBillTimeline } from "@prism/application";
 import { sqlShop } from "./shop-scope";
+import { resolveSqlPlayerDisplayNames } from "./player-display-names";
 import { createDeviceEventRepository } from "./device-event-repository";
 import { ASSET_EFFECTS_CONDITION } from "./device-event-schema";
 import type {
@@ -198,7 +201,6 @@ function createPlayerQueries(input: CreateSqlReadModelsInput): PlayerQueries {
       const rows = await input.executor.all<PlayerSummaryRow>(
         `SELECT
            p.id,
-           p.display_name,
            p.status,
            active_session.id AS active_session_id,
            active_session.started_at AS active_session_started_at,
@@ -232,6 +234,7 @@ function createPlayerQueries(input: CreateSqlReadModelsInput): PlayerQueries {
       if (!first) {
         throw new Error(`Player not found: ${playerId}`);
       }
+      const names = await resolveSqlPlayerDisplayNames(input.executor, [first.id]);
       const at = input.now();
       const walletByCode = new Map<string, Cents>();
       for (const row of rows) {
@@ -245,7 +248,7 @@ function createPlayerQueries(input: CreateSqlReadModelsInput): PlayerQueries {
       }
 
       return {
-        player: toPlayerView(first),
+        player: toPlayerView(first, names.get(first.id) ?? first.id),
         wallet: [...walletByCode.entries()]
           .sort(([left], [right]) => left.localeCompare(right))
           .map(([assetCode, quantity]) => ({ assetCode, quantity })),
@@ -309,7 +312,6 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
          )
          SELECT
            p.id,
-           p.display_name,
            p.status,
            EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(input.executor)} AND cp.player_id=p.id) AS cashier,
            wallet_rows.wallet_rows_json,
@@ -317,7 +319,7 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
            active_sessions.has_unpaid_session,
            i.provider AS identity_provider,
            i.subject AS identity_subject,
-           i.display_name AS identity_display_name,
+           i.names_json AS identity_names_json,
            i.created_at AS identity_created_at
          FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p
          LEFT JOIN wallet_rows ON wallet_rows.player_id = p.id
@@ -327,7 +329,8 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
          ORDER BY p.created_at DESC, p.id, i.created_at ASC, i.provider, i.subject`,
         ids ? [JSON.stringify(ids), JSON.stringify(ids)] : [],
       );
-      return groupStaffPlayers(rows, input.now());
+      const names = await resolveSqlPlayerDisplayNames(input.executor, rows.map((r) => r.id));
+      return groupStaffPlayers(rows, input.now(), names);
     },
 
     async listActiveSessions() {
@@ -335,7 +338,6 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
         `SELECT
            s.id,
            s.player_id,
-           p.display_name AS player_display_name,
            s.started_at,
            s.label,
            CASE WHEN json_array_length(s.pricing_config_ids_json) = 1 AND json_extract(s.pricing_config_ids_json, '$[0]') != 'default'
@@ -348,8 +350,9 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
          WHERE s.status = 'active'
          ORDER BY s.started_at, s.id, i.created_at ASC, i.provider, i.subject`,
       );
+      const names = await resolveSqlPlayerDisplayNames(input.executor, rows.map((r) => r.player_id));
       const now = input.now();
-      return groupStaffActiveSessions(rows, now);
+      return groupStaffActiveSessions(rows, now, names);
     },
 
     async listLiveSessions(options) {
@@ -359,7 +362,6 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
         `SELECT
            s.id,
            s.player_id,
-           p.display_name AS player_display_name,
            s.started_at,
            s.ended_at,
            s.label,
@@ -373,6 +375,7 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
          ORDER BY s.started_at`,
         ids ? [JSON.stringify(ids)] : [],
       );
+      const names = await resolveSqlPlayerDisplayNames(input.executor, rows.map((r) => r.player_id));
       const now = input.now();
 
       return rows.map((row): StaffActiveSessionListItem => {
@@ -382,7 +385,7 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
         return {
           id: row.id,
           playerId: row.player_id,
-          playerDisplayName: row.player_display_name,
+          playerDisplayName: names.get(row.player_id) ?? row.player_id,
           startedAt,
           endedAt,
           elapsedMinutes: Math.floor((effectiveEnd.getTime() - startedAt.getTime()) / 60_000),
@@ -467,16 +470,16 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
         `SELECT
            rr.code_id,
            rr.player_id,
-           p.display_name AS player_display_name,
            rr.claimed_at AS redeemed_at
          FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)} AND code_id IS NOT NULL) rr
          INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p ON p.id = rr.player_id
          ORDER BY rr.claimed_at DESC, rr.code_id`,
       );
+      const names = await resolveSqlPlayerDisplayNames(input.executor, rows.map((r) => r.player_id));
       return rows.map((row) => ({
         codeId: row.code_id,
         playerId: row.player_id,
-        playerDisplayName: row.player_display_name,
+        playerDisplayName: names.get(row.player_id) ?? row.player_id,
         redeemedAt: new Date(row.redeemed_at),
       }));
     },
@@ -564,7 +567,6 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
             `SELECT
                rr.code_id,
                rr.player_id,
-               p.display_name AS player_display_name,
                rr.claimed_at AS redeemed_at
              FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) rr
              INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p ON p.id = rr.player_id
@@ -573,6 +575,7 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
             [JSON.stringify(codeIds)],
           )
         : [];
+      const redemptionNames = await resolveSqlPlayerDisplayNames(input.executor, redemptionRows.map((r) => r.player_id));
 
       return {
         codes: pageRows.map((row) => ({
@@ -587,7 +590,7 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
         redemptions: redemptionRows.map((row) => ({
           codeId: row.code_id,
           playerId: row.player_id,
-          playerDisplayName: row.player_display_name,
+          playerDisplayName: redemptionNames.get(row.player_id) ?? row.player_id,
           redeemedAt: new Date(row.redeemed_at),
         })),
         total: Number(countRow?.total ?? 0),
@@ -1063,7 +1066,6 @@ async function listReportSettlements(
        st.id AS settlement_id,
        st.session_id,
        s.player_id,
-       p.display_name AS player_display_name,
        s.started_at,
        s.ended_at,
        st.settled_at,
@@ -1080,6 +1082,7 @@ async function listReportSettlements(
      LIMIT ? OFFSET ?`,
     [query.from.toISOString(), query.to.toISOString(), query.limit, query.offset ?? 0],
   );
+  const names = await resolveSqlPlayerDisplayNames(input.executor, rows.map((r) => r.player_id));
 
   return rows.map((row): StaffReportSettlementListItem => {
     const startedAt = new Date(row.started_at);
@@ -1090,7 +1093,7 @@ async function listReportSettlements(
       settlementId: row.settlement_id,
       sessionId: row.session_id,
       playerId: row.player_id,
-      playerDisplayName: row.player_display_name,
+      playerDisplayName: names.get(row.player_id) ?? row.player_id,
       startedAt,
       endedAt,
       settledAt: new Date(row.settled_at),
@@ -1110,7 +1113,6 @@ async function listReportPlayers(
      settlement_rows AS (
        SELECT
          s.player_id,
-         p.display_name AS player_display_name,
          st.settled_at,
          CASE
            WHEN s.ended_at IS NULL THEN 0
@@ -1131,16 +1133,14 @@ async function listReportPlayers(
      ), player_activity AS (
        SELECT
          player_id,
-         player_display_name,
          COUNT(*) AS settlement_count,
          COALESCE(SUM(duration_minutes), 0) AS total_duration_minutes,
          MAX(settled_at) AS last_settled_at
        FROM settlement_rows
-       GROUP BY player_id, player_display_name
+       GROUP BY player_id
      )
      SELECT
        player_activity.player_id,
-       player_activity.player_display_name,
        player_activity.settlement_count,
        COALESCE(player_revenue.revenue_total, 0) AS revenue_total,
        player_activity.total_duration_minutes,
@@ -1151,11 +1151,12 @@ async function listReportPlayers(
      LIMIT ? OFFSET ?`,
     [query.from.toISOString(), query.to.toISOString(), query.limit, query.offset ?? 0],
   );
+  const names = await resolveSqlPlayerDisplayNames(input.executor, rows.map((r) => r.player_id));
 
   return rows.map(
     (row): StaffReportPlayerListItem => ({
       playerId: row.player_id,
-      playerDisplayName: row.player_display_name,
+      playerDisplayName: names.get(row.player_id) ?? row.player_id,
       settlementCount: row.settlement_count,
       totalDurationMinutes: row.total_duration_minutes,
       revenueTotal: centsOfInteger(row.revenue_total),
@@ -1457,6 +1458,7 @@ function assessAssetHoldingRow(
 function groupStaffPlayers(
   rows: readonly StaffPlayerWithIdentityRow[],
   at: Date,
+  namesByPlayer: ReadonlyMap<string, string>,
 ): StaffPlayerListItem[] {
   const players = new Map<string, StaffPlayerListItem & { identities: NonNullable<StaffPlayerListItem["identities"]> }>();
   for (const row of rows) {
@@ -1464,7 +1466,7 @@ function groupStaffPlayers(
     if (!player) {
       player = {
         id: row.id,
-        displayName: row.display_name,
+        displayName: namesByPlayer.get(row.id) ?? row.id,
         status: row.status,
         ...(row.cashier ? { paymentMode: "cashier" as const } : {}),
         walletTotal: availableCurrencyTotal(row.wallet_rows_json, at),
@@ -1475,10 +1477,13 @@ function groupStaffPlayers(
       players.set(row.id, player);
     }
     if (row.identity_provider && row.identity_subject && row.identity_created_at) {
+      const names = parseIdentityNames(row.identity_names_json);
+      const displayName = resolveIdentityName(names, { preferScope: false });
       player.identities.push({
         provider: row.identity_provider,
         subject: row.identity_subject,
-        ...(row.identity_display_name ? { displayName: row.identity_display_name } : {}),
+        ...(Object.keys(names).length ? { names } : {}),
+        ...(displayName ? { displayName } : {}),
         createdAt: new Date(row.identity_created_at),
       });
     }
@@ -1499,6 +1504,7 @@ function availableCurrencyTotal(rowsJson: string | null, at: Date): Cents {
 function groupStaffActiveSessions(
   rows: readonly StaffActiveSessionWithIdentityRow[],
   now: Date,
+  namesByPlayer: ReadonlyMap<string, string>,
 ): StaffActiveSessionListItem[] {
   const sessions = new Map<string, StaffActiveSessionListItem & { identities: NonNullable<StaffActiveSessionListItem["identities"]> }>();
   for (const row of rows) {
@@ -1508,7 +1514,7 @@ function groupStaffActiveSessions(
       session = {
         id: row.id,
         playerId: row.player_id,
-        playerDisplayName: row.player_display_name,
+        playerDisplayName: namesByPlayer.get(row.player_id) ?? row.player_id,
         startedAt,
         elapsedMinutes: Math.floor((now.getTime() - startedAt.getTime()) / 60_000),
         label: row.label,
@@ -1526,7 +1532,6 @@ function groupStaffActiveSessions(
 
 type PlayerRow = {
   id: string;
-  display_name: string;
   status: PlayerSummary["player"]["status"];
 };
 
@@ -1584,7 +1589,6 @@ type SessionHistoryDetailRow = SessionHistoryRow & {
 
 type StaffPlayerRow = {
   id: string;
-  display_name: string;
   status: StaffPlayerListItem["status"];
   wallet_rows_json: string | null;
   active_session_id: string | null;
@@ -1595,14 +1599,13 @@ type StaffPlayerWithIdentityRow = StaffPlayerRow & {
   cashier?: number;
   identity_provider: string | null;
   identity_subject: string | null;
-  identity_display_name?: string | null;
+  identity_names_json?: string | null;
   identity_created_at: string | null;
 };
 
 type StaffRedeemCodeRedemptionRow = {
   code_id: string;
   player_id: string;
-  player_display_name: string;
   redeemed_at: string;
 };
 
@@ -1627,7 +1630,6 @@ type PlayerRedeemRecordRow = {
 type StaffActiveSessionRow = {
   id: string;
   player_id: string;
-  player_display_name: string;
   started_at: string;
   ended_at?: string | null;
   label: string | null;
@@ -1646,7 +1648,6 @@ type StaffReportSettlementRow = {
   settlement_id: string;
   session_id: string;
   player_id: string;
-  player_display_name: string;
   started_at: string;
   ended_at: string | null;
   settled_at: string;
@@ -1656,7 +1657,6 @@ type StaffReportSettlementRow = {
 
 type StaffReportPlayerRow = {
   player_id: string;
-  player_display_name: string;
   settlement_count: number;
   total_duration_minutes: number;
   revenue_total: number;
@@ -1670,10 +1670,10 @@ type StaffReportsSummaryRow = {
   coin_command_count: number;
 };
 
-function toPlayerView(row: PlayerRow): PlayerSummary["player"] {
+function toPlayerView(row: PlayerRow, displayName: string): PlayerSummary["player"] {
   return {
     id: row.id,
-    displayName: row.display_name,
+    displayName,
     status: row.status,
   };
 }
@@ -1696,7 +1696,6 @@ async function listReportCheckouts(
   const rows = await input.executor.all<{
     checkout_id: string;
     player_id: string;
-    display_name: string;
     started_at: string | null;
     ended_at: string | null;
     settled_at: string;
@@ -1711,7 +1710,7 @@ async function listReportCheckouts(
     staff_id: string | null;
     collected_at: string | null;
   }>(
-    `SELECT c.id AS checkout_id,c.player_id,p.display_name,MIN(s.started_at) AS started_at,MAX(s.ended_at) AS ended_at,
+    `SELECT c.id AS checkout_id,c.player_id,MIN(s.started_at) AS started_at,MAX(s.ended_at) AS ended_at,
       c.settled_at,c.subtotal,c.total,COUNT(s.id) AS session_count,
       COALESCE(SUM(CASE WHEN s.ended_at IS NOT NULL THEN MAX(0,CAST(ROUND((julianday(s.ended_at)-julianday(s.started_at))*86400000)/60000 AS INTEGER)) ELSE 0 END),0) AS duration_minutes,
       CASE WHEN (SELECT m.name FROM shop_events m WHERE m.shop_id=c.shop_id AND m.name IN ('checkout.archived','checkout.restored') AND json_extract(m.payload_json,'$.checkoutId')=c.id ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1)='checkout.archived' THEN 1 ELSE 0 END AS archived,
@@ -1736,10 +1735,11 @@ async function listReportCheckouts(
       query.offset ?? 0,
     ],
   );
+  const names = await resolveSqlPlayerDisplayNames(input.executor, rows.map((r) => r.player_id));
   return rows.map((row) => ({
     checkoutId: row.checkout_id,
     playerId: row.player_id,
-    playerDisplayName: row.display_name,
+    playerDisplayName: names.get(row.player_id) ?? row.player_id,
     startedAt: row.started_at,
     endedAt: row.ended_at,
     settledAt: row.settled_at,

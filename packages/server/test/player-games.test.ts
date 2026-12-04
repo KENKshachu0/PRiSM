@@ -35,7 +35,7 @@ async function fixture(programs: unknown[] = PROGRAMS) {
   sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','Arcade',0,0,80,'u1')");
   sqlite.run("INSERT INTO shop_members(shop_id,user_id,role) VALUES ('shop','u1','owner')");
   sqlite.run("INSERT INTO shop_billing_settings(shop_id,billing_enabled,auto_register,identity_binding_required) VALUES ('shop',1,1,0)");
-  sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','一号','active',?)", [NOW]);
+  sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active',?)", [NOW]);
   sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES ('shop','u1','p1',?, 'web-account')", [NOW]);
   for (const [type, code, name] of [["pass", "month", "月卡"], ["pass", "year", "年卡"]])
     sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status,metadata_json) VALUES ('shop',?,?,?,1,'active',?)",

@@ -39,6 +39,7 @@ import { versionRouter } from "./routes/system/version.js";
 import { shopRouter } from "./routes/shops/index.js";
 import { createShopPlayerPageRouter } from "./routes/shops/player-page.js";
 import { integrationSocketRouter } from "./routes/shops/integration.js";
+import { qqBotWebhookRouter } from "./routes/platform/qq-bot-webhook.js";
 import { shopDataAdminRouter } from "./routes/shops/data/index.js";
 
 export function createApp(): Hono<AppBindings> {
@@ -126,6 +127,8 @@ export function createApp(): Hono<AppBindings> {
 
   // A bot's connection names its shop in its credential, as a device's does.
   app.route("/integration", integrationSocketRouter);
+  // QQ Official Bot stateless HTTP Webhook callback (outside /api/v1 envelope).
+  app.route("/integration/qq-bot", qqBotWebhookRouter);
   app.route("/node/launcher", launcherUpdatesRouter);
 
   // Multi-tenant shop routes (/api/v1/shops/:shopCode)
