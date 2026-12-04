@@ -50,7 +50,7 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
 - 连接：`GET /integration/ws`，一个固定路径，和机台的 `/io/ws` 一样：`Authorization: Bearer <Bot 凭据>`，凭据在握手前解析出店铺，地址里不出现店铺编号或 Bot 标识。凭据不对返回 403，请求不会到店铺的 Hub；不要求店铺启用计费（每个请求仍按自己的路由校验）。旧地址 `/api/v1/shops/:shop/integration/ws` 仍可连接。连接交给店铺 Hub（`ShopHub`），连进来的 WebSocket 可以休眠。部署时 `wrangler.jsonc` 的 `assets.run_worker_first` 必须包含 `/integration/*`（以及 `/rpc*`、`/health*`、`/version*` 等 Worker 自己处理的路径，与 `isAssetEligiblePath` 一致）：否则静态资源的单页应用回退会先接住握手，返回网页 `index.html`，插件报 `Unexpected server response: 200`。`platform-routes.test.ts` 检查两者一致。
 - 设备动作失败时，Bot 只告诉玩家关于设备本身、他能理解的事：没有这个设备、设备未连接、设备已关机、设备没有响应。其余原因（配置、通信细节、TTLock 错误码等）只写日志，回复「操作没有完成，请找店员」。超时（请求发出去但没等到应答）按「设备没有响应」处理，不再只有「请稍后再试」。`action.status` 为 `pending`（未确认）时也带 `payload.executorFailure.message`，但仅供 Bot 判断，不直接展示。
 - 请求：`{"type":"request","id":"<唯一 ID>","method":"GET|POST|PUT","path":"integration/players/by-identity/wallet","query":{},"body":{}}`；回复 `{"type":"response","id":…,"status":200,"body":{"data":…}}`，`body` 与 HTTP 响应完全相同（含 `{error:{code,message}}`）。Hub 带着 Bot 凭据在进程内调用同一套路由，所以鉴权、校验、灵动岛推送（`waitUntil`）都和 HTTP 一样；吊销凭据后下一个请求就会 403，Hub 随即以 4003 关闭连接。只能访问本店的 `integration/…` 和 `version`，其它路径（包括 `..`）返回 404。
-- 去重：写请求（POST/PUT）的回复按 `id` 保存 10 分钟；同一 `id` 再发一次直接返回保存的回复，不会重复执行；还在执行中的同一 `id` 不再执行。断线后插件不重发、不排队，命令直接失败（「暂时连不上服务器」），避免结账、加钱被重复执行或延后执行。
+- 去重：写请求（POST/PUT）的回复按 `id` 保存 10 分钟；同一 `id` 再发一次直接返回保存的回复，不会重复执行；还在执行中的同一 `id` 不再执行。断线后插件不重发、不排队，命令直接失败（「暂时连不上服务器」），避免结账、加钱被重复执行或延后执行。在 `commands: 1` 命令协议下，当同一店铺的**多个 Bot** 同时监听同一个群聊且插件在 `command` 帧中上报了平台消息发送时间 `sentAt`（秒或毫秒，统一归一到秒）时，`ShopHub` 按 `channel`、`from`、解析内置与店铺自定义别名后的规范英文命令 ID（`resolveBotCommand(name, commandAliases).id`）、`args`、`target` 与 `sentAt` 组成唯一指纹一次性占坑（按容量淘汰，不依赖固定时间窗口；同秒内重复刷屏亦会去重，下一秒即正常放行），仅让最先通过凭据、启用状态与 `replyGroups` 校验的 Bot 执行并回复，其他 Bot 静默忽略且不重复记入操作历史；私聊（`private:`）不跨 Bot 拦截。
 - 心跳：发送文本 `ping`，回复 `pong`（Workers 上由运行时自动回复，不唤醒 Hub）。
 - **玩家的名字**：`players` 表已由迁移 `20261203074112_identity_names_json_and_bot_dedup.sql` 物理移除静态 `display_name` 列（旧备份导入时自动剥离该列）。每个平台身份（含聊天平台与前台 `cashier` 档案）的全部称呼统一扁平化存在 `player_identities.names_json` 中（JSON 字典，键为作用域，如 `{"default":"全局昵称","group:<group_openid>":"群名片","guild:<guild_id>":"服务器昵称"}`，同一次迁移取代早先的 `0057` 单值 `display_name` 列，旧备份导入时自动迁移为 `{"default": ...}`）。所有作用域平级存放，各平台与每个身份只改自己那一条，不会互相覆盖。全系统（玩家列表、在店列表、结账单、报表、操作历史、桌游座位与占用记录）均通过 `player_identities.names_json` 与店铺 `player.display_name_rule` 动态派生展示名；商户后台的玩家列表与资料页「身份与状态」同时展示每个外部身份的默认称呼与额外作用域别名，右侧仅展示纯 `subject` 身份值，不重复带 `provider:` 前缀。Bot 说到一个玩家时，帧里 `player.identities` 每项带完整的扁平 `names` 字典以及派生出的纯文本 `name`（供已发布的外部插件如 Koishi 直接读取）；适配器按当前上下文作用域选用合适称呼，没有时才回落到玩家名称。名字的来源有两个：
   - **统一 Bot 命令通道与实时名字同步**：服务端 `resources/bot-channel.ts` 定义了平台无关的入站命令模型 `IncomingBotCommand`（`command`、`args`、`from`、`target?`、`channel`、`channelName?`）与适配器接口 `BotChannelAdapter`（`deliver` 及可选平台钩子 `beforeExecute` / `afterExecute` / `auditFrom`），WebSocket/Koishi（`ShopHub`）、QQ 官方机器人 Webhook 及未来新平台（如 Telegram/Discord）只需实现薄适配器接入 `dispatchBotCommand` 即可共用完整的店铺/视图加载、停用拦截、`FactOrigin` 注入、`judgeBotCommand` 执行、`bot.command` 审计与名字实时同步。发送者（`from`）及可选目标（`target`）通过统一的 `ChatIdentity` 上报全局昵称（`nickname`，写入 `default`）与当前群名片（`groupCard`，群频道内写入 `group:<群号>`；兼容仅传 `name` 的旧插件），命令处理完成时自动调用 `recordChatNames` 异步刷新（仅在名称变化时写库，覆盖 `/bind` 新建绑定及所有日常命令）。
@@ -83,6 +83,11 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
 - **接入凭据**：查看凭据状态、签发或按原有三步确认流程轮换。
 
 切换分组保留未保存的设置和文案，底部「保存」统一提交。文案校验失败时不保存，并自动切到出错的分组。
+
+分组栏右侧提供**导出配置**与**导入配置**（也可通过 `GET /api/v1/merchant/machines/:id/bot-config/export` 与 `POST /api/v1/merchant/machines/:id/bot-config/import` 调用）：
+
+- 导出格式为 `{ format: "prism-bot-config", version: 1, exportedAt, settings }`，仅包含玩家/店员权限、门锁设置、闲置提醒提前量、默认命令回复模板、回复组、命令别名、播报组（含定时播报）及 QQ 官方机器人的非凭据选项（沙箱、富消息、欢迎卡片、昵称模式、快捷操作、播报快捷按钮与已知群备注）；**不包含 `tokenId`、`appId`、`appSecret` 或任何接入凭据**。
+- 导入时严格忽略任何凭据字段，保留当前 Bot 原有接入凭据（含 `tokenId`、`appId` 与加密 `AppSecret`）不变；若导入配置中的默认门锁（`doorResourceId`）在当前店铺不存在，会自动重置为未设置并给出提示；若目标 Bot 尚未配置 QQ 官方机器人 `AppID`，会跳过 QQ 官方机器人选项并给出提示。界面导入会先载入编辑器供核对，点击「保存」后写入并推送 `config.changed`；接口导入直接保存并推送。
 
 ### 播报组
 

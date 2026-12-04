@@ -4472,5 +4472,14 @@
   "校验并安装": "Verify & install",
   "安装中…": "Installing…",
   "安装前会先运行 --self-check 自检防砖；替换后当前游戏不中断，下次启动生效。彻底断网时也可直接将 prism-launcher.exe.new 放到主程序旁，下次启动自动替换。": "Runs --self-check before replacing to prevent bricking; the running game stays unaffected and the new version takes effect on next launch. When offline, placing prism-launcher.exe.new next to the executable also swaps automatically on next startup.",
-  "更新启动器": "Update Launcher"
+  "更新启动器": "Update Launcher",
+  "导出配置": "Export config",
+  "导入配置": "Import config",
+  "导出当前 Bot 配置为 JSON（不含接入凭据）": "Export current Bot config as JSON (without credentials)",
+  "从 JSON 导入 Bot 配置（保留当前接入凭据）": "Import Bot config from JSON (keeps current credentials)",
+  "已导出 Bot 配置（不含接入凭据）": "Bot configuration exported (credentials excluded)",
+  "配置文件过大（上限 2 MiB）": "Config file is too large (max 2 MiB)",
+  "已导入 Bot 配置（未修改接入凭据），请检查后点击「保存」生效。": "Bot configuration imported (credentials unchanged). Review and click Save to apply.",
+  "读取配置文件失败": "Failed to read config file",
+  "当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置": "QQ Official Bot is not enabled on this Bot; QQ Official Bot settings were skipped."
 }

@@ -16,7 +16,7 @@ import {
   launcherUpdateSourceSchema,
   programNameSchema,
 } from "../../hardware/node-protocol.js";
-import { vkFromKeyText } from "@prism/core";
+import { exportBotConfig, parseBotConfigImport, vkFromKeyText } from "@prism/core";
 import { machineRelayPath, nodeRelayPath } from "../../gateway/relay-path.js";
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import {
@@ -1985,4 +1985,97 @@ merchantResourceRouter.post("/machines/:id/qq-bot/sync-commands", async (c) => {
     }
     throw error;
   }
+});
+
+merchantResourceRouter.get("/machines/:id/bot-config/export", async (c) => {
+  const user = requireUser(c);
+  const id = c.req.param("id");
+  const machine = await c.env.DB.prepare(
+    "SELECT id,shop_id FROM machines WHERE id=?",
+  ).bind(id).first<{ id: string; shop_id: string }>();
+  if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
+  await assertResourceShop(c, user, machine.shop_id);
+  const stored = await storedCapabilities(c.env.DB, machine.shop_id, id);
+  const botCap = stored.get("bot");
+  if (!botCap) jsonError(404, "这个资源没有启用店铺 Bot 能力", "BOT_NOT_FOUND");
+  const config = botCap.config as BotConfig;
+  return c.json(exportBotConfig(config));
+});
+
+const MAX_BOT_CONFIG_IMPORT_BYTES = 2 * 1024 * 1024;
+
+merchantResourceRouter.post("/machines/:id/bot-config/import", async (c) => {
+  const user = requireUser(c);
+  const id = c.req.param("id");
+  const machine = await c.env.DB.prepare(
+    "SELECT id,shop_id,name FROM machines WHERE id=?",
+  ).bind(id).first<{ id: string; shop_id: string; name: string }>();
+  if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
+  const shopId = machine.shop_id;
+  await assertResourceShop(c, user, shopId);
+  if (!await canConfigureResource(c, user, shopId)) {
+    jsonError(403, "只读账号不能配置资源", "FORBIDDEN");
+  }
+  const stored = await storedCapabilities(c.env.DB, shopId, id);
+  const botCap = stored.get("bot");
+  if (!botCap) jsonError(404, "这个资源没有启用店铺 Bot 能力", "BOT_NOT_FOUND");
+  const contentLength = Number(c.req.header("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > MAX_BOT_CONFIG_IMPORT_BYTES) {
+    jsonError(413, "配置文件过大（上限 2 MiB）", "BOT_CONFIG_IMPORT_TOO_LARGE");
+  }
+  const rawText = await c.req.text().catch(() => "");
+  if (new TextEncoder().encode(rawText).byteLength > MAX_BOT_CONFIG_IMPORT_BYTES) {
+    jsonError(413, "配置文件过大（上限 2 MiB）", "BOT_CONFIG_IMPORT_TOO_LARGE");
+  }
+  const before = botCap.config as BotConfig;
+  const doorRows = await c.env.DB.prepare(
+    "SELECT device_id FROM device_capabilities WHERE shop_id=? AND capability='door'",
+  ).bind(shopId).all<{ device_id: string }>();
+  const validDoorResourceIds = new Set(doorRows.results.map((row) => row.device_id));
+  const parsed = parseBotConfigImport(rawText, { validDoorResourceIds });
+  if (!parsed.ok) {
+    jsonError(422, parsed.error, "BOT_CONFIG_IMPORT_INVALID");
+  }
+  const warnings = [...parsed.warnings];
+  const { qqOfficial: importedQq, ...restSettings } = parsed.settings;
+  let nextQqOfficial = before.qqOfficial ?? null;
+  if (importedQq) {
+    if (before.qqOfficial?.appId) {
+      // Preserve existing QQ Official AppID and encrypted AppSecret (`botCap.secrets`).
+      nextQqOfficial = { ...importedQq, appId: before.qqOfficial.appId };
+    } else {
+      warnings.push({
+        code: "qq_official_skipped",
+        message: "当前 Bot 未配置 QQ 官方机器人 AppID，已跳过 QQ 官方机器人相关设置",
+      });
+    }
+  }
+  // Never modify or overwrite the Bot's credentials (`tokenId`, `qqOfficial.appId`, `botCap.secrets`).
+  const configParsed = capabilities.bot.config.safeParse({
+    ...restSettings,
+    ...(before.tokenId ? { tokenId: before.tokenId } : {}),
+    ...(nextQqOfficial ? { qqOfficial: nextQqOfficial } : {}),
+  });
+  if (!configParsed.success) {
+    jsonError(422, configParsed.error.issues[0]?.message ?? "Bot 配置无效", "BOT_CONFIG_IMPORT_INVALID");
+  }
+  const config = configParsed.data;
+  const next = new Map(stored);
+  next.set("bot", { config, secrets: botCap.secrets, credentialHash: botCap.credentialHash });
+  await commitConfig({
+    db: c.env.DB,
+    env: c.env,
+    shopId,
+    editor: user,
+    event: "resource.updated",
+    name: machine.name,
+    resourceId: id,
+    effects: await capabilityEffects(c.env.DB, { shopId, deviceId: id, resourceName: machine.name, next }),
+  });
+  notifyBotsChangedAfter(c, shopId);
+  const updated = await loadResource(c.env.DB, shopId, id);
+  if (!updated) jsonError(500, "资源保存失败", "DEVICE_SAVE_FAILED");
+  const publicShopId = await shopPublicId(c, shopId);
+  const [presented] = await presentWithStatus(c, [updated], publicShopId, true);
+  return c.json({ machine: presented, warnings });
 });
