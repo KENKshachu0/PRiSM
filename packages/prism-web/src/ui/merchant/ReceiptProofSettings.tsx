@@ -45,6 +45,7 @@ export function ReceiptProofSettings() {
   }
   const fields = [
     ["platform", "支付平台"], ["amountCents", "识别金额"], ["recipient", "收款方名称 / ID"],
+    ["recipientMatch", "收款方核对"],
     ["orderNumber", "支付订单号"], ["paymentTime", "支付日期和时间"], ["tampering", "篡改检查"],
     ["orderNumberTime", "订单号时间核对"], ["synthid", "SynthID 水印"],
   ] as const;
@@ -111,10 +112,16 @@ export function ReceiptProofSettings() {
             ? { match: t("订单号时间与支付时间相符"), mismatch: t("订单号时间与支付时间不符"), none: t("订单号里没有可核对的时间") }
             : key === "synthid"
               ? { detected: t("检测到 AI 生成水印"), not_detected: t("未检测到水印"), unavailable: t("模型没有检测能力，已跳过") }
-              : { wechat: t("微信"), alipay: t("支付宝"), none: t("未发现可见篡改迹象"), suspected: t("疑似篡改"), uncertain: t("无法判断是否篡改") };
-          const text = key === "amountCents" && typeof value === "number" ? formatCents(value)
+              : key === "recipientMatch"
+                ? { match: t("与配置的收款方相符"), mismatch: t("与配置的收款方不符"), none: t("未配置或未识别收款方") }
+                : { wechat: t("微信"), alipay: t("支付宝"), none: t("未发现可见篡改迹象"), suspected: t("疑似篡改"), uncertain: t("无法判断是否篡改") };
+          const reason = key === "recipientMatch" && typeof result.extracted?.recipientMatchReason === "string" && result.extracted.recipientMatchReason.trim()
+            ? result.extracted.recipientMatchReason.trim()
+            : "";
+          const baseText = key === "amountCents" && typeof value === "number" ? formatCents(value)
             : value == null ? t("未识别") : typeof value !== "string" ? JSON.stringify(value)
-            : key === "platform" || key === "tampering" ? labels[value] ?? value : key === "paymentTime" ? value.replace("T", " ") : value;
+            : key === "platform" || key === "tampering" || key === "recipientMatch" ? labels[value] ?? value : key === "paymentTime" ? value.replace("T", " ") : value;
+          const text = reason ? `${baseText}（${reason}）` : baseText;
           return <div key={key} className="grid gap-1 py-3 sm:grid-cols-[10rem_minmax(0,1fr)]"><dt className="text-ink/55">{t(label)}</dt><dd className="break-all font-mono">{text}</dd></div>;
         })}</dl>
         <p className="mt-3 text-xs text-ink/45">{result.timeZone} · {result.checkedAt}</p>
