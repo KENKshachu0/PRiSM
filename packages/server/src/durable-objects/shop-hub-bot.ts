@@ -65,6 +65,13 @@ export type BotCommandFrame = {
  */
 export type SayFrame = { type: "say"; message: BotMessage; replyTo?: string; to?: string; done?: true };
 
+/** Silent completion ack for a command that intentionally produced no reply (deduplicated or filtered). */
+export type CommandDoneFrame = { type: "command.done"; replyTo: string };
+
+export function commandDoneFrame(replyTo: string): CommandDoneFrame {
+  return { type: "command.done", replyTo };
+}
+
 export function sayFrame(message: BotMessage, options: { replyTo?: string; to?: string; done?: boolean } = {}): SayFrame {
   return {
     type: "say",

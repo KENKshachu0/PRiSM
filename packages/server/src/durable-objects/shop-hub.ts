@@ -42,7 +42,7 @@ import {
   climatesToSwitchOff, devicesSeenOn, heldResources, idleGroups, loadIdleSettings, shopIsEmpty, switchOff, type IdleNotice,
 } from "./shop-hub-idle.js";
 import { recordChatNames } from "../resources/player-names.js";
-import { DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type SayFrame } from "./shop-hub-bot.js";
+import { commandDoneFrame, DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
 import { dispatchBotCommand } from "../resources/bot-channel.js";
 import type { BotView } from "../resources/bot-commands.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
@@ -941,8 +941,8 @@ export class ShopHub extends BaseDurableObject<Env> {
    */
   private async command(ws: WebSocket, attachment: BotAttachment, frame: BotCommandFrame) {
     const replayKey = `req:cmd:${frame.id}`;
-    const replay = await this.ctx.storage.get<{ frames: SayFrame[]; at: number }>(replayKey);
-    const send = (frames: SayFrame[]) => {
+    const replay = await this.ctx.storage.get<{ frames: Array<SayFrame | CommandDoneFrame>; at: number }>(replayKey);
+    const send = (frames: Array<SayFrame | CommandDoneFrame>) => {
       for (const said of frames) {
         try {
           ws.send(JSON.stringify(said));
@@ -969,8 +969,10 @@ export class ShopHub extends BaseDurableObject<Env> {
         && resolveBotReplyTarget(found.bot.config, frame.channel, frame.from.provider).allowed
         && !this.claimCrossBotCommand(frame, found.bot.config.commandAliases)
       ) {
-        // Another eligible bot in this shop already claimed the same group command within the dedup window.
-        await this.remember(replayKey, { frames: [] } as never);
+        // Another eligible bot already claimed the same group command fingerprint; acknowledge silently so the plugin does not time out.
+        const frames: Array<SayFrame | CommandDoneFrame> = [commandDoneFrame(frame.id)];
+        await this.remember(replayKey, { frames } as never);
+        send(frames);
         return;
       }
       const dispatched = await dispatchBotCommand(
@@ -991,9 +993,11 @@ export class ShopHub extends BaseDurableObject<Env> {
         },
         {
           deliver: async ({ says }) => {
-            const frames = says.map((said, index) =>
-              sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }),
-            );
+            const frames: Array<SayFrame | CommandDoneFrame> = says.length
+              ? says.map((said, index) =>
+                  sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }),
+                )
+              : [commandDoneFrame(frame.id)];
             await this.remember(replayKey, { frames } as never);
             send(frames);
           },

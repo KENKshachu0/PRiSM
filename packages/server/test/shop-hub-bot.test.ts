@@ -1035,6 +1035,7 @@ describe("what a page drawn from /session/page hears", () => {
       }));
       expect(says(ws1).length - before1).toBe(1);
       expect(says(ws2).length - before2).toBe(0);
+      expect(ws2.sent.map((raw) => JSON.parse(raw))).toContainEqual({ type: "command.done", replyTo: "b2-alias" });
 
       // 3. Same-second duplicate spam is deduplicated, while the next second succeeds immediately (even on a different bot).
       const beforeSame = says(ws1).length;
@@ -1093,6 +1094,7 @@ describe("what a page drawn from /session/page hears", () => {
       }));
       expect(says(ws1).length - beforeFilter1).toBe(0);
       expect(says(ws2).length - beforeFilter2).toBe(1);
+      expect(ws1.sent.map((raw) => JSON.parse(raw))).toContainEqual({ type: "command.done", replyTo: "b1-filtered" });
 
       // 6. Custom commandAliases resolve to the canonical English command ID for cross-bot dedup.
       sqlite.run(
