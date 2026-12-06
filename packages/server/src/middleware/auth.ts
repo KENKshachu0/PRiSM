@@ -63,7 +63,11 @@ export const attachUser: MiddlewareHandler<AppBindings> = async (c, next) => {
     }>();
 
   if (!row) {
-    deleteSessionCookie(c);
+    // Only clear the browser session cookie when the cookie itself was looked up
+    // and found missing/expired — never when an unrelated Bearer token failed.
+    if (!bearerToken) {
+      deleteSessionCookie(c);
+    }
     c.set("user", null);
     c.set("sessionId", null);
     await next();

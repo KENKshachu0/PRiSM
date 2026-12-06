@@ -653,6 +653,26 @@ describe("Middleware Test Suite", () => {
       expect(principal.role).toBe("staff");
       expect(principal.staffRole).toBe("owner");
     });
+
+    it("does not clear the browser session cookie when an unrelated Bearer token fails lookup", async () => {
+      const { env } = createTestContext();
+      const app = new Hono<AppBindings>();
+      app.use("*", attachUser);
+      app.get("/check", (c) => c.json({ user: optionalUser(c) }));
+
+      const res = await app.fetch(
+        new Request("https://prism.test/check", {
+          headers: {
+            authorization: "Bearer unknown_bearer_token",
+            cookie: "arcadelink_session=valid_browser_cookie",
+          },
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get("set-cookie")).toBeNull();
+    });
   });
 
   describe("Rate Limiting & Geo Middleware", () => {

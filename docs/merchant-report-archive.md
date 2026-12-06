@@ -24,7 +24,7 @@
 
 归档不是退款、删除或重新结账：原始账单、玩家个人历史、收款记录、资产余额、收费历史和封顶历史不变。已归档账单仍有完整详情，仍参与后续计费的已支付封顶计算。旧账单没有保存时间轴时，沿用玩家历史查询的兼容重建，以持久化费用为依据，不按现行规则重新计价。
 
-归档与恢复状态记在 `shop_events`（事件名 `checkout.archived` / `checkout.restored`，`payload.checkoutId` 指向账单，`staff_id` 为实际认证员工编号，由部分索引 `shop_events_checkout_marks` 支撑；原 `checkout_report_states` 表已由迁移 `20261130083000_drop_redundant_tables.sql` 转为事件并删除）。不更新原账单或余额，重复提交相同状态不会写入重复事件，并沿用 `shop_events` 的导出写锁保护。
+归档与恢复状态记在 `shop_events`（事件名 `checkout.archived` / `checkout.restored`，`payload.checkoutId` 指向账单，`staff_id` 为实际认证员工编号，由部分索引 `shop_events_checkout_marks` 支撑；报表查询统一通过 CTE 物化每张账单的最新归档状态再 `LEFT JOIN`，避免逐账单相关子查询误扫 `shop_events_shop_occurred`；原 `checkout_report_states` 表已由迁移 `20261130083000_drop_redundant_tables.sql` 转为事件并删除）。不更新原账单或余额，重复提交相同状态不会写入重复事件，并沿用 `shop_events` 的导出写锁保护。
 
 业务 JSON 备份导出全部账单及归档元数据，跨库恢复后保持报表口径；仅配置备份不包含归档数据。引入归档前的 v2 业务备份缺少该表时视为空，其余缺失表仍报错。v1 格式保持原表集合。导出仍直接读取业务表，额度及进度机制不变。
 

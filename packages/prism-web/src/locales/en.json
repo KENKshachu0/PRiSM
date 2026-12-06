@@ -4481,5 +4481,7 @@
   "配置文件过大（上限 2 MiB）": "Config file is too large (max 2 MiB)",
   "已导入 Bot 配置（未修改接入凭据），请检查后点击「保存」生效。": "Bot configuration imported (credentials unchanged). Review and click Save to apply.",
   "读取配置文件失败": "Failed to read config file",
-  "当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置": "QQ Official Bot is not enabled on this Bot; QQ Official Bot settings were skipped."
+  "当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置": "QQ Official Bot is not enabled on this Bot; QQ Official Bot settings were skipped.",
+  "暂时无法验证登录状态": "Could not verify sign-in status",
+  "服务器繁忙或网络波动，你的登录状态未被清除。请稍后重试。": "The server is busy or the network had a hiccup. Your sign-in session was not cleared; please try again."
 }
