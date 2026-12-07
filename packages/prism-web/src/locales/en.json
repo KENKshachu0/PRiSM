@@ -4533,5 +4533,15 @@
   "读取配置文件失败": "Failed to read config file",
   "当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置": "QQ Official Bot is not enabled on this Bot; QQ Official Bot settings were skipped.",
   "暂时无法验证登录状态": "Could not verify sign-in status",
-  "服务器繁忙或网络波动，你的登录状态未被清除。请稍后重试。": "The server is busy or the network had a hiccup. Your sign-in session was not cleared; please try again."
+  "服务器繁忙或网络波动，你的登录状态未被清除。请稍后重试。": "The server is busy or the network had a hiccup. Your sign-in session was not cleared; please try again.",
+  "必绑平台身份": "Required identity platforms",
+  "指定玩家必须绑定的聊天平台；不选则只要绑定过任意平台身份即可游玩。": "Choose which chat platform(s) players must link; leave unselected to accept any linked platform identity.",
+  "不限平台（任意已绑定身份即可）": "Any platform (any linked identity)",
+  "请输入有效的平台标识（小写字母开头，不能是系统内置身份）": "Enter a valid platform identifier (must start with a lowercase letter and cannot be a built-in identity).",
+  "满足方式": "Requirement mode",
+  "满足其一（任选一个）": "Any one (OR)",
+  "玩家绑定所选平台中的任意一个即可游玩。": "Players can access the shop once they link at least one selected platform.",
+  "全部必绑（全部满足）": "All required (AND)",
+  "玩家须完成所选全部平台的绑定后才能游玩。": "Players must link every selected platform before accessing the shop.",
+  "修改后，尚未绑定指定平台的已有玩家将在下次扫码或打开店铺主页时被引导补充绑定，历史已绑定身份会保留。若刚切换为其他机器人，请记得同步更新下方「绑定提示」。": "Existing players missing the required platform(s) will be guided to link them on their next scan or shop visit, while keeping earlier linked identities. Remember to update the binding instructions below if you switched bots."
 }

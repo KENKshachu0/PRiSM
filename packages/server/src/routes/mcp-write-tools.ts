@@ -779,6 +779,8 @@ export function registerShopWriteTools(
       autoRegister: z.boolean().optional(),
       botContact: z.string().max(500).optional(),
       identityBindingRequired: z.boolean().optional(),
+      requiredBindingProviders: z.array(z.string().trim().toLowerCase()).max(20).optional(),
+      requiredBindingMode: z.enum(["any", "all"]).optional(),
       cashierEnabled: z.boolean().optional(),
       cashierResourceId: id.nullable().optional(),
       privacyModeEnabled: z.boolean().optional(),

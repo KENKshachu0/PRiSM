@@ -765,6 +765,80 @@ describe("shop player page routes", () => {
       sqlite.close();
     }
   });
+
+  it("gates existing players missing required providers via the standard binding block and updates block id in all mode", async () => {
+    const { sqlite, env, app } = await createShopPageFixture();
+    try {
+      const authHeaders = { authorization: `Bearer ${TOKEN}` };
+      const { ticket } = await mintResourceTicket(SECRET, "shop-code", "cab-pub");
+      sqlite.run("UPDATE shop_billing_settings SET identity_binding_required = 1 WHERE shop_id = 'shop'");
+      sqlite.run(
+        "INSERT INTO player_identities(shop_id,subject,player_id,created_at,provider) VALUES ('shop','10001','p1',?,'onebot')",
+        [NOW],
+      );
+      sqlite.run(
+        "INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','player.binding_policy',?,?)",
+        [JSON.stringify({ providers: ["qqbot"], mode: "any" }), NOW],
+      );
+
+      const readShop = async () =>
+        ((await (
+          await app.fetch(
+            new Request("https://prism.test/api/v1/shops/shop-code/player/page?view=shop", { headers: authHeaders }),
+            env,
+          )
+        ).json()) as { data: Page }).data;
+
+      const readScan = async () =>
+        ((await (
+          await app.fetch(
+            new Request(`https://prism.test/api/v1/devices/session/page?ticket=${encodeURIComponent(ticket)}`, { headers: authHeaders }),
+            env,
+          )
+        ).json()) as { data: Page }).data;
+
+      expect((await readShop()).blocks).toMatchObject([{ kind: "binding", id: "binding", title: "绑定身份" }]);
+      expect((await readScan()).blocks).toMatchObject([{ kind: "binding", id: "binding", title: "绑定身份" }]);
+
+      sqlite.run(
+        "UPDATE app_settings SET value_json = ?, updated_at = ? WHERE shop_id = 'shop' AND key = 'player.binding_policy'",
+        [JSON.stringify({ providers: ["qqbot", "discord"], mode: "all" }), NOW],
+      );
+
+      const step1Shop = await readShop();
+      expect(step1Shop.blocks).toMatchObject([
+        { kind: "binding", id: "binding:qqbot,discord", title: "绑定身份" },
+      ]);
+      const step1Scan = await readScan();
+      expect(step1Scan.blocks).toMatchObject([
+        { kind: "binding", id: "binding:qqbot,discord", title: "绑定身份" },
+      ]);
+
+      // Binding qqbot transitions block id to binding:discord so the web client remounts for a fresh code.
+      sqlite.run(
+        "INSERT INTO player_identities(shop_id,subject,player_id,created_at,provider) VALUES ('shop','QQ_1','p1',?,'qqbot')",
+        [NOW],
+      );
+      const step2Shop = await readShop();
+      expect(step2Shop.blocks).toMatchObject([
+        { kind: "binding", id: "binding:discord", title: "绑定身份" },
+      ]);
+
+      // Binding discord satisfies 'all' mode and unlocks both shop and scan pages.
+      sqlite.run(
+        "INSERT INTO player_identities(shop_id,subject,player_id,created_at,provider) VALUES ('shop','DC_1','p1',?,'discord')",
+        [NOW],
+      );
+      const unlockedShop = await readShop();
+      expect(unlockedShop.blocks.some((b) => b.kind === "binding")).toBe(false);
+      expect(unlockedShop.accountMenu?.tabs.length).toBeGreaterThan(0);
+
+      const unlockedScan = await readScan();
+      expect(unlockedScan.blocks.some((b) => b.kind === "binding")).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
 });
 
 describe("recharge sheet", () => {

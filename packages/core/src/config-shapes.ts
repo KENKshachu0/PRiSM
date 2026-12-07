@@ -131,6 +131,7 @@ export const settingRules = {
   },
   "player.registration": { log: "show", fields: { defaultPresentId: show } },
   "player.privacy": { log: "show", fields: { enabled: show } },
+  "player.binding_policy": { log: "show", fields: { providers: show, mode: show } },
   "player.display_name_rule": {
     log: "show",
     fields: {

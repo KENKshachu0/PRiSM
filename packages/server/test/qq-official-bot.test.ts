@@ -1258,6 +1258,98 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(fbCalls[1]!.markdown.content).not.toContain("https://prism.test");
   });
 
+  it("enforces binding policy allowlist on /bind without consuming code and reports remaining providers in all mode", async () => {
+    const { sqlite, env, app, call } = await fixture();
+    const appId = "66666666";
+    const clientSecret = "secret-bind-policy-test-key";
+    const webhookSecretTs = "1725442341";
+
+    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+      shopId: "shop",
+      name: "QQ 官方机器人",
+      bot: { qqOfficial: { appId, sandbox: false } },
+      qqOfficialSecret: clientSecret,
+    });
+    expect(created.status).toBe(201);
+    const webhookPath = `/integration/qq-bot/${created.body.machine.publicId}`;
+
+    const sent: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "qq-bind-tok", expires_in: "7200" }), { status: 200 });
+      }
+      sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify({ id: "ROBOT_BIND", timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const sendGroupBind = async (msgId: string, userOpenId: string, code: string) => {
+      const raw = JSON.stringify({
+        op: 0,
+        id: `evt-${msgId}`,
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: {
+          id: msgId,
+          group_openid: "GRP_BIND",
+          content: `/bind ${code}`,
+          author: { id: userOpenId, member_openid: userOpenId, username: "测试绑定" },
+        },
+      });
+      return app.fetch(
+        new Request(`https://prism.test${webhookPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bot-appid": appId,
+            "x-signature-timestamp": webhookSecretTs,
+            "x-signature-ed25519": signTestWebhook(clientSecret, webhookSecretTs, raw),
+          },
+          body: raw,
+        }),
+        env,
+      );
+    };
+
+    sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('u_bind','user',?,?)", [NOW, NOW]);
+    const playerToken = "player-bind-tok";
+    sqlite.run(
+      "INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES ('auth_bind','u_bind',?,?)",
+      [await sha256(playerToken), new Date(Date.now() + 86_400_000).toISOString()],
+    );
+    sqlite.run("UPDATE shop_billing_settings SET identity_binding_required=1 WHERE shop_id='shop'");
+
+    // 1. Require discord only -> sending /bind on qqbot returns refusal and keeps binding code unconsumed.
+    sqlite.run(
+      "INSERT OR REPLACE INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','player.binding_policy',?,?)",
+      [JSON.stringify({ providers: ["discord"], mode: "any" }), NOW],
+    );
+    const code1Res = await call("POST", "/api/v1/shops/shop-code/platform-binding", playerToken);
+    expect(code1Res.status).toBe(200);
+    const code1 = code1Res.body.code as string;
+
+    const beforeRefused = sent.length;
+    expect((await sendGroupBind("MSG_BIND_DISALLOWED", "OPENID_BIND_1", code1)).status).toBe(200);
+    const refusedMsg = sent.slice(beforeRefused).find((m) => m.body?.msg_type === 2);
+    expect(refusedMsg?.body.markdown.content).toContain("Discord");
+    expect(
+      sqlite.query("SELECT COUNT(*) AS n FROM platform_binding_codes WHERE shop_id='shop' AND user_id='u_bind'").get(),
+    ).toEqual({ n: 1 });
+
+    // 2. Switch to 'all' mode requiring ['qqbot', 'discord'] -> first qqbot /bind succeeds and prompts remaining Discord.
+    sqlite.run(
+      "INSERT OR REPLACE INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','player.binding_policy',?,?)",
+      [JSON.stringify({ providers: ["qqbot", "discord"], mode: "all" }), NOW],
+    );
+    clearShopDependenciesCache();
+
+    const beforeStep1 = sent.length;
+    expect((await sendGroupBind("MSG_BIND_ALL_1", "OPENID_BIND_1", code1)).status).toBe(200);
+    const step1Msg = sent.slice(beforeStep1).find((m) => m.body?.msg_type === 2);
+    expect(step1Msg?.body.markdown.content).toContain("已绑定 QQ 官方机器人");
+    expect(step1Msg?.body.markdown.content).toContain("Discord");
+    expect(step1Msg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.label === "返回网页继续绑定" || b.render_data?.label === "返回网页继续绑定")).toBe(true);
+  });
+
   it("applies custom per-scene buttons (append/replace/none) and custom Markdown templates on commands and broadcasts", async () => {
     // 1. Unit test applyQqSceneButtonConfig modes & variable substitution
     const defaultKb = buildQqQuickActionsKeyboard({

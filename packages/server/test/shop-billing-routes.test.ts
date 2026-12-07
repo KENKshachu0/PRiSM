@@ -2618,4 +2618,344 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
 
     sqlite.close();
   });
+
+  it("enforces configurable requiredBindingProviders, any/all modes, parallel-bot confirmation guard, and excludes cashier", async () => {
+    const { db, sqlite, env } = createTestContext();
+    const { publicId, shopId, staffSessionToken, botToken } = await setupShopFixture(db, sqlite);
+    const app = createTestApp();
+    const staffHeaders = { Authorization: `Bearer ${staffSessionToken}`, "Content-Type": "application/json" };
+    const botHeaders = { Authorization: `Bearer ${botToken}`, "Content-Type": "application/json" };
+
+    // Populate discoverable providers: a QQ Official bot + an announce destination + existing player identity.
+    sqlite.run(
+      "INSERT INTO machines(shop_id,id,public_id,name,kind,enabled) VALUES (?,'bot_1','bot_pub_1','官方Bot','machine',1)",
+      [shopId],
+    );
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
+       VALUES (?,'bot_1','bot',?,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+      [
+        shopId,
+        JSON.stringify({
+          qqOfficial: { appId: "123456" },
+          announceGroups: [{ id: "g1", name: "群", to: ["discord:CHAN_1", "private:999"], events: {}, templates: {} }],
+        }),
+      ],
+    );
+
+    const createPlayerUser = async (userId: string, playerId: string, initialIdentities: Array<[string, string]>) => {
+      const token = `tok_${userId}`;
+      sqlite.run("INSERT INTO users (id, role, created_at, updated_at) VALUES (?, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)", [userId]);
+      sqlite.run(
+        "INSERT INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, datetime('now', '+7 days'))",
+        [`sess_${userId}`, userId, await sha256(token)],
+      );
+      sqlite.run("INSERT INTO players (shop_id, id, status, created_at) VALUES (?, ?, 'active', CURRENT_TIMESTAMP)", [shopId, playerId]);
+      sqlite.run(
+        "INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'web-account')",
+        [shopId, userId, playerId],
+      );
+      for (const [provider, subject] of initialIdentities) {
+        sqlite.run(
+          "INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?)",
+          [shopId, subject, playerId, provider],
+        );
+      }
+      return token;
+    };
+
+    const legacyToken = await createPlayerUser("u_legacy", "p_legacy", [["onebot", "10001"]]);
+    const cashierToken = await createPlayerUser("u_cashier", "p_cashier", [["cashier", "p_cashier"]]);
+    const multiToken = await createPlayerUser("u_multi_req", "p_multi_req", []);
+
+    // 1. Default settings expose empty requiredBindingProviders, mode='any', and discovered providers.
+    const initialSettings = (await (
+      await app.fetch(new Request(`https://prism.test/api/v1/shops/${publicId}/settings`, { headers: staffHeaders }), env)
+    ).json()) as Record<string, any>;
+    expect(initialSettings.requiredBindingProviders).toEqual([]);
+    expect(initialSettings.requiredBindingMode).toBe("any");
+    expect(initialSettings.availableBindingProviders).toEqual(["qqbot", "onebot", "discord"]);
+
+    // 2. Reject invalid or system providers in PUT /settings with 400.
+    for (const badProvider of ["web-account", "aime", "cashier", "1invalid", "bad:id"]) {
+      const badRes = await app.fetch(
+        new Request(`https://prism.test/api/v1/shops/${publicId}/settings`, {
+          method: "PUT",
+          headers: staffHeaders,
+          body: JSON.stringify({
+            ...initialSettings,
+            identityBindingRequired: true,
+            requiredBindingProviders: [badProvider],
+          }),
+        }),
+        env,
+      );
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toMatchObject({ error: { code: "INVALID_BINDING_PROVIDER" } });
+    }
+
+    // 3. Cashier identity alone never satisfies identityBindingRequired (even with requiredBindingProviders empty).
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/settings`, {
+            method: "PUT",
+            headers: staffHeaders,
+            body: JSON.stringify({ ...initialSettings, identityBindingRequired: true, requiredBindingProviders: [] }),
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+    const cashierMe = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+        headers: { Authorization: `Bearer ${cashierToken}` },
+      }),
+      env,
+    );
+    expect(cashierMe.status).toBe(403);
+    expect(await cashierMe.json()).toMatchObject({ error: { code: "PLATFORM_BINDING_REQUIRED" } });
+
+    // Legacy onebot player passes when policy is unrestricted.
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+            headers: { Authorization: `Bearer ${legacyToken}` },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 4. Require qqbot -> legacy onebot player is gated, keeps onebot, and is blocked on wrong bot without consuming code.
+    const qqPolicyRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/settings`, {
+        method: "PUT",
+        headers: staffHeaders,
+        body: JSON.stringify({
+          ...initialSettings,
+          identityBindingRequired: true,
+          requiredBindingProviders: [" QQBot ", "qqbot"],
+          requiredBindingMode: "any",
+        }),
+      }),
+      env,
+    );
+    expect(qqPolicyRes.status).toBe(200);
+    expect(await qqPolicyRes.json()).toMatchObject({
+      identityBindingRequired: true,
+      requiredBindingProviders: ["qqbot"],
+      requiredBindingMode: "any",
+    });
+
+    const gatedOverview = (await (
+      await app.fetch(
+        new Request(`https://prism.test/api/v1/shops/${publicId}`, {
+          headers: { Authorization: `Bearer ${legacyToken}` },
+        }),
+        env,
+      )
+    ).json()) as { shop: Record<string, unknown>; membership: { playerId: string; identityBound: boolean } };
+    expect(gatedOverview.shop).toMatchObject({ requiredBindingProviders: ["qqbot"], requiredBindingMode: "any" });
+    expect(gatedOverview.membership).toEqual({ playerId: "p_legacy", identityBound: false });
+
+    const gatedMe = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+        headers: { Authorization: `Bearer ${legacyToken}` },
+      }),
+      env,
+    );
+    expect(gatedMe.status).toBe(403);
+    expect(await gatedMe.json()).toMatchObject({ error: { code: "PLATFORM_BINDING_REQUIRED" } });
+
+    const issueCode = async (token: string) => {
+      const res = await app.fetch(
+        new Request(`https://prism.test/api/v1/shops/${publicId}/platform-binding`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      return (await res.json()) as { code: string; lines: Array<{ text: string; command: boolean }> };
+    };
+
+    const legacyCode = (await issueCode(legacyToken)).code;
+    // Misbound via legacy onebot bot -> rejected without consuming code.
+    const wrongBotRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/integration/platform-binding/confirm`, {
+        method: "POST",
+        headers: botHeaders,
+        body: JSON.stringify({ code: legacyCode, provider: "onebot", subject: "10002" }),
+      }),
+      env,
+    );
+    expect(wrongBotRes.status).toBe(403);
+    expect(await wrongBotRes.json()).toMatchObject({ error: { code: "BINDING_PROVIDER_NOT_ALLOWED" } });
+
+    // Same code still works on qqbot and preserves earlier onebot identity.
+    const qqConfirmRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/integration/platform-binding/confirm`, {
+        method: "POST",
+        headers: botHeaders,
+        body: JSON.stringify({ code: legacyCode, provider: "qqbot", subject: "OPENID_LEGACY" }),
+      }),
+      env,
+    );
+    expect(qqConfirmRes.status).toBe(200);
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+            headers: { Authorization: `Bearer ${legacyToken}` },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+    const legacyBindings = (await (
+      await app.fetch(
+        new Request(`https://prism.test/api/v1/shops/${publicId}/platform-binding`, {
+          headers: { Authorization: `Bearer ${legacyToken}` },
+        }),
+        env,
+      )
+    ).json()) as { bindings: Array<{ provider: string; subject: string }> };
+    expect(legacyBindings.bindings.map((b) => `${b.provider}:${b.subject}`)).toEqual([
+      "onebot:10001",
+      "qqbot:OPENID_LEGACY",
+    ]);
+
+    // Staff confirmation channel bypasses the integration provider allowlist.
+    const staffCode = (await issueCode(cashierToken)).code;
+    const staffConfirmRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/platform-binding/confirm`, {
+        method: "POST",
+        headers: staffHeaders,
+        body: JSON.stringify({ code: staffCode, provider: "onebot", subject: "STAFF_BOUND_1" }),
+      }),
+      env,
+    );
+    expect(staffConfirmRes.status).toBe(200);
+
+    // 5. 'any' mode with multiple providers: binding either satisfies gate.
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/settings`, {
+            method: "PUT",
+            headers: staffHeaders,
+            body: JSON.stringify({
+              ...initialSettings,
+              identityBindingRequired: true,
+              requiredBindingProviders: ["qqbot", "discord"],
+              requiredBindingMode: "any",
+            }),
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+            headers: { Authorization: `Bearer ${legacyToken}` },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+
+    // 6. 'all' mode with multiple providers: requires all; duplicate provider rejected without consuming code.
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/settings`, {
+            method: "PUT",
+            headers: staffHeaders,
+            body: JSON.stringify({
+              ...initialSettings,
+              identityBindingRequired: true,
+              requiredBindingProviders: ["qqbot", "discord"],
+              requiredBindingMode: "all",
+            }),
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+            headers: { Authorization: `Bearer ${legacyToken}` },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    const step1Code = (await issueCode(multiToken)).code;
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/integration/platform-binding/confirm`, {
+            method: "POST",
+            headers: botHeaders,
+            body: JSON.stringify({ code: step1Code, provider: "qqbot", subject: "OPENID_MULTI" }),
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+    // Still missing discord.
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+            headers: { Authorization: `Bearer ${multiToken}` },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    // Re-submitting qqbot with a new code returns 409 BINDING_PROVIDER_ALREADY_BOUND without consuming code.
+    const step2Code = (await issueCode(multiToken)).code;
+    const dupProviderRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/integration/platform-binding/confirm`, {
+        method: "POST",
+        headers: botHeaders,
+        body: JSON.stringify({ code: step2Code, provider: "qqbot", subject: "OPENID_MULTI_2" }),
+      }),
+      env,
+    );
+    expect(dupProviderRes.status).toBe(409);
+    expect(await dupProviderRes.json()).toMatchObject({ error: { code: "BINDING_PROVIDER_ALREADY_BOUND" } });
+
+    // Same step2Code succeeds on remaining discord bot and unlocks access.
+    const finishRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/integration/platform-binding/confirm`, {
+        method: "POST",
+        headers: botHeaders,
+        body: JSON.stringify({ code: step2Code, provider: "discord", subject: "DC_MULTI" }),
+      }),
+      env,
+    );
+    expect(finishRes.status).toBe(200);
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/player/me`, {
+            headers: { Authorization: `Bearer ${multiToken}` },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(200);
+
+    sqlite.close();
+  });
 });

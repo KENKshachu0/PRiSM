@@ -199,6 +199,7 @@ Bot 和其他资源一样属于一个资源组，也可以设置专属方案（�
   - 店铺动态播报：`announce()` → `deliverQqOfficialAnnouncements`
   - 闲置关机提醒（`idle.reminder`）：`ShopHub` → `deliverQqOfficialIdleReminders`
   - 平台维护通知（`platform.maintenance`）：`deployment-gate.ts` → `deliverQqOfficialMaintenance`
+- **从 OneBot 无损迁移至 QQ 官方机器人**：由于 QQ 官方机器人使用按 Bot 隔离的 `openid`（而非真实 QQ 号），无法通过 `identity-conversion` 直接转换。店家可在「设置 → 玩家与身份 → 必绑平台身份」中勾选 `qqbot`（并同步更新下方「绑定提示」）：历史 `onebot` 身份完整保留，老玩家下次扫码或打开店铺主页时会自动进入标准绑定页面，按店家设置的绑定提示在 QQ 官方群发一次 `/bind` 即可把 `qqbot` 挂回原档案并保留余额与卡片；并行期误发给旧 Bot 的绑定码会被拒绝且不消费验证码。
 - **六档精细化指令面板同步**：支持通过 `POST /api/v1/merchant/machines/:id/qq-bot/sync-commands`（后台「同步指令面板到 QQ」按钮）调用腾讯 `/v2/panels` 接口自动创建/更新/清理 6 档独立面板（`c2c_unbound`、`c2c_player`、`c2c_staff`、`group_uninitialized`、`group_player`、`group_admin`），按绑定状态、群初始化状态与店员身份精准分配目标用户/群列表（不依赖群内 `only_admin` 字段），并同步遵循 `playerCommands`、`powerOffStaffOnly` 与 `commandAliases`。
 - `POST integration/players/by-identity/presence` 回答一位玩家是否在店、计费哪些方案、占用哪些资源。`GET integration/sessions/active` 的每条 session 带 `pricingConfigId` 与 `planName`。
 

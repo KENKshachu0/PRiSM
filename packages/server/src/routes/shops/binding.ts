@@ -1,7 +1,12 @@
 import { shopReads } from "../../events/shop-repositories.js";
 import { type Context } from "hono";
 import { z } from "zod";
-import { chatName } from "@prism/core";
+import {
+  chatName,
+  formatPlatformProviderLabel,
+  isBindingProviderAllowedForConfirmation,
+  type EventEffect,
+} from "@prism/core";
 import { withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { sha256 } from "../../crypto.js";
@@ -12,7 +17,7 @@ import { getShopDeps } from "../../middleware/tenant.js";
 import type { PrismAppDependencies } from "../../bindings.js";
 import { recordChatNames } from "../../resources/player-names.js";
 import { accountPlayerId, profileAccountId, WEB_ACCOUNT_PROVIDER } from "../../resources/account-profiles.js";
-import type { EventEffect } from "@prism/core";
+import { accountBindingProgress, shopBindingPolicy } from "../../resources/platform-identities.js";
 
 /** What binding needs of where it runs: a route's context, or the shop hub for a bot's command. */
 export type BindingRuntime = Pick<Context<AppBindings>, "env"> & { executionCtx: { waitUntil(promise: Promise<unknown>): void } };
@@ -68,6 +73,23 @@ export async function confirmBinding(
     jsonError(410, "验证码已失效，请重新生成", "BINDING_CODE_EXPIRED");
   }
 
+  const policy = shopBindingPolicy(shop);
+  if (
+    channel === "integration" &&
+    shop.identity_binding_required &&
+    policy.providers.length > 0 &&
+    !isBindingProviderAllowedForConfirmation(body.provider, policy)
+  ) {
+    const requiredLabels = policy.providers
+      .map((provider) => formatPlatformProviderLabel(provider, "zh"))
+      .join(policy.mode === "all" ? "、" : " / ");
+    jsonError(
+      403,
+      `当前店铺要求绑定 ${requiredLabels} 身份，请使用对应平台的机器人发送绑定码`,
+      "BINDING_PROVIDER_NOT_ALLOWED",
+    );
+  }
+
   const repos = shopReads({
     db: c.env.DB,
     shopId: shop.id,
@@ -96,6 +118,26 @@ export async function confirmBinding(
 
               const membershipPlayerId = await accountPlayerId(c.env.DB, shop.id, code.user_id);
               const membership = membershipPlayerId ? { player_id: membershipPlayerId } : null;
+
+              if (
+                channel === "integration" &&
+                shop.identity_binding_required &&
+                policy.mode === "all" &&
+                policy.providers.length > 1 &&
+                membership
+              ) {
+                const progress = await accountBindingProgress(c.env.DB, shop.id, code.user_id, policy);
+                if (!progress.satisfied && !progress.missingProviders.includes(body.provider)) {
+                  const remainingLabels = progress.missingProviders
+                    .map((provider) => formatPlatformProviderLabel(provider, "zh"))
+                    .join("、");
+                  jsonError(
+                    409,
+                    `已绑定 ${formatPlatformProviderLabel(body.provider, "zh")} 身份，请前往以下平台发送绑定码完成剩余绑定：${remainingLabels}`,
+                    "BINDING_PROVIDER_ALREADY_BOUND",
+                  );
+                }
+              }
 
               const existing = await repos.playerIdentities.findPlayerByIdentity(body.provider, body.subject);
               if (membership && existing && existing.id !== membership.player_id) {

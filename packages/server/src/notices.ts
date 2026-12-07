@@ -56,6 +56,18 @@ const CATALOG: Record<string, Entry> = {
   // The page itself moves on; nothing to read.
   TICKET_EXPIRED: { title: t("本次会话已失效", "This session has expired"), body: t("请重新碰一下 NFC 或重新扫描二维码。", "Tap the NFC tag or scan the QR code again."), display: "none", flow: "expired" },
   PLATFORM_BINDING_REQUIRED: { body: t("请先绑定平台身份", "Please link your platform account first."), display: "none", flow: "refresh" },
+  BINDING_PROVIDER_NOT_ALLOWED: {
+    presentation: "status",
+    body: t("当前店铺要求绑定指定平台身份，请使用指定平台机器人发送绑定码", "This shop requires linking a specific platform identity. Send the code to the designated bot."),
+    level: "error",
+    display: "inline",
+  },
+  BINDING_PROVIDER_ALREADY_BOUND: {
+    presentation: "status",
+    body: t("该平台身份已绑定，请在网页查看仍需绑定的其他平台", "This platform identity is already linked. Check the web page for the remaining required platform."),
+    level: "info",
+    display: "inline",
+  },
   CHECKIN_REQUIRED: { body: t("请先确认入场", "Please check in first."), display: "none", flow: "refresh" },
   AUTHENTICATION_REQUIRED: { body: t("请先登录", "Please sign in."), display: "none", flow: "signin" },
   UNAUTHORIZED: { body: t("请先登录", "Please sign in."), display: "none", flow: "signin" },

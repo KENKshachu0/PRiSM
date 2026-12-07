@@ -122,7 +122,8 @@ async function calculateActivityBill(
       COALESCE(b.bot_contact, '') AS bot_contact,
       CASE WHEN s.hero_data IS NULL OR s.hero_data = '' THEN NULL ELSE '/api/v1/shops/' || s.public_id || '/hero?v=' || COALESCE(s.hero_hash, 'original') END AS hero_url,
       COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS time_zone,
-      COALESCE((SELECT json_extract(value_json, '$.enabled') FROM app_settings WHERE shop_id = s.id AND key = 'player.privacy'), 0) AS privacy_mode_enabled
+      COALESCE((SELECT json_extract(value_json, '$.enabled') FROM app_settings WHERE shop_id = s.id AND key = 'player.privacy'), 0) AS privacy_mode_enabled,
+      (SELECT value_json FROM app_settings WHERE shop_id = s.id AND key = 'player.binding_policy') AS binding_policy_json
     FROM shops s
     LEFT JOIN shop_billing_settings b ON b.shop_id = s.id
     WHERE s.public_id = ? OR s.id = ?`,

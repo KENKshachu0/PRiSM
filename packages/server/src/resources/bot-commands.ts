@@ -25,7 +25,9 @@ import {
   centsOf,
   chatName,
   defaultBotTemplateText,
+  evaluatePlatformBinding,
   formatOffsetTimestamp,
+  formatPlatformProviderLabel,
   groupIdentityNameScope,
   isZeroCents,
   renderBotReplyTemplate,
@@ -42,6 +44,7 @@ import { jsonError } from "../http.js";
 import { domainErrorStatus } from "../http-errors.js";
 import type { ChatIdentity } from "../durable-objects/shop-hub-bot.js";
 import { recordChatNames, resolveShopPlayerDisplayNames, type ChatName } from "./player-names.js";
+import { platformIdentitySql, shopBindingPolicy } from "./platform-identities.js";
 import { confirmBinding } from "../routes/shops/binding.js";
 import { tableState, moveTable } from "../routes/platform/table.js";
 import { loadScannedResource } from "../routes/platform/resource-ticket.js";
@@ -837,7 +840,7 @@ export const botCommands: Record<string, BotCommand> = {
   bind: {
     async run(ctx, [code]) {
       const bindDisplayName = ctx.from.nickname || ctx.from.name;
-      await confirmBinding(
+      const bound = await confirmBinding(
         runtime(ctx),
         ctx.shop,
         ctx.deps,
@@ -852,6 +855,43 @@ export const botCommands: Record<string, BotCommand> = {
       // A staff member binding an identity changes who the bots treat as staff.
       notifyBotsChanged(ctx.env, ctx.shop.id, { waitUntil: ctx.waitUntil });
       const webUrl = shopWebUrl(ctx.env, ctx.shop);
+
+      if (ctx.shop.identity_binding_required) {
+        const policy = shopBindingPolicy(ctx.shop);
+        if (policy.mode === "all" && policy.providers.length > 1) {
+          const rows = await ctx.env.DB.prepare(
+            `SELECT DISTINCT provider FROM player_identities
+             WHERE shop_id = ? AND player_id = ? AND ${platformIdentitySql("player_identities")}`,
+          )
+            .bind(ctx.shop.id, bound.id)
+            .all<{ provider: string }>();
+          const progress = evaluatePlatformBinding(
+            rows.results.map((row) => row.provider),
+            policy,
+          );
+          if (!progress.satisfied && progress.missingProviders.length > 0) {
+            const currentLabel = formatPlatformProviderLabel(ctx.from.provider, "zh");
+            const remainingLabels = progress.missingProviders
+              .map((provider) => formatPlatformProviderLabel(provider, "zh"))
+              .join("、");
+            return answer(
+              ctx,
+              "success",
+              botMessage(`已绑定 ${currentLabel} 身份，请返回网页刷新获取新绑定码，继续绑定：${remainingLabels}`),
+              {},
+              {
+                markdown: botMessage(
+                  `### ✅ 已绑定 ${currentLabel} · ${ctx.shop.name}\n> 请返回网页继续绑定以下剩余必绑平台：**${remainingLabels}**`,
+                ),
+                actions: [
+                  ...(webUrl ? [{ id: "bind_web", label: "返回网页继续绑定", url: webUrl, style: "primary" as const }] : []),
+                ],
+              },
+            );
+          }
+        }
+      }
+
       return answer(
         ctx,
         "success",

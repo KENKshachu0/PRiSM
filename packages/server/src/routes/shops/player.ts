@@ -10,10 +10,12 @@ import { isKnownLiveActivityBundle, type LiveActivityEnvironment } from "../../d
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
+  DEFAULT_PLATFORM_BINDING_POLICY,
   isPlayerOptionKey,
   isPlayerVisibleOption,
   playerOptionsRegistry,
   visiblePlayerOptionDefinitions,
+  type PlatformBindingPolicy,
 } from "@prism/core";
 import { withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
@@ -42,7 +44,7 @@ import {
   toBillingChangeView,
 } from "./views.js";
 import { logger } from "../../log.js";
-import { accountHasPlatformIdentity } from "../../resources/platform-identities.js";
+import { accountHasPlatformIdentity, shopBindingPolicy } from "../../resources/platform-identities.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 
 const log = logger("player");
@@ -51,8 +53,9 @@ export async function hasPlatformBinding(
   c: Context<AppBindings>,
   shopId: string,
   userId: string,
+  policy: PlatformBindingPolicy = DEFAULT_PLATFORM_BINDING_POLICY,
 ): Promise<boolean> {
-  return accountHasPlatformIdentity(c.env.DB, shopId, userId);
+  return accountHasPlatformIdentity(c.env.DB, shopId, userId, policy);
 }
 
 export async function requireShopPlayer(
@@ -95,7 +98,7 @@ export async function requireShopPlayer(
   if (
     shop.identity_binding_required &&
     (!player || enforceBinding) &&
-    !(await hasPlatformBinding(c, shop.id, user.id))
+    !(await hasPlatformBinding(c, shop.id, user.id, shopBindingPolicy(shop)))
   ) {
     jsonError(403, "请先绑定平台身份", "PLATFORM_BINDING_REQUIRED");
   }

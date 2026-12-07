@@ -18,7 +18,7 @@ import { getOrCreateShopDependencies } from "../../middleware/tenant.js";
 import { reconnectImportedAccount } from "../shops/data/shop-data-accounts.js";
 import { findShopByCode } from "../../resources/shop-lookup.js";
 import { resolveResourceTicket } from "./resource-ticket.js";
-import { accountHasPlatformIdentity } from "../../resources/platform-identities.js";
+import { accountHasPlatformIdentity, shopBindingPolicy } from "../../resources/platform-identities.js";
 import { logger } from "../../log.js";
 import { ACCOUNT_PROFILES_SQL, accountPlayerId } from "../../resources/account-profiles.js";
 
@@ -71,7 +71,7 @@ export async function requireShopPlayer(c:C,shop:TenantShop):Promise<{id:string,
   ).bind(shop.id,user.id).first<{id:string;status:string}>();
   let player=await find();
   if(shop.identity_binding_required) {
-    const bound=await accountHasPlatformIdentity(c.env.DB,shop.id,user.id);
+    const bound=await accountHasPlatformIdentity(c.env.DB,shop.id,user.id,shopBindingPolicy(shop));
     if(!bound)jsonError(403,"请先绑定平台身份","PLATFORM_BINDING_REQUIRED");
   }
   if(!player) {

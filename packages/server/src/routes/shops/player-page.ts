@@ -15,7 +15,7 @@ import { isLocationCheckRequired, readShopLocationSettings, resolveEffectiveLoca
 import { listShopBeacons } from "../../resources/nodes.js";
 import { checkoutCelebration, type SettledBillReceipt } from "../../resources/page-blocks/bill.js";
 import { translator } from "../../resources/page-text.js";
-import { listAccountPlatformIdentities } from "../../resources/platform-identities.js";
+import { accountBindingProgress, listAccountPlatformIdentities, shopBindingPolicy } from "../../resources/platform-identities.js";
 import {
   renderAccountSheetPage,
   renderShopPage,
@@ -154,9 +154,10 @@ async function readShopView(
 
   const user = requireUser(c);
 
+  const bindingPolicy = shopBindingPolicy(shop);
   const needsBindingCheck =
     shop.identity_binding_required && !c.req.header("X-PRiSM-Player-Id")
-      ? hasPlatformBinding(c, shop.id, user.id).then((bound) => !bound)
+      ? hasPlatformBinding(c, shop.id, user.id, bindingPolicy).then((bound) => !bound)
       : Promise.resolve(false);
 
   if (view === "bindings") {
@@ -214,11 +215,19 @@ async function readShopView(
       }
     }
 
+    const bindingBlockId =
+      needsBinding && bindingPolicy.mode === "all" && bindingPolicy.providers.length > 1
+        ? await accountBindingProgress(c.env.DB, shop.id, user.id, bindingPolicy).then((progress) =>
+            progress.missingProviders.length > 0 ? `binding:${progress.missingProviders.join(",")}` : undefined,
+          )
+        : undefined;
+
     return renderShopPage({
       locale,
       head,
       signedIn: true,
       needsBinding,
+      ...(bindingBlockId ? { bindingBlockId } : {}),
       disabled,
       shopBills,
       identityBindingRequired: !!shop.identity_binding_required,
