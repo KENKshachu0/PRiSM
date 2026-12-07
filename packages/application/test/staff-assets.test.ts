@@ -172,7 +172,7 @@ describe("createStaffAssetService", () => {
     expect(assets.ledgerEntries).toEqual([]);
   });
 
-  it("renews a time-limited pass with one event, the same quantity, a later expiry, and a zero-delta ledger entry", async () => {
+  it("renews a time-limited pass with one event, the same quantity, a later expiry, and the granted amount in its ledger entry", async () => {
     const assets = new MemoryAssetRepository([
       {
         id: "pass-1",
@@ -219,7 +219,7 @@ describe("createStaffAssetService", () => {
       },
     ]);
     expect(result.assetLedgerEntries).toEqual([
-      { assetType: "pass", assetCode: "monthly", delta: integerFixture(0), reason: "续费30天", refId: "staff-1" },
+      { assetType: "pass", assetCode: "monthly", delta: integerFixture(1), reason: "续费30天", refId: "staff-1" },
     ]);
     expect(assets.savedHoldings).toEqual([result.holdings]);
     expect(assets.events).toEqual([

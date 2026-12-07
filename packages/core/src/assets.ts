@@ -234,9 +234,6 @@ export function grantAssets(input: GrantAssetsInput): GrantAssetsResult {
       throw new PrismDomainError("Asset grant amount must be positive.", "INVALID_ASSET_GRANT_AMOUNT");
     }
 
-    // The ledger tells of quantity, which renewing a holding the player already has does not change.
-    let delta = amount;
-
     if (grant.mergeStrategy === "stack") {
       const target = holdings.find((asset) => canStackAsset(asset, grant));
       if (target) {
@@ -248,7 +245,6 @@ export function grantAssets(input: GrantAssetsInput): GrantAssetsResult {
       const outcome = applyExtendTimeGrant(holdings, grant, input.idFactory, input.now ?? new Date(0), amount);
       // A permanent holding is left as it is: nothing was granted, so no event and no ledger entry.
       if (outcome === "unchanged") continue;
-      if (outcome === "extended") delta = 0;
     } else if (grant.mergeStrategy === "replace") {
       applyReplaceGrant(holdings, grant, input.idFactory, amount);
     } else {
@@ -258,7 +254,7 @@ export function grantAssets(input: GrantAssetsInput): GrantAssetsResult {
     assetLedgerEntries.push({
       assetType: grant.assetType,
       assetCode: grant.assetCode,
-      delta,
+      delta: amount,
       reason: grant.reason,
       refId: grant.refId,
     });

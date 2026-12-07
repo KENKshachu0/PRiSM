@@ -132,7 +132,7 @@ describe("grantAssets", () => {
     ]);
   });
 
-  it("extends the latest matching asset expiration and records a zero-delta ledger entry", () => {
+  it("extends the latest matching asset expiration", () => {
     const result = grantAssets({
       playerId: "player-1",
       existingHoldings: [
@@ -176,7 +176,7 @@ describe("grantAssets", () => {
       {
         assetType: "pass",
         assetCode: "monthly",
-        delta: integerFixture(0),
+        delta: integerFixture(1),
         reason: "gift.redeem",
         refId: "redeem-2",
       },
