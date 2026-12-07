@@ -172,6 +172,69 @@ describe("createStaffAssetService", () => {
     expect(assets.ledgerEntries).toEqual([]);
   });
 
+  it("renews a time-limited pass with one event, the same quantity, a later expiry, and a zero-delta ledger entry", async () => {
+    const assets = new MemoryAssetRepository([
+      {
+        id: "pass-1",
+        assetType: "pass",
+        assetCode: "monthly",
+        quantity: integerFixture(1),
+        activeAt: null,
+        expiresAt: new Date("2026-12-10T00:00:00.000Z"),
+      },
+    ]);
+    const service = createStaffAssetService({
+      events: assets,
+      assets,
+      availableAssets: testAvailableAssets(assets, () => new Date("2026-12-04T10:00:00.000Z")),
+      id: () => "transaction-1",
+      now: () => new Date("2026-12-04T10:00:00.000Z"),
+    });
+
+    const result = await service.grantAssets({
+      staffId: "staff-1",
+      playerId: "player-1",
+      reason: "续费30天",
+      grants: [
+        {
+          assetType: "pass",
+          assetCode: "monthly",
+          amount: 1,
+          mergeStrategy: "extend-time",
+          durationMs: 30 * 86_400_000,
+          activeAt: null,
+          expiresAt: null,
+        },
+      ],
+    });
+
+    expect(result.holdings).toEqual([
+      {
+        id: "pass-1",
+        assetType: "pass",
+        assetCode: "monthly",
+        quantity: integerFixture(1),
+        activeAt: null,
+        expiresAt: new Date("2027-01-09T00:00:00.000Z"),
+      },
+    ]);
+    expect(result.assetLedgerEntries).toEqual([
+      { assetType: "pass", assetCode: "monthly", delta: integerFixture(0), reason: "续费30天", refId: "staff-1" },
+    ]);
+    expect(assets.savedHoldings).toEqual([result.holdings]);
+    expect(assets.events).toEqual([
+      {
+        id: "asset-tx:staff.asset.grant:staff-1:player-1:2026-12-04T10:00:00.000Z:transaction-1",
+        name: "assets.adjusted",
+        playerId: "player-1",
+        staffId: "staff-1",
+        occurredAt: new Date("2026-12-04T10:00:00.000Z"),
+        payload: { kind: "grant", reason: "续费30天" },
+      },
+    ]);
+    expect(assets.ledgerEntries).toEqual(result.assetLedgerEntries);
+  });
+
   it("adjusts assets for deductions and expiration", async () => {
     const assets = new MemoryAssetRepository([
       {

@@ -234,6 +234,9 @@ export function grantAssets(input: GrantAssetsInput): GrantAssetsResult {
       throw new PrismDomainError("Asset grant amount must be positive.", "INVALID_ASSET_GRANT_AMOUNT");
     }
 
+    // The ledger tells of quantity, which renewing a holding the player already has does not change.
+    let delta = amount;
+
     if (grant.mergeStrategy === "stack") {
       const target = holdings.find((asset) => canStackAsset(asset, grant));
       if (target) {
@@ -242,8 +245,10 @@ export function grantAssets(input: GrantAssetsInput): GrantAssetsResult {
         holdings.push(createGrantedAsset(input.idFactory(), grant, amount));
       }
     } else if (grant.mergeStrategy === "extend-time") {
-      // A permanent holding is left as it is: nothing was granted, so no ledger entry is written.
-      if (!applyExtendTimeGrant(holdings, grant, input.idFactory, input.now ?? new Date(0), amount)) continue;
+      const outcome = applyExtendTimeGrant(holdings, grant, input.idFactory, input.now ?? new Date(0), amount);
+      // A permanent holding is left as it is: nothing was granted, so no event and no ledger entry.
+      if (outcome === "unchanged") continue;
+      if (outcome === "extended") delta = 0;
     } else if (grant.mergeStrategy === "replace") {
       applyReplaceGrant(holdings, grant, input.idFactory, amount);
     } else {
@@ -253,7 +258,7 @@ export function grantAssets(input: GrantAssetsInput): GrantAssetsResult {
     assetLedgerEntries.push({
       assetType: grant.assetType,
       assetCode: grant.assetCode,
-      delta: amount,
+      delta,
       reason: grant.reason,
       refId: grant.refId,
     });
@@ -318,13 +323,14 @@ function applyReplaceGrant(
   target.expiresAt = grant.expiresAt;
 }
 
+/** What a renewal did: `unchanged` met a permanent holding, `created` a holding the player had none of, `extended` one they keep. */
 function applyExtendTimeGrant(
   holdings: AssetHolding[],
   grant: AssetGrant,
   idFactory: () => string,
   now: Date,
   amount: number,
-): boolean {
+): "created" | "extended" | "unchanged" {
   const durationMs = grant.durationMs;
   if (typeof durationMs !== "number" || !Number.isSafeInteger(durationMs) || durationMs <= 0) {
     throw new PrismDomainError("Extend-time asset grant requires a positive integer duration.", "INVALID_ASSET_GRANT_DURATION");
@@ -334,7 +340,7 @@ function applyExtendTimeGrant(
     asset.assetType === grant.assetType && asset.assetCode === grant.assetCode && asset.quantity > 0);
   // A time-limited renewal must never turn a permanent entitlement into one
   // that expires. Depleted holdings are history, not renewal targets.
-  if (matching.some((asset) => !asset.expiresAt)) return false;
+  if (matching.some((asset) => !asset.expiresAt)) return "unchanged";
   const target = matching.sort((a, b) => getTime(b.expiresAt ?? null) - getTime(a.expiresAt ?? null))[0];
 
   if (!target) {
@@ -347,12 +353,12 @@ function applyExtendTimeGrant(
       activeAt: grant.activeAt ?? now,
       expiresAt: extendAssetExpiry(base, durationMs),
     });
-    return true;
+    return "created";
   }
 
   const base = target.expiresAt && target.expiresAt > now ? target.expiresAt : now;
   target.expiresAt = extendAssetExpiry(base, durationMs);
-  return true;
+  return "extended";
 }
 
 function extendAssetExpiry(base: Date, durationMs: number): Date {

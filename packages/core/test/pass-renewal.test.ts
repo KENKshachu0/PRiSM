@@ -32,10 +32,12 @@ describe("pass renewal boundaries", () => {
     expect(result.holdings[0]!.expiresAt).toBeNull();
     expect(result.holdings[1]!.expiresAt).toEqual(new Date(now.getTime() + day));
   });
-  it("writes no ledger entry when a permanent entitlement leaves the renewal with nothing to grant", () => {
+  it("records nothing for a permanent entitlement, zero for an extension, the amount for a new holding", () => {
     expect(renew([holding("permanent", null)]).assetLedgerEntries).toEqual([]);
-    expect(renew([holding("finite", new Date(now.getTime() + day))]).assetLedgerEntries).toHaveLength(1);
-    expect(renew([]).assetLedgerEntries).toHaveLength(1);
+    expect(renew([holding("finite", new Date(now.getTime() + day))]).assetLedgerEntries)
+      .toEqual([{ assetType: "pass", assetCode: "monthly", delta: 0, reason: "renew", refId: "staff" }]);
+    expect(renew([]).assetLedgerEntries)
+      .toEqual([{ assetType: "pass", assetCode: "monthly", delta: 1, reason: "renew", refId: "staff" }]);
   });
   it("stacks a permanent grant whose dates are absent onto an existing permanent holding", () => {
     const result = grantAssets({
