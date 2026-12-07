@@ -22,6 +22,8 @@ type Names = {
   plans: Record<string, string>;
   groups: Record<string, string>;
   resources: Record<string, string>;
+  /** Identity groups, for the rules that name them; an id with no name here reads as the id. */
+  identityGroups?: Record<string, string>;
 };
 type Note =
   | { kind: "binding-skipped-missing"; target: "group" | "resource" | "table"; targetId: string }
@@ -98,7 +100,7 @@ export function describeItem(item: PricingChangeItem, names: Names, t: Translate
     }
     case "identity-binding-changed": {
       const list = (rules: IdentityPricingRule[]) => rules.length
-        ? rules.map((rule, index) => `${index + 1}. ${rule.identityGroupIds.join(" / ")} → ${plan(rule.pricingConfigId) ?? t("不计费")}`).join("；")
+        ? rules.map((rule, index) => `${index + 1}. ${rule.identityGroupIds.map((id) => names.identityGroups?.[id] ?? id).join(" / ")} → ${plan(rule.pricingConfigId) ?? t("不计费")}`).join("；")
         : t("无身份组规则");
       return t("资源组「{name}」身份计费：{from} → {to}", {
         name: names.groups[item.targetId] ?? item.targetId, from: list(item.from), to: list(item.to),

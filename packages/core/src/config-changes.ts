@@ -78,7 +78,7 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
       name: { label: "名称", log: "show" },
       enabled: { label: "启用", log: "show", flag: true },
       default_pricing_config_id: { label: "默认计费方案", log: "show", ref: true },
-      identity_pricing_rules_json: { label: "身份组计费规则", log: "show", json: 1, contents: "public" },
+      identity_pricing_rules_json: { label: "身份组计费规则", log: "show", json: 0, contents: "public" },
     },
   },
   node: {

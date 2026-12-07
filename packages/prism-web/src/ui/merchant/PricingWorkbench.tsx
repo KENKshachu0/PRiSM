@@ -201,6 +201,7 @@ export function PricingPage() {
     },
     groups: { ...changes.names.groups, ...(detail.data?.names.groups ?? {}) },
     resources: { ...changes.names.resources, ...(detail.data?.names.resources ?? {}) },
+    identityGroups: { ...changes.names.identityGroups, ...(detail.data?.names.identityGroups ?? {}) },
   }), [changes.names, detail.data?.names, all]);
   const bindings = working?.bindings ?? null;
   const editable = canWrite && (mode === "now" || mode === "future");

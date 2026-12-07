@@ -11,6 +11,13 @@ describe("config changes", () => {
     expect(configChanges("capability", { config_json: '{"a":1,"b":{"x":1,"y":2}}' }, { config_json: '{"b":{"y":2,"x":1},"a":1}' })).toEqual([]);
   });
 
+  test("tells a resource group's identity rules changing as a whole, and ignores them rewritten the same", () => {
+    const rules = '[{"identityGroupIds":["vip"],"pricingConfigId":"p2"}]';
+    expect(configChanges("resource_group", { identity_pricing_rules_json: "[]" }, { identity_pricing_rules_json: rules }))
+      .toEqual([{ field: "identity_pricing_rules_json", to: [{ identityGroupIds: ["vip"], pricingConfigId: "p2" }] }]);
+    expect(configChanges("resource_group", { identity_pricing_rules_json: rules }, { identity_pricing_rules_json: ' [ {"pricingConfigId":"p2","identityGroupIds":["vip"]} ] ' })).toEqual([]);
+  });
+
   test("leaves a column that is not being written alone", () => {
     expect(configChanges("node", { name: "n", enabled: 1, channel: "c" }, { name: "n" })).toEqual([]);
   });

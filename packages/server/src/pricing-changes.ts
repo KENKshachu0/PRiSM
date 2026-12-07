@@ -105,13 +105,15 @@ export async function readCurrentBindings(db: D1DatabaseLike, shopId: string): P
 
 /** Names to show for the things bindings point at, as they are now. */
 export async function readBindingNames(db: D1DatabaseLike, shopId: string) {
-  const [groups, machines] = await Promise.all([
+  const [groups, machines, identityGroups] = await Promise.all([
     db.prepare("SELECT id, name FROM resource_groups WHERE shop_id = ?").bind(shopId).all<{ id: string; name: string }>(),
     db.prepare("SELECT id, name FROM machines WHERE shop_id = ?").bind(shopId).all<{ id: string; name: string }>(),
+    db.prepare("SELECT id, name FROM identity_groups WHERE shop_id = ?").bind(shopId).all<{ id: string; name: string }>(),
   ]);
   return {
     groups: Object.fromEntries(groups.results.map((row) => [row.id, row.name])),
     resources: Object.fromEntries(machines.results.map((row) => [row.id, row.name])),
+    identityGroups: Object.fromEntries(identityGroups.results.map((row) => [row.id, row.name])),
   };
 }
 
@@ -643,16 +645,23 @@ async function priceListEffects(shop: PricingShop, current: CurrentSnapshot, sna
   // Only what is there now can be bound: something removed since the change was made is passed over.
   const moved = (kind: "groups" | "resources" | "tables") => Object.entries(snapshot.bindings[kind])
     .filter(([id, plan]) => id in current.bindings[kind] && (current.bindings[kind][id] ?? null) !== plan);
-  for (const [id, plan] of moved("groups")) {
-    const effect = configEffect("resource_group", { id }, names.groups[id] ?? id,
-      { default_pricing_config_id: current.bindings.groups[id] ?? null }, { default_pricing_config_id: plan });
-    if (effect) effects.push(effect);
-  }
-  for (const [id, rules] of Object.entries(snapshot.bindings.groupIdentityPricingRules ?? {})) {
-    if (!(id in current.bindings.groups) || canonical(rules) === canonical(current.bindings.groupIdentityPricingRules?.[id] ?? [])) continue;
-    const effect = configEffect("resource_group", { id }, names.groups[id] ?? id,
-      { identity_pricing_rules_json: JSON.stringify(current.bindings.groupIdentityPricingRules?.[id] ?? []) },
-      { identity_pricing_rules_json: JSON.stringify(rules) });
+  // One effect per group, so a plan and identity rules changing together read as a single edit of that group.
+  const groupPlans = new Map(moved("groups"));
+  const groupRules = new Map(Object.entries(snapshot.bindings.groupIdentityPricingRules ?? {}).filter(([id, rules]) =>
+    id in current.bindings.groups && canonical(rules) !== canonical(current.bindings.groupIdentityPricingRules?.[id] ?? [])));
+  for (const id of new Set([...groupPlans.keys(), ...groupRules.keys()])) {
+    const before: Record<string, string | null> = {};
+    const after: Record<string, string | null> = {};
+    if (groupPlans.has(id)) {
+      before.default_pricing_config_id = current.bindings.groups[id] ?? null;
+      after.default_pricing_config_id = groupPlans.get(id) ?? null;
+    }
+    const rules = groupRules.get(id);
+    if (rules) {
+      before.identity_pricing_rules_json = JSON.stringify(current.bindings.groupIdentityPricingRules?.[id] ?? []);
+      after.identity_pricing_rules_json = JSON.stringify(rules);
+    }
+    const effect = configEffect("resource_group", { id }, names.groups[id] ?? id, before, after);
     if (effect) effects.push(effect);
   }
   for (const [id, plan] of moved("resources")) {

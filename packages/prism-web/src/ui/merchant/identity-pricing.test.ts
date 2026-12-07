@@ -47,6 +47,15 @@ describe("resource group identity pricing editor", () => {
     expect(marks.plans.size).toBe(0);
   });
 
+  it("shows identity group names in identity binding history, and the id when the name is unknown", () => {
+    const item = { kind: "identity-binding-changed" as const, targetId: "arcade", from: [],
+      to: [{ identityGroupIds: ["monthly", "gone"], pricingConfigId: null }] };
+    const names = { plans: {}, resources: {}, groups: { arcade: "Arcade" }, identityGroups: { monthly: "月卡会员" } };
+    const text = describeItem(item, names, (key, values) => key.replace(/\{(\w+)\}/g, (_, name) => String(values?.[name] ?? "")));
+    expect(text).toContain("月卡会员 / gone");
+    expect(text).not.toContain("monthly");
+  });
+
   it("keeps legacy groups on the existing everyone fallback", () => {
     expect(identityPricingDraft()).toEqual([]);
   });

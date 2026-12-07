@@ -17,7 +17,7 @@
 
 店里「设时间」只有两处：**时段**里的星期、指定日期、钟点（每天 / 每周重复的日历），以及**计划**的生效时刻（整套计划从哪一刻起切换）。时段上的绝对起止时间（`dateTimeRange`）不再能新建或修改，见 §6。
 
-资源组身份规则同样参与快照差异、恢复和定时调价：`bindings.groupIdentityPricingRules[groupId]` 为 `[{identityGroupIds, pricingConfigId}]`，数组顺序代表优先级，空数组显式清空。旧快照未包含此字段时保留当前规则，不隐式删除。差异项为 `identity-binding-changed`，历史界面列出匹配身份编号与方案；保存和生效时检查身份组属于本店，仍被规则引用的方案不能被归档。
+资源组身份规则同样参与快照差异、恢复和定时调价：`bindings.groupIdentityPricingRules[groupId]` 为 `[{identityGroupIds, pricingConfigId}]`，数组顺序代表优先级，空数组显式清空。旧快照未包含此字段时保留当前规则，不隐式删除。差异项为 `identity-binding-changed`，历史界面列出匹配的身份组名称（身份组已删除时显示编号）与方案，名称来自调价接口 `names.identityGroups`；同一资源组的默认方案和身份规则在同一次生效里一起变化时，只写一条 `resource_group` 配置副作用；保存和生效时检查身份组属于本店，仍被规则引用的方案不能被归档。
 
 ## 2. 存储
 
