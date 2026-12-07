@@ -32,6 +32,7 @@ import {
   syncQqBotCommandPanels,
   verifyQqWebhookSignature,
 } from "../src/resources/qq-bot/index.js";
+import { applyQqSceneButtonConfig } from "../src/resources/qq-bot/render.js";
 
 const NOW = new Date().toISOString();
 const OWNER = "owner-token";
@@ -1255,5 +1256,370 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(fbCalls.length).toBe(2);
     expect(fbCalls[1]!.keyboard.content.rows[0].buttons.map((b: any) => b.id)).toEqual(["cb"]);
     expect(fbCalls[1]!.markdown.content).not.toContain("https://prism.test");
+  });
+
+  it("applies custom per-scene buttons (append/replace/none) and custom Markdown templates on commands and broadcasts", async () => {
+    // 1. Unit test applyQqSceneButtonConfig modes & variable substitution
+    const defaultKb = buildQqQuickActionsKeyboard({
+      quickActions: ["wallet"],
+      isPrivate: false,
+    });
+    const customBtn = {
+      id: "staff_bill",
+      label: "查 {player} 账单",
+      visitedLabel: "已查 {player}",
+      style: "blue" as const,
+      actionType: "callback" as const,
+      data: "/billing {playerId}",
+      permission: "admin_only" as const,
+      row: 1,
+    };
+    const replaced = applyQqSceneButtonConfig(
+      defaultKb,
+      { mode: "replace", buttons: [customBtn] },
+      { player: "小明", playerId: "p-123" },
+    );
+    expect(replaced && "content" in replaced ? replaced.content.rows.length : 0).toBe(1);
+    const repBtn = replaced && "content" in replaced ? replaced.content.rows[0]!.buttons[0]! : null;
+    expect(repBtn?.render_data.label).toBe("查 小明 账单");
+    expect(repBtn?.render_data.visited_label).toBe("已查 小明");
+    expect(repBtn?.render_data.style).toBe(1);
+    expect(repBtn?.action.type).toBe(1);
+    expect(repBtn?.action.data).toBe("cmd:/billing p-123");
+    expect(repBtn?.action.permission.type).toBe(1);
+
+    const appended = applyQqSceneButtonConfig(
+      defaultKb,
+      { mode: "append", buttons: [customBtn] },
+      { player: "小明", playerId: "p-123" },
+    );
+    expect(appended && "content" in appended ? appended.content.rows.length : 0).toBe(2);
+
+    const hidden = applyQqSceneButtonConfig(defaultKb, { mode: "none", buttons: [customBtn] }, {});
+    expect(hidden).toBeUndefined();
+
+    const unresolvedSkipped = applyQqSceneButtonConfig(defaultKb, { mode: "replace", buttons: [customBtn] }, {});
+    expect(unresolvedSkipped).toBeUndefined();
+
+    // 2. End-to-end QQ Official custom Markdown template + per-scene replyButtons + per-event announce buttons
+    const { sqlite, env, app, call } = await fixture();
+    const appId = "22334455";
+    const secret = "test-secret-custom-md-buttons";
+    const sent: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "tok-custom", expires_in: "7200" }), { status: 200 });
+      }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      sent.push({ url, body });
+      return new Response(JSON.stringify({ id: `sent-${sent.length}`, timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-custom','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-custom','qqbot','CUSTOM_OPENID',?,?)", [JSON.stringify({ default: "测试玩家" }), NOW]);
+    sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-c1','p-custom','currency','paid',8800)");
+
+    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+      shopId: "shop",
+      name: "Custom MD Bot",
+      bot: {
+        qqOfficial: {
+          appId,
+          sandbox: false,
+          knownGroups: [{ groupOpenId: "GRP_CUSTOM", name: "自定义群", showAdminCommands: false }],
+        },
+        replyTemplates: {
+          "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
+        },
+        replyButtons: {
+          "wallet.success": {
+            mode: "replace",
+            buttons: [
+              {
+                id: "custom_bill",
+                label: "看账单",
+                style: "primary_solid",
+                actionType: "callback",
+                data: "/billing",
+                permission: "everyone",
+                row: 0,
+              },
+            ],
+          },
+        },
+        announceGroups: [
+          {
+            id: "grp-custom",
+            name: "自定义播报群",
+            to: ["qqbot:GRP_CUSTOM"],
+            events: {
+              "session.started": { on: true, sources: ["page"] },
+            },
+            templates: {
+              "announce.session.started.message": "### 🎮 自定义上机\n> {player} 使用了 **{plan}**",
+            },
+            buttons: {
+              "session.started": {
+                mode: "replace",
+                buttons: [
+                  {
+                    id: "b_bill",
+                    label: "查 {player} 账单",
+                    style: "blue",
+                    actionType: "callback",
+                    data: "/billing {playerId}",
+                    permission: "admin_only",
+                    row: 0,
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      qqOfficialSecret: secret,
+    });
+    expect(created.status).toBe(201);
+    const machine = created.body.machine;
+    const webhookPath = `/integration/qq-bot/${machine.publicId}`;
+
+    // Trigger /wallet command via webhook
+    const payload = JSON.stringify({
+      op: 0,
+      id: "evt-custom-wallet",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CUSTOM_WALLET",
+        group_openid: "GRP_CUSTOM",
+        content: "/wallet",
+        author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
+      },
+    });
+    const ts = "1725442399";
+    const sig = signTestWebhook(secret, ts, payload);
+    const whRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": sig,
+        },
+        body: payload,
+      }),
+      env,
+    );
+    expect(whRes.status).toBe(200);
+    const walletMsg = sent.find((m) => m.body?.msg_type === 2);
+    expect(walletMsg?.body.markdown.content).toBe("### 🧾 自定义钱包 · Arcade\n> 当前余额：**88 猫粮**");
+    const walletBtns = walletMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
+    expect(walletBtns.length).toBe(1);
+    expect(walletBtns[0]!.render_data.label).toBe("看账单");
+    expect(walletBtns[0]!.render_data.style).toBe(4);
+    expect(walletBtns[0]!.action.data).toBe("cmd:/billing");
+
+    // Trigger session.started broadcast
+    const beforeAnn = sent.length;
+    await deliverQqOfficialAnnouncements(env, "shop", {
+      key: "session.started",
+      resourceId: "res-1",
+      resourceName: "门口二维码",
+      player: {
+        playerId: "p-custom",
+        displayName: "测试玩家",
+        identities: [{ provider: "qqbot", subject: "CUSTOM_OPENID" }],
+      },
+      via: "page",
+      values: { plan: "包夜套餐" },
+    });
+    const annMsg = sent.slice(beforeAnn).find((m) => m.url.includes("/GRP_CUSTOM/"));
+    expect(annMsg?.body.markdown.content).toBe('### 🎮 自定义上机\n> **测试玩家** (<qqbot-cmd-input text="p-custom" show="p-custom" />) 使用了 **包夜套餐**');
+    const annBtns = annMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
+    expect(annBtns.length).toBe(1);
+    expect(annBtns[0]!.render_data.label).toBe("查 测试玩家 账单");
+    expect(annBtns[0]!.action.data).toBe("cmd:/billing p-custom");
+    expect(annBtns[0]!.action.permission.type).toBe(1);
+
+    // 3. Standalone .item sub-template (items.item without items.success) resolves assetName,
+    //    and multi-variant idle reminder preserves custom Markdown + custom buttons.
+    sqlite.run(
+      "INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','coupon','free_ticket','免费入场券',1,'active')",
+    );
+    sqlite.run(
+      "INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-item-1','p-custom','coupon','free_ticket',2)",
+    );
+    const patched = await call("PATCH", `/api/v1/merchant/machines/${machine.id}`, OWNER, {
+      bot: {
+        replyTemplates: {
+          "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
+          "items.item": "• [{name}] ×{quantity}",
+        },
+        announceGroups: [
+          {
+            id: "grp-custom",
+            name: "自定义播报群",
+            to: ["qqbot:GRP_CUSTOM"],
+            events: {
+              "idle.reminder": { on: true, sources: ["system"] },
+            },
+            templates: {
+              "announce.idle.reminder.device_idle": "### ⏱️ 闲置提醒\n> {devices} 将在 **{minutes} 分钟** 后关机",
+            },
+            buttons: {
+              "idle.reminder": {
+                mode: "replace",
+                buttons: [
+                  {
+                    id: "keep_dev",
+                    label: "延迟关机",
+                    style: "primary_solid",
+                    actionType: "callback",
+                    data: "/keep {devices}",
+                    permission: "everyone",
+                    row: 0,
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(patched.status).toBe(200);
+
+    const beforeItems = sent.length;
+    const itemsPayload = JSON.stringify({
+      op: 0,
+      id: "evt-custom-items",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CUSTOM_ITEMS",
+        group_openid: "GRP_CUSTOM",
+        content: "/items",
+        author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
+      },
+    });
+    const itemsRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(secret, ts, itemsPayload),
+        },
+        body: itemsPayload,
+      }),
+      env,
+    );
+    expect(itemsRes.status).toBe(200);
+    const itemsMsg = sent.slice(beforeItems).find((m) => m.body?.msg_type === 2);
+    expect(itemsMsg?.body.markdown.content).toContain("• [免费入场券] ×2");
+    expect(itemsMsg?.body.markdown.content).not.toContain("free_ticket");
+
+    const beforeIdle = sent.length;
+    await deliverQqOfficialIdleReminders(env, "shop", [
+      {
+        reason: "device_idle",
+        at: Date.now() + 5 * 60_000,
+        devices: [{ name: "舞萌" }],
+      },
+    ]);
+    const idleMsg = sent.slice(beforeIdle).find((m) => m.url.includes("/GRP_CUSTOM/"));
+    expect(idleMsg?.body.markdown.content).toBe("### ⏱️ 闲置提醒\n> 舞萌 将在 **5 分钟** 后关机");
+    const idleBtns = idleMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
+    expect(idleBtns.length).toBe(1);
+    expect(idleBtns[0]!.render_data.label).toBe("延迟关机");
+    expect(idleBtns[0]!.action.data).toBe("cmd:/keep 舞萌");
+
+    // 4. Custom billing.item & logout.success + logout.item preserve session plan label and paid/free deltas.
+    sqlite.run(
+      "INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','free','免费猫粮',1,'active')",
+    );
+    sqlite.run(
+      "INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-c2-free','p-custom','currency','free',50)",
+    );
+    sqlite.run(
+      "INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json,label) VALUES ('shop','sess-custom-1','p-custom',?,'active','unpaid',?,'包夜区')",
+      [new Date(Date.now() - 30 * 60_000).toISOString(), JSON.stringify(["base"])],
+    );
+    const patchedReceipt = await call("PATCH", `/api/v1/merchant/machines/${machine.id}`, OWNER, {
+      bot: {
+        replyTemplates: {
+          "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
+          "items.item": "• [{name}] ×{quantity}",
+          "billing.item": "• {plan} ({duration})：{amount} {currency}",
+          "logout.success": "### ✅ 退场\n{items}\n实付：{paidDelta}｜赠送：{freeDelta}",
+          "logout.item": "• {plan}：{amount} {currency}",
+        },
+      },
+    });
+    expect(patchedReceipt.status).toBe(200);
+
+    const beforeBilling = sent.length;
+    const billingPayload = JSON.stringify({
+      op: 0,
+      id: "evt-custom-billing",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CUSTOM_BILLING",
+        group_openid: "GRP_CUSTOM",
+        content: "/billing",
+        author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
+      },
+    });
+    const billingRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(secret, ts, billingPayload),
+        },
+        body: billingPayload,
+      }),
+      env,
+    );
+    expect(billingRes.status).toBe(200);
+    const billingMsg = sent.slice(beforeBilling).find((m) => m.body?.msg_type === 2);
+    expect(billingMsg?.body.markdown.content).toContain("• 包夜区 (");
+    expect(billingMsg?.body.markdown.content).toContain("1 猫粮");
+    expect(billingMsg?.body.markdown.content).not.toContain("计时区间");
+
+    const beforeLogout = sent.length;
+    const logoutPayload = JSON.stringify({
+      op: 0,
+      id: "evt-custom-logout",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CUSTOM_LOGOUT",
+        group_openid: "GRP_CUSTOM",
+        content: "/logout",
+        author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
+      },
+    });
+    const logoutRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(secret, ts, logoutPayload),
+        },
+        body: logoutPayload,
+      }),
+      env,
+    );
+    expect(logoutRes.status).toBe(200);
+    const logoutMsg = sent.slice(beforeLogout).find((m) => m.body?.msg_type === 2);
+    expect(logoutMsg?.body.markdown.content).toContain("• 包夜区：1 猫粮");
+    expect(logoutMsg?.body.markdown.content).toContain("实付：0.5｜赠送：0.5");
   });
 });

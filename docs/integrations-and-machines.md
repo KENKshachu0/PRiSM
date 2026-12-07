@@ -110,7 +110,14 @@ Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTT
 - 新建回复组后，Bot 仅回复目标匹配任一回复组 `to` 的聊天（写法同播报组：`平台:群号`、`平台:private:用户号`，或 `*` 匹配全部未指定目标）；精确匹配优先于 `*`。未命中的聊天静默忽略。
 - 每个回复组可独立覆盖命令模板（留空回退 Bot 默认模板）并独立设置 `ignorePrivacyMode`：当店铺与玩家均开启隐私模式时，`/list` 等在店名单在未勾选 `ignorePrivacyMode` 的群/私聊中掩码显示「匿名玩家」，在勾选的群（如店员群）中仍展示真实昵称。
 
-选择命令和回复场景，编辑纯文本模板并保存资源。每个 Bot 独立设置；留空或「恢复默认」会使用当前系统文案。「填入默认模板」可开始修改，「回复预览」只使用示例数据。`login`／`入场`、`bind`／`prism.bind`、`table`／`上桌` 共用模板（兼容旧 `mahjong`）。
+选择命令和回复场景，编辑模板并保存资源。每个 Bot 独立设置；留空或「恢复默认」会使用当前适配器对应的默认文案（「填入默认模板」可开始修改，「回复预览」只使用示例数据）：
+
+- **适配器能力声明（`BOT_ADAPTER_CAPABILITIES`）**：Koishi（WebSocket）声明 `supportsMarkdown: false`、`buttons.supported: false`，默认选用纯文本模板；QQ 官方机器人（Webhook）声明 `supportsMarkdown: true`、`buttons.supported: true`（含样式、动作类型、点击后文案、权限、行号、二次确认弹窗与上下文变量），默认选用 Markdown 模板。
+- **单面板与存储解耦**：不拆分为普通/Markdown 两套面板，自定义文案统一保存在 `replyTemplates`、`replyGroups[].templates` 与 `announceGroups[].templates` 中。在不支持 Markdown 的适配器中仍允许写入 `#`、`**`、`> ` 等 Markdown 语法，发送时按纯文本原样输出；在支持 Markdown 的适配器中，自定义模板同样以 Markdown 渲染发送。
+- **多行动态列表逐字可定制**：账单（`billing`/`logout`/`overwrite`）、物品、历史、兑换、设备状态、在店名单、桌位列表、小卖铺库存与近期动态均保留 `{receipt}`/`{result}` 快捷引用，同时暴露细粒度字段（如 `{total}`、`{balanceBefore}`、`{balanceAfter}`、`{count}`、`{items}`、`{caps}`）与对应逐行子模板（如 `billing.item`、`billing.cap`、`show.item`、`list.item` 等）。
+- **按场景/事件的快捷操作按钮自定义**：除全局默认快捷栏外，支持在命令回复（`replyButtons` / `replyGroups[].buttons`）与播报组（`announceGroups[].buttons`）中按场景/事件配置按钮模式（`default` / `append` / `replace` / `none`）与自定义按钮，按钮文案和指令支持插入当前消息上下文变量（如 `{playerId}`、`{player}`、`{device}`）。
+
+`login`／`入场`、`bind`／`prism.bind`、`table`／`上桌` 共用模板（兼容旧 `mahjong`）。
 
 模板保存在 Bot 能力的 `replyTemplates`（场景键到字符串的映射）中，复用资源创建／更新接口及 `config.changed` 刷新，无新增数据库表。省略该字段的更新保留已有模板，传 `{}` 恢复全部默认。每条最多 2000 字；未知场景、未知变量、不完整括号、消息标签以及缺少必要变量均拒绝保存。模板只进行一次变量替换，不执行表达式，变量中的花括号不会再次展开。
 

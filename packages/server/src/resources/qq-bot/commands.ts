@@ -7,6 +7,7 @@ import {
   type BotCommandAliasMap,
   type BotMessage,
   type BotReplyAction,
+  type BotSceneButtonConfig,
 } from "@prism/core";
 import type { Env, TenantShop } from "../../bindings.js";
 import type { ChatIdentity } from "../../durable-objects/shop-hub-bot.js";
@@ -28,6 +29,7 @@ import {
 } from "./client.js";
 import { syncQqBotPanelsForShop } from "./panels.js";
 import {
+  applyQqSceneButtonConfig,
   buildQqEntityButtons,
   buildQqQuickActionsKeyboard,
   buildQqStaffPlayerRows,
@@ -90,7 +92,10 @@ type QqSayItem = {
   to?: string;
   message: BotMessage;
   markdown?: BotMessage;
+  customMarkdown?: boolean;
   actions?: BotReplyAction[];
+  buttonConfig?: BotSceneButtonConfig;
+  buttonContext?: Record<string, string>;
   staffPlayer?: StaffPlayerRef;
   staffPlayers?: StaffPlayerRef[];
   staffListHint?: string;
@@ -329,7 +334,7 @@ async function deliverQqCommandSays(input: {
       : [];
     const prefixRows = staffRows.length > 0 ? staffRows : entityButtons.length > 0 ? [{ buttons: entityButtons }] : [];
 
-    const keyboard = !useRich || !sameChannel
+    const baseKeyboard = !useRich || !sameChannel
       ? undefined
       : prefixRows.length > 0
         ? buildQqQuickActionsKeyboard({
@@ -345,6 +350,10 @@ async function deliverQqCommandSays(input: {
           ? defaultQuickKeyboard
           : undefined;
 
+    const keyboard = !useRich || !sameChannel
+      ? undefined
+      : applyQqSceneButtonConfig(baseKeyboard, say.buttonConfig, say.buttonContext);
+
     if (text) {
       try {
         if (useRich) {
@@ -355,14 +364,16 @@ async function deliverQqCommandSays(input: {
             renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true }).trim() || text,
             { shopName: shop.name, commandName },
           );
-          const hasStaffContext = isStaffUser && (
+          const hasStaffContext = !say.customMarkdown && isStaffUser && (
             say.staffPlayer ||
             say.staffPlayers?.length ||
             commandName === "list" ||
             commandName === "events" ||
             commandName === "库存"
           );
-          const markdown = hasStaffContext
+          const markdown = say.customMarkdown
+            ? baseMarkdown
+            : hasStaffContext
             ? formatQqStaffEnrichedMarkdown({
                 baseMarkdown,
                 commandName,

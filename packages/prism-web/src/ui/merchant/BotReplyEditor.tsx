@@ -8,13 +8,19 @@ import {
   botReplyCommands,
   botReplyTemplates,
   botReplyTemplateError,
+  defaultBotTemplateText,
+  getBotAdapterCapabilities,
   renderBotReplyTemplate,
   resetDefaultAliasesToEnglish,
+  type BotAdapterCapabilities,
+  type BotAdapterId,
   type BotCommandAliasMap,
   type BotReplyGroup,
+  type BotSceneButtonConfig,
 } from "@prism/core";
 import { useI18n } from "../../i18n";
 import { Field, button, input, useMerchant } from "./shared";
+import { BotButtonEditor } from "./BotButtonEditor";
 
 const catalogByRuntimeKey = new Map(BOT_COMMAND_CATALOG.map((entry) => [entry.runtimeKey, entry]));
 
@@ -29,22 +35,31 @@ const newReplyGroup = (groups: readonly BotReplyGroup[]): BotReplyGroup => ({
 export function BotReplyEditor({
   value,
   onChange,
+  buttons = {},
+  onButtonsChange,
   groups = [],
   onGroupsChange,
   commandAliases = {},
   onCommandAliasesChange,
+  adapterId = "koishi",
+  adapterCaps: adapterCapsProp,
   privacyModeEnabled: privacyModeProp,
 }: {
   value: Record<string, string>;
   onChange: (value: Record<string, string>) => void;
+  buttons?: Record<string, BotSceneButtonConfig>;
+  onButtonsChange?: (buttons: Record<string, BotSceneButtonConfig>) => void;
   groups?: BotReplyGroup[];
   onGroupsChange?: (groups: BotReplyGroup[]) => void;
   commandAliases?: BotCommandAliasMap;
   onCommandAliasesChange?: (aliases: BotCommandAliasMap) => void;
+  adapterId?: BotAdapterId;
+  adapterCaps?: BotAdapterCapabilities;
   privacyModeEnabled?: boolean;
 }) {
   const { t, locale } = useI18n();
   const merchant = useMerchant();
+  const adapterCaps = adapterCapsProp ?? getBotAdapterCapabilities(adapterId);
   const privacyModeEnabled = privacyModeProp ?? merchant.privacyModeEnabled;
   const helpId = useId();
   const templateId = useId();
@@ -57,7 +72,9 @@ export function BotReplyEditor({
   const choices = catalog.filter(item => item.key.startsWith(`${command}.`));
   const definition = choices.find(item => item.key === scene) ?? choices[0]!;
   const activeTemplates = group ? group.templates : value;
-  const defaultTemplateText = group ? value[definition.key] || definition.text : definition.text;
+  const activeButtons = group ? (group.buttons ?? {}) : buttons;
+  const adapterDefault = defaultBotTemplateText(definition, adapterCaps.supportsMarkdown);
+  const defaultTemplateText = group ? value[definition.key] || adapterDefault : adapterDefault;
   const text = activeTemplates[definition.key] ?? "";
   const hasCustom = !!text.trim();
   const error = botReplyTemplateError(definition.key, text);
@@ -79,6 +96,14 @@ export function BotReplyEditor({
     else delete next[definition.key];
     if (group) changeGroup({ templates: next });
     else onChange(next);
+  };
+
+  const changeSceneButton = (nextConfig: BotSceneButtonConfig | undefined) => {
+    const next = { ...activeButtons };
+    if (nextConfig) next[definition.key] = nextConfig;
+    else delete next[definition.key];
+    if (group) changeGroup({ buttons: next });
+    else onButtonsChange?.(next);
   };
 
   const activeCatalogEntry = catalogByRuntimeKey.get(command);
@@ -408,20 +433,28 @@ export function BotReplyEditor({
               onChange={event => changeTemplate(event.target.value)}
             />
             <div className="flex flex-wrap items-center gap-1.5">
-              {Object.keys(definition.samples).map(variable => (
-                <button
-                  key={variable}
-                  type="button"
-                  className="focus-ring rounded-lg border border-ink/15 bg-panel px-2 py-1 font-mono text-xs transition-colors hover:border-mint/50 hover:bg-mint/10"
-                  onClick={() => changeTemplate(`${text || defaultTemplateText}{${variable}}`)}
-                >
-                  {`{${variable}}`}
-                </button>
-              ))}
+              {Object.keys(definition.samples).map(variable => {
+                const varLabel = definition.paramLabels?.[variable];
+                return (
+                  <button
+                    key={variable}
+                    type="button"
+                    className="focus-ring rounded-lg border border-ink/15 bg-panel px-2 py-1 text-xs transition-colors hover:border-mint/50 hover:bg-mint/10"
+                    onClick={() => changeTemplate(`${text || defaultTemplateText}{${variable}}`)}
+                  >
+                    <span className="font-mono">{`{${variable}}`}</span>
+                    {varLabel && <span className="ml-1 text-ink/55">{t(varLabel)}</span>}
+                  </button>
+                );
+              })}
             </div>
             <p id={helpId} className="text-xs text-ink/55">
               {t("点击变量按钮可插入变量。")}
+              {adapterCaps.supportsMarkdown
+                ? ` ${t("当前适配器支持 Markdown，默认使用 Markdown 模板。")}`
+                : ` ${t("当前适配器默认使用纯文本模板（若写入 Markdown 符号将按原文发出）。")}`}
               {definition.required.length > 0 && ` ${t("必须保留：")}${definition.required.map(variable => `{${variable}}`).join("、")}`}
+              {definition.requiredAnyOf && definition.requiredAnyOf.length > 0 && ` ${t("至少保留其一：")}${definition.requiredAnyOf.map(variable => `{${variable}}`).join(" / ")}`}
             </p>
             {error && <p role="alert" className="text-sm text-coral">{error}</p>}
           </div>
@@ -431,7 +464,7 @@ export function BotReplyEditor({
               <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
                 hasCustom ? "bg-mint/15 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.06] text-ink/60"
               }`}>
-                {t(hasCustom ? "已自定义" : "默认模板")}
+                {t(hasCustom ? "已自定义" : adapterCaps.supportsMarkdown ? "默认 Markdown 模板" : "默认纯文本模板")}
               </span>
             </div>
             <div
@@ -441,6 +474,19 @@ export function BotReplyEditor({
               {error ? t("请先修正模板") : botMessageText(preview)}
             </div>
           </div>
+          {!definition.isSubTemplate && (
+            <BotButtonEditor
+              adapterCaps={adapterCaps}
+              value={activeButtons[definition.key]}
+              onChange={changeSceneButton}
+              inheritedFromBot={!!group && !group.buttons?.[definition.key] && !!buttons[definition.key]}
+              contextVars={Object.keys(definition.samples).map((key) => ({
+                key,
+                label: definition.paramLabels?.[key],
+              }))}
+              commandAliases={commandAliases}
+            />
+          )}
         </div>
       </div>
     </section>

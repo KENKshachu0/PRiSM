@@ -1,4 +1,5 @@
 export * from "./assets";
+export * from "./bot-adapter-capabilities.js";
 export * from "./bot-announcements";
 export * from "./bot-command-catalog.js";
 export * from "./bot-config-transfer";

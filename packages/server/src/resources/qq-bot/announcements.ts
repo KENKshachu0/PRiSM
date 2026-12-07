@@ -2,7 +2,7 @@
  * Proactive announcement, idle reminder, and maintenance notice delivery for QQ Official Bots.
  * Shares privacy checks (`isPrivacyActiveForAnnouncement`) and template rendering with `ShopHub`.
  */
-import { announcementDeliveries, maskBotMessagePlayers, type BotMessage } from "@prism/core";
+import { announcementDeliveries, maskBotMessagePlayers, type BotMessage, type BotSceneButtonConfig } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import type { MaintenanceNotice } from "../../deployment-gate.js";
 import { logger } from "../../log.js";
@@ -19,6 +19,7 @@ import {
 } from "../shop-events.js";
 import { QQ_BOT_PROVIDER, QqBotOpenApiClient, parseQqDestination, type QqFetchFn } from "./client.js";
 import {
+  applyQqSceneButtonConfig,
   buildQqQuickActionsKeyboard,
   buildQqStaffPlayerRows,
   formatQqAnnouncementMarkdown,
@@ -44,8 +45,11 @@ async function deliverMessageToDestinations(options: {
   staffOpenIds: ReadonlySet<string> | null;
   adminGroupIds: ReadonlySet<string>;
   staffPlayer?: StaffPlayerRef;
+  customMarkdown?: boolean;
+  buttonConfig?: BotSceneButtonConfig;
+  buttonContext?: Record<string, string>;
 }): Promise<void> {
-  const { env, loaded, client, destinations, message, title, announcementKey, logKey, staffOpenIds, adminGroupIds, shopName, shopCode, staffPlayer } = options;
+  const { env, loaded, client, destinations, message, title, announcementKey, logKey, staffOpenIds, adminGroupIds, shopName, shopCode, staffPlayer, customMarkdown, buttonConfig, buttonContext } = options;
   const useRich = loaded.qqOfficial.richMessages !== false;
   const attachQuickActions = useRich && loaded.qqOfficial.broadcastQuickActions !== false;
 
@@ -75,7 +79,7 @@ async function deliverMessageToDestinations(options: {
         })
       : undefined;
 
-    const keyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
+    const baseKeyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
       ? buildQqQuickActionsKeyboard({
           quickActions: attachQuickActions ? loaded.qqOfficial.quickActions : [],
           isPrivate,
@@ -87,18 +91,24 @@ async function deliverMessageToDestinations(options: {
         })
       : undefined;
 
-    const markdown = announcementKey
-      ? formatQqAnnouncementMarkdown({
-          content: mdContent,
-          announcementKey,
-          shopName,
-          shopCode,
-          appOrigin: env.APP_ORIGIN,
-          isPrivate,
-          commandAliases: loaded.bot.config.commandAliases,
-          ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
-        })
-      : formatQqMarkdownReply(mdContent, { title: title ? (shopName ? `${title} · ${shopName}` : title) : undefined });
+    const keyboard = useRich
+      ? applyQqSceneButtonConfig(baseKeyboard, buttonConfig, buttonContext)
+      : undefined;
+
+    const markdown = customMarkdown
+      ? mdContent
+      : announcementKey
+        ? formatQqAnnouncementMarkdown({
+            content: mdContent,
+            announcementKey,
+            shopName,
+            shopCode,
+            appOrigin: env.APP_ORIGIN,
+            isPrivate,
+            commandAliases: loaded.bot.config.commandAliases,
+            ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
+          })
+        : formatQqMarkdownReply(mdContent, { title: title ? (shopName ? `${title} · ${shopName}` : title) : undefined });
 
     try {
       if (useRich) {
@@ -160,6 +170,14 @@ function filterQqDestinations(
   });
 }
 
+function hasCustomAnnouncementTemplate(
+  templates: Readonly<Record<string, string>>,
+  announcementKey: string,
+): boolean {
+  const prefix = `announce.${announcementKey}.`;
+  return Object.entries(templates).some(([key, value]) => key.startsWith(prefix) && typeof value === "string" && value.trim().length > 0);
+}
+
 /**
  * Deliver a shop announcement directly to all enabled QQ Official Bots in the shop
  * via HTTPS OpenAPI, without invoking `ShopHub` Durable Object.
@@ -204,7 +222,7 @@ export async function deliverQqOfficialAnnouncements(
       fetch: fetchImpl,
     });
 
-    for (const { to, templates, ignorePrivacyMode } of deliveries) {
+    for (const { to, templates, buttons, ignorePrivacyMode } of deliveries) {
       const destinations = filterQqDestinations(to, rejectedGroupIds, skip);
       if (!destinations.length) continue;
 
@@ -220,6 +238,19 @@ export async function deliverQqOfficialAnnouncements(
             ...(inShopHint !== undefined ? { inShop: inShopHint } : {}),
           }
         : undefined;
+      const hasCustomTemplate = hasCustomAnnouncementTemplate(templates, announcement.key);
+      const buttonContext: Record<string, string> = {
+        shop: shopRow?.name || loaded.bot.name,
+        ...(announcement.resourceName ? { device: announcement.resourceName } : {}),
+        ...(announcement.player && !masked
+          ? { player: announcement.player.displayName || announcement.player.playerId, playerId: announcement.player.playerId }
+          : {}),
+        ...Object.fromEntries(
+          Object.entries(announcement.values ?? {})
+            .filter(([, v]) => v !== undefined && v !== null)
+            .map(([k, v]) => [k, String(v)]),
+        ),
+      };
 
       await deliverMessageToDestinations({
         env,
@@ -234,6 +265,8 @@ export async function deliverQqOfficialAnnouncements(
         logKey: announcement.key,
         staffOpenIds,
         adminGroupIds,
+        customMarkdown: hasCustomTemplate,
+        ...(buttons ? { buttonConfig: buttons, buttonContext } : {}),
         ...(staffPlayer ? { staffPlayer } : {}),
       });
     }
@@ -267,9 +300,16 @@ export async function deliverQqOfficialIdleReminders(
     });
 
     for (const notice of notices) {
-      for (const { to, templates } of deliveries) {
+      for (const { to, templates, buttons } of deliveries) {
         const destinations = filterQqDestinations(to, rejectedGroupIds);
         if (!destinations.length) continue;
+        const variantKey = `announce.idle.reminder.${notice.reason}`;
+        const hasCustomTemplate = typeof templates[variantKey] === "string" && templates[variantKey]!.trim().length > 0;
+        const buttonContext: Record<string, string> = {
+          shop: loaded.bot.name,
+          devices: notice.devices.map((d) => d.name).join("、"),
+          minutes: String(Math.max(1, Math.round((notice.at - Date.now()) / 60_000))),
+        };
         await deliverMessageToDestinations({
           env,
           shopId,
@@ -281,6 +321,8 @@ export async function deliverQqOfficialIdleReminders(
           logKey: "idle.reminder",
           staffOpenIds,
           adminGroupIds,
+          customMarkdown: hasCustomTemplate,
+          ...(buttons ? { buttonConfig: buttons, buttonContext } : {}),
         });
       }
     }
@@ -313,9 +355,17 @@ export async function deliverQqOfficialMaintenance(
       fetch: fetchImpl,
     });
 
-    for (const { to, templates } of deliveries) {
+    for (const { to, templates, buttons } of deliveries) {
       const destinations = filterQqDestinations(to, rejectedGroupIds);
       if (!destinations.length) continue;
+      const variantKey = `announce.platform.maintenance.${notice.stage}`;
+      const hasCustomTemplate = typeof templates[variantKey] === "string" && templates[variantKey]!.trim().length > 0;
+      const buttonContext: Record<string, string> = {
+        shop: loaded.bot.name,
+        ...(notice.stage === "ahead"
+          ? { minutes: String(notice.minutes), expected: String(notice.expectedMinutes) }
+          : {}),
+      };
       await deliverMessageToDestinations({
         env,
         shopId,
@@ -327,6 +377,8 @@ export async function deliverQqOfficialMaintenance(
         logKey: "platform.maintenance",
         staffOpenIds,
         adminGroupIds,
+        customMarkdown: hasCustomTemplate,
+        ...(buttons ? { buttonConfig: buttons, buttonContext } : {}),
       });
     }
   }

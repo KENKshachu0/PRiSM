@@ -13,7 +13,7 @@ const omit = { log: "omit" } as const;
 
 const asset = { assetType: show, assetCode: show, quantity: show } as const;
 const button = { id: show, name: show, mode: show, key: show, nodeId: show, pin: show, pulseMs: show, activeLow: show } as const;
-const wording = { id: show, name: show, to: show, templates: show, ignorePrivacyMode: show } as const;
+const wording = { id: show, name: show, to: show, templates: show, buttons: show, ignorePrivacyMode: show } as const;
 const haEntity = { connectionId: show, entityId: show } as const;
 
 /** The settings of each capability. */
@@ -50,6 +50,7 @@ export const capabilityShapes = {
   table: { pricingConfigIds: show, startWhen: show },
   bot: {
     replyTemplates: show,
+    replyButtons: show,
     replyGroups: { log: "show", each: wording },
     tokenId: show,
     playerCommands: show,

@@ -68,6 +68,7 @@ import { commitConfig, configEffect, configRemoval, readConfigRow, type ConfigEf
 import {
   announceGroupSchema,
   botReplyTemplatesSchema,
+  botSceneButtonsSchema,
   capabilities,
   botCommandAliasesSchema,
   qqOfficialBotConfigSchema,
@@ -1142,6 +1143,7 @@ const machineInput = z.object({
   rotateRelayToken: z.boolean().optional(),
   bot: z.object({
     replyTemplates: botReplyTemplatesSchema.optional(),
+    replyButtons: botSceneButtonsSchema.optional(),
     replyGroups: z.array(replyGroupSchema).max(10).optional(),
     commandAliases: botCommandAliasesSchema.optional(),
     playerCommands: z.enum(["all", "readonly"]).optional(),

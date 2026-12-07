@@ -8,14 +8,21 @@ import {
   botMessage,
   botMessageText,
   botReplyTemplateError,
+  defaultBotTemplateText,
+  getBotAdapterCapabilities,
   renderBotReplyTemplate,
   shopAnnouncementSources,
   type AnnouncementEntry,
   type AnnouncementGroup,
   type AnnouncementSchedule,
+  type BotAdapterCapabilities,
+  type BotAdapterId,
+  type BotCommandAliasMap,
+  type BotSceneButtonConfig,
 } from "@prism/core";
 import { useI18n } from "../../i18n";
 import { billTime } from "../bill-time";
+import { BotButtonEditor } from "./BotButtonEditor";
 import { switchAllEvents } from "./bot-announcement-selection";
 import {
   SCHEDULE_DAY_LABELS,
@@ -91,14 +98,21 @@ const newGroup = (groups: readonly AnnouncementGroup[]): AnnouncementGroup => ({
 export function BotAnnouncementGroups({
   value,
   onChange,
+  adapterId = "koishi",
+  adapterCaps: adapterCapsProp,
+  commandAliases = {},
   privacyModeEnabled: privacyModeProp,
 }: {
   value: AnnouncementGroup[];
   onChange(groups: AnnouncementGroup[]): void;
+  adapterId?: BotAdapterId;
+  adapterCaps?: BotAdapterCapabilities;
+  commandAliases?: BotCommandAliasMap;
   privacyModeEnabled?: boolean;
 }) {
   const { t } = useI18n();
   const merchant = useMerchant();
+  const adapterCaps = adapterCapsProp ?? getBotAdapterCapabilities(adapterId);
   const privacyModeEnabled = privacyModeProp ?? merchant.privacyModeEnabled;
   const [groupId, setGroupId] = useState(value[0]?.id ?? "");
   const [section, setSection] = useState<"events" | "schedules">("events");
@@ -326,7 +340,7 @@ export function BotAnnouncementGroups({
                                       </button>
                                       {/* On a phone the chosen event opens where it was tapped, not below the whole list. */}
                                       {one.id === item.id && (
-                                        <div className="rounded-xl border border-ink/10 bg-ink/[0.015] p-3 sm:hidden"><ItemEditor group={group} item={item} change={change} /></div>
+                                        <div className="rounded-xl border border-ink/10 bg-ink/[0.015] p-3 sm:hidden"><ItemEditor group={group} item={item} change={change} adapterCaps={adapterCaps} commandAliases={commandAliases} /></div>
                                       )}
                                     </div>
                                   );
@@ -337,7 +351,7 @@ export function BotAnnouncementGroups({
                         </div>
                       ))}
                     </nav>
-                    <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto"><ItemEditor group={group} item={item} change={change} /></div>
+                    <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto"><ItemEditor group={group} item={item} change={change} adapterCaps={adapterCaps} commandAliases={commandAliases} /></div>
                   </div>
                 </div>
               )}
@@ -651,7 +665,19 @@ function ScheduleRuleEditor({
   );
 }
 
-function ItemEditor({ group, item, change }: { group: AnnouncementGroup; item: Item; change(patch: Partial<AnnouncementGroup>): void }) {
+function ItemEditor({
+  group,
+  item,
+  change,
+  adapterCaps,
+  commandAliases,
+}: {
+  group: AnnouncementGroup;
+  item: Item;
+  change(patch: Partial<AnnouncementGroup>): void;
+  adapterCaps: BotAdapterCapabilities;
+  commandAliases: BotCommandAliasMap;
+}) {
   const { t } = useI18n();
   const sources = item.keys.map((key) => group.events[key]?.sources ?? []).find((list) => list.length) ?? [];
   const setEvent = (key: string, on: boolean) =>
@@ -664,6 +690,12 @@ function ItemEditor({ group, item, change }: { group: AnnouncementGroup; item: I
     if (text.trim()) templates[key] = text;
     else delete templates[key];
     change({ templates });
+  };
+  const setEventButtons = (eventKey: string, nextConfig: BotSceneButtonConfig | undefined) => {
+    const buttons = { ...(group.buttons ?? {}) };
+    if (nextConfig) buttons[eventKey] = nextConfig;
+    else delete buttons[eventKey];
+    change({ buttons });
   };
   return (
     <section aria-label={t(item.label)} className="grid content-start gap-4">
@@ -680,16 +712,37 @@ function ItemEditor({ group, item, change }: { group: AnnouncementGroup; item: I
       {item.keys.map((key) => {
         const entry = announcementCatalog.find((one) => one.key === key)!;
         const outcome = entry.outcome ? attemptOutcomes.find((one) => one.outcome === entry.outcome)!.label : null;
+        const eventTemplates = templatesOf(key);
+        const rawVars = Object.keys(eventTemplates[0]?.samples ?? {}).map((varKey) => ({
+          key: varKey,
+          label: eventTemplates[0]?.paramLabels?.[varKey],
+        }));
+        const contextVars = rawVars.some((v) => v.key === "playerId")
+          ? rawVars
+          : [{ key: "playerId", label: "玩家 ID" }, ...rawVars];
         return (
           <div key={key} className="bill-entry !mb-0 grid gap-2.5">
             <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
               <span>{outcome ? t(outcome) : t("播报")}</span>
               <input type="checkbox" role="switch" className="admin-switch" checked={!!group.events[key]?.on} onChange={(e) => setEvent(key, e.target.checked)} />
             </label>
-            {templatesOf(key).map((template) => (
-              <Words key={`${group.id}:${template.key}`} templateKey={template.key} label={templatesOf(key).length > 1 ? template.label : null}
-                text={group.templates[template.key] ?? ""} onChange={(text) => setWords(template.key, text)} />
+            {eventTemplates.map((template) => (
+              <Words
+                key={`${group.id}:${template.key}`}
+                templateKey={template.key}
+                label={eventTemplates.length > 1 ? template.label : null}
+                text={group.templates[template.key] ?? ""}
+                supportsMarkdown={adapterCaps.supportsMarkdown}
+                onChange={(text) => setWords(template.key, text)}
+              />
             ))}
+            <BotButtonEditor
+              adapterCaps={adapterCaps}
+              value={group.buttons?.[key]}
+              onChange={(nextConfig) => setEventButtons(key, nextConfig)}
+              contextVars={contextVars}
+              commandAliases={commandAliases}
+            />
           </div>
         );
       })}
@@ -712,12 +765,25 @@ function ItemEditor({ group, item, change }: { group: AnnouncementGroup; item: I
 }
 
 /** One set of words: the preview as it would be said, and the editor for the group's own. */
-function Words({ templateKey, label, text, onChange }: { templateKey: string; label: string | null; text: string; onChange(text: string): void }) {
+function Words({
+  templateKey,
+  label,
+  text,
+  supportsMarkdown,
+  onChange,
+}: {
+  templateKey: string;
+  label: string | null;
+  text: string;
+  supportsMarkdown: boolean;
+  onChange(text: string): void;
+}) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(false);
   const definition = botAnnouncementTemplates.find((template) => template.key === templateKey)!;
+  const defaultText = defaultBotTemplateText(definition, supportsMarkdown);
   const error = botReplyTemplateError(templateKey, text);
-  const preview = renderBotReplyTemplate(templateKey, { [templateKey]: text || definition.text }, botMessage(definition.text), definition.samples);
+  const preview = renderBotReplyTemplate(templateKey, { [templateKey]: text || defaultText }, botMessage(defaultText), definition.samples);
   return (
     <div className="grid gap-2">
       {label && <span className="text-xs text-ink/55">{t(label)}</span>}
@@ -732,15 +798,16 @@ function Words({ templateKey, label, text, onChange }: { templateKey: string; la
       </div>
       {editing && (
         <div className="grid gap-2">
-          <textarea aria-label={t("文案")} className={`${input} min-h-20 font-mono`} maxLength={2000} value={text} placeholder={definition.text}
+          <textarea aria-label={t("文案")} className={`${input} min-h-20 font-mono`} maxLength={2000} value={text} placeholder={defaultText}
             aria-invalid={!!error} onChange={(e) => onChange(e.target.value)} />
           <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => onChange(defaultText)}>{t("填入默认模板")}</button>
             <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => onChange("")}>{t("恢复默认")}</button>
             {Object.keys(definition.samples).map((variable) => {
               const varLabel = definition.paramLabels?.[variable];
               return (
                 <button key={variable} type="button" className="focus-ring admin-btn-muted rounded-full border px-2.5 py-1 text-xs transition-colors"
-                  onClick={() => onChange(`${text || definition.text}{${variable}}`)}>
+                  onClick={() => onChange(`${text || defaultText}{${variable}}`)}>
                   <span className="font-mono">{`{${variable}}`}</span>
                   {varLabel && <span className="ml-1 text-ink/55">{t(varLabel)}</span>}
                 </button>

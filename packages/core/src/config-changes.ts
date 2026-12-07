@@ -247,6 +247,7 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   purchaseOptions: "购买方式",
   announceGroups: "播报组",
   replyTemplates: "回复文案",
+  replyButtons: "回复按钮",
   replyGroups: "回复群",
   playerCommands: "玩家命令",
   staffCommands: "店员命令",

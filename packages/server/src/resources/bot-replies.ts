@@ -307,6 +307,19 @@ export function receiptMarkdown(
   return botMessage(header, ...playerParts, `\n${summaryLines.join("\n")}\n\n${bodyLines.join("\n")}`);
 }
 
+/** Sums paid, free, other, and total currency balances from wallet asset rows. */
+export function summarizeWalletRows(rows: R[]): { paid: number; free: number; other: number; total: number } {
+  const sum = (test: (code: string) => boolean) =>
+    rows
+      .filter((row) => test(String(row.assetCode ?? row.type ?? "").toLowerCase()))
+      .reduce((acc, row) => acc + toNumber(row.quantity), 0);
+  const paid = Math.round(sum((code) => code.includes("paid")) * 100) / 100;
+  const free = Math.round(sum((code) => code.includes("free")) * 100) / 100;
+  const other = Math.round(sum((code) => !code.includes("paid") && !code.includes("free")) * 100) / 100;
+  const total = Math.round((paid + free + other) * 100) / 100;
+  return { paid, free, other, total };
+}
+
 /**
  * Rich Markdown card for wallet balance (`wallet`).
  */
@@ -314,12 +327,7 @@ export function walletMarkdown(
   rows: R[],
   options: { shopName: string; currency: string; who?: Addressee },
 ): BotMessage {
-  const sum = (test: (code: string) => boolean) =>
-    rows.filter((row) => test(String(row.assetCode ?? row.type ?? "").toLowerCase())).reduce((total, row) => total + toNumber(row.quantity), 0);
-  const paid = Math.round(sum((code) => code.includes("paid")) * 100) / 100;
-  const free = Math.round(sum((code) => code.includes("free")) * 100) / 100;
-  const other = Math.round(sum((code) => !code.includes("paid") && !code.includes("free")) * 100) / 100;
-  const total = Math.round((paid + free + other) * 100) / 100;
+  const { paid, free, other, total } = summarizeWalletRows(rows);
   const playerParts: Array<string | BotMessagePlayer> = options.who?.player ? ["\n> 玩家：", options.who.player] : [];
   const lines = [
     `- 💳 付费余额：**\`${amount(paid)} ${options.currency}\`**`,
@@ -694,13 +702,26 @@ export function errorMarkdown(
 /* ------------------------------ the player -------------------------------- */
 
 /** Paid and free money together, then each. */
-export function walletMessage(rows: R[], currency: string, templates?: Record<string, string>): BotMessage {
-  const sum = (test: (code: string) => boolean) =>
-    rows.filter((row) => test(String(row.assetCode).toLowerCase())).reduce((total, row) => total + toNumber(row.quantity), 0);
-  const paid = sum((code) => code.includes("paid"));
-  const free = sum((code) => code.includes("free"));
-  const total = paid + free + sum((code) => !code.includes("paid") && !code.includes("free"));
-  return renderBotReplyTemplate("wallet.success", templates, botMessage(["💰 --- 钱包余额 ---", `可用: ${amount(total)} ${currency} (共 ${amount(total)})`, `  - 付费: ${amount(paid)}`, `  - 免费: ${amount(free)}`].join("\n")), { balance: amount(total), currency, paid: amount(paid), free: amount(free) });
+export function walletMessage(
+  rows: R[],
+  currency: string,
+  templates?: Record<string, string>,
+  extras?: { shop?: string; player?: string | BotMessagePlayer },
+): BotMessage {
+  const { paid, free, total } = summarizeWalletRows(rows);
+  return renderBotReplyTemplate(
+    "wallet.success",
+    templates,
+    botMessage(["💰 --- 钱包余额 ---", `可用: ${amount(total)} ${currency} (共 ${amount(total)})`, `  - 付费: ${amount(paid)}`, `  - 免费: ${amount(free)}`].join("\n")),
+    {
+      balance: amount(total),
+      currency,
+      paid: amount(paid),
+      free: amount(free),
+      shop: extras?.shop ?? "",
+      player: extras?.player ?? "",
+    },
+  );
 }
 
 export function itemsMessage(holdings: R[], timeZone: string): BotMessage {
@@ -931,6 +952,17 @@ export { ENTRY_DOOR_FAILED };
 /* ------------------------------ device power ------------------------------ */
 
 const POWER_WORDS: Record<string, string> = { on: "🟢 开机", off: "⚫ 关机" };
+
+/** Formats a device power/state value into a human-readable status label. */
+export function formatDevicePowerLabel(state: unknown): string {
+  if (typeof state === "string") return POWER_WORDS[state] ?? (state.trim() || "❔ 未知");
+  if (state && typeof state === "object") {
+    const obj = state as Record<string, unknown>;
+    const raw = obj.power ?? obj.mode;
+    if (typeof raw === "string") return POWER_WORDS[raw] ?? (raw.trim() || "❔ 未知");
+  }
+  return "❔ 未知";
+}
 
 /**
  * `show`: every device with power, or the one named by id, name or alias

@@ -1,4 +1,13 @@
 import {
+  botSceneButtonConfigError,
+  type BotButtonActionType,
+  type BotButtonPermission,
+  type BotButtonStyle,
+  type BotCustomButton,
+  type BotSceneButtonConfig,
+  type BotSceneButtonMode,
+} from "./bot-adapter-capabilities.js";
+import {
   isShopAnnouncementSource,
   type AnnouncementGroup,
   type AnnouncementSchedule,
@@ -12,6 +21,7 @@ import {
 } from "./bot-command-catalog.js";
 import {
   botReplyTemplateError,
+  botReplyTemplates,
   type BotReplyGroup,
 } from "./bot-reply-template.js";
 import { isAnnouncementKey } from "./shop-events";
@@ -46,6 +56,7 @@ export type BotExportedSettings = {
   doorPasswordOnEntry: boolean;
   idleReminderMinutes: number;
   replyTemplates: Record<string, string>;
+  replyButtons?: Record<string, BotSceneButtonConfig>;
   replyGroups: BotReplyGroup[];
   commandAliases: BotCommandAliasMap;
   announceGroups: AnnouncementGroup[];
@@ -125,12 +136,42 @@ function cloneSchedule(rule: AnnouncementSchedule): AnnouncementSchedule {
   };
 }
 
+function cloneSceneButtons(
+  buttons?: Readonly<Record<string, BotSceneButtonConfig>>,
+): Record<string, BotSceneButtonConfig> | undefined {
+  if (!buttons || Object.keys(buttons).length === 0) return undefined;
+  const out: Record<string, BotSceneButtonConfig> = {};
+  for (const [key, cfg] of Object.entries(buttons)) {
+    out[key] = {
+      mode: cfg.mode,
+      ...(cfg.buttons
+        ? {
+            buttons: cfg.buttons.map((b) => ({
+              id: b.id,
+              label: b.label,
+              ...(b.visitedLabel !== undefined ? { visitedLabel: b.visitedLabel } : {}),
+              actionType: b.actionType,
+              data: b.data,
+              ...(b.style !== undefined ? { style: b.style } : {}),
+              ...(b.permission !== undefined ? { permission: b.permission } : {}),
+              ...(b.confirm ? { confirm: { ...b.confirm } } : {}),
+              ...(b.row !== undefined ? { row: b.row } : {}),
+            })),
+          }
+        : {}),
+    };
+  }
+  return out;
+}
+
 function cloneReplyGroup(group: BotReplyGroup): BotReplyGroup {
+  const buttons = cloneSceneButtons(group.buttons);
   return {
     id: group.id,
     name: group.name,
     to: [...group.to],
     templates: cloneTemplates(group.templates),
+    ...(buttons ? { buttons } : {}),
     ...(group.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: group.ignorePrivacyMode } : {}),
   };
 }
@@ -153,12 +194,14 @@ function cloneAnnounceGroup(group: AnnouncementGroup): AnnouncementGroup {
   for (const [key, rule] of Object.entries(group.events ?? {})) {
     events[key] = { on: !!rule.on, sources: [...(rule.sources ?? [])] };
   }
+  const buttons = cloneSceneButtons(group.buttons);
   return {
     id: group.id,
     name: group.name,
     to: [...group.to],
     events,
     templates: cloneTemplates(group.templates),
+    ...(buttons ? { buttons } : {}),
     ...(group.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: group.ignorePrivacyMode } : {}),
     ...(group.schedules ? { schedules: group.schedules.map(cloneSchedule) } : {}),
   };
@@ -198,6 +241,7 @@ export function exportBotConfig(
   options: { exportedAt?: string } = {},
 ): BotConfigExportFile {
   const qqOfficial = cloneQqOfficial(settings.qqOfficial);
+  const replyButtons = cloneSceneButtons(settings.replyButtons);
   return {
     format: BOT_CONFIG_EXPORT_FORMAT,
     version: BOT_CONFIG_EXPORT_VERSION,
@@ -219,12 +263,83 @@ export function exportBotConfig(
           ? settings.idleReminderMinutes
           : 5,
       replyTemplates: cloneTemplates(settings.replyTemplates),
+      ...(replyButtons ? { replyButtons } : {}),
       replyGroups: (settings.replyGroups ?? []).map(cloneReplyGroup),
       commandAliases: cloneCommandAliases(settings.commandAliases),
       announceGroups: (settings.announceGroups ?? []).map(cloneAnnounceGroup),
       ...(qqOfficial ? { qqOfficial } : {}),
     },
   };
+}
+
+const VALID_REPLY_BUTTON_SCENES = new Set(
+  botReplyTemplates.filter((item) => !item.isSubTemplate).map((item) => item.key),
+);
+
+function parseSceneButtons(
+  raw: unknown,
+  mode: "reply" | "announce",
+  label: string,
+): { ok: true; value: Record<string, BotSceneButtonConfig> | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (!isRecord(raw)) return { ok: false, error: `${label}格式无效` };
+  const keys = Object.keys(raw);
+  if (keys.length > 100) return { ok: false, error: `${label}最多配置 100 条规则` };
+  if (keys.length === 0) return { ok: true, value: undefined };
+  const out: Record<string, BotSceneButtonConfig> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    if (mode === "reply" && !VALID_REPLY_BUTTON_SCENES.has(key)) {
+      return { ok: false, error: `${label}包含未知的命令场景「${key}」` };
+    }
+    if (mode === "announce" && !isAnnouncementKey(key)) {
+      return { ok: false, error: `${label}包含未知的播报事件「${key}」` };
+    }
+    if (!isRecord(entry) || typeof entry.mode !== "string") {
+      return { ok: false, error: `${label}「${key}」格式无效` };
+    }
+    let buttons: BotCustomButton[] | undefined;
+    if (entry.buttons !== undefined) {
+      if (!Array.isArray(entry.buttons)) {
+        return { ok: false, error: `${label}「${key}」按钮列表格式无效` };
+      }
+      buttons = [];
+      for (const b of entry.buttons) {
+        if (!isRecord(b) || typeof b.id !== "string" || typeof b.label !== "string" || typeof b.actionType !== "string" || typeof b.data !== "string") {
+          return { ok: false, error: `${label}「${key}」包含无效的按钮定义` };
+        }
+        let confirm: BotCustomButton["confirm"];
+        if (b.confirm !== undefined) {
+          if (!isRecord(b.confirm) || typeof b.confirm.content !== "string") {
+            return { ok: false, error: `${label}「${key}」二次确认弹窗格式无效` };
+          }
+          confirm = {
+            content: b.confirm.content.trim(),
+            ...(typeof b.confirm.confirmText === "string" && b.confirm.confirmText.trim() ? { confirmText: b.confirm.confirmText.trim() } : {}),
+            ...(typeof b.confirm.cancelText === "string" && b.confirm.cancelText.trim() ? { cancelText: b.confirm.cancelText.trim() } : {}),
+          };
+        }
+        buttons.push({
+          id: b.id.trim(),
+          label: b.label.trim(),
+          ...(typeof b.visitedLabel === "string" && b.visitedLabel.trim() ? { visitedLabel: b.visitedLabel.trim() } : {}),
+          actionType: b.actionType as BotButtonActionType,
+          data: b.data.trim(),
+          ...(typeof b.style === "string" ? { style: b.style as BotButtonStyle } : {}),
+          ...(typeof b.permission === "string" ? { permission: b.permission as BotButtonPermission } : {}),
+          ...(confirm && b.actionType === "callback" ? { confirm } : {}),
+          ...(typeof b.row === "number" ? { row: b.row } : {}),
+        });
+      }
+    }
+    const cfg: BotSceneButtonConfig = {
+      mode: entry.mode as BotSceneButtonMode,
+      ...(buttons !== undefined ? { buttons } : {}),
+    };
+    const err = botSceneButtonConfigError(cfg);
+    if (err) return { ok: false, error: `${label}「${key}」无效：${err}` };
+    out[key] = cfg;
+  }
+  return { ok: true, value: out };
 }
 
 function parseTemplates(
@@ -361,6 +476,8 @@ function parseReplyGroups(raw: unknown): { ok: true; value: BotReplyGroup[] } | 
     if (!to.ok) return to;
     const templates = parseTemplates(item.templates, "reply", `${label}模板`);
     if (!templates.ok) return templates;
+    const buttons = parseSceneButtons(item.buttons, "reply", `${label}按钮`);
+    if (!buttons.ok) return buttons;
     if (item.ignorePrivacyMode !== undefined && typeof item.ignorePrivacyMode !== "boolean") {
       return { ok: false, error: `${label}的隐私设置无效` };
     }
@@ -369,6 +486,7 @@ function parseReplyGroups(raw: unknown): { ok: true; value: BotReplyGroup[] } | 
       name,
       to: to.value,
       templates: templates.value,
+      ...(buttons.value ? { buttons: buttons.value } : {}),
       ...(item.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: item.ignorePrivacyMode } : {}),
     });
   }
@@ -521,6 +639,8 @@ function parseAnnounceGroups(raw: unknown): { ok: true; value: AnnouncementGroup
     }
     const templates = parseTemplates(item.templates, "announce", `${label}文案`);
     if (!templates.ok) return templates;
+    const buttons = parseSceneButtons(item.buttons, "announce", `${label}按钮`);
+    if (!buttons.ok) return buttons;
     const schedules = parseSchedules(item.schedules, label);
     if (!schedules.ok) return schedules;
     if (item.ignorePrivacyMode !== undefined && typeof item.ignorePrivacyMode !== "boolean") {
@@ -532,6 +652,7 @@ function parseAnnounceGroups(raw: unknown): { ok: true; value: AnnouncementGroup
       to: to.value,
       events,
       templates: templates.value,
+      ...(buttons.value ? { buttons: buttons.value } : {}),
       ...(item.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: item.ignorePrivacyMode } : {}),
       ...(schedules.value !== undefined ? { schedules: schedules.value } : {}),
     });
@@ -640,6 +761,9 @@ export function parseBotConfigImport(
   const replyTemplates = parseTemplates(s.replyTemplates, "reply", "命令回复模板");
   if (!replyTemplates.ok) return replyTemplates;
 
+  const replyButtons = parseSceneButtons(s.replyButtons, "reply", "命令回复按钮");
+  if (!replyButtons.ok) return replyButtons;
+
   const replyGroups = parseReplyGroups(s.replyGroups);
   if (!replyGroups.ok) return replyGroups;
 
@@ -663,6 +787,7 @@ export function parseBotConfigImport(
       doorPasswordOnEntry,
       idleReminderMinutes,
       replyTemplates: replyTemplates.value,
+      ...(replyButtons.value ? { replyButtons: replyButtons.value } : {}),
       replyGroups: replyGroups.value,
       commandAliases: commandAliases.value,
       announceGroups: announceGroups.value,

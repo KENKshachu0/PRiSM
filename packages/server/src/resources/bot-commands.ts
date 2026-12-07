@@ -18,16 +18,23 @@ import {
   attemptReason,
   botCommandDisplayLabel,
   botMessage,
+  botMessageText,
+  botReplyTemplates,
+  botUsesMarkdownDefaults,
   canonicalBotCommand,
   centsOf,
   chatName,
+  defaultBotTemplateText,
+  formatOffsetTimestamp,
   groupIdentityNameScope,
   isZeroCents,
   renderBotReplyTemplate,
   resolveBotCommand,
+  substituteBotTemplateText,
   yuanOf,
   type BotMessage,
   type BotReplyAction,
+  type BotSceneButtonConfig,
   type Cents,
 } from "@prism/core";
 import type { Env, PrismAppDependencies, TenantShop } from "../bindings.js";
@@ -62,7 +69,9 @@ import {
   itemsMarkdown,
   itemsMessage,
   forPlayer,
+  formatDevicePowerLabel,
   staffPlayerOverviewMarkdown,
+  summarizeWalletRows,
   tableJoinedMessage,
   tableLeftMessage,
   tableListMessage,
@@ -114,6 +123,8 @@ export type BotCommandContext = {
   channel: string;
   /** Resolved per-group (or bot-level) reply templates for this channel. */
   replyTemplates?: Record<string, string>;
+  /** Resolved per-group (or bot-level) per-scene custom button configs for this channel. */
+  replyButtons?: Record<string, BotSceneButtonConfig>;
   /** Whether the matched reply group ignores player privacy mode in this channel. */
   ignorePrivacyMode?: boolean;
 };
@@ -134,8 +145,14 @@ export type Say = {
   message: BotMessage;
   /** Optional rich Markdown rendering as a `BotMessage` (for Markdown-capable channels). */
   markdown?: BotMessage;
+  /** True when `markdown` came directly from a merchant-customized template (do not wrap in default card frame). */
+  customMarkdown?: boolean;
   /** Optional entity-specific contextual actions (e.g. device power on/off, table join/leave, web deep links). */
   actions?: BotReplyAction[];
+  /** Optional merchant-configured per-scene button override (`default`/`append`/`replace`/`none`). */
+  buttonConfig?: BotSceneButtonConfig;
+  /** Contextual variable values available for substituting into custom button labels/commands. */
+  buttonContext?: Record<string, string>;
   /** Single target player referenced by a staff command/query (for adapter quick actions & deep links). */
   staffPlayer?: StaffPlayerRef;
   /** Ordered player list for staff `/list`, `/events`, or ambiguous-target replies. */
@@ -164,7 +181,10 @@ const saying = (
   message: BotMessage,
   extras?: {
     markdown?: BotMessage;
+    customMarkdown?: boolean;
     actions?: BotReplyAction[];
+    buttonConfig?: BotSceneButtonConfig;
+    buttonContext?: Record<string, string>;
     staffPlayer?: StaffPlayerRef;
     staffPlayers?: StaffPlayerRef[];
     staffListHint?: string;
@@ -173,7 +193,10 @@ const saying = (
   {
     message,
     ...(extras?.markdown ? { markdown: extras.markdown } : {}),
+    ...(extras?.customMarkdown ? { customMarkdown: true } : {}),
     ...(extras?.actions?.length ? { actions: extras.actions } : {}),
+    ...(extras?.buttonConfig ? { buttonConfig: extras.buttonConfig } : {}),
+    ...(extras?.buttonContext ? { buttonContext: extras.buttonContext } : {}),
     ...(extras?.staffPlayer ? { staffPlayer: extras.staffPlayer } : {}),
     ...(extras?.staffPlayers?.length ? { staffPlayers: extras.staffPlayers } : {}),
     ...(extras?.staffListHint ? { staffListHint: extras.staffListHint } : {}),
@@ -184,6 +207,170 @@ function hasCustomTemplate(ctx: BotCommandContext, scene: string): boolean {
   const key = `${canonicalBotCommand(ctx.name)}.${scene}`;
   const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
   return typeof templates?.[key] === "string" && templates[key]!.trim().length > 0;
+}
+
+/** True when a command's `success` scene has at least one customized repeating row sub-template (e.g. `billing.item`). */
+function hasCustomSubTemplate(ctx: BotCommandContext, scene: string): boolean {
+  if (scene !== "success") return false;
+  const prefix = `${canonicalBotCommand(ctx.name)}.`;
+  const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
+  if (!templates) return false;
+  return botReplyTemplates.some(
+    (item) => item.isSubTemplate && item.key.startsWith(prefix) && typeof templates[item.key] === "string" && templates[item.key]!.trim().length > 0,
+  );
+}
+
+/** Renders a repeating list of rows using a merchant-customized row sub-template or adapter-appropriate default. */
+function renderRowList(
+  ctx: BotCommandContext,
+  subKey: string,
+  rows: ReadonlyArray<Record<string, string | BotMessage>>,
+): BotMessage {
+  if (!rows.length) return botMessage("");
+  const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
+  const def = botReplyTemplates.find((item) => item.key === subKey);
+  const custom = templates?.[subKey]?.trim();
+  const tpl = custom || (def ? defaultBotTemplateText(def, botUsesMarkdownDefaults(ctx.bot.config)) : "");
+  if (!tpl) return botMessage("");
+  const parts: Array<string | BotMessage> = [];
+  rows.forEach((row, idx) => {
+    if (idx > 0) parts.push("\n");
+    parts.push(substituteBotTemplateText(tpl, row));
+  });
+  return botMessage(...parts);
+}
+
+function buildButtonContext(
+  ctx: BotCommandContext,
+  values: Parameters<typeof renderBotReplyTemplate>[3] = {},
+  staffPlayer?: StaffPlayerRef,
+): Record<string, string> {
+  const out: Record<string, string> = {
+    shop: ctx.shop.name,
+  };
+  for (const [key, val] of Object.entries(values)) {
+    if (typeof val === "string") {
+      out[key] = val;
+    } else if (Array.isArray(val)) {
+      out[key] = botMessageText(val);
+    } else if (val && typeof val === "object" && "playerId" in val) {
+      out[key] = val.displayName || val.playerId;
+      if (!out.playerId) out.playerId = val.playerId;
+    }
+  }
+  if (staffPlayer) {
+    out.playerId = staffPlayer.playerId;
+    if (!out.player) out.player = staffPlayer.displayName || staffPlayer.playerId;
+  }
+  return out;
+}
+
+function sceneButtonsFor(
+  ctx: BotCommandContext,
+  sceneKey: string,
+  values: Parameters<typeof renderBotReplyTemplate>[3] = {},
+  staffPlayer?: StaffPlayerRef,
+): { buttonConfig: BotSceneButtonConfig; buttonContext: Record<string, string> } | Record<string, never> {
+  const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.replyButtons)?.[sceneKey];
+  if (!buttonConfig) return {};
+  return { buttonConfig, buttonContext: buildButtonContext(ctx, values, staffPlayer) };
+}
+
+function receiptTemplateValues(
+  ctx: BotCommandContext,
+  cmd: "billing" | "logout" | "overwrite",
+  view: Record<string, any>,
+  title: string,
+  who: Addressee,
+  ledgerEntries: ReadonlyArray<Record<string, any>> = [],
+): Parameters<typeof renderBotReplyTemplate>[3] {
+  const currency = ctx.view.currencyName;
+  const timeZone = ctx.shop.time_zone || "UTC";
+  const nowIso = new Date().toISOString();
+  const validIso = (value: unknown): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value));
+  const localHm = (iso: string) => formatOffsetTimestamp(iso, timeZone).slice(11, 16);
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const preview = (view.settlementPreview ?? {}) as Record<string, any>;
+  const playerLabel = who.player?.displayName || who.player?.playerId || who.subject || "";
+  const playerId = who.player?.playerId || "";
+
+  const sessions: Array<Record<string, any>> = Array.isArray(view.sessionPreviews) ? view.sessionPreviews : [];
+  const resolveEnd = (s: Record<string, any>): string | null =>
+    validIso(s.endedAt) ? s.endedAt : s.status === "active" ? (validIso(preview.previewedAt) ? preview.previewedAt : nowIso) : null;
+
+  const items = renderRowList(
+    ctx,
+    `${cmd}.item`,
+    sessions.map((s) => {
+      const end = resolveEnd(s);
+      const minutes =
+        validIso(s.startedAt) && end
+          ? Math.max(0, Math.floor((Date.parse(end) - Date.parse(s.startedAt)) / 60_000))
+          : null;
+      const planRaw = s.label || s.planName || "计时区间";
+      const plan = planRaw === "entry" ? "入场计费" : String(planRaw);
+      const period = validIso(s.startedAt) && end ? `${localHm(s.startedAt)}-${localHm(end)}` : "";
+      return {
+        plan,
+        period,
+        duration: minutes !== null ? `${minutes} 分钟` : "",
+        amount: String(s.total ?? 0),
+        currency,
+      };
+    }),
+  );
+
+  const rawCaps: Array<Record<string, any>> = Array.isArray(view.globalCapWindows)
+    ? view.globalCapWindows.filter((w: Record<string, any>) => Number(w.currentAmount ?? 0) !== Number(w.amountApplied ?? 0))
+    : [];
+  const caps = renderRowList(
+    ctx,
+    `${cmd}.cap`,
+    rawCaps.map((cap) => ({
+      rule: String(cap.ruleLabel ?? "封顶时段"),
+      saved: String(round2(Number(cap.currentAmount ?? 0) - Number(cap.amountApplied ?? 0))),
+      cap: String(cap.priceCap ?? 0),
+      currency,
+    })),
+  );
+
+  const starts = sessions.map((s) => s.startedAt).filter(validIso);
+  const endings = sessions.map(resolveEnd).filter(validIso);
+  const earliestStart = starts.length ? starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b)) : null;
+  const latestEnd = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : null;
+  const totalMinutes =
+    earliestStart && latestEnd
+      ? Math.max(0, Math.floor((Date.parse(latestEnd) - Date.parse(earliestStart)) / 60_000))
+      : null;
+
+  let paidDelta = 0;
+  let freeDelta = 0;
+  for (const entry of ledgerEntries) {
+    if (entry.assetType !== "currency" || entry.reason !== "session.settlement") continue;
+    const delta = Number(entry.delta);
+    if (!Number.isFinite(delta) || delta >= 0) continue;
+    const spent = -delta;
+    const code = String(entry.assetCode ?? "").toLowerCase();
+    if (code.includes("paid")) paidDelta += spent;
+    else if (code.includes("free")) freeDelta += spent;
+  }
+
+  return {
+    title,
+    shop: ctx.shop.name,
+    player: who.player ?? playerLabel,
+    playerId,
+    total: String(preview.total ?? 0),
+    currency,
+    balanceBefore: String(view.wallet?.balanceBefore ?? ""),
+    balanceAfter: String(view.wallet?.balanceAfter ?? ""),
+    ...(cmd !== "billing" ? { paidDelta: String(round2(paidDelta)), freeDelta: String(round2(freeDelta)) } : {}),
+    duration: totalMinutes !== null ? `${totalMinutes} 分钟` : "",
+    startedAt: earliestStart ? localHm(earliestStart) : "",
+    endedAt: latestEnd ? localHm(latestEnd) : "",
+    items,
+    caps,
+  };
 }
 
 function cmdSlash(ctx: BotCommandContext, id: Parameters<typeof botCommandDisplayLabel>[0]): string {
@@ -214,17 +401,35 @@ const answer = (
     staffPlayers?: StaffPlayerRef[];
     staffListHint?: string;
   },
-) =>
-  saying(
-    messageFor(ctx, scene, message, values),
-    {
-      ...(!hasCustomTemplate(ctx, scene) && extras?.markdown ? { markdown: extras.markdown } : {}),
-      ...(extras?.actions?.length ? { actions: extras.actions } : {}),
-      ...(extras?.staffPlayer ? { staffPlayer: extras.staffPlayer } : {}),
-      ...(extras?.staffPlayers?.length ? { staffPlayers: extras.staffPlayers } : {}),
-      ...(extras?.staffListHint ? { staffListHint: extras.staffListHint } : {}),
-    },
-  );
+) => {
+  const sceneKey = `${canonicalBotCommand(ctx.name)}.${scene}`;
+  const enrichedValues = { shop: ctx.shop.name, ...values };
+  const custom = hasCustomTemplate(ctx, scene);
+  const subCustom = !custom && hasCustomSubTemplate(ctx, scene);
+  let rendered = messageFor(ctx, scene, message, enrichedValues);
+  let useCustomMarkdown = custom;
+  if (subCustom) {
+    const parentDef = botReplyTemplates.find((item) => item.key === sceneKey);
+    const usesMd = botUsesMarkdownDefaults(ctx.bot.config);
+    const parentTpl = usesMd ? parentDef?.markdownText : (parentDef?.plainListText ?? parentDef?.text);
+    if (parentTpl) {
+      const mergedValues: Record<string, string | BotMessage> = { result: message, receipt: message, reason: message, ...(enrichedValues as Record<string, any>) };
+      const composed = substituteBotTemplateText(parentTpl, mergedValues, message);
+      const capsMsg = mergedValues.caps;
+      const capsText = capsMsg ? (typeof capsMsg === "string" ? capsMsg : Array.isArray(capsMsg) ? botMessageText(capsMsg) : "") : "";
+      rendered = capsText && !parentTpl.includes("{caps}") ? botMessage(composed, "\n", capsMsg!) : composed;
+      useCustomMarkdown = usesMd;
+    }
+  }
+  return saying(rendered, {
+    ...(useCustomMarkdown ? { markdown: rendered, customMarkdown: true } : extras?.markdown ? { markdown: extras.markdown } : {}),
+    ...(extras?.actions?.length ? { actions: extras.actions } : {}),
+    ...sceneButtonsFor(ctx, sceneKey, enrichedValues, extras?.staffPlayer),
+    ...(extras?.staffPlayer ? { staffPlayer: extras.staffPlayer } : {}),
+    ...(extras?.staffPlayers?.length ? { staffPlayers: extras.staffPlayers } : {}),
+    ...(extras?.staffListHint ? { staffListHint: extras.staffListHint } : {}),
+  });
+};
 const notice = (
   ctx: BotCommandContext,
   text: string,
@@ -287,7 +492,14 @@ async function settled(ctx: BotCommandContext, result: Parameters<typeof toPlaye
     ctx,
     "success",
     receiptMessage(previewShape, { title, preview: false, who, currency: ctx.view.currencyName, timeZone: ctx.shop.time_zone || "UTC" }),
-    {},
+    receiptTemplateValues(
+      ctx,
+      canonicalBotCommand(ctx.name) === "overwrite" ? "overwrite" : "logout",
+      previewShape,
+      title,
+      who,
+      Array.isArray(view.assetLedgerEntries) ? view.assetLedgerEntries : [],
+    ),
     {
       markdown: receiptMarkdown(previewShape, {
         shopName: ctx.shop.name,
@@ -326,12 +538,27 @@ async function deviceActionSay(
     log.warn(`bot ${ctx.bot.id} could not ${type} ${target.ref}: ${view.status}`, { event: "bot_device_command_failed", shopId: ctx.shop.id, botId: ctx.bot.id, type, target: target.ref, status: view.status, failure: (view.payload as Record<string, unknown> | null)?.executorFailure ?? null });
   }
   const req = { type, ref: target.ref, count: options.count, onEntry: options.onEntry };
-  const message = deviceActionMessage(view, req, ctx.replyTemplates ?? ctx.bot.config.replyTemplates);
+  const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
+  const message = deviceActionMessage(view, req, templates);
+  const cmdKey = (
+    { "power.on": "on", "power.off": "off", "power.keep": "keep", "door.open": "lock", "aime.scan": "scan", coin: "coin" } as Record<string, string>
+  )[type] ?? canonicalBotCommand(ctx.name);
   const scene = failed ? "error" : "success";
-  const markdown = !hasCustomTemplate(ctx, scene)
-    ? deviceActionMarkdown(view, req, { shopName: ctx.shop.name })
-    : undefined;
-  return { message, ...(markdown ? { markdown } : {}) };
+  const sceneKey = `${cmdKey}.${scene}`;
+  const custom = typeof templates?.[sceneKey] === "string" && templates[sceneKey]!.trim().length > 0;
+  const markdown = custom ? message : deviceActionMarkdown(view, req, { shopName: ctx.shop.name });
+  const label = String((view.payload as Record<string, unknown> | null)?.deviceLabel ?? "").trim() || target.ref;
+  return {
+    message,
+    ...(markdown ? { markdown } : {}),
+    ...(custom ? { customMarkdown: true } : {}),
+    ...sceneButtonsFor(ctx, sceneKey, {
+      device: label,
+      count: String(options.count ?? 1),
+      result: message,
+      reason: message,
+    }),
+  };
 }
 
 async function doorCodeSay(ctx: BotCommandContext, onEntry: boolean): Promise<Say> {
@@ -500,7 +727,11 @@ const entry = async (ctx: BotCommandContext): Promise<Say[]> => {
     ctx,
     ctx.onBehalf ? (created ? "behalf" : "behalfAlready") : (created ? "success" : "already"),
     entryMessage({ created, planName, stopped }, who, ctx.onBehalf),
-    { plan: planName ? `「${planName}」` : "场", stopped: stopped.length ? `\n结束方案：${stopped.join("、")}` : "" },
+    {
+      plan: planName ? `「${planName}」` : "场",
+      stopped: stopped.length ? `\n结束方案：${stopped.join("、")}` : "",
+      player: who.player ?? player.id,
+    },
     {
       markdown: entryMarkdown({ created, planName, stopped }, { shopName: ctx.shop.name, who }),
       ...(selfActions.length ? { actions: selfActions } : {}),
@@ -690,7 +921,7 @@ export const botCommands: Record<string, BotCommand> = {
           ctx,
           "success",
           receiptMessage(view, { title: "【结算账单】", preview: true, who, currency: ctx.view.currencyName, timeZone: ctx.shop.time_zone || "UTC" }),
-          {},
+          receiptTemplateValues(ctx, "billing", view, "【结算账单】", who),
           {
             markdown: receiptMarkdown(view, {
               shopName: ctx.shop.name,
@@ -768,21 +999,35 @@ export const botCommands: Record<string, BotCommand> = {
             ...(webUrl ? [{ id: "wal_web", label: "网页充值", url: webUrl }] : []),
           ]
         : [];
-      return saying(
-        walletMessage(rows, ctx.view.currencyName, ctx.replyTemplates ?? ctx.bot.config.replyTemplates),
-        {
-          ...(!hasCustomTemplate(ctx, "success")
-            ? {
-                markdown: walletMarkdown(rows, {
-                  shopName: ctx.shop.name,
-                  currency: ctx.view.currencyName,
-                  who,
-                }),
-              }
-            : {}),
-          ...(selfActions.length ? { actions: selfActions } : {}),
-        },
+      const customWallet = hasCustomTemplate(ctx, "success");
+      const renderedWallet = walletMessage(
+        rows,
+        ctx.view.currencyName,
+        ctx.replyTemplates ?? ctx.bot.config.replyTemplates,
+        { shop: ctx.shop.name, player: who?.player ?? who?.subject ?? "" },
       );
+      const { paid, free, total } = summarizeWalletRows(rows);
+      return saying(renderedWallet, {
+        ...(customWallet
+          ? { markdown: renderedWallet, customMarkdown: true }
+          : {
+              markdown: walletMarkdown(rows, {
+                shopName: ctx.shop.name,
+                currency: ctx.view.currencyName,
+                who,
+              }),
+            }),
+        ...(selfActions.length ? { actions: selfActions } : {}),
+        ...sceneButtonsFor(ctx, "wallet.success", {
+          shop: ctx.shop.name,
+          balance: String(total),
+          currency: ctx.view.currencyName,
+          paid: String(paid),
+          free: String(free),
+          ...(who?.player?.displayName ? { player: who.player.displayName } : {}),
+          ...(who?.player?.playerId ? { playerId: who.player.playerId } : {}),
+        }),
+      });
     },
   },
   items: {
@@ -807,7 +1052,18 @@ export const botCommands: Record<string, BotCommand> = {
         ctx,
         holdings.length ? "success" : "empty",
         itemsMessage(holdings, ctx.shop.time_zone || "UTC"),
-        {},
+        {
+          count: String(holdings.length),
+          items: renderRowList(
+            ctx,
+            "items.item",
+            holdings.map((h: Record<string, any>) => ({
+              name: String(h.assetName || h.name || h.assetCode || "物品"),
+              quantity: String(h.quantity ?? 0),
+              expiresAt: h.expiresAt ? `（${formatOffsetTimestamp(String(h.expiresAt), ctx.shop.time_zone || "UTC")} 过期）` : "",
+            })),
+          ),
+        },
         {
           markdown: itemsMarkdown(holdings, { shopName: ctx.shop.name, timeZone: ctx.shop.time_zone || "UTC", who }),
           ...(selfActions.length ? { actions: selfActions } : {}),
@@ -836,7 +1092,21 @@ export const botCommands: Record<string, BotCommand> = {
         ctx,
         sessions.length ? "success" : "empty",
         historyMessage(sessions, ctx.view.currencyName, ctx.shop.time_zone || "UTC"),
-        {},
+        {
+          count: String(sessions.length),
+          currency: ctx.view.currencyName,
+          items: renderRowList(
+            ctx,
+            "history.item",
+            sessions.map((s: Record<string, any>) => ({
+              startedAt: s.startedAt ? formatOffsetTimestamp(String(s.startedAt), ctx.shop.time_zone || "UTC") : "",
+              endedAt: s.endedAt ? formatOffsetTimestamp(String(s.endedAt), ctx.shop.time_zone || "UTC") : "进行中",
+              duration: s.durationMinutes != null ? `${s.durationMinutes} 分钟` : "",
+              total: String(s.total ?? s.totalCharge ?? "未结算"),
+              currency: ctx.view.currencyName,
+            })),
+          ),
+        },
         {
           markdown: historyMarkdown(sessions, {
             shopName: ctx.shop.name,
@@ -858,7 +1128,17 @@ export const botCommands: Record<string, BotCommand> = {
         ctx,
         granted.length ? "success" : "empty",
         redeemMessage(granted),
-        {},
+        {
+          count: String(granted.length),
+          items: renderRowList(
+            ctx,
+            "redeem.item",
+            granted.map((g) => ({
+              name: String(g.assetName ?? g.name ?? g.assetCode ?? "物品"),
+              amount: String(g.amount ?? g.quantity ?? 1),
+            })),
+          ),
+        },
         {
           markdown: redeemMarkdown(granted, { shopName: ctx.shop.name }),
           actions: [
@@ -972,7 +1252,18 @@ export const botCommands: Record<string, BotCommand> = {
         ctx,
         "success",
         rosterMessage(roster!, !!name, { hidePrivate }),
-        {},
+        {
+          count: String(roster!.total),
+          items: renderRowList(
+            ctx,
+            "list.item",
+            roster!.groups.map((g) => ({
+              group: g.name,
+              count: String(g.members.length),
+              players: g.members.map((m) => (hidePrivate && m.privacyMode ? "匿名玩家" : m.displayName || m.playerId)).join("、"),
+            })),
+          ),
+        },
         {
           markdown: rosterMarkdown(roster!, !!name, { shopName: ctx.shop.name, hidePrivate }),
           actions: listActions,
@@ -1017,6 +1308,7 @@ export const botCommands: Record<string, BotCommand> = {
         }
       };
       const lines: string[] = [`📋 ${ctx.shop.name} · 近期动态（${filter.label} · 最近 ${events.length} 条）`];
+      const eventRows: Array<{ time: string; title: string; summary: string }> = [];
       const staffPlayers: StaffPlayerRef[] = [];
       for (const ev of events) {
         const time = fmtTime(ev.at);
@@ -1037,6 +1329,11 @@ export const botCommands: Record<string, BotCommand> = {
           if (planName) extra = ` · ${planName}`;
         }
         lines.push(`${time} ${label}${playerName ? ` · ${playerName}` : ""}${extra}`);
+        eventRows.push({
+          time,
+          title: label,
+          summary: [playerName, extra.replace(/^ · /, "")].filter(Boolean).join(" · ") || "-",
+        });
         if (ev.player?.id) {
           staffPlayers.push({
             playerId: ev.player.id,
@@ -1047,11 +1344,20 @@ export const botCommands: Record<string, BotCommand> = {
           });
         }
       }
-      return saying(botMessage(lines.join("\n")), {
-        actions: filterActions,
-        staffListHint: `筛选：**${filter.label}** · 最近 **${events.length}** 条`,
-        ...(staffPlayers.length ? { staffPlayers } : {}),
-      });
+      return answer(
+        ctx,
+        "success",
+        botMessage(lines.join("\n")),
+        {
+          count: String(events.length),
+          items: renderRowList(ctx, "events.item", eventRows),
+        },
+        {
+          actions: filterActions,
+          staffListHint: `筛选：**${filter.label}** · 最近 **${events.length}** 条`,
+          ...(staffPlayers.length ? { staffPlayers } : {}),
+        },
+      );
     },
   },
   show: {
@@ -1100,7 +1406,18 @@ export const botCommands: Record<string, BotCommand> = {
         ctx,
         "success",
         deviceStatesMessage(shown, name),
-        {},
+        {
+          count: String(shown.length),
+          items: renderRowList(
+            ctx,
+            "show.item",
+            shown.map((d: any) => ({
+              device: String(d.label ?? d.deviceId ?? "设备"),
+              status: formatDevicePowerLabel(d.state),
+              detail: d.state && typeof d.state === "object" && d.state.temperature !== undefined ? `（${d.state.temperature}°C）` : "",
+            })),
+          ),
+        },
         {
           markdown: devicesMarkdown(shown, { shopName: ctx.shop.name, filterName: name }),
           actions,
@@ -1114,11 +1431,24 @@ export const botCommands: Record<string, BotCommand> = {
       const name = args.join(" ").trim();
       const wanted = name ? kiosks.filter((kiosk) => matchesRef(kiosk.resource, name)) : kiosks;
       if (!wanted.length) return answer(ctx, "empty", botMessage(name ? `没有找到小卖铺「${name}」` : "本店还没有小卖铺"));
+      const stockRows = wanted.flatMap((kiosk) =>
+        kiosk.products.map((p) => {
+          const qty = kiosk.stock[p.id];
+          return {
+            kiosk: kiosk.resource.name,
+            product: p.name,
+            stock: qty === undefined ? "不限量" : qty <= 0 ? "已售罄" : String(qty),
+          };
+        }),
+      );
       return answer(
         ctx,
         "success",
         stockMessage(wanted),
-        {},
+        {
+          count: String(stockRows.length),
+          items: renderRowList(ctx, "库存.item", stockRows),
+        },
         {
           markdown: stockMarkdown(wanted, { shopName: ctx.shop.name }),
           actions: [
@@ -1185,7 +1515,20 @@ export const botCommands: Record<string, BotCommand> = {
         ctx,
         "success",
         tableListMessage(tables),
-        {},
+        {
+          count: String(tables.length),
+          items: renderRowList(
+            ctx,
+            "麻将列表.item",
+            tables.map((t: any) => ({
+              table: String(t.name ?? "桌游桌"),
+              status: t.seats?.length ? (t.seats.some((s: any) => s.playing) ? "游戏中" : "等位中") : "空闲",
+              seated: String(t.seats?.length ?? 0),
+              capacity: String(t.capacity ?? 4),
+              players: t.seats?.length ? `：${t.seats.map((s: any) => s.name || s.playerId).join("、")}` : "",
+            })),
+          ),
+        },
         {
           markdown: tablesMarkdown(tables, { shopName: ctx.shop.name }),
           actions,
@@ -1486,6 +1829,7 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
     who: input.from,
     onBehalf: false,
     replyTemplates: replyTarget.templates,
+    ...(replyTarget.buttons ? { replyButtons: replyTarget.buttons } : {}),
     ignorePrivacyMode: replyTarget.ignorePrivacyMode,
   };
   const refused = (says: Say[], code: string) => ({ says, outcome: { status: "refused" as const, code } });
