@@ -102,6 +102,24 @@ describe("identity resource billing activation", () => {
     expect(await billing.planOf("r2", "p")).toBe("member-plan");
   });
 
+  it("keeps the old plan of a pinned session when its resource moves to another group, and prices new sessions by the new group", async () => {
+    const { billing, sqlite, active } = fixture();
+    const preview = await billing.preview({ resourceId: "r", playerId: "p" });
+    await billing.activate({ resourceId: "r", playerId: "p", expectedRevision: preview.revision });
+    expect(active[0]!.metadata).toMatchObject({ resourceId: "r", resourceGroupId: "default", resourcePricingConfigId: "member-plan" });
+    sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,identity_pricing_rules_json,created_at,updated_at) VALUES ('shop','other','Other',1,'ordinary','[]','2026-12-02T00:00:00.000Z','2026-12-02T00:00:00.000Z')");
+    sqlite.run("UPDATE machines SET resource_group_id='other' WHERE id='r'");
+    // The running visit keeps the plan it started with, even for a fresh confirmation.
+    expect(await billing.planOf("r", "p")).toBe("member-plan");
+    expect((await billing.preview({ resourceId: "r", playerId: "p" })).pricingConfigId).toBe("member-plan");
+    expect(await billing.admits({ resourceId: "r", playerId: "p" })).toBe(true);
+    // Once the visit ends, the resource prices by its new group.
+    active.splice(0);
+    expect(await billing.planOf("r", "p")).toBe("ordinary");
+    await billing.activate({ resourceId: "r", playerId: "p" });
+    expect(active[0]!.metadata).toMatchObject({ resourceId: "r", resourceGroupId: "other", resourcePricingConfigId: "ordinary" });
+  });
+
   it("supports a free identity rule without requiring confirmation", async () => {
     const { billing } = fixture(null);
     expect(await billing.planOf("r", "p")).toBeNull();
