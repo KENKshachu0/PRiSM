@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
-import { useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Fingerprint, Loader2 } from "lucide-react";
 import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import { Api } from "../api";
@@ -11,7 +11,7 @@ export function AuthPage() {
   const { t, errorText } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
-  const { refresh } = useAuth();
+  const { user, loading, refresh } = useAuth();
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [munetBusy, setMunetBusy] = useState(false);
@@ -22,6 +22,16 @@ export function AuthPage() {
     rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//") && !rawNext.includes("\\")
       ? rawNext
       : "/cards";
+
+  useEffect(() => {
+    if (!loading && user && redirectTo.startsWith("/oauth/")) {
+      window.location.assign(redirectTo);
+    }
+  }, [loading, user, redirectTo]);
+
+  if (!loading && user) {
+    return redirectTo.startsWith("/oauth/") ? null : <Navigate to={redirectTo} replace />;
+  }
 
   const loginWithPasskey = async () => {
     setBusy(true);

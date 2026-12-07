@@ -1,6 +1,6 @@
 import { shopRepositories } from "../../events/shop-repositories.js";
 import { errorNotice } from "../../notices.js";
-import { PrismDomainError } from "@prism/core";
+import { PrismDomainError, parsePlatformBindingPolicyJson } from "@prism/core";
 import { dismissShopReceipt, readShopReceipt, shopCartFrom, shopCartQuote } from "../../resources/shop-cart.js";
 import { readShopStock } from "../../resources/shop-stock.js";
 import { checkResourceLocation } from "../../middleware/geo.js";
@@ -30,7 +30,7 @@ import { readGate } from "./resource-session.js";
 import { resolveResourceTicket, type ScannedResource } from "./resource-ticket.js";
 import { recordResourceVisit } from "./resource-visit.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
-import { ACCOUNT_HAS_PLATFORM_IDENTITY_SQL } from "../../resources/platform-identities.js";
+import { accountBindingProgress, accountBindingSql } from "../../resources/platform-identities.js";
 import { shopBillsSql } from "../../resources/billed-sql.js";
 
 type C = Context<AppBindings, any, any>;
@@ -59,6 +59,8 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
     const ioWaiting = !!ready && !!device && io?.transport === "embedded" && (capabilities.card || capabilities.coin)
       && state?.power !== "off" && !(await ioConnected(c.env.DB, shopId, device.id));
     const coinButton = ready && device && capabilities.coin && state?.power !== "off" && !ioWaiting;
+    const bindingPolicy = parsePlatformBindingPolicyJson(machine.binding_policy_json);
+    const bindingSql = accountBindingSql(bindingPolicy);
     const [games, coin, table, billing] = await Promise.all([
       ready && user && device && launcher && state?.power !== "off"
         ? activePlayerId(c.env.DB, shopId, user.id).then((playerId) =>
@@ -76,12 +78,22 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
                ) AS active,
                ${shopBillsSql("?")} AS bills,
                COALESCE((SELECT identity_binding_required FROM shop_billing_settings WHERE shop_id=?), 0) AS bindingRequired,
-               ${ACCOUNT_HAS_PLATFORM_IDENTITY_SQL} AS identityBound`,
+               ${bindingSql.sql} AS identityBound`,
           )
-            .bind(shopId, user.id, shopId, shopId, shopId, user.id)
+            .bind(shopId, user.id, shopId, shopId, ...bindingSql.binds(shopId, user.id))
             .first<{ active: number; bills: number; bindingRequired: number; identityBound: number }>()
         : null,
     ]);
+    const needsBinding = !!billing?.bindingRequired && !billing?.identityBound;
+    const bindingBlockId =
+      user &&
+      bindingPolicy.mode === "all" &&
+      bindingPolicy.providers.length > 1 &&
+      (gated?.gate === "binding" || needsBinding)
+        ? await accountBindingProgress(c.env.DB, shopId, user.id, bindingPolicy).then((progress) =>
+            progress.missingProviders.length > 0 ? `binding:${progress.missingProviders.join(",")}` : undefined,
+          )
+        : undefined;
     const locationSettings = parseShopLocationSettings(machine.location_settings_json);
     const checkinRequired = !!gated?.shop && isLocationCheckRequired({
       shop: gated.shop, action: "checkin", settings: locationSettings, deviceId: machine.id,
@@ -111,7 +123,8 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
       billingActive: !!billing?.active,
       shopBills: !!billing?.bills,
       identityBindingRequired: !!(gated?.shop.identity_binding_required || billing?.bindingRequired),
-      needsBinding: !!billing?.bindingRequired && !billing?.identityBound,
+      needsBinding,
+      ...(bindingBlockId ? { bindingBlockId } : {}),
       privacyModeEnabled: !!machine.privacy_mode_enabled,
       capabilities,
       shop: shopConfig,

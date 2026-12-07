@@ -61,6 +61,7 @@ export type TenantShop = {
   time_zone: string;
   hero_url: string | null;
   privacy_mode_enabled?: number;
+  binding_policy_json?: string | null;
 };
 
 export type PrismAppDependencies = {

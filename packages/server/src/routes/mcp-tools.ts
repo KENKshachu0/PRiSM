@@ -28,6 +28,7 @@ import {
 } from "../mcp-permissions.js";
 import { shopCodeSchema, type McpShopContext } from "./mcp.js";
 import { reportExclusions } from "./shops/staff.js";
+import { shopBindingPolicy } from "../resources/platform-identities.js";
 import {
   toPlayerAssetsView,
   toPlayerCheckoutPreviewView,
@@ -241,15 +242,19 @@ export function registerShopReadTools(
       inputSchema: {},
       annotations,
     },
-    async (_input, { shop }) =>
-      result({
+    async (_input, { shop }) => {
+      const bindingPolicy = shopBindingPolicy(shop);
+      return result({
         id: shop.public_id,
         name: shop.name,
         timeZone: shop.time_zone,
         autoRegister: !!shop.auto_register,
         cashierEnabled: !!shop.cashier_enabled,
         identityBindingRequired: !!shop.identity_binding_required,
-      }),
+        requiredBindingProviders: bindingPolicy.providers,
+        requiredBindingMode: bindingPolicy.mode,
+      });
+    },
   );
 
   registerShopTool(

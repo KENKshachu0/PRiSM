@@ -3,7 +3,14 @@ import { commitConfig, configEffect, readConfigRow, settingEffect } from "../../
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { formatLocalDate, PrismDomainError } from "@prism/core";
+import {
+  DEFAULT_PLATFORM_BINDING_POLICY,
+  PLATFORM_BINDING_POLICY_KEY,
+  formatLocalDate,
+  isValidPlatformBindingProvider,
+  normalizePlatformBindingPolicy,
+  PrismDomainError,
+} from "@prism/core";
 import { withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { sha256 } from "../../crypto.js";
@@ -40,7 +47,12 @@ import {
   locationSettingsEffect,
 } from "../../resources/location.js";
 import { listShopBeacons } from "../../resources/nodes.js";
-import { ACCOUNT_HAS_PLATFORM_IDENTITY_SQL, listAccountPlatformIdentities } from "../../resources/platform-identities.js";
+import {
+  accountBindingSql,
+  listAccountPlatformIdentities,
+  listShopBindingProviderOptions,
+  shopBindingPolicy,
+} from "../../resources/platform-identities.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 export * from "./redeem.js";
 export * from "./binding.js";
@@ -59,10 +71,13 @@ export async function billingConfiguration(db: Context<AppBindings>["env"]["DB"]
 }
 
 export function publicSettings(shop: TenantShop) {
+  const bindingPolicy = shopBindingPolicy(shop);
   return {
     cashierEnabled: !!shop.cashier_enabled,
     autoRegister: !!shop.auto_register,
     identityBindingRequired: !!shop.identity_binding_required,
+    requiredBindingProviders: bindingPolicy.providers,
+    requiredBindingMode: bindingPolicy.mode,
     locationEnabled: !!(shop.checkin_geo || shop.checkout_geo || shop.machine_geo),
     checkinGeo: !!shop.checkin_geo,
     checkoutGeo: !!shop.checkout_geo,
@@ -83,6 +98,8 @@ const settingsSchema = z.object({
   cashierEnabled: z.boolean().optional(),
   autoRegister: z.boolean(),
   identityBindingRequired: z.boolean().optional(),
+  requiredBindingProviders: z.array(z.string().trim().toLowerCase()).max(20).optional(),
+  requiredBindingMode: z.enum(["any", "all"]).optional(),
   locationEnabled: z.boolean().optional(),
   locationRssiThreshold: z.number().int().min(-100).max(-20).optional(),
   checkinGeo: z.boolean().optional(),
@@ -124,12 +141,13 @@ shopRouter.get("/", async (c) => {
   const shop = getShop(c);
   const user = optionalUser(c);
 
-  const membership = user
+  const bindingSql = user ? accountBindingSql(shopBindingPolicy(shop)) : null;
+  const membership = user && bindingSql
     ? await c.env.DB.prepare(
-        `SELECT player_id AS playerId, ${ACCOUNT_HAS_PLATFORM_IDENTITY_SQL} AS identityBound
+        `SELECT player_id AS playerId, ${bindingSql.sql} AS identityBound
          FROM ${ACCOUNT_PROFILES_SQL} a WHERE shop_id=? AND user_id=?`,
       )
-        .bind(shop.id, user.id, shop.id, user.id)
+        .bind(...bindingSql.binds(shop.id, user.id), shop.id, user.id)
         .first<{ playerId: string; identityBound: number }>()
     : null;
 
@@ -208,15 +226,17 @@ shopRouter.get("/hero", async (c) => {
 shopRouter.get("/settings", async (c) => {
   const shop = getShop(c);
   await requireShopMember(c, shop);
-  const [cashierResource, configuration, locationSettings, beacons] = await Promise.all([
+  const [cashierResource, configuration, locationSettings, beacons, availableBindingProviders] = await Promise.all([
     cashierResourceId(c.env.DB, shop.id),
     billingConfiguration(c.env.DB, shop.id),
     readShopLocationSettings(c.env.DB, shop.id),
     listShopBeacons(c.env.DB, shop.id),
+    listShopBindingProviderOptions(c.env.DB, shop.id),
   ]);
   const activeLocationMode = beacons.some((b) => b.online) ? "ble" : "gps";
   return c.json({
     ...publicSettings(shop),
+    availableBindingProviders,
     locationMode: activeLocationMode,
     locationRssiThreshold: locationSettings.rssiThreshold,
     cashierResourceId: cashierResource,
@@ -245,6 +265,18 @@ shopRouter.put("/settings", async (c) => {
       const machineGeo = body.locationEnabled ?? body.machineGeo ?? !!initialShop.machine_geo;
       const cashierEnabled = body.cashierEnabled ?? !!initialShop.cashier_enabled;
       const identityBindingRequired = body.identityBindingRequired ?? !!initialShop.identity_binding_required;
+      if (body.requiredBindingProviders?.some((provider) => !isValidPlatformBindingProvider(provider))) {
+        jsonError(400, "包含无效的平台身份标识", "INVALID_BINDING_PROVIDER");
+      }
+      const currentBindingPolicy = shopBindingPolicy(initialShop);
+      const bindingPolicyTouched =
+        body.requiredBindingProviders !== undefined || body.requiredBindingMode !== undefined;
+      const nextBindingPolicy = bindingPolicyTouched
+        ? normalizePlatformBindingPolicy({
+            providers: body.requiredBindingProviders ?? currentBindingPolicy.providers,
+            mode: body.requiredBindingMode ?? currentBindingPolicy.mode,
+          })
+        : currentBindingPolicy;
       if (body.botContact && body.botContact !== initialShop.bot_contact && !body.botContact.includes("{code}")) {
         jsonError(400, "绑定提示需要包含 {code}，用来显示绑定码", "BINDING_PROMPT_CODE_REQUIRED");
       }
@@ -265,10 +297,11 @@ shopRouter.put("/settings", async (c) => {
       if (cashierEnabled && !cashierResource) jsonError(409, "请先选择前台资源", "CASHIER_RESOURCE_REQUIRED");
       if (cashierResource && !await c.env.DB.prepare("SELECT 1 FROM machines WHERE shop_id = ? AND id = ?")
         .bind(initialShop.id, cashierResource).first()) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
-      const [configuration, existingLocation, beacons] = await Promise.all([
+      const [configuration, existingLocation, beacons, availableBindingProviders] = await Promise.all([
         billingConfiguration(c.env.DB, initialShop.id),
         readShopLocationSettings(c.env.DB, initialShop.id),
         listShopBeacons(c.env.DB, initialShop.id),
+        listShopBindingProviderOptions(c.env.DB, initialShop.id),
       ]);
       const nextLocationSettings = {
         ...existingLocation,
@@ -295,6 +328,15 @@ shopRouter.put("/settings", async (c) => {
           body.privacyModeEnabled !== undefined
             ? await settingEffect(c.env.DB, initialShop.id, "player.privacy", { enabled: privacyModeEnabled }, { enabled: false })
             : null,
+          bindingPolicyTouched
+            ? await settingEffect(
+                c.env.DB,
+                initialShop.id,
+                PLATFORM_BINDING_POLICY_KEY,
+                nextBindingPolicy,
+                DEFAULT_PLATFORM_BINDING_POLICY,
+              )
+            : null,
         ],
       });
 
@@ -309,6 +351,9 @@ shopRouter.put("/settings", async (c) => {
         cashierEnabled,
         cashierResourceId: cashierResource,
         identityBindingRequired,
+        requiredBindingProviders: nextBindingPolicy.providers,
+        requiredBindingMode: nextBindingPolicy.mode,
+        availableBindingProviders,
         privacyModeEnabled,
         billingConfiguration: configuration,
       });

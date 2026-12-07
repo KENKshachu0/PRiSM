@@ -9,6 +9,7 @@ import {
   Cpu,
   CreditCard,
   DoorOpen,
+  Download,
   Info,
   Keyboard,
   Monitor,
@@ -16,13 +17,19 @@ import {
   Power,
   Trash2,
   Ungroup,
+  Upload,
   Users,
   X,
   type LucideIcon,
 } from "lucide-react";
 import {
   botReplyTemplateError,
+  botSceneButtonConfigError,
+  exportBotConfig,
+  getEffectiveBotAdapterCapabilities,
   keyTextFromVk,
+  parseBotConfigImport,
+  resolveBotAdapterId,
   vkFromKeyText,
 } from "@prism/core";
 import {
@@ -177,10 +184,23 @@ export function ResourceEditor({
 
   // All resources in this shop (for IoT controller picker and Bot door picker)
   const [shopResources, setShopResources] = useState<Resource[]>([]);
+  const [shopResourcesLoaded, setShopResourcesLoaded] = useState(false);
   useEffect(() => {
+    let cancelled = false;
+    setShopResourcesLoaded(false);
     Api.machines(shopId)
-      .then((r) => setShopResources(r.machines))
-      .catch(() => setShopResources([]));
+      .then((r) => {
+        if (!cancelled) setShopResources(r.machines);
+      })
+      .catch(() => {
+        if (!cancelled) setShopResources([]);
+      })
+      .finally(() => {
+        if (!cancelled) setShopResourcesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [shopId]);
 
   const selfIotId = value?.iot?.nodeId ?? SELF_IOT_REF;
@@ -361,7 +381,82 @@ export function ResourceEditor({
   const changeBot = (patch: Partial<BotSettings>) => setBot((current) => ({ ...current, ...patch }));
   const [qqOfficialSecret, setQqOfficialSecret] = useState("");
   const [botToken, setBotToken] = useState<string | null>(null);
+  const [botTransferNotice, setBotTransferNotice] = useState<{
+    kind: "ok" | "error";
+    text: string;
+    warnings?: string[];
+  } | null>(null);
+  const botImportInputRef = useRef<HTMLInputElement>(null);
   const doors = shopResources.filter((m) => m.ttlockLockId).map((m) => ({ id: m.id, name: m.name }));
+
+  function handleExportBotConfig() {
+    const payload = exportBotConfig(bot);
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const safeName = (name.trim() || "bot").replace(/[\\/:*?"<>|]+/g, "-");
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `prism-bot-config-${safeName}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setBotTransferNotice({ kind: "ok", text: t("已导出 Bot 配置（不含接入凭据）") });
+  }
+
+  async function handleImportBotConfig(file: File | null) {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setBotTransferNotice({ kind: "error", text: t("配置文件过大（上限 2 MiB）") });
+      return;
+    }
+    try {
+      const text = await file.text();
+      const result = parseBotConfigImport(text, {
+        validDoorResourceIds: new Set(doors.map((door) => door.id)),
+      });
+      if (!result.ok) {
+        setBotTransferNotice({ kind: "error", text: result.error });
+        return;
+      }
+      const warnings = result.warnings.map((w) => w.message);
+      const { qqOfficial: importedQq, ...restSettings } = result.settings;
+      if (importedQq && !bot.qqOfficial) {
+        warnings.push(t("当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置"));
+      }
+      setBot((current) => {
+        if (!importedQq || !current.qqOfficial) {
+          return { ...restSettings, qqOfficial: current.qqOfficial };
+        }
+        const existingGroups = new Map(
+          (current.qqOfficial.knownGroups ?? []).map((g) => [g.groupOpenId, g]),
+        );
+        return {
+          ...restSettings,
+          qqOfficial: {
+            ...importedQq,
+            appId: current.qqOfficial.appId,
+            knownGroups: importedQq.knownGroups.map((g) => {
+              const prev = existingGroups.get(g.groupOpenId);
+              return {
+                ...g,
+                joinedAt: prev?.joinedAt ?? "",
+                ...(prev?.rejectProactive !== undefined ? { rejectProactive: prev.rejectProactive } : {}),
+              };
+            }),
+          },
+        };
+      });
+      setBotTransferNotice({
+        kind: "ok",
+        text: t("已导入 Bot 配置（未修改接入凭据），请检查后点击「保存」生效。"),
+        warnings,
+      });
+    } catch {
+      setBotTransferNotice({ kind: "error", text: t("读取配置文件失败") });
+    }
+  }
 
   useEffect(() => {
     if (!caps.table) return;
@@ -449,13 +544,23 @@ export function ResourceEditor({
     }
     if (id === "door" && !(Number(lockId) > 0)) return t("请填写门锁 ID");
     if (id === "bot") {
+      const btnCaps = getEffectiveBotAdapterCapabilities(bot).buttons;
+      const buttonValidationCaps = btnCaps.supported ? btnCaps : undefined;
       for (const [key, text] of Object.entries(bot.replyTemplates ?? {})) {
         const error = botReplyTemplateError(key, text);
+        if (error) return `${key}：${error}`;
+      }
+      for (const [key, cfg] of Object.entries(bot.replyButtons ?? {})) {
+        const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
         if (error) return `${key}：${error}`;
       }
       for (const group of bot.replyGroups ?? []) {
         for (const [key, text] of Object.entries(group.templates)) {
           const error = botReplyTemplateError(key, text);
+          if (error) return `${group.name} · ${key}：${error}`;
+        }
+        for (const [key, cfg] of Object.entries(group.buttons ?? {})) {
+          const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
           if (error) return `${group.name} · ${key}：${error}`;
         }
       }
@@ -465,6 +570,10 @@ export function ResourceEditor({
         }
         for (const [key, text] of Object.entries(group.templates)) {
           const error = botReplyTemplateError(key, text);
+          if (error) return `${group.name} · ${key}：${error}`;
+        }
+        for (const [key, cfg] of Object.entries(group.buttons ?? {})) {
+          const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
           if (error) return `${group.name} · ${key}：${error}`;
         }
       }
@@ -687,14 +796,23 @@ export function ResourceEditor({
           if (reason) {
             setPane(id);
             if (id === "bot") {
-              const invalid = Object.entries(bot.replyTemplates ?? {}).find(([key, text]) => botReplyTemplateError(key, text))
-                ?? (bot.replyGroups ?? []).some((group) => Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)));
-              if (invalid) setBotPane("replies");
+              const btnCaps = getEffectiveBotAdapterCapabilities(bot).buttons;
+              const buttonValidationCaps = btnCaps.supported ? btnCaps : undefined;
+              const invalidReplies =
+                Object.entries(bot.replyTemplates ?? {}).some(([key, text]) => botReplyTemplateError(key, text)) ||
+                Object.entries(bot.replyButtons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)) ||
+                (bot.replyGroups ?? []).some(
+                  (group) =>
+                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)) ||
+                    Object.entries(group.buttons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)),
+                );
+              if (invalidReplies) setBotPane("replies");
               else if (
                 (bot.announceGroups ?? []).some(
                   (group) =>
                     (group.schedules ?? []).some(isScheduleRuleInvalid) ||
-                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)),
+                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)) ||
+                    Object.entries(group.buttons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)),
                 )
               )
                 setBotPane("broadcasts");
@@ -2001,15 +2119,74 @@ export function ResourceEditor({
       )}
       {pane === "bot" && caps.bot && (
         <CapabilityPane meta={capabilityMeta.bot} problem={incomplete("bot")}>
-          <nav aria-label={t("Bot 设置")} className="flex flex-wrap gap-1.5">
-            {([
-              ["permissions", "使用权限"], ["broadcasts", "播报"], ["replies", "命令"], ["connection", "接入凭据"],
-            ] as const).map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={botPane === id}
-                className={`focus-ring admin-chip ${botPane === id ? "is-active" : ""}`}
-                onClick={() => setBotPane(id)}>{t(label)}</button>
-            ))}
-          </nav>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <nav aria-label={t("Bot 设置")} className="flex flex-wrap gap-1.5">
+              {([
+                ["permissions", "使用权限"], ["broadcasts", "播报"], ["replies", "命令"], ["connection", "接入凭据"],
+              ] as const).map(([id, label]) => (
+                <button key={id} type="button" aria-pressed={botPane === id}
+                  className={`focus-ring admin-chip ${botPane === id ? "is-active" : ""}`}
+                  onClick={() => setBotPane(id)}>{t(label)}</button>
+              ))}
+            </nav>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                className={compactActionBtn}
+                onClick={handleExportBotConfig}
+                title={t("导出当前 Bot 配置为 JSON（不含接入凭据）")}
+              >
+                <Download size={14} aria-hidden="true" />
+                {t("导出配置")}
+              </button>
+              <button
+                type="button"
+                className={compactActionBtn}
+                disabled={!shopResourcesLoaded}
+                onClick={() => botImportInputRef.current?.click()}
+                title={t("从 JSON 导入 Bot 配置（保留当前接入凭据）")}
+              >
+                <Upload size={14} aria-hidden="true" />
+                {t("导入配置")}
+              </button>
+              <input
+                ref={botImportInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  e.target.value = "";
+                  void handleImportBotConfig(file);
+                }}
+              />
+            </div>
+          </div>
+          {botTransferNotice && (
+            <div
+              role={botTransferNotice.kind === "error" ? "alert" : "status"}
+              className={`flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+                botTransferNotice.kind === "error"
+                  ? "border-coral/25 bg-coral/[0.06] text-coral"
+                  : "border-mint/30 bg-mint/[0.08] text-ink"
+              }`}
+            >
+              <div className="grid gap-1">
+                <p className="font-medium">{botTransferNotice.text}</p>
+                {botTransferNotice.warnings?.map((warning, idx) => (
+                  <p key={idx} className="text-ink/70">{warning}</p>
+                ))}
+              </div>
+              <button
+                type="button"
+                aria-label={t("关闭")}
+                className="shrink-0 rounded-md p-0.5 text-ink/50 hover:text-ink"
+                onClick={() => setBotTransferNotice(null)}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
           <div hidden={botPane !== "permissions"}>
             <div className="grid gap-4">
             <fieldset className="bill-entry !mb-0 grid gap-2.5">
@@ -2087,6 +2264,9 @@ export function ResourceEditor({
               <BotAnnouncementGroups
                 value={bot.announceGroups ?? []}
                 onChange={(announceGroups) => changeBot({ announceGroups })}
+                adapterId={resolveBotAdapterId(bot)}
+                adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
+                commandAliases={bot.commandAliases ?? {}}
                 privacyModeEnabled={privacyModeEnabled}
               />
               <div className="bill-entry !mb-0 grid gap-3">
@@ -2113,10 +2293,14 @@ export function ResourceEditor({
             <BotReplyEditor
               value={bot.replyTemplates ?? {}}
               onChange={(replyTemplates) => changeBot({ replyTemplates })}
+              buttons={bot.replyButtons ?? {}}
+              onButtonsChange={(replyButtons) => changeBot({ replyButtons })}
               groups={bot.replyGroups ?? []}
               onGroupsChange={(replyGroups) => changeBot({ replyGroups })}
               commandAliases={bot.commandAliases ?? {}}
               onCommandAliasesChange={(commandAliases) => changeBot({ commandAliases })}
+              adapterId={resolveBotAdapterId(bot)}
+              adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
               privacyModeEnabled={privacyModeEnabled}
             />
           </div>

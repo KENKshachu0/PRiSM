@@ -625,6 +625,7 @@ export type QqOfficialBotSettings = {
 
 export type BotSettings = {
   replyTemplates?: Record<string, string>;
+  replyButtons?: Record<string, import("@prism/core").BotSceneButtonConfig>;
   replyGroups?: import("@prism/core").BotReplyGroup[];
   commandAliases?: import("@prism/core").BotCommandAliasMap;
   playerCommands: "all" | "readonly";

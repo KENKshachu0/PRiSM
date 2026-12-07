@@ -1,3 +1,4 @@
+import type { PlatformBindingMode } from "@prism/core";
 import { pricingPreview } from "./merchant/pricing-preview";
 import { billTime } from "./bill-time";
 import { pricingInZone } from "./merchant/pricing-clock";
@@ -16,6 +17,9 @@ export type Settings = {
   cashierEnabled: boolean;
   autoRegister: boolean;
   identityBindingRequired: boolean;
+  requiredBindingProviders?: string[];
+  requiredBindingMode?: PlatformBindingMode;
+  availableBindingProviders?: string[];
   locationEnabled: boolean;
   locationMode?: ShopLocationMode;
   locationRssiThreshold?: number;
@@ -164,6 +168,9 @@ export function BillingSettings({
       ...s,
       cashierEnabled: s.cashierEnabled ?? false,
       identityBindingRequired: s.identityBindingRequired ?? true,
+      requiredBindingProviders: s.requiredBindingProviders ?? [],
+      requiredBindingMode: s.requiredBindingMode ?? "any",
+      availableBindingProviders: s.availableBindingProviders ?? [],
     });
     setRules(r.pricingConfigs);
   }, [shopCode, shopId]);
@@ -201,12 +208,28 @@ export function BillingSettings({
                 : {
                     identityBindingRequired: settings.identityBindingRequired,
                     autoRegister: settings.autoRegister,
+                    requiredBindingProviders: settings.requiredBindingProviders ?? [],
+                    requiredBindingMode: settings.requiredBindingMode ?? "any",
                   };
             const result = await api<Settings>(shopApi(shopCode, "settings"), {
               method: "PUT",
               body: JSON.stringify({ ...current, ...patch, locationEnabled: undefined }),
             });
-            setSettings(previous => previous && { ...previous, billingConfiguration: result.billingConfiguration });
+            setSettings((previous) =>
+              previous && {
+                ...previous,
+                billingConfiguration: result.billingConfiguration,
+                ...(result.requiredBindingProviders !== undefined
+                  ? { requiredBindingProviders: result.requiredBindingProviders }
+                  : {}),
+                ...(result.requiredBindingMode !== undefined
+                  ? { requiredBindingMode: result.requiredBindingMode }
+                  : {}),
+                ...(result.availableBindingProviders !== undefined
+                  ? { availableBindingProviders: result.availableBindingProviders }
+                  : {}),
+              },
+            );
             setSavedSection(savingSection);
             window.dispatchEvent(new Event("prism-shop-settings"));
           } catch (e) {
@@ -299,6 +322,16 @@ export function BillingSettings({
                 change={(policy) =>
                   setSettings({ ...settings, ...identityPolicySettings(policy) })
                 }
+                requiredProviders={settings.requiredBindingProviders ?? []}
+                requiredMode={settings.requiredBindingMode ?? "any"}
+                availableProviders={settings.availableBindingProviders ?? []}
+                onRequiredChange={({ requiredBindingProviders, requiredBindingMode }) =>
+                  setSettings({
+                    ...settings,
+                    requiredBindingProviders,
+                    requiredBindingMode,
+                  })
+                }
               />
             </div>
           )}
@@ -322,6 +355,18 @@ export function BillingSettings({
               identityBindingRequired:
                 previous?.identityBindingRequired ??
                 value.identityBindingRequired,
+              requiredBindingProviders:
+                previous?.requiredBindingProviders ??
+                value.requiredBindingProviders ??
+                [],
+              requiredBindingMode:
+                previous?.requiredBindingMode ??
+                value.requiredBindingMode ??
+                "any",
+              availableBindingProviders:
+                previous?.availableBindingProviders ??
+                value.availableBindingProviders ??
+                [],
               locationEnabled:
                 previous?.locationEnabled ?? value.locationEnabled,
             }));

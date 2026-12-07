@@ -15,9 +15,9 @@ export const signInBlock = (t: Translate): PageSignIn => ({
   ],
 });
 
-export const bindingBlock = (t: Translate): PageBinding => ({
+export const bindingBlock = (t: Translate, id = "binding"): PageBinding => ({
   kind: "binding",
-  id: "binding",
+  id,
   title: t("绑定身份"),
   expiresLabel: t("有效期至"),
   copyLabel: t("复制"),

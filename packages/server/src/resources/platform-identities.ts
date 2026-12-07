@@ -7,14 +7,25 @@
  * account controls a chat account so it may claim the profile that identity
  * belongs to.
  *
- * Neither the PRiSM account itself (`web-account`) nor a physical card
- * (`aime`) is a platform identity.
+ * Neither the PRiSM account itself (`web-account`), a physical card (`aime`),
+ * nor a front-desk cashier registration (`cashier`) is a platform identity.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { parseIdentityNames, resolveIdentityName, type IdentityNames } from "@prism/core";
+import {
+  DEFAULT_PLATFORM_BINDING_POLICY,
+  NON_PLATFORM_IDENTITY_PROVIDERS,
+  evaluatePlatformBinding,
+  isValidPlatformBindingProvider,
+  parseIdentityNames,
+  parsePlatformBindingPolicyJson,
+  resolveIdentityName,
+  type IdentityNames,
+  type PlatformBindingEvaluation,
+  type PlatformBindingPolicy,
+} from "@prism/core";
 import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
 
-export const NON_PLATFORM_PROVIDERS = ["web-account", "aime"] as const;
+export const NON_PLATFORM_PROVIDERS = NON_PLATFORM_IDENTITY_PROVIDERS;
 
 /** SQL predicate on an aliased `player_identities` row: it is a platform identity. */
 export function platformIdentitySql(alias: string): string {
@@ -22,7 +33,7 @@ export function platformIdentitySql(alias: string): string {
 }
 
 /**
- * SQL `EXISTS(...)` that is true when the web account owns a profile with a
+ * SQL `EXISTS(...)` that is true when the web account owns a profile with any
  * platform identity in the shop. Binds `shopId, userId` in that order.
  */
 export const ACCOUNT_HAS_PLATFORM_IDENTITY_SQL = `EXISTS(
@@ -30,14 +41,55 @@ export const ACCOUNT_HAS_PLATFORM_IDENTITY_SQL = `EXISTS(
   JOIN player_identities pi ON pi.shop_id = pa.shop_id AND pi.player_id = pa.player_id
   WHERE pa.shop_id = ? AND pa.user_id = ? AND ${platformIdentitySql("pi")})`;
 
+export function shopBindingPolicy(shop: { binding_policy_json?: string | null }): PlatformBindingPolicy {
+  return parsePlatformBindingPolicyJson(shop.binding_policy_json);
+}
+
+/**
+ * SQL boolean expression evaluating whether a web account satisfies `policy`
+ * inside a shop, with matching bind parameter list for `(shopId, userId)`.
+ */
+export function accountBindingSql(policy: PlatformBindingPolicy): {
+  sql: string;
+  binds: (shopId: string, userId: string) => Array<string | number>;
+} {
+  if (policy.providers.length === 0) {
+    return {
+      sql: ACCOUNT_HAS_PLATFORM_IDENTITY_SQL,
+      binds: (shopId, userId) => [shopId, userId],
+    };
+  }
+  const providersJson = JSON.stringify(policy.providers);
+  if (policy.mode === "all") {
+    return {
+      sql: `(
+  SELECT COUNT(DISTINCT pi.provider) FROM ${ACCOUNT_PROFILES_SQL} pa
+  JOIN player_identities pi ON pi.shop_id = pa.shop_id AND pi.player_id = pa.player_id
+  WHERE pa.shop_id = ? AND pa.user_id = ? AND ${platformIdentitySql("pi")}
+    AND pi.provider IN (SELECT value FROM json_each(?))) >= ?`,
+      binds: (shopId, userId) => [shopId, userId, providersJson, policy.providers.length],
+    };
+  }
+  return {
+    sql: `EXISTS(
+  SELECT 1 FROM ${ACCOUNT_PROFILES_SQL} pa
+  JOIN player_identities pi ON pi.shop_id = pa.shop_id AND pi.player_id = pa.player_id
+  WHERE pa.shop_id = ? AND pa.user_id = ? AND ${platformIdentitySql("pi")}
+    AND pi.provider IN (SELECT value FROM json_each(?)))`,
+    binds: (shopId, userId) => [shopId, userId, providersJson],
+  };
+}
+
 export async function accountHasPlatformIdentity(
   db: D1DatabaseLike,
   shopId: string,
   userId: string,
+  policy: PlatformBindingPolicy = DEFAULT_PLATFORM_BINDING_POLICY,
 ): Promise<boolean> {
+  const query = accountBindingSql(policy);
   const row = await db
-    .prepare(`SELECT ${ACCOUNT_HAS_PLATFORM_IDENTITY_SQL} AS bound`)
-    .bind(shopId, userId)
+    .prepare(`SELECT ${query.sql} AS bound`)
+    .bind(...query.binds(shopId, userId))
     .first<{ bound: number }>();
   return !!row?.bound;
 }
@@ -81,5 +133,105 @@ export async function listAccountPlatformIdentities(
       ...(resolved ? { displayName: resolved } : {}),
       ...(Object.keys(names).length ? { names } : {}),
     };
+  });
+}
+
+export async function accountBindingProgress(
+  db: D1DatabaseLike,
+  shopId: string,
+  userId: string,
+  policy: PlatformBindingPolicy,
+): Promise<{ identities: AccountPlatformIdentity[] } & PlatformBindingEvaluation> {
+  const identities = await listAccountPlatformIdentities(db, shopId, userId);
+  return {
+    identities,
+    ...evaluatePlatformBinding(
+      identities.map((item) => item.provider),
+      policy,
+    ),
+  };
+}
+
+function collectDestinationProviders(groups: unknown, add: (provider: string) => void): void {
+  if (!Array.isArray(groups)) return;
+  for (const group of groups) {
+    if (!group || typeof group !== "object" || Array.isArray(group)) continue;
+    const to = (group as { to?: unknown }).to;
+    if (!Array.isArray(to)) continue;
+    for (const target of to) {
+      if (typeof target !== "string") continue;
+      const trimmed = target.trim();
+      const sep = trimmed.indexOf(":");
+      if (sep <= 0) continue;
+      const prefix = trimmed.slice(0, sep).trim().toLowerCase();
+      if (prefix === "private") continue;
+      add(prefix);
+    }
+  }
+}
+
+const PREFERRED_PROVIDER_ORDER = new Map<string, number>([
+  ["qqbot", 0],
+  ["onebot", 1],
+]);
+
+/**
+ * Auto-discover non-system platform identity providers relevant to a shop
+ * from configured Bot capabilities and existing `player_identities`.
+ */
+export async function listShopBindingProviderOptions(
+  db: D1DatabaseLike,
+  shopId: string,
+): Promise<string[]> {
+  const providers = new Set<string>();
+  const add = (provider: string) => {
+    const clean = provider.trim().toLowerCase();
+    if (isValidPlatformBindingProvider(clean)) {
+      providers.add(clean);
+    }
+  };
+
+  const [botRows, identityRows] = await Promise.all([
+    db
+      .prepare("SELECT config_json FROM device_capabilities WHERE shop_id = ? AND capability = 'bot'")
+      .bind(shopId)
+      .all<{ config_json: string | null }>(),
+    db
+      .prepare(
+        `SELECT DISTINCT provider FROM player_identities
+         WHERE shop_id = ? AND ${platformIdentitySql("player_identities")}`,
+      )
+      .bind(shopId)
+      .all<{ provider: string }>(),
+  ]);
+
+  for (const row of botRows.results) {
+    let config: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.config_json || "{}") as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        config = parsed as Record<string, unknown>;
+      }
+    } catch {
+      continue;
+    }
+    if (config.qqOfficial && typeof config.qqOfficial === "object" && !Array.isArray(config.qqOfficial)) {
+      add("qqbot");
+    }
+    collectDestinationProviders(config.announceGroups, add);
+    collectDestinationProviders(config.replyGroups, add);
+  }
+
+  for (const row of identityRows.results) {
+    add(row.provider);
+  }
+
+  return [...providers].sort((left, right) => {
+    const leftOrder = PREFERRED_PROVIDER_ORDER.get(left);
+    const rightOrder = PREFERRED_PROVIDER_ORDER.get(right);
+    if (leftOrder !== undefined && rightOrder !== undefined) return leftOrder - rightOrder;
+    if (leftOrder !== undefined) return -1;
+    if (rightOrder !== undefined) return 1;
+    return left.localeCompare(right);
   });
 }

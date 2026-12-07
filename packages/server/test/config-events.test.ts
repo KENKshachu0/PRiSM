@@ -295,6 +295,55 @@ describe("editing a shop's setup is an event", () => {
     expect(sqlite.query("SELECT COUNT(*) AS n FROM app_settings WHERE shop_id='shop' AND key IN ('venue.operations','devices.ttlock_connection','devices.idle_power','reports.settings')").get()).toEqual({ n: 0 });
   });
 
+  it("records player.binding_policy edits only when changed from default", async () => {
+    const { call, told, one, lines, sqlite } = await fixture();
+    const shop = "/api/v1/shops/shop-code";
+    const current = (await call("GET", `${shop}/settings`)).body;
+
+    // First save creates the shop_billing_settings row (absent in fixture), without creating player.binding_policy.
+    expect((await call("PUT", `${shop}/settings`, {
+      ...current,
+      requiredBindingProviders: [],
+      requiredBindingMode: "any",
+    })).status).toBe(200);
+    expect(one().effects.map((effect) => effect.name)).toEqual(["营业设置"]);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM app_settings WHERE shop_id='shop' AND key='player.binding_policy'").get()).toEqual({ n: 0 });
+
+    // Saving default empty binding policy again emits no audit effect when no row exists.
+    expect((await call("PUT", `${shop}/settings`, {
+      ...current,
+      requiredBindingProviders: [],
+      requiredBindingMode: "any",
+    })).status).toBe(200);
+    expect(told()).toEqual([]);
+
+    // Setting requiredBindingProviders emits a player.binding_policy config effect.
+    expect((await call("PUT", `${shop}/settings`, {
+      ...current,
+      requiredBindingProviders: ["qqbot", "discord"],
+      requiredBindingMode: "all",
+    })).status).toBe(200);
+    const added = one();
+    expect(added.name).toBe("settings.updated");
+    expect(lines(added)).toEqual(["新增设置「必绑平台身份规则」"]);
+
+    // Saving identical policy emits nothing.
+    expect((await call("PUT", `${shop}/settings`, {
+      ...current,
+      requiredBindingProviders: ["qqbot", "discord"],
+      requiredBindingMode: "all",
+    })).status).toBe(200);
+    expect(told()).toEqual([]);
+
+    // Updating mode emits a field diff under the setting name.
+    expect((await call("PUT", `${shop}/settings`, {
+      ...current,
+      requiredBindingProviders: ["qqbot", "discord"],
+      requiredBindingMode: "any",
+    })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改设置「必绑平台身份规则」：满足方式 all → any"]);
+  });
+
   it("keeps identity groups, and turning billing on as the one thing it is", async () => {
     const { call, told, one, lines, sqlite } = await fixture();
     const shop = "/api/v1/shops/shop-code";

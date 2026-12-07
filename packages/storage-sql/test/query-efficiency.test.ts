@@ -118,6 +118,55 @@ test("shop_events queries use name and asset-effect partial indexes", async () =
     to: new Date("2026-12-01T00:00:00.000Z"),
   });
   expect(explain(executed[0]!)).toContain("shop_events_asset_effects");
+  expect(explain(executed[0]!)).toContain("shop_events_checkout_marks");
+  expect(explain(executed[0]!)).not.toContain("CORRELATED SCALAR SUBQUERY");
+
+  executed.length = 0;
+  await readModels.staffQueries.getReportsAnalyticsSource!({
+    days: 30,
+    startDate: "2026-11-01",
+    endDate: "2026-11-30",
+    timeZone: "Asia/Shanghai",
+  });
+  // checkoutRows and sessionRows materialize archive state via shop_events_checkout_marks once,
+  // never falling back to a per-checkout correlated scan of shop_events_shop_occurred.
+  const checkoutPlan = explain(executed[0]!);
+  const sessionPlan = explain(executed[1]!);
+  const operationPlan = explain(executed[3]!);
+  expect(checkoutPlan).toContain("shop_events_checkout_marks");
+  expect(checkoutPlan).not.toContain("CORRELATED SCALAR SUBQUERY");
+  expect(sessionPlan).toContain("shop_events_checkout_marks");
+  expect(sessionPlan).not.toContain("CORRELATED SCALAR SUBQUERY");
+  expect(operationPlan).toContain("shop_events_shop_name");
+
+  executed.length = 0;
+  await readModels.staffQueries.listReportCheckouts!({
+    from: new Date("2026-11-01T00:00:00.000Z"),
+    to: new Date("2026-12-01T00:00:00.000Z"),
+    archive: "active",
+    limit: 50,
+  });
+  const listCheckoutsPlan = explain(executed[0]!);
+  expect(listCheckoutsPlan).toContain("shop_events_checkout_marks");
+  expect(listCheckoutsPlan).not.toContain("CORRELATED SCALAR SUBQUERY");
+
+  executed.length = 0;
+  await readModels.staffQueries.listReportSettlements!({
+    from: new Date("2026-11-01T00:00:00.000Z"),
+    to: new Date("2026-12-01T00:00:00.000Z"),
+    limit: 50,
+  });
+  expect(explain(executed[0]!)).toContain("shop_events_checkout_marks");
+  expect(explain(executed[0]!)).not.toContain("CORRELATED SCALAR SUBQUERY");
+
+  executed.length = 0;
+  await readModels.staffQueries.listReportPlayers!({
+    from: new Date("2026-11-01T00:00:00.000Z"),
+    to: new Date("2026-12-01T00:00:00.000Z"),
+    limit: 50,
+  });
+  expect(explain(executed[0]!)).toContain("shop_events_checkout_marks");
+  expect(explain(executed[0]!)).not.toContain("CORRELATED SCALAR SUBQUERY");
 });
 
 test("staffQueries.listPlayers stays within D1 100-variable bind limit for >100 players", async () => {

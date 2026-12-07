@@ -230,6 +230,7 @@ const SETTING_NAMES: Readonly<Record<string, string>> = {
   "devices.idle_power": "闲置自动关机",
   "player.registration": "新玩家注册",
   "player.privacy": "玩家隐私模式",
+  "player.binding_policy": "必绑平台身份规则",
   "player.display_name_rule": "玩家默认名称规则",
   "cashier.settings": "前台收银",
   "reports.settings": "统计",
@@ -248,6 +249,7 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   purchaseOptions: "购买方式",
   announceGroups: "播报组",
   replyTemplates: "回复文案",
+  replyButtons: "回复按钮",
   replyGroups: "回复群",
   playerCommands: "玩家命令",
   staffCommands: "店员命令",
@@ -328,6 +330,8 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   readError: "读取错误",
   maxTokens: "最大输出 Token",
   contextWindow: "上下文窗口",
+  providers: "必绑平台",
+  mode: "满足方式",
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

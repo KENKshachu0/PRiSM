@@ -7,11 +7,14 @@ import {
   botCommandCatalogEntryByRuntimeKey,
   botCommandDisplayLabel,
   groupIdentityNameScope,
+  renderBotButtonText,
   resolveIdentityName,
   type BotCommandAliasMap,
+  type BotCustomButton,
   type BotMessage,
   type BotQuickActionId,
   type BotReplyAction,
+  type BotSceneButtonConfig,
 } from "@prism/core";
 import type { StaffPlayerRef } from "../bot-commands.js";
 import {
@@ -697,6 +700,127 @@ export function buildQqQuickActionsKeyboard(options: {
   }
   if (!rows.length) return undefined;
   return { content: { rows } };
+}
+
+function mapCustomButtonStyle(style?: BotCustomButton["style"]): 0 | 1 | 3 | 4 {
+  switch (style) {
+    case "blue": return 1;
+    case "danger": return 3;
+    case "primary_solid": return 4;
+    default: return 0;
+  }
+}
+
+const UNRESOLVED_BUTTON_VAR_RE = /\{[^{}]*\}/;
+
+/** Converts merchant-defined custom buttons into QQ inline keyboard rows, substituting `{var}` context placeholders. */
+export function buildQqCustomButtonRows(
+  buttons: readonly BotCustomButton[],
+  context: Readonly<Record<string, string | undefined>> = {},
+): QqKeyboardRow[] {
+  const rowMap = new Map<number, QqKeyboardButton[]>();
+  const autoButtons: QqKeyboardButton[] = [];
+
+  for (const btn of buttons) {
+    const renderedLabel = renderBotButtonText(btn.label, context).trim();
+    const data = renderBotButtonText(btn.data, context).trim();
+    if (!renderedLabel || !data || UNRESOLVED_BUTTON_VAR_RE.test(renderedLabel) || UNRESOLVED_BUTTON_VAR_RE.test(data)) {
+      continue;
+    }
+    const label = renderedLabel.slice(0, 10);
+    const renderedVisited = btn.visitedLabel ? renderBotButtonText(btn.visitedLabel, context).trim() : "";
+    const visitedLabel = (
+      renderedVisited && !UNRESOLVED_BUTTON_VAR_RE.test(renderedVisited) ? renderedVisited : label
+    ).slice(0, 10) || label;
+    const style = mapCustomButtonStyle(btn.style);
+    const permissionType: 1 | 2 = btn.permission === "admin_only" ? 1 : 2;
+    let modal: { content: string; confirm_text: string; cancel_text: string } | undefined;
+    if (btn.confirm) {
+      const renderedConfirm = renderBotButtonText(btn.confirm.content, context).trim();
+      if (!renderedConfirm || UNRESOLVED_BUTTON_VAR_RE.test(renderedConfirm)) continue;
+      modal = {
+        content: renderedConfirm.slice(0, 40),
+        confirm_text: (btn.confirm.confirmText?.trim() || "确认").slice(0, 4),
+        cancel_text: (btn.confirm.cancelText?.trim() || "取消").slice(0, 4),
+      };
+    }
+
+    let qqBtn: QqKeyboardButton | null = null;
+    if (btn.actionType === "link") {
+      if (!isHttpsUrl(data)) continue;
+      qqBtn = {
+        id: btn.id,
+        render_data: { label, visited_label: visitedLabel, style },
+        action: {
+          type: 0,
+          permission: { type: permissionType },
+          data,
+          unsupport_tips: "当前 QQ 版本暂不支持跳转链接",
+        },
+      };
+    } else if (btn.actionType === "callback") {
+      qqBtn = {
+        id: btn.id,
+        render_data: { label, visited_label: visitedLabel, style },
+        action: {
+          type: 1,
+          permission: { type: permissionType },
+          data: data.startsWith("cmd:") ? data : `cmd:${data}`,
+          unsupport_tips: "请升级最新版 QQ 使用交互按钮",
+          ...(modal && modal.content ? { modal } : {}),
+        },
+      };
+    } else {
+      // `command` (enter: true) or `input` (enter: false)
+      qqBtn = {
+        id: btn.id,
+        render_data: { label, visited_label: visitedLabel, style },
+        action: {
+          type: 2,
+          permission: { type: permissionType },
+          data,
+          enter: btn.actionType === "command",
+          unsupport_tips: "请升级最新版 QQ 使用快捷指令按钮",
+        },
+      };
+    }
+
+    if (btn.row !== undefined && Number.isInteger(btn.row) && btn.row >= 0 && btn.row <= 4) {
+      const list = rowMap.get(btn.row) ?? [];
+      if (list.length < 5) list.push(qqBtn);
+      rowMap.set(btn.row, list);
+    } else {
+      autoButtons.push(qqBtn);
+    }
+  }
+
+  const rows: QqKeyboardRow[] = [];
+  for (const rowIndex of [...rowMap.keys()].sort((a, b) => a - b)) {
+    const btns = rowMap.get(rowIndex);
+    if (btns?.length && rows.length < 5) rows.push({ buttons: btns.slice(0, 5) });
+  }
+  for (let i = 0; i < autoButtons.length && rows.length < 5; i += 3) {
+    rows.push({ buttons: autoButtons.slice(i, i + 3) });
+  }
+  return rows;
+}
+
+/** Merges a per-scene or per-event `BotSceneButtonConfig` with the default QQ inline keyboard. */
+export function applyQqSceneButtonConfig(
+  defaultKeyboard: QqKeyboardPayload | undefined,
+  config: BotSceneButtonConfig | undefined,
+  context: Readonly<Record<string, string | undefined>> = {},
+): QqKeyboardPayload | undefined {
+  if (!config || config.mode === "default") return defaultKeyboard;
+  if (config.mode === "none") return undefined;
+  const customRows = buildQqCustomButtonRows(config.buttons ?? [], context);
+  if (config.mode === "replace") {
+    return customRows.length > 0 ? { content: { rows: customRows.slice(0, 5) } } : undefined;
+  }
+  // `append`: preserve existing rows and append custom rows up to QQ's 5-row limit.
+  const baseRows = defaultKeyboard && "content" in defaultKeyboard ? defaultKeyboard.content.rows : [];
+  const merged = [...baseRows, ...customRows].slice(0, 5);
+  return merged.length > 0 ? { content: { rows: merged } } : undefined;
 }
 
 /** Build the welcome Markdown + plain text message for `GROUP_ADD_ROBOT` / `FRIEND_ADD`. */

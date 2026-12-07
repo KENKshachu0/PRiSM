@@ -55,6 +55,8 @@ export type BotCommandFrame = {
   from: ChatIdentity;
   target?: ChatIdentity;
   channel: string;
+  /** Optional platform server timestamp (Unix seconds or milliseconds) when the message was sent, for deterministic cross-bot deduplication. */
+  sentAt?: number;
 };
 
 /**
@@ -62,6 +64,13 @@ export type BotCommandFrame = {
  * by default where the command was said; `done` marks a command's last word.
  */
 export type SayFrame = { type: "say"; message: BotMessage; replyTo?: string; to?: string; done?: true };
+
+/** Silent completion ack for a command that intentionally produced no reply (deduplicated or filtered). */
+export type CommandDoneFrame = { type: "command.done"; replyTo: string };
+
+export function commandDoneFrame(replyTo: string): CommandDoneFrame {
+  return { type: "command.done", replyTo };
+}
 
 export function sayFrame(message: BotMessage, options: { replyTo?: string; to?: string; done?: boolean } = {}): SayFrame {
   return {
@@ -147,7 +156,20 @@ function parseCommand(value: Record<string, unknown>): BotCommandFrame | null {
   if (!id || !name || !from || !channel) return null;
   const args = Array.isArray(value.args) ? value.args.slice(0, 16).map((arg) => String(arg ?? "").slice(0, 512)) : [];
   const target = value.target === undefined ? null : chatIdentity(value.target);
-  return { type: "command", id, name, args, from, ...(target ? { target } : {}), channel };
+  const sentAt =
+    typeof value.sentAt === "number" && Number.isFinite(value.sentAt) && value.sentAt > 0
+      ? Math.trunc(value.sentAt)
+      : undefined;
+  return {
+    type: "command",
+    id,
+    name,
+    args,
+    from,
+    ...(target ? { target } : {}),
+    channel,
+    ...(sentAt !== undefined ? { sentAt } : {}),
+  };
 }
 
 /**

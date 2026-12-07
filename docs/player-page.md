@@ -214,7 +214,7 @@ const blocks = [
 - 容器递归深度上限为 8 层（`MAX_PAGE_DEPTH = 8`），客户端在遍历与渲染时均强制截断，避免深层嵌套导致异常。
 - 所有块的可见文案、按钮标签、状态提示、操作动作与列表顺序均由服务端随页面下发（按请求 `Accept-Language` 翻译）：
   - `signin` 下发 `methods`（`provider`: `munet` / `passkey`、标签、加载中文案及 Passkey 不可用提示）。
-  - `binding` 下发标题、过期标签、复制/已复制/重试文案；引导文字与指令由 `POST /api/v1/shops/:code/platform-binding` 返回的 `lines` 给出。
+  - `binding` 下发标题、过期标签、复制/已复制/重试文案；引导文字与指令由 `POST /api/v1/shops/:code/platform-binding` 返回的 `lines`（即店铺配置的「绑定提示」）给出。无论新玩家首次绑定还是已绑定过其他平台的玩家按店铺必绑规则补齐目标平台，均复用标准 `binding` 页面，不区分新老玩家分支；仅在多平台「全部必绑（`all`）」模式下，`binding` 块 `id` 为 `binding:<缺少平台列表>`，每绑定完一个平台后页面刷新时网页端会自动重挂载该区块以申请下一枚单次绑定码（已发布的 App Clip 在当前绑定码未过期前按现有逻辑缓存，提示玩家等新码或刷新后继续）。
   - `pricing` 下发 `labels`（标题、跨方案封顶、确认后结束、新增/保留标签、单次收取、不计费/未覆盖/不封顶/封顶文案与列表分隔符）。
   - `climate` 下发标题、状态文案（含 `roomText`、`currentModeLabel`）、按钮标签、可选 `modes`（含语义图标 `cool`/`heat`/`dry`/`fan`/`auto`）、`fanModes` 及动作名 `actions`。
   - `button` 支持 `hideDuringCapture`（添加卡片期间隐藏，例如投币按钮）和 `wait`（`{ ms, timeoutMessage }`，如开机按钮等待设备回报并在超时后提示）。

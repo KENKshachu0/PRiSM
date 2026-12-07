@@ -30,6 +30,7 @@ export type ShopPageInput = {
   head: ShopPageHead;
   signedIn: boolean;
   needsBinding: boolean;
+  bindingBlockId?: string;
   /** The player's standing in this shop has been revoked by staff. */
   disabled?: boolean;
   shopBills: boolean;
@@ -190,7 +191,7 @@ function historyListItem(
 
 export function renderShopPage(input: ShopPageInput): Page {
   const t = translator(input.locale);
-  const { head, signedIn, needsBinding, shopBills, identityBindingRequired, privacyModeEnabled, checkoutGeo, liveBill, settledReceipt } = input;
+  const { head, signedIn, needsBinding, bindingBlockId, shopBills, identityBindingRequired, privacyModeEnabled, checkoutGeo, liveBill, settledReceipt } = input;
   const disabled = signedIn && !!input.disabled;
   const billingActive = !!liveBill;
   const timeZone = head.timeZone;
@@ -207,8 +208,8 @@ export function renderShopPage(input: ShopPageInput): Page {
     // Checking out needs a bound identity: binding comes first, a running bill is shown under it, read-only.
     subtitle = liveBill ? t("计费中") : t("未入场");
     blocks = liveBill
-      ? [bindingBlock(t), liveBillBlock("bill", { ...(timeZone ? { timeZone } : {}), ...liveBill }, t)]
-      : [bindingBlock(t)];
+      ? [bindingBlock(t, bindingBlockId), liveBillBlock("bill", { ...(timeZone ? { timeZone } : {}), ...liveBill }, t)]
+      : [bindingBlock(t, bindingBlockId)];
   } else if (liveBill) {
     subtitle = t("计费中");
     blocks = [liveBillBlock("bill", { ...(timeZone ? { timeZone } : {}), ...liveBill }, t)];

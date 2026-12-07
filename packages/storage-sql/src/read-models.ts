@@ -600,34 +600,64 @@ function createStaffRedeemQueries(input: CreateSqlReadModelsInput): StaffRedeemQ
   };
 }
 
+/**
+ * Materialize each checkout's latest archive/restore mark once per query using
+ * the `shop_events_checkout_marks` partial index. Correlated scalar subqueries
+ * with `ORDER BY occurred_at DESC` cause SQLite to scan `shop_events_shop_occurred`
+ * for every checkout row, which exhausts D1's row-read budget on busy shops.
+ */
+function checkoutArchiveStateCte(shop: string): string {
+  return `checkout_archive_state AS (
+        SELECT checkout_id, name, occurred_at, staff_id
+        FROM (
+          SELECT
+            json_extract(payload_json, '$.checkoutId') AS checkout_id,
+            name,
+            occurred_at,
+            staff_id,
+            ROW_NUMBER() OVER (
+              PARTITION BY json_extract(payload_json, '$.checkoutId')
+              ORDER BY occurred_at DESC, id DESC
+            ) AS rn
+          FROM shop_events
+          WHERE shop_id = ${shop}
+            AND name IN ('checkout.archived', 'checkout.restored')
+        )
+        WHERE rn = 1
+      )`;
+}
+
 async function getReportsSummary(
   input: CreateSqlReadModelsInput,
   query: { from: Date; to: Date },
 ): Promise<StaffReportsSummary> {
+  const shop = sqlShop(input.executor);
   const row = await input.executor.first<StaffReportsSummaryRow>(
     `WITH bounds(from_at, to_at) AS (VALUES (?, ?)),
+     ${checkoutArchiveStateCte(shop)},
      settlement_summary AS (
        SELECT
          COALESCE(SUM(pc.total), 0) AS revenue_total,
          (
            SELECT COUNT(*)
-           FROM (SELECT * FROM settlements WHERE shop_id = ${sqlShop(input.executor)}) st
+           FROM (SELECT * FROM settlements WHERE shop_id = ${shop}) st
            CROSS JOIN bounds
            WHERE st.settled_at >= bounds.from_at AND st.settled_at < bounds.to_at
          ) AS session_count
-       FROM (SELECT * FROM player_checkouts WHERE shop_id = ${sqlShop(input.executor)}) pc
+       FROM (SELECT * FROM player_checkouts WHERE shop_id = ${shop}) pc
        CROSS JOIN bounds
+       LEFT JOIN checkout_archive_state cm ON cm.checkout_id = pc.id
        WHERE pc.settled_at >= bounds.from_at AND pc.settled_at < bounds.to_at
-         AND COALESCE((SELECT m.name FROM shop_events m WHERE m.shop_id = pc.shop_id AND m.name IN ('checkout.archived', 'checkout.restored') AND json_extract(m.payload_json, '$.checkoutId') = pc.id ORDER BY m.occurred_at DESC, m.id DESC LIMIT 1), '') != 'checkout.archived'
+         AND COALESCE(cm.name, '') != 'checkout.archived'
      ), asset_summary AS (
        SELECT COUNT(*) AS asset_grant_total
-       FROM (SELECT * FROM shop_events WHERE shop_id = ${sqlShop(input.executor)} AND ${ASSET_EFFECTS_CONDITION}) e,
+       FROM (SELECT * FROM shop_events WHERE shop_id = ${shop} AND ${ASSET_EFFECTS_CONDITION}) e,
          json_each(e.effects_json) effect, bounds
        WHERE json_extract(effect.value, '$.kind') = 'asset' AND json_extract(effect.value, '$.delta') > 0
          AND e.occurred_at >= bounds.from_at AND e.occurred_at < bounds.to_at
      ), coin_summary AS (
        SELECT COUNT(*) AS coin_command_count
-       FROM (SELECT * FROM device_operations WHERE shop_id = ${sqlShop(input.executor)}), bounds
+       FROM (SELECT * FROM device_operations WHERE shop_id = ${shop}), bounds
        WHERE action = 'coin' AND requested_at >= bounds.from_at AND requested_at < bounds.to_at
      )
      SELECT
@@ -728,7 +758,8 @@ async function getReportsAnalyticsSource(
       duration_minutes: number;
       payment_method: string | null;
     }>(
-      `SELECT
+      `WITH ${checkoutArchiveStateCte(shop)}
+       SELECT
          c.id,
          c.player_id,
          c.total,
@@ -736,10 +767,11 @@ async function getReportsAnalyticsSource(
          COALESCE(SUM(CASE WHEN s.ended_at IS NOT NULL THEN MAX(0, CAST(ROUND((julianday(s.ended_at) - julianday(s.started_at)) * 86400000) / 60000 AS INTEGER)) ELSE 0 END), 0) AS duration_minutes,
          c.cashier_method AS payment_method
        FROM (SELECT * FROM player_checkouts WHERE shop_id = ${shop}) c
+       LEFT JOIN checkout_archive_state cm ON cm.checkout_id = c.id
        LEFT JOIN settlements st ON st.shop_id = c.shop_id AND st.checkout_id = c.id
        LEFT JOIN sessions s ON s.shop_id = st.shop_id AND s.id = st.session_id AND s.player_id = c.player_id
        WHERE c.settled_at >= ? AND c.settled_at < ?
-         AND COALESCE((SELECT m.name FROM shop_events m WHERE m.shop_id = c.shop_id AND m.name IN ('checkout.archived', 'checkout.restored') AND json_extract(m.payload_json, '$.checkoutId') = c.id ORDER BY m.occurred_at DESC, m.id DESC LIMIT 1), '') != 'checkout.archived'
+         AND COALESCE(cm.name, '') != 'checkout.archived'
          AND c.player_id NOT IN (SELECT value FROM json_each(?))
        GROUP BY c.id`,
       [prevFromIso, endExclusiveIso, excluded],
@@ -750,7 +782,8 @@ async function getReportsAnalyticsSource(
       ended_at: string | null;
       checkout_id: string | null;
     }>(
-      `SELECT
+      `WITH ${checkoutArchiveStateCte(shop)}
+       SELECT
          s.player_id,
          s.started_at,
          s.ended_at,
@@ -758,10 +791,11 @@ async function getReportsAnalyticsSource(
        FROM (SELECT * FROM sessions WHERE shop_id = ${shop}) s
        LEFT JOIN settlements st ON st.shop_id = s.shop_id AND st.session_id = s.id
        LEFT JOIN player_checkouts c ON c.shop_id = st.shop_id AND c.id = st.checkout_id
+       LEFT JOIN checkout_archive_state cm ON cm.checkout_id = c.id
        WHERE s.player_id NOT IN (SELECT value FROM json_each(?))
          AND (
            ((s.ended_at IS NULL OR s.ended_at > ?) AND s.started_at < ?)
-           OR (c.settled_at >= ? AND c.settled_at < ? AND COALESCE((SELECT m.name FROM shop_events m WHERE m.shop_id = c.shop_id AND m.name IN ('checkout.archived', 'checkout.restored') AND json_extract(m.payload_json, '$.checkoutId') = c.id ORDER BY m.occurred_at DESC, m.id DESC LIMIT 1), '') != 'checkout.archived')
+           OR (c.settled_at >= ? AND c.settled_at < ? AND COALESCE(cm.name, '') != 'checkout.archived')
          )`,
       [excluded, prevFromIso, endExclusiveIso, prevFromIso, endExclusiveIso],
     ),
@@ -793,6 +827,7 @@ async function getReportsAnalyticsSource(
        FROM (SELECT * FROM shop_events WHERE shop_id = ${shop})
        WHERE device_id IS NOT NULL
          AND kind = 'signal'
+         AND name IN ('card.consumed', 'resource.visited')
          AND (
            (capability = 'hinata_io' AND name = 'card.consumed' AND operation_id IS NULL)
            OR (capability = 'shop' AND name = 'resource.visited')
@@ -1061,8 +1096,10 @@ async function listReportSettlements(
   input: CreateSqlReadModelsInput,
   query: { from: Date; to: Date; limit: number; offset?: number },
 ): Promise<StaffReportSettlementListItem[]> {
+  const shop = sqlShop(input.executor);
   const rows = await input.executor.all<StaffReportSettlementRow>(
-    `SELECT
+    `WITH ${checkoutArchiveStateCte(shop)}
+     SELECT
        st.id AS settlement_id,
        st.session_id,
        s.player_id,
@@ -1072,12 +1109,13 @@ async function listReportSettlements(
        st.subtotal,
        st.total,
        c.cashier_method AS payment_method, c.cashier_staff_id AS collected_by
-     FROM (SELECT * FROM settlements WHERE shop_id = ${sqlShop(input.executor)}) st
-     INNER JOIN (SELECT * FROM sessions WHERE shop_id = ${sqlShop(input.executor)}) s ON s.id = st.session_id
-     INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p ON p.id = s.player_id
-     LEFT JOIN player_checkouts c ON c.shop_id = ${sqlShop(input.executor)} AND c.id = st.checkout_id
+     FROM (SELECT * FROM settlements WHERE shop_id = ${shop}) st
+     INNER JOIN (SELECT * FROM sessions WHERE shop_id = ${shop}) s ON s.id = st.session_id
+     INNER JOIN (SELECT * FROM players WHERE shop_id = ${shop}) p ON p.id = s.player_id
+     LEFT JOIN player_checkouts c ON c.shop_id = ${shop} AND c.id = st.checkout_id
+     LEFT JOIN checkout_archive_state cm ON cm.checkout_id = st.checkout_id
      WHERE st.settled_at >= ? AND st.settled_at < ?
-       AND COALESCE((SELECT m.name FROM shop_events m WHERE m.shop_id = st.shop_id AND m.name IN ('checkout.archived', 'checkout.restored') AND json_extract(m.payload_json, '$.checkoutId') = st.checkout_id ORDER BY m.occurred_at DESC, m.id DESC LIMIT 1), '') != 'checkout.archived'
+       AND COALESCE(cm.name, '') != 'checkout.archived'
      ORDER BY st.settled_at DESC, st.id DESC
      LIMIT ? OFFSET ?`,
     [query.from.toISOString(), query.to.toISOString(), query.limit, query.offset ?? 0],
@@ -1108,8 +1146,10 @@ async function listReportPlayers(
   input: CreateSqlReadModelsInput,
   query: { from: Date; to: Date; limit: number; offset?: number },
 ): Promise<StaffReportPlayerListItem[]> {
+  const shop = sqlShop(input.executor);
   const rows = await input.executor.all<StaffReportPlayerRow>(
     `WITH bounds(from_at, to_at) AS (VALUES (?, ?)),
+     ${checkoutArchiveStateCte(shop)},
      settlement_rows AS (
        SELECT
          s.player_id,
@@ -1118,17 +1158,18 @@ async function listReportPlayers(
            WHEN s.ended_at IS NULL THEN 0
            ELSE CAST((strftime('%s', s.ended_at) - strftime('%s', s.started_at)) / 60 AS INTEGER)
          END AS duration_minutes
-       FROM (SELECT * FROM settlements WHERE shop_id = ${sqlShop(input.executor)}) st
-       INNER JOIN (SELECT * FROM sessions WHERE shop_id = ${sqlShop(input.executor)}) s ON s.id = st.session_id
-       INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p ON p.id = s.player_id
+       FROM (SELECT * FROM settlements WHERE shop_id = ${shop}) st
+       INNER JOIN (SELECT * FROM sessions WHERE shop_id = ${shop}) s ON s.id = st.session_id
+       INNER JOIN (SELECT * FROM players WHERE shop_id = ${shop}) p ON p.id = s.player_id
        CROSS JOIN bounds
        WHERE st.settled_at >= bounds.from_at AND st.settled_at < bounds.to_at
      ), player_revenue AS (
        SELECT pc.player_id, COALESCE(SUM(pc.total), 0) AS revenue_total
-       FROM (SELECT * FROM player_checkouts WHERE shop_id = ${sqlShop(input.executor)}) pc
+       FROM (SELECT * FROM player_checkouts WHERE shop_id = ${shop}) pc
        CROSS JOIN bounds
+       LEFT JOIN checkout_archive_state cm ON cm.checkout_id = pc.id
        WHERE pc.settled_at >= bounds.from_at AND pc.settled_at < bounds.to_at
-         AND COALESCE((SELECT m.name FROM shop_events m WHERE m.shop_id = pc.shop_id AND m.name IN ('checkout.archived', 'checkout.restored') AND json_extract(m.payload_json, '$.checkoutId') = pc.id ORDER BY m.occurred_at DESC, m.id DESC LIMIT 1), '') != 'checkout.archived'
+         AND COALESCE(cm.name, '') != 'checkout.archived'
        GROUP BY pc.player_id
      ), player_activity AS (
        SELECT
@@ -1710,18 +1751,20 @@ async function listReportCheckouts(
     staff_id: string | null;
     collected_at: string | null;
   }>(
-    `SELECT c.id AS checkout_id,c.player_id,MIN(s.started_at) AS started_at,MAX(s.ended_at) AS ended_at,
+    `WITH ${checkoutArchiveStateCte(shop)}
+    SELECT c.id AS checkout_id,c.player_id,MIN(s.started_at) AS started_at,MAX(s.ended_at) AS ended_at,
       c.settled_at,c.subtotal,c.total,COUNT(s.id) AS session_count,
       COALESCE(SUM(CASE WHEN s.ended_at IS NOT NULL THEN MAX(0,CAST(ROUND((julianday(s.ended_at)-julianday(s.started_at))*86400000)/60000 AS INTEGER)) ELSE 0 END),0) AS duration_minutes,
-      CASE WHEN (SELECT m.name FROM shop_events m WHERE m.shop_id=c.shop_id AND m.name IN ('checkout.archived','checkout.restored') AND json_extract(m.payload_json,'$.checkoutId')=c.id ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1)='checkout.archived' THEN 1 ELSE 0 END AS archived,
-      (SELECT m.occurred_at FROM shop_events m WHERE m.shop_id=c.shop_id AND m.name IN ('checkout.archived','checkout.restored') AND json_extract(m.payload_json,'$.checkoutId')=c.id ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1) AS updated_at,
-      (SELECT m.staff_id FROM shop_events m WHERE m.shop_id=c.shop_id AND m.name IN ('checkout.archived','checkout.restored') AND json_extract(m.payload_json,'$.checkoutId')=c.id ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1) AS updated_by,
+      CASE WHEN cm.name='checkout.archived' THEN 1 ELSE 0 END AS archived,
+      cm.occurred_at AS updated_at,
+      cm.staff_id AS updated_by,
       c.cashier_method AS method,c.cashier_staff_id AS staff_id,c.cashier_collected_at AS collected_at
     FROM player_checkouts c JOIN players p ON p.shop_id=c.shop_id AND p.id=c.player_id
+    LEFT JOIN checkout_archive_state cm ON cm.checkout_id=c.id
     LEFT JOIN settlements st ON st.shop_id=c.shop_id AND st.checkout_id=c.id
     LEFT JOIN sessions s ON s.shop_id=st.shop_id AND s.id=st.session_id AND s.player_id=c.player_id
     WHERE c.shop_id=${shop} AND ${query.checkoutId ? "c.id=?" : query.playerId ? "c.player_id=?" : "c.settled_at>=? AND c.settled_at<?"}
-      ${archive === "all" ? "" : `AND (CASE WHEN (SELECT m.name FROM shop_events m WHERE m.shop_id=c.shop_id AND m.name IN ('checkout.archived','checkout.restored') AND json_extract(m.payload_json,'$.checkoutId')=c.id ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1)='checkout.archived' THEN 1 ELSE 0 END)=${archive === "archived" ? 1 : 0}`}
+      ${archive === "all" ? "" : `AND (CASE WHEN cm.name='checkout.archived' THEN 1 ELSE 0 END)=${archive === "archived" ? 1 : 0}`}
       AND c.player_id NOT IN (SELECT value FROM json_each(?))
     GROUP BY c.id ORDER BY c.settled_at DESC,c.id DESC LIMIT ? OFFSET ?`,
     [

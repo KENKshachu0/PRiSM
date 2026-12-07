@@ -1,6 +1,8 @@
 export * from "./assets";
+export * from "./bot-adapter-capabilities.js";
 export * from "./bot-announcements";
 export * from "./bot-command-catalog.js";
+export * from "./bot-config-transfer";
 export * from "./bot-message";
 export * from "./bot-reply-template.js";
 export * from "./config-changes";
@@ -37,4 +39,5 @@ export * from "./staff-api";
 export * from "./key-text";
 export * from "./player-names";
 export * from "./player-options";
+export * from "./platform-binding-policy";
 export * from "./report-analytics";

@@ -15,7 +15,17 @@
  *             Assistant itself, without recording the answer (see `device-state.ts`)
  */
 import { z } from "zod";
-import { botReplyTemplateError, isAnnouncementKey, isBotCommandId, isBotQuickActionId, isShopAnnouncementSource, type BotQuickActionId } from "@prism/core";
+import {
+  botReplyTemplateError,
+  botReplyTemplates,
+  botSceneButtonConfigError,
+  isAnnouncementKey,
+  isBotCommandId,
+  isBotQuickActionId,
+  isShopAnnouncementSource,
+  type BotQuickActionId,
+  type BotSceneButtonConfig,
+} from "@prism/core";
 import {
   launcherProgramSchema,
   launcherRootSchema,
@@ -27,6 +37,61 @@ export const botReplyTemplatesSchema = z.record(z.string(), z.string()).superRef
   for (const [key, text] of Object.entries(templates)) {
     const message = botReplyTemplateError(key, text);
     if (message) ctx.addIssue({ code: "custom", path: [key], message });
+  }
+});
+
+/** Structural Zod schema; all length/range/row limits are enforced by `botSceneButtonConfigError` in `@prism/core`. */
+export const botCustomButtonSchema = z.object({
+  id: z.string().trim(),
+  label: z.string().trim(),
+  visitedLabel: z.string().trim().optional(),
+  actionType: z.enum(["callback", "command", "input", "link"]),
+  data: z.string().trim(),
+  style: z.enum(["gray", "blue", "danger", "primary_solid"]).optional(),
+  permission: z.enum(["everyone", "admin_only"]).optional(),
+  confirm: z.object({
+    content: z.string().trim(),
+    confirmText: z.string().trim().optional(),
+    cancelText: z.string().trim().optional(),
+  }).optional(),
+  row: z.number().int().optional(),
+});
+
+export const botSceneButtonConfigSchema: z.ZodType<BotSceneButtonConfig> = z.object({
+  mode: z.enum(["default", "append", "replace", "none"]),
+  buttons: z.array(botCustomButtonSchema).optional(),
+}).superRefine((value, ctx) => {
+  const err = botSceneButtonConfigError(value);
+  if (err) ctx.addIssue({ code: "custom", message: err });
+});
+
+const VALID_REPLY_BUTTON_SCENES = new Set(
+  botReplyTemplates.filter((item) => !item.isSubTemplate).map((item) => item.key),
+);
+
+export const botSceneButtonsSchema = z.record(z.string(), botSceneButtonConfigSchema).superRefine((map, ctx) => {
+  const keys = Object.keys(map);
+  if (keys.length > 100) {
+    ctx.addIssue({ code: "custom", message: "最多配置 100 个场景按钮规则" });
+    return;
+  }
+  for (const key of keys) {
+    if (!VALID_REPLY_BUTTON_SCENES.has(key)) {
+      ctx.addIssue({ code: "custom", path: [key], message: `未知的命令回复场景：${key}` });
+    }
+  }
+});
+
+export const botAnnouncementButtonsSchema = z.record(z.string(), botSceneButtonConfigSchema).superRefine((map, ctx) => {
+  const keys = Object.keys(map);
+  if (keys.length > 100) {
+    ctx.addIssue({ code: "custom", message: "最多配置 100 个播报事件按钮规则" });
+    return;
+  }
+  for (const key of keys) {
+    if (!isAnnouncementKey(key)) {
+      ctx.addIssue({ code: "custom", path: [key], message: `未知的播报事件：${key}` });
+    }
   }
 });
 
@@ -617,6 +682,8 @@ export const announceGroupSchema = z.object({
     (templates) => Object.keys(templates).every((key) => key.startsWith("announce.")),
     "播报组只能保存播报文案",
   ).default({}),
+  /** Optional per-event custom button configs keyed by announcement event key. */
+  buttons: botAnnouncementButtonsSchema.optional(),
   /** When true, player privacy mode does not hide names in broadcasts to this group. */
   ignorePrivacyMode: z.boolean().optional(),
 });
@@ -632,6 +699,8 @@ export const replyGroupSchema = z.object({
     (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
     "播报文案在播报组里设置",
   ).default({}),
+  /** Optional per-scene custom button configs overriding bot-level `replyButtons`. */
+  buttons: botSceneButtonsSchema.optional(),
   /** When true, commands in these chats ignore player privacy mode (e.g. `/list`). */
   ignorePrivacyMode: z.boolean().optional(),
 });
@@ -676,6 +745,8 @@ const botConfig = z.object({
     (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
     "播报文案在播报组里设置",
   ).default({}),
+  /** Optional per-scene custom button configs keyed by command reply scene key (e.g. `billing.success`). */
+  replyButtons: botSceneButtonsSchema.default({}),
   /** Optional command reply groups for target chat filtering, custom per-group replies, and privacy overrides. */
   replyGroups: z.array(replyGroupSchema).max(10).default([]),
   /** Optional shop-level command display labels & aliases keyed by canonical English command ID. */

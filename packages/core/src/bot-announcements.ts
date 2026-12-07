@@ -4,6 +4,7 @@
  * Event definitions, templates, parameter extractors, and log descriptors live
  * in `shop-events.ts`; state-changing effect primitives live in `shop-event-effects.ts`.
  */
+import type { BotSceneButtonConfig } from "./bot-adapter-capabilities.js";
 
 /** How where something came from reads before its verb: 小明 在扫码页开启了 舞萌. */
 export function announcementWhere(
@@ -63,6 +64,8 @@ export type AnnouncementGroup = {
   to: readonly string[];
   events: Readonly<Record<string, { on: boolean; sources: readonly string[] }>>;
   templates: Readonly<Record<string, string>>;
+  /** Optional per-event custom button configs keyed by announcement event key (e.g. `checkout.settled`). */
+  buttons?: Readonly<Record<string, BotSceneButtonConfig>>;
   /** When true, announcements to this group do not hide players with privacy mode enabled. */
   ignorePrivacyMode?: boolean;
 };
@@ -83,9 +86,19 @@ export function groupHears(group: AnnouncementGroup, event: { key: string; via?:
 export function announcementDeliveries(
   groups: readonly AnnouncementGroup[],
   event: { key: string; via?: string | null },
-): Array<{ to: string[]; templates: Readonly<Record<string, string>>; ignorePrivacyMode: boolean }> {
+): Array<{
+  to: string[];
+  templates: Readonly<Record<string, string>>;
+  buttons?: BotSceneButtonConfig;
+  ignorePrivacyMode: boolean;
+}> {
   const said = new Set<string>();
-  const deliveries: Array<{ to: string[]; templates: Readonly<Record<string, string>>; ignorePrivacyMode: boolean }> = [];
+  const deliveries: Array<{
+    to: string[];
+    templates: Readonly<Record<string, string>>;
+    buttons?: BotSceneButtonConfig;
+    ignorePrivacyMode: boolean;
+  }> = [];
   for (const group of groups) {
     if (!groupHears(group, event)) continue;
     const to = group.to.filter((one) => !said.has(one));
@@ -94,6 +107,7 @@ export function announcementDeliveries(
       deliveries.push({
         to: [...new Set(to)],
         templates: group.templates,
+        ...(group.buttons?.[event.key] ? { buttons: group.buttons[event.key] } : {}),
         ignorePrivacyMode: !!group.ignorePrivacyMode,
       });
     }

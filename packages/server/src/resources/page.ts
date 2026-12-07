@@ -28,6 +28,7 @@ export type PageInput = {
   identityBindingRequired?: boolean;
   privacyModeEnabled?: boolean;
   needsBinding?: boolean;
+  bindingBlockId?: string;
   /** What the resource can do, as players are shown it. */
   capabilities: { power: boolean; climate: boolean; card: boolean; coin: boolean; door: boolean; table: boolean; shop?: boolean };
   shop?: ShopConfig;
@@ -90,7 +91,7 @@ function pageBlocks(input: PageInput): PageBlock[] {
   if (!Object.values(cap).some(Boolean) && !input.billed && !input.games) return [nothingHere(t)];
   if (!input.signedIn) return [signInBlock(t)];
   if (input.gate === "disabled") return [disabledBlock(t)];
-  if (input.gate === "binding") return [bindingBlock(t)];
+  if (input.gate === "binding") return [bindingBlock(t, input.bindingBlockId)];
   if (input.gate === "entry") return entryBlocks(input, t);
 
   const blocks: PageBlock[] = [];

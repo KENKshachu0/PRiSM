@@ -996,4 +996,25 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     expect(sqlite.query("SELECT privacy_mode FROM players WHERE shop_id=? AND id='p-priv'").get(dest2)).toEqual({privacy_mode:0});
     sqlite.close();
   });
+
+  it("preserves player.binding_policy app_settings across shop export and restore", async () => {
+    const { sqlite, env, app, headers } = await transferFixture();
+    const now = new Date().toISOString();
+    const policy = { providers: ["qqbot", "discord"], mode: "all" };
+    sqlite.run(
+      "INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('source','player.binding_policy',?,?)",
+      [JSON.stringify(policy), now],
+    );
+
+    const exported = await app.fetch(new Request("https://prism.test/api/v1/shops/source/data/export?scope=configuration", { headers }), env);
+    expect(exported.status).toBe(200);
+    const current = (await exported.json()) as { tables: Tables; [key: string]: unknown };
+
+    await restore(app, env, headers, "destination", current);
+    const destRow = sqlite
+      .query("SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='player.binding_policy'")
+      .get() as { value_json: string } | null;
+    expect(JSON.parse(destRow?.value_json ?? "{}")).toEqual(policy);
+    sqlite.close();
+  });
 });

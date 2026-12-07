@@ -11,7 +11,7 @@ import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyA
 import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
-import { announcementDeliveries, botMessage, maskBotMessagePlayers, type BotMessage } from "@prism/core";
+import { announcementDeliveries, botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, resolveBotCommand, resolveBotReplyTarget, type BotCommandAliasMap, type BotMessage } from "@prism/core";
 import {
   applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake,
   parseIdleSettings, setIdleEmpty, settleIdleOff,
@@ -42,7 +42,7 @@ import {
   climatesToSwitchOff, devicesSeenOn, heldResources, idleGroups, loadIdleSettings, shopIsEmpty, switchOff, type IdleNotice,
 } from "./shop-hub-idle.js";
 import { recordChatNames } from "../resources/player-names.js";
-import { DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type SayFrame } from "./shop-hub-bot.js";
+import { commandDoneFrame, DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
 import { dispatchBotCommand } from "../resources/bot-channel.js";
 import type { BotView } from "../resources/bot-commands.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
@@ -77,6 +77,39 @@ type PageAttachment = { kind: "page"; deviceId: string; userId: string; v?: 2 };
 type BoardAttachment = { kind: "board" };
 /** A write a bot sent is answered from here if it arrives again (a resend after a lost reply). */
 const REPLAY_MS = 10 * 60_000;
+/** Maximum number of claimed group command fingerprints retained in memory (FIFO eviction). */
+export const MAX_CLAIMED_COMMANDS = 512;
+
+function normalizeSentAtSeconds(sentAt: number): number {
+  return sentAt >= 1e12 ? Math.floor(sentAt / 1000) : Math.floor(sentAt);
+}
+
+/**
+ * Fingerprint for cross-bot group command deduplication.
+ * Returns null when `frame.sentAt` is absent or for private chats (where messaging two bots
+ * is two distinct user actions). Including the platform send timestamp (normalized to seconds)
+ * uniquely identifies that message without relying on a fixed time window.
+ */
+function crossBotCommandFingerprint(
+  frame: BotCommandFrame,
+  commandAliases?: BotCommandAliasMap | null,
+): string | null {
+  if (frame.sentAt === undefined) return null;
+  const channel = normalizeBotReplyChannel(frame.channel, frame.from.provider);
+  if (!channel || channel.startsWith("private:") || /^[^:]+:private:/i.test(channel)) return null;
+  const target = frame.target ? `${frame.target.provider}:${frame.target.subject}` : "";
+  const commandId = resolveBotCommand(frame.name, commandAliases)?.id
+    ?? normalizeBotCommandToken(frame.name).toLowerCase();
+  return JSON.stringify([
+    channel,
+    frame.from.provider,
+    frame.from.subject,
+    commandId,
+    frame.args.map((arg) => arg.trim()),
+    target,
+    normalizeSentAtSeconds(frame.sentAt),
+  ]);
+}
 
 let BaseDurableObject: typeof DurableObject;
 try {
@@ -269,6 +302,8 @@ const WRITE_CHUNK = 40;
 export class ShopHub extends BaseDurableObject<Env> {
   /** Requests running now, so a resend while the first is in flight is not run twice. */
   private readonly running = new Set<string>();
+  /** Group command fingerprints (with platform `sentAt`) already claimed; bounded FIFO set. */
+  private readonly claimedCommands = new Set<string>();
   /** What each connected commands bot is told, by token; cleared whenever the shop's bots are told something changed. */
   private readonly botViews = new Map<string, { bot: BotResource; view: BotView }>();
   private shop: string | null = null;
@@ -906,8 +941,8 @@ export class ShopHub extends BaseDurableObject<Env> {
    */
   private async command(ws: WebSocket, attachment: BotAttachment, frame: BotCommandFrame) {
     const replayKey = `req:cmd:${frame.id}`;
-    const replay = await this.ctx.storage.get<{ frames: SayFrame[]; at: number }>(replayKey);
-    const send = (frames: SayFrame[]) => {
+    const replay = await this.ctx.storage.get<{ frames: Array<SayFrame | CommandDoneFrame>; at: number }>(replayKey);
+    const send = (frames: Array<SayFrame | CommandDoneFrame>) => {
       for (const said of frames) {
         try {
           ws.send(JSON.stringify(said));
@@ -929,6 +964,17 @@ export class ShopHub extends BaseDurableObject<Env> {
         ws.close(4003, "credentials revoked");
         return;
       }
+      if (
+        found.bot.enabled
+        && resolveBotReplyTarget(found.bot.config, frame.channel, frame.from.provider).allowed
+        && !this.claimCrossBotCommand(frame, found.bot.config.commandAliases)
+      ) {
+        // Another eligible bot already claimed the same group command fingerprint; acknowledge silently so the plugin does not time out.
+        const frames: Array<SayFrame | CommandDoneFrame> = [commandDoneFrame(frame.id)];
+        await this.remember(replayKey, { frames } as never);
+        send(frames);
+        return;
+      }
       const dispatched = await dispatchBotCommand(
         {
           env: this.env,
@@ -947,9 +993,11 @@ export class ShopHub extends BaseDurableObject<Env> {
         },
         {
           deliver: async ({ says }) => {
-            const frames = says.map((said, index) =>
-              sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }),
-            );
+            const frames: Array<SayFrame | CommandDoneFrame> = says.length
+              ? says.map((said, index) =>
+                  sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }),
+                )
+              : [commandDoneFrame(frame.id)];
             await this.remember(replayKey, { frames } as never);
             send(frames);
           },
@@ -966,6 +1014,27 @@ export class ShopHub extends BaseDurableObject<Env> {
     // The command's own events have moved the timers; the alarm is set for them as they now stand.
     const hubShop = await this.shopId();
     if (hubShop) await this.touch(hubShop);
+  }
+
+  /**
+   * Claims a group command fingerprint once using `(channel, from, commandId, args, target, sentAtSec)`
+   * without relying on a fixed time window (also deduplicating same-second spam).
+   * Private chats and frames without `sentAt` are not deduplicated.
+   */
+  private claimCrossBotCommand(
+    frame: BotCommandFrame,
+    commandAliases?: BotCommandAliasMap | null,
+  ): boolean {
+    const fingerprint = crossBotCommandFingerprint(frame, commandAliases);
+    if (!fingerprint) return true;
+    if (this.claimedCommands.has(fingerprint)) return false;
+    this.claimedCommands.add(fingerprint);
+    while (this.claimedCommands.size > MAX_CLAIMED_COMMANDS) {
+      const oldest = this.claimedCommands.values().next().value;
+      if (oldest === undefined) break;
+      this.claimedCommands.delete(oldest);
+    }
+    return true;
   }
 
   /**
