@@ -46,6 +46,8 @@ import type {
   SessionRepository,
   SettlementRecord,
   PricingConfigRelations,
+  PriorityTimePricingRule,
+  TimeCapPricingRule,
   SettlementRepository,
   StaffUser,
   SystemRepository,
@@ -1392,21 +1394,19 @@ export function serializePricingProviderConfig(
     // New bare clocks are UTC. Keep explicit legacy source zones for migration;
     // API writes normalize those before reaching persistence.
     timeZone: provider.timeZone ?? "UTC",
-    rules: provider.rules.map((rule) => {
-      const { dateTimeRange, ...rest } = rule;
-      return {
-        ...rest,
-        ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
-        ...(dateTimeRange
-          ? {
-              dateTimeRange: {
-                start: dateTimeRange.start.toISOString(),
-                end: dateTimeRange.end.toISOString(),
-              },
-            }
-          : {}),
-      };
+    rules: provider.rules.map(serializeRule),
+    ...("identityTiers" in provider && provider.identityTiers && {
+      identityTiers: provider.identityTiers.map(tier => ({ ...tier, rules: tier.rules.map(serializeRule) })),
     }),
+  };
+}
+
+function serializeRule(rule: PriorityTimePricingRule | TimeCapPricingRule) {
+  const { dateTimeRange, ...rest } = rule;
+  return {
+    ...rest,
+    ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
+    ...(dateTimeRange && { dateTimeRange: { start: dateTimeRange.start.toISOString(), end: dateTimeRange.end.toISOString() } }),
   };
 }
 
@@ -1415,9 +1415,12 @@ function mapPricingProviderMoney(provider: PricingConfig["provider"], convert: (
   if ("includedPricingConfigIds" in provider) return {
     ...provider, rules: provider.rules.map(rule => ({ ...rule, priceCap: convert(rule.priceCap) })),
   };
-  return { ...provider, rules: provider.rules.map(rule => ({
+  const mapRule = (rule: PriorityTimePricingRule) => ({
     ...rule, pricing: { ...rule.pricing, unitPrice: convert(rule.pricing.unitPrice), priceCap: convert(rule.pricing.priceCap) },
-  })) };
+  });
+  return { ...provider, rules: provider.rules.map(mapRule),
+    ...(provider.identityTiers && { identityTiers: provider.identityTiers.map(tier => ({ ...tier, rules: tier.rules.map(mapRule) })) }),
+  };
 }
 
 export function mapEffectConfigMoney(config: Record<string, unknown>, convert: (value: number) => number): Record<string, unknown> {
@@ -1439,46 +1442,22 @@ function pricingCapHistoryKey(key: PricingCapHistoryLookupKey): string {
 function deserializeTimePriorityPricingProviderConfig(
   provider: Extract<PricingConfig, { kind: "time.priority" }>["provider"],
 ): Extract<PricingConfig, { kind: "time.priority" }>["provider"] {
-  return {
-    ...provider,
-    rules: provider.rules.map((rule) => {
-      const { dateTimeRange, ...rest } = rule;
-      return {
-        ...rest,
-        ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
-        ...(dateTimeRange
-          ? {
-              dateTimeRange: {
-                start: new Date(dateTimeRange.start),
-                end: new Date(dateTimeRange.end),
-              },
-            }
-          : {}),
-      };
-    }),
+  return { ...provider, rules: provider.rules.map(deserializeRule),
+    ...(provider.identityTiers && { identityTiers: provider.identityTiers.map(tier => ({ ...tier, rules: tier.rules.map(deserializeRule) })) }),
   };
 }
 
 function deserializeTimeCapPricingProviderConfig(
   provider: Extract<PricingConfig, { kind: "time.cap" }>["provider"],
 ): Extract<PricingConfig, { kind: "time.cap" }>["provider"] {
+  return { ...provider, rules: provider.rules.map(deserializeRule) };
+}
+
+function deserializeRule<T extends PriorityTimePricingRule | TimeCapPricingRule>(rule: T): T {
   return {
-    ...provider,
-    rules: provider.rules.map((rule) => {
-      const { dateTimeRange, ...rest } = rule;
-      return {
-        ...rest,
-        ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
-        ...(dateTimeRange
-          ? {
-              dateTimeRange: {
-                start: new Date(dateTimeRange.start),
-                end: new Date(dateTimeRange.end),
-              },
-            }
-          : {}),
-      };
-    }),
+    ...rule,
+    ...(rule.anchorAt && { anchorAt: new Date(rule.anchorAt) }),
+    ...(rule.dateTimeRange && { dateTimeRange: { start: new Date(rule.dateTimeRange.start), end: new Date(rule.dateTimeRange.end) } }),
   };
 }
 

@@ -33,6 +33,9 @@ export function entryBlocks(input: PageInput, t: Translate): PageBlock[] {
   const action = cap.table ? "table.join" : "entry";
   return [
     pageUi.text("entry-title", t("计费规则"), { style: "heading" }),
+    ...[...(billing?.preview?.started ?? []), ...(billing?.preview?.kept ?? [])].flatMap((item, index) =>
+      item.pricingTierId === undefined ? [] : [pageUi.text(`pricing-tier-${index}`,
+        `${item.planName} · ${t("计费档位")} · ${item.pricingTierId ?? t("普通价")}`)]),
     ...(billing?.rules
       ? [{
           kind: "pricing" as const,

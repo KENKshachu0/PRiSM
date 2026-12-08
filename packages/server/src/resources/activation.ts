@@ -21,7 +21,7 @@ import type {
   PricingSessionOrchestrator,
   PricingSessionTransitionItem,
 } from "@prism/application";
-import { buildPricingRelationGraph, isStartablePricingKind, PLACEHOLDER_PRICING_CONFIG_ID, PrismDomainError, type PricingConfig, type Session, type SessionRepository } from "@prism/core";
+import { rulesForPricingTier, buildPricingRelationGraph, isStartablePricingKind, PLACEHOLDER_PRICING_CONFIG_ID, PrismDomainError, type PricingConfig, type Session, type SessionRepository } from "@prism/core";
 import { resolveResourcePlanId, resourceGroupIdOf } from "./billing.js";
 import { findBillableResource, findResourceGroup } from "./repository.js";
 
@@ -78,7 +78,7 @@ export type ResourceBilling = {
     metadata?: Record<string, unknown>;
   }): Promise<BillingActivation>;
   /** The plans scanning this resource bills; table may select its game plan instead of its waiting plan. */
-  rulesOf(input: { resourceId: string; playerId: string; pricingConfigId?: string; withCaps?: boolean }): Promise<ResourcePlanRules | null>;
+  rulesOf(input: { resourceId: string; playerId: string; pricingConfigId?: string; selection?: Pick<ResourceBillingPreview, "started" | "kept"> | null; withCaps?: boolean }): Promise<ResourcePlanRules | null>;
   /** The running session of the resource's plan; null when the player must confirm first, or the resource is free. */
   activeSession(input: { resourceId: string; playerId: string }): Promise<Session | null>;
   /** Whether the player may use the resource now: it is free, or its plan runs for them. */
@@ -191,6 +191,7 @@ export function createResourceBilling(dependencies: {
       return dependencies.withPlayerLock(input.playerId, async () => {
         await assertTarget(input);
         if (await unpriced(input.playerId)) {
+          if (input.expectedRevision) throw new PrismDomainError("计费状态已变化，请重新确认", "PRICING_STATE_REVISION_MISMATCH");
           const running = await placeholderOf(input.playerId);
           const session = running
             ? { ...running, status: "active" as const }
@@ -225,11 +226,18 @@ export function createResourceBilling(dependencies: {
       if (!planId || await unpriced(input.playerId)) return null;
       const catalog = await dependencies.pricingCatalog(input.playerId);
       const graph = buildPricingRelationGraph(catalog.filter((config) => isStartablePricingKind(config.kind)));
-      const byId = new Map(catalog.map((config) => [config.id, config]));
       // Dependencies first from the graph; the resource's own plan leads on the page.
       const closure = graph.requireClosure(planId).reverse();
+      const selections = new Map([...(input.selection?.started ?? []), ...(input.selection?.kept ?? [])]
+        .map(item => [item.planId, item.pricingTierId]));
+      const effective = catalog.map(config => {
+        if (config.kind !== "time.priority" || !config.provider.identityTiers?.length) return config;
+        const { identityTiers, ...provider } = config.provider;
+        return { ...config, provider: { ...provider, rules: rulesForPricingTier(config.provider, selections.get(config.id) ?? null) } };
+      });
+      const byId = new Map(effective.map(config => [config.id, config]));
       const caps = input.withCaps && dependencies.capProgress
-        ? await dependencies.capProgress({ playerId: input.playerId || null, configs: catalog, planIds: closure })
+        ? await dependencies.capProgress({ playerId: input.playerId || null, configs: effective, planIds: closure })
         : undefined;
       return {
         source,

@@ -1,3 +1,4 @@
+import { playerIdentityGroupIds } from "../resources/identity-groups.js";
 import type { Context, MiddlewareHandler } from "hono";
 import {
   createD1Executor,
@@ -238,6 +239,7 @@ export function createShopDependencies(input: {
     events: repos.events,
     operationLocks: repos.operationLocks,
     pricingCatalog,
+    identityGroupIds: (playerId, at) => playerIdentityGroupIds(input.db, shopId, playerId, at),
     canStartPlanAt: ({ config, at }) =>
       canStartPriorityTimePricingSession({
         config: { ...config.provider, timeZone: config.provider.timeZone ?? (input.shop.time_zone || "UTC") },

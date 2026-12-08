@@ -129,6 +129,7 @@ const CATALOG: Record<string, Entry> = {
   ACTIVE_SESSION_NOT_FOUND: { presentation: "toast", flow: "refresh", body: t("没有进行中的场次", "No visit in progress."), level: "info", display: "inline" },
   SESSION_NOT_ACTIVE: { presentation: "toast", flow: "refresh", body: t("这个场次已经结束", "This visit has ended."), level: "info", display: "inline" },
   // Why a scanned resource cannot bill now: shown in place of its pricing rules. Each is the shop's to fix.
+  PRICING_STATE_REVISION_MISMATCH: { presentation: "toast", flow: "refresh", body: t("计费信息已变化，请查看最新价格后重新确认。", "Pricing has changed. Review the updated price and confirm again."), level: "info", display: "inline" },
   PRICING_PLAN_NOT_FOUND: { presentation: "status", body: t("暂时无法开始计费，请联系店员", "Billing cannot start right now. Please ask the staff."), level: "error", display: "inline" },
   PRICING_PLAN_NOT_STARTABLE: { presentation: "status", body: t("暂时无法开始计费，请联系店员", "Billing cannot start right now. Please ask the staff."), level: "error", display: "inline" },
   PRICING_REQUIREMENT_UNAVAILABLE: { presentation: "status", body: t("暂时无法开始计费，请联系店员", "Billing cannot start right now. Please ask the staff."), level: "error", display: "inline" },

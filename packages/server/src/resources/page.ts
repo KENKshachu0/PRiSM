@@ -47,7 +47,7 @@ export type PageInput = {
   billing: {
     error?: { message: string };
     rules?: unknown;
-    preview?: { revision?: unknown } | undefined;
+    preview?: { revision?: unknown; started?: readonly { planName: string; pricingTierId?: string | null }[]; kept?: readonly { planName: string; pricingTierId?: string | null }[] } | undefined;
   } | null;
   power: "on" | "off" | null;
   climate: ClimateState | null;

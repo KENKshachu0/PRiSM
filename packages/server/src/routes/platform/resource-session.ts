@@ -134,7 +134,7 @@ export async function readGate(c:C,machine:ScannedResource,device:Resource|null)
       const preview=await billingRead<ResourceBillingPreview|null>(()=>bound("table")
         ?previewTable(c,machine,playerId)
         :resourceBilling.preview({resourceId:machine.id,playerId}));
-      const rules=await billingRead(()=>resourceBilling.rulesOf({resourceId:machine.id,playerId,pricingConfigId:preview?.pricingConfigId,withCaps:true}));
+      const rules=await billingRead(()=>resourceBilling.rulesOf({resourceId:machine.id,playerId,pricingConfigId:preview?.pricingConfigId,selection:preview,withCaps:true}));
       // `billingRead` set any failure as these ran.
       const failure=(billing as {error?:{code:string;message:string}}|null)?.error;
       billing=failure?{error:failure}:null;

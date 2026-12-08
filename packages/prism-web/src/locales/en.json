@@ -1,4 +1,6 @@
 {
+  "计费档位": "Pricing tier",
+  "普通价": "Standard rate",
   "添加时间": "Add time",
   "删除时间": "Remove time",
   "发送时间不能重复": "Choose distinct send times",

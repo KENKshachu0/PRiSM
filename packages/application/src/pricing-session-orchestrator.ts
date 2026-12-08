@@ -20,6 +20,8 @@ import {
   PrismDomainError,
   isStartablePricingKind,
   relationsOf,
+  rulesForPricingTier,
+  selectPricingTierId,
   satisfiesPricingRelations,
   startSession,
   transitionRevision,
@@ -38,6 +40,7 @@ import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "./operation-lock"
 export type PricingSessionTransitionItem = {
   planId: string;
   planName: string;
+  pricingTierId?: string | null;
   sessionId?: string;
   startedAt?: Date;
   /** `requested`, `required-by-<plan>`, `conflicts-with-target`, `requires-target`, `kept` */
@@ -104,6 +107,7 @@ export type PricingSessionOrchestratorDependencies = {
    * archived configs are included so relation targets always resolve.
    */
   pricingCatalog(playerId: string): Promise<readonly PricingConfig[]>;
+  identityGroupIds?(playerId: string, at: Date): Promise<ReadonlySet<string>>;
   /** Display label for a started session the caller did not label; display only. */
   labelOf?(planId: string, catalog: readonly PricingConfig[]): string | undefined;
   /** False when a plan's own rules do not bill at `at`. */
@@ -172,28 +176,43 @@ export function createPricingSessionOrchestrator(
     );
   }
 
-  function assertRevision(expected: string | undefined, active: readonly ActivePlanSession[]) {
-    if (expected !== undefined && expected !== transitionRevision(active)) {
+  function assertRevision(expected: string | undefined, actual: string) {
+    if (expected !== undefined && expected !== actual) {
       throw new PrismDomainError("计费状态已变化，请重新确认", "PRICING_STATE_REVISION_MISMATCH");
     }
   }
 
-  async function assertStartableNow(
-    playerId: string,
-    configs: readonly PricingConfig[],
-    planIds: readonly string[],
-    at: Date,
-  ) {
-    if (!dependencies.canStartPlanAt) return;
-    for (const planId of planIds) {
-      const config = configs.find((candidate) => candidate.id === planId);
-      if (config?.kind !== "time.priority") continue;
-      if (await dependencies.canStartPlanAt({ playerId, config, at })) continue;
-      throw new PrismDomainError(
-        "Player cannot start a billing session outside billable business intervals.",
-        "PLAYER_SESSION_OUTSIDE_BILLABLE_TIME",
-      );
+  async function planStart(input: PricingActivationInput, state: LoadedState, at: Date) {
+    const plan = planActivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
+    const tiers = new Map<string, string | null>();
+    const versions = new Map<string, string>();
+    let groups: ReadonlySet<string> | undefined;
+    const configs = new Map(state.configs.map(config => [config.id, config]));
+    for (const id of plan.startPlanIds) {
+      const config = configs.get(id)!;
+      if (config.kind !== "time.priority" || !config.provider.identityTiers?.length) continue;
+      if (!dependencies.identityGroupIds) throw new PrismDomainError("Tiered pricing needs an identity group reader.", "PRICING_IDENTITY_GROUP_READER_REQUIRED");
+      groups ??= await dependencies.identityGroupIds(input.playerId, at);
+      tiers.set(id, selectPricingTierId(config.provider, groups));
+      if (config.versionId) versions.set(id, config.versionId);
     }
+    if (tiers.size) {
+      plan.revision = JSON.stringify([plan.revision, input.pricingConfigId, [...tiers].map(([id, tier]) =>
+        [id, versions.get(id) ?? configs.get(id)!.updatedAt.toISOString(), tier])]);
+    }
+    assertRevision(input.expectedRevision, plan.revision);
+    for (const id of plan.startPlanIds) {
+      const config = configs.get(id)!;
+      if (config.kind !== "time.priority" || !dependencies.canStartPlanAt) continue;
+      const tier = tiers.get(id);
+      const effective = tier == null ? config : {
+        ...config, provider: { ...config.provider, rules: rulesForPricingTier(config.provider, tier) },
+      };
+      if (!await dependencies.canStartPlanAt({ playerId: input.playerId, config: effective, at })) {
+        throw new PrismDomainError("Player cannot start a billing session outside billable business intervals.", "PLAYER_SESSION_OUTSIDE_BILLABLE_TIME");
+      }
+    }
+    return { plan, tiers, versions };
   }
 
   function describe(input: {
@@ -203,14 +222,19 @@ export function createPricingSessionOrchestrator(
     plan: TransitionPlan;
     byPlan: ReadonlyMap<string, Session>;
     created?: readonly Session[];
+    tiers?: ReadonlyMap<string, string | null>;
     changed: boolean;
     at: Date;
   }): PricingSessionTransition {
     const item = (planId: string): PricingSessionTransitionItem => {
       const session = input.byPlan.get(planId) ?? input.created?.find((candidate) => candidate.pricingConfigId === planId);
+      const config = input.configs.find(config => config.id === planId);
+      const pinned = session?.metadata?.pricingTierId;
+      const tier = input.tiers?.get(planId) ?? (typeof pinned === "string" ? pinned : null);
       return {
         planId,
-        planName: input.configs.find((config) => config.id === planId)?.name ?? planId,
+        planName: config?.name ?? planId,
+        ...(config?.kind === "time.priority" && config.provider.identityTiers?.length ? { pricingTierId: tier } : {}),
         reason: input.plan.reasonByPlanId[planId] ?? "kept",
         ...(session ? { sessionId: session.id, startedAt: session.startedAt } : {}),
       };
@@ -237,8 +261,7 @@ export function createPricingSessionOrchestrator(
 
   /** What activating would stop and start from `state`, and what to answer about it. */
   async function activation(input: PricingActivationInput, state: LoadedState, at: Date) {
-    assertRevision(input.expectedRevision, state.active);
-    const plan = planActivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
+    const { plan, tiers, versions } = await planStart(input, state, at);
 
     // Stopping something while the target already runs means the live state
     // breaks the relations. A plain repeat must not end sessions nobody
@@ -247,7 +270,6 @@ export function createPricingSessionOrchestrator(
     if (targetRunning && plan.stopPlanIds.length > 0 && input.expectedRevision === undefined) {
       throw new PrismDomainError("当前计费状态与方案关系不一致，请联系店员处理", "PRICING_STATE_INCONSISTENT");
     }
-    await assertStartableNow(input.playerId, state.configs, plan.startPlanIds, at);
     assertSatisfiedAfter(state, plan);
 
     const labelFor = (planId: string) => {
@@ -255,6 +277,8 @@ export function createPricingSessionOrchestrator(
       return label ? { label } : {};
     };
     const close = plan.stopPlanIds.map((planId) => closeSession({ session: state.byPlan.get(planId)!, now: at }));
+    // Tier pins belong to the server, including when callers supply other metadata.
+    const { pricingTierId: _tier, pricingTierVersionId: _version, ...metadata } = input.metadata ?? {};
     const create = plan.startPlanIds.map((planId) =>
       startSession({
         playerId: input.playerId,
@@ -262,7 +286,11 @@ export function createPricingSessionOrchestrator(
         id: planId === input.pricingConfigId && input.sessionId ? input.sessionId : dependencies.id(),
         pricingConfigId: planId,
         ...labelFor(planId),
-        ...(input.metadata ? { metadata: input.metadata } : {}),
+        ...(input.metadata || tiers.has(planId) ? { metadata: {
+          ...metadata,
+          ...(tiers.has(planId) ? { pricingTierId: tiers.get(planId) } : {}),
+          ...(versions.has(planId) ? { pricingTierVersionId: versions.get(planId) } : {}),
+        } } : {}),
       }),
     );
 
@@ -275,6 +303,7 @@ export function createPricingSessionOrchestrator(
         plan,
         byPlan: state.byPlan,
         created: create,
+        tiers,
         changed: close.length > 0 || create.length > 0,
         at,
       }),
@@ -284,7 +313,7 @@ export function createPricingSessionOrchestrator(
   }
 
   function deactivation(input: PricingDeactivationInput, state: LoadedState, at: Date) {
-    assertRevision(input.expectedRevision, state.active);
+    assertRevision(input.expectedRevision, transitionRevision(state.active));
     const plan = planDeactivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
     const close = plan.stopPlanIds.map((planId) => closeSession({ session: state.byPlan.get(planId)!, now: at }));
     const result = {
@@ -364,10 +393,10 @@ export function createPricingSessionOrchestrator(
     async previewActivate(input) {
       const at = input.at ?? dependencies.now();
       const state = await load(input.playerId);
-      const plan = planActivation({ targetPricingConfigId: input.pricingConfigId, active: state.active, graph: state.graph });
-      await assertStartableNow(input.playerId, state.configs, plan.startPlanIds, at);
+      const { plan, tiers } = await planStart(input, state, at);
       return describe({
         action: "activate",
+        tiers,
         targetPricingConfigId: input.pricingConfigId,
         configs: state.configs,
         plan,

@@ -159,12 +159,15 @@ export async function previewTable(c: C, machine: ScannedResource, playerId: str
     playerId, desired, old, joining: true, at: new Date(), metadata: {},
   });
   const items = result.transitions.flatMap(t => [...t.started, ...t.stopped, ...t.kept]);
-  const item = (session: (typeof result.active)[number]) => ({
-    planId: session.pricingConfigId!,
-    planName: items.find(i => i.planId === session.pricingConfigId)?.planName ?? session.pricingConfigId!,
-    reason: items.find(i => i.planId === session.pricingConfigId)?.reason ?? "kept",
-    sessionId: session.id, startedAt: session.startedAt,
-  });
+  const item = (session: (typeof result.active)[number]) => {
+    const planId = session.pricingConfigId!;
+    const change = items.find(i => i.planId === planId);
+    return {
+      planId, planName: change?.planName ?? planId, reason: change?.reason ?? "kept",
+      ...(change?.pricingTierId !== undefined ? { pricingTierId: change.pricingTierId } : {}),
+      sessionId: session.id, startedAt: session.startedAt,
+    };
+  };
   return {
     resourceId: machine.id, pricingConfigId: desired,
     planName: items.find(i => i.planId === desired)?.planName ?? desired,

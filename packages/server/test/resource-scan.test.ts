@@ -88,7 +88,7 @@ async function fixture() {
     const bootstrap = await call("GET", `/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(ticket)}`, PLAYER);
     const confirm = (extra: Record<string, unknown> = {}) =>
       call("POST", "/api/v1/shops/shop-code/player/session/start", PLAYER, { ticket, consent: true, operationId: crypto.randomUUID(), ...extra });
-    return { state: bootstrap.body.state, machine: bootstrap.body.machine, confirm };
+    return { state: bootstrap.body.state, machine: bootstrap.body.machine, confirm, ticket };
   };
   const active = () => (sqlite.query(
     "SELECT json_extract(pricing_config_ids_json,'$[0]') AS plan, started_at AS startedAt FROM sessions WHERE status='active' ORDER BY plan",
@@ -170,6 +170,64 @@ describe("scanning a resource", () => {
     expect(confirmed.status).toBe(200);
     expect(active().map((s) => s.plan)).toEqual(["base", "play"]);
     expect((await scan("cabinet")).state.gate).toBe("ready");
+  });
+
+  it("previews the player's tier rules, rejects stale prices and pins each newly opened plan", async () => {
+    const { sqlite, scan, active, call } = await fixture();
+    try {
+      sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','pass','month','Monthly',1,'active')");
+      sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','card','p1','pass','month',1)");
+      sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','members','Members',?,?,?)",
+        [JSON.stringify([{ type: "pass", code: "month" }]), NOW, NOW]);
+      for (const [id, price] of [["base", 0], ["play", 1250]] as const) {
+        const rule = { id: "member-hour", label: "Members", priority: 0, timeRange: { start: "00:00", end: "00:00" },
+          pricing: { unitMinutes: 60, unitPrice: price, roundGraceMinutes: 0, priceCap: 10000 } };
+        const tiers = [{ id: id + "-member", identityGroupIds: ["members"], rules: [rule] }];
+        sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.identityTiers',json(?)) WHERE shop_id='shop' AND id=?", [JSON.stringify(tiers), id]);
+      }
+      const member = await scan("cabinet");
+      expect(member.state.billing.preview.started.map((item: { pricingTierId: string }) => item.pricingTierId)).toEqual(["base-member", "play-member"]);
+      expect(member.state.billing.rules.plans.map((item: any) => item.config.provider.rules[0].pricing.unitPrice)).toEqual([12.5, 0]);
+      expect(member.state.billing.rules.plans[0].config.provider).not.toHaveProperty("identityTiers");
+      const priceChange = await scan("cabinet");
+      sqlite.run("UPDATE pricing_configs SET name='Updated' WHERE shop_id='shop' AND id='play'");
+      expect((await priceChange.confirm({ expectedRevision: priceChange.state.billing.preview.revision })).body.error.code)
+        .toBe("PRICING_STATE_REVISION_MISMATCH");
+      const latest = await scan("cabinet");
+      sqlite.run("UPDATE asset_holdings SET expires_at='2000-01-01T00:00:00.000Z' WHERE id='card'");
+      const stale = await latest.confirm({ expectedRevision: latest.state.billing.preview.revision });
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe("PRICING_STATE_REVISION_MISMATCH");
+      expect(active()).toEqual([]);
+      const stalePage = await call("POST", "/api/v1/devices/session/action", PLAYER, {
+        action: "entry", ticket: latest.ticket, operationId: crypto.randomUUID(),
+        payload: { consent: true, expectedRevision: latest.state.billing.preview.revision },
+      });
+      expect(stalePage.body.ok).toBe(false);
+      expect(stalePage.body.notices[0].code).toBe("PRICING_STATE_REVISION_MISMATCH");
+      expect(stalePage.body.page.blocks).toContainEqual(expect.objectContaining({ text: "Updated · 计费档位 · 普通价" }));
+      const ordinary = await scan("cabinet");
+      expect(ordinary.state.billing.preview.started[1].pricingTierId).toBeNull();
+      expect(ordinary.state.billing.rules.plans[0].config.provider.rules[0].pricing.unitPrice).toBe(1);
+
+      sqlite.run("UPDATE asset_holdings SET expires_at=NULL WHERE id='card'");
+      const fresh = await scan("cabinet");
+      expect((await fresh.confirm({ expectedRevision: fresh.state.billing.preview.revision })).status).toBe(200);
+      sqlite.run("UPDATE asset_holdings SET quantity=0 WHERE id='card'");
+      const stored = sqlite.query(`SELECT json_extract(s.metadata_json,'$.pricingTierId') AS tier
+        FROM sessions s JOIN session_pricing_releases b ON b.shop_id=s.shop_id AND b.session_id=s.id
+        JOIN pricing_releases r ON r.shop_id=b.shop_id AND r.id=b.release_id
+        WHERE json_extract(s.metadata_json,'$.pricingTierVersionId') IN (SELECT value FROM json_each(r.version_ids_json))
+        ORDER BY tier`).all();
+      expect(stored).toEqual([{ tier: "base-member" }, { tier: "play-member" }]);
+      const again = await call("POST", "/api/v1/shops/shop-code/staff/players/p1/session/preview", OWNER, { pricingConfigId: "play" });
+      expect(again.body.pricingTiers.map((item: any) => item.pricingTierId)).toEqual(["base-member", "play-member"]);
+      expect(active()).toHaveLength(2);
+      expect(() => sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status,metadata_json)
+        VALUES ('shop','stale-start','p1',?,'active','["special"]','unpaid','{"pricingTierVersionId":"outdated-version"}')`, [NOW]))
+        .toThrow("PRICING_STATE_REVISION_MISMATCH");
+      expect(active()).toHaveLength(2);
+    } finally { sqlite.close(); }
   });
 
   it("switches play to rest through another group's resource, keeping base running", async () => {
