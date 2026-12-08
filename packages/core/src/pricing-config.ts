@@ -1,4 +1,4 @@
-import type { PriorityTimePricingProviderConfig, TimeCapPricingProviderConfig } from "./pricing-time";
+import type { PriorityTimePricingProviderConfig, PriorityTimePricingRule, TimeCapPricingProviderConfig } from "./pricing-time";
 import { createPriorityTimePricingProvider } from "./pricing-time";
 import { PrismDomainError } from "./errors";
 import { centsOf, quantizeMoney } from "./money";
@@ -63,6 +63,19 @@ export type PricingRelease = { id: string; timeZone: string; configs: PricingCon
 
 export type PricingConfigStatus = "active" | "archived";
 
+/** Used at session start; null selects the plan's default rules. */
+export function selectPricingTierId(provider: PriorityTimePricingProviderConfig, identityGroupIds: ReadonlySet<string>): string | null {
+  return provider.identityTiers?.find(tier => tier.identityGroupIds.some(id => identityGroupIds.has(id)))?.id ?? null;
+}
+
+/** Resolve a recorded selection against its original version, without re-evaluating membership. */
+export function rulesForPricingTier(provider: PriorityTimePricingProviderConfig, tierId: string | null): readonly PriorityTimePricingRule[] {
+  if (tierId === null) return provider.rules;
+  const tier = provider.identityTiers?.find(tier => tier.id === tierId);
+  if (!tier) throw new PrismDomainError("The pricing tier is missing from this plan version.", "PRICING_TIER_NOT_FOUND");
+  return tier.rules;
+}
+
 /**
  * Snaps every monetary field of a pricing provider to whole cents.
  *
@@ -107,24 +120,27 @@ export function quantizePricingProvider(
   }
 
   const time = provider as PriorityTimePricingProviderConfig;
-  for (const rule of time.rules) {
-    // A negative unit price is legitimate: the rule subtracts from the bill,
-    // which is how a stacking discount is expressed. The cap itself still has
-    // to be a real upper bound.
-    assertFinitePrice(rule.pricing.unitPrice);
-    assertNonNegativePrice(rule.pricing.priceCap);
-  }
   return {
     ...time,
-    rules: time.rules.map((rule) => ({
-      ...rule,
-      pricing: {
-        ...rule.pricing,
-        unitPrice: quantizeMoney(rule.pricing.unitPrice),
-        priceCap: quantizeMoney(rule.pricing.priceCap),
-      },
-    })),
+    rules: time.rules.map(quantizeTimeRule),
+    ...(time.identityTiers && {
+      identityTiers: time.identityTiers.map(tier => ({ ...tier, rules: tier.rules.map(quantizeTimeRule) })),
+    }),
     paidHistory: provider.paidHistory,
+  };
+}
+
+function quantizeTimeRule(rule: PriorityTimePricingRule): PriorityTimePricingRule {
+  // Negative unit prices express a stacking discount; caps are non-negative.
+  assertFinitePrice(rule.pricing.unitPrice);
+  assertNonNegativePrice(rule.pricing.priceCap);
+  return {
+    ...rule,
+    pricing: {
+      ...rule.pricing,
+      unitPrice: quantizeMoney(rule.pricing.unitPrice),
+      priceCap: quantizeMoney(rule.pricing.priceCap),
+    },
   };
 }
 
@@ -160,6 +176,22 @@ export function createPricingProviderFromConfig(config: PricingConfig): PricingP
 }
 
 export function validatePricingConfig(config: PricingConfig): void {
+  if (config.kind === "time.priority" && config.provider.identityTiers) {
+    const ids = new Set<string>();
+    for (const tier of config.provider.identityTiers) {
+      if (!tier.id.trim() || ids.has(tier.id)) {
+        throw new PrismDomainError("Pricing tier IDs must be non-empty and unique within a plan.", "INVALID_PRICING_TIER_ID");
+      }
+      ids.add(tier.id);
+      const groups = tier.identityGroupIds;
+      if (!groups.length || groups.some(id => !id.trim()) || new Set(groups).size !== groups.length) {
+        throw new PrismDomainError("A pricing tier requires distinct identity group IDs.", "INVALID_PRICING_TIER_GROUPS");
+      }
+      if (config.enabled && !hasActiveTimeRule(tier.rules)) {
+        throw new PrismDomainError("Each tier in an enabled plan requires an active time rule.", "PRICING_TIER_REQUIRES_ACTIVE_TIME_RULE");
+      }
+    }
+  }
   if (!config.enabled) return;
 
   switch (config.kind) {
