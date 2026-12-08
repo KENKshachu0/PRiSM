@@ -7,6 +7,8 @@ import {
   compareCents,
   isPositiveCents,
   maxCents,
+  lockedPricingTierId,
+  rulesForPricingTier,
   nextTimePricingEvent,
   settleTimeCapWindows,
   subCents,
@@ -205,13 +207,12 @@ async function calculateActivityBill(
       tracks.push(trackId);
       const capped = cappedUntil.get(trackId);
       if (capped !== undefined) candidates.push({ at: capped, label: "封顶结束" });
-      const provider = { ...config.provider, timeZone: config.provider.timeZone ?? release.timeZone };
-      if (config.kind === "time.priority") {
-        billableNow.push(canStartPriorityTimePricingSession({
-          config: provider as Extract<PricingConfig, { kind: "time.priority" }>["provider"],
-          at: now,
-        }));
-      }
+      const provider = {
+        ...config.provider,
+        timeZone: config.provider.timeZone ?? release.timeZone,
+        rules: rulesForPricingTier(config.provider, lockedPricingTierId(session, config)),
+      };
+      billableNow.push(canStartPriorityTimePricingSession({ config: provider, at: now }));
       const next = nextTimePricingEvent({ config: provider, session, now, intervalCapReached: capped !== undefined });
       if (next.ruleLabel) labels.add(`${config.name}（${next.ruleLabel}）`);
       if (next.chargeAt) candidates.push({ at: next.chargeAt.getTime(), label: "下次计费" });

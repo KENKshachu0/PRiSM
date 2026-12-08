@@ -1,10 +1,10 @@
-import { BUSINESS_DAY_START } from "@prism/core";
+import { BUSINESS_DAY_START, type IdentityGroup } from "@prism/core";
 import { PricingRing } from "./PricingRing";
 import { pricingInZone, toggleWeekday, WEEKDAY_ORDER, weekdayKey } from "./pricing-clock";
 import { billTime, displayDateTime } from "../bill-time";
 import { useState } from "react";
 import { BillingManualButton } from "./BillingExplainer";
-import { ChevronDown, Plus } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, Plus, Trash2 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import {
   ActionForm,
@@ -16,6 +16,7 @@ import {
   segment,
   useMerchant,
   useStaffApi,
+  useResource,
 } from "./shared";
 
 /**
@@ -42,6 +43,8 @@ export type Rule = {
   pricing?: Unit;
   priceCap?: number;
 };
+type Tier = { id: string; name?: string; identityGroupIds: string[]; rules: Rule[] };
+
 export type Pricing = {
   id: string;
   kind: "time.priority" | "time.cap" | "charge.fixed";
@@ -54,6 +57,7 @@ export type Pricing = {
     amount?: number;
     timeZone?: string;
     rules?: Rule[];
+    identityTiers?: Tier[];
     includedPricingConfigIds?: string[];
   };
   /** How a time plan runs alongside others; only `time.priority` carries it. */
@@ -166,7 +170,16 @@ export function PricingEditor({
   // Periods start collapsed: a rule with four periods used to be a 2000px
   // form. Opening one at a time keeps the current period in view.
   const [openRule, setOpenRule] = useState<number | null>(null);
-  const rules = draft.provider.rules ?? [];
+  const [tierId, setTierId] = useState("");
+  const groups = useResource<{ identityGroups: IdentityGroup[] }>(draft.kind === "time.priority" ? "identity-groups" : null);
+  const tiers = draft.provider.identityTiers ?? [];
+  const tierIndex = tiers.findIndex(tier => tier.id === tierId);
+  const tier = tiers[tierIndex];
+  const rules = tier?.rules ?? draft.provider.rules ?? [];
+  const selectTier = (id: string) => {
+    setTierId(id);
+    setOpenRule(null);
+  };
   const changeDay = (nextDay: string) => {
     setDraft(
       pricingInZone(
@@ -181,10 +194,19 @@ export function PricingEditor({
   const update = (patch: Partial<Pricing>) => setDraft({ ...draft, ...patch });
   const provider = (patch: Partial<Pricing["provider"]>) =>
     update({ provider: { ...draft.provider, ...patch } });
+  const changeTier = (patch: Partial<Tier>) =>
+    provider({ identityTiers: tiers.map((item, index) => index === tierIndex ? { ...item, ...patch } : item) });
+  const moveTier = (direction: -1 | 1) => {
+    const destination = tierIndex + direction;
+    if (!tier || destination < 0 || destination >= tiers.length) return;
+    const reordered = [...tiers];
+    reordered.splice(tierIndex, 1);
+    reordered.splice(destination, 0, tier);
+    provider({ identityTiers: reordered });
+  };
+  const updateRules = (next: Rule[]) => tier ? changeTier({ rules: next }) : provider({ rules: next });
   const changeRule = (index: number, patch: Partial<Rule>) =>
-    provider({
-      rules: rules.map((r, i) => (i === index ? { ...r, ...patch } : r)),
-    });
+    updateRules(rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule));
   const openPeriod = (index: number) => {
     setOpenRule(index);
     requestAnimationFrame(() => {
@@ -196,7 +218,7 @@ export function PricingEditor({
     });
   };
   /** Returns the first reason the draft cannot be saved. */
-  const firstProblem = (): { message: string; period?: number } | null => {
+  const firstProblem = (): { message: string; period?: number; tier?: string } | null => {
     if (!draft.name.trim()) return { message: t("请填写方案名称") };
     if (draft.kind === "charge.fixed") {
       if (!draft.provider.label?.trim())
@@ -205,16 +227,20 @@ export function PricingEditor({
         return { message: t("金额不能为负数") };
       return null;
     }
-    for (let index = 0; index < rules.length; index += 1) {
-      const rule = rules[index]!;
-      if (!rule.label.trim())
-        return { message: t("请填写时段名称"), period: index };
-      if (draft.kind === "time.cap") {
-        if (!((rule.priceCap ?? 0) > 0))
-          return { message: t("封顶金额需要大于 0"), period: index };
-      } else if (rule.pricing) {
-        if (!(rule.pricing.unitMinutes > 0))
-          return { message: t("每隔分钟数需要大于 0"), period: index };
+    for (const schedule of [{ id: "", rules: draft.provider.rules ?? [] }, ...tiers]) {
+      if (schedule.id && "identityGroupIds" in schedule) {
+        if (schedule.name !== undefined && !schedule.name.trim()) return { message: t("请填写档位名称"), tier: schedule.id };
+        if (!schedule.identityGroupIds.length) return { message: t("请至少选择一个身份组"), tier: schedule.id };
+        if (draft.enabled && !schedule.rules.some(rule => rule.status !== "archived"))
+          return { message: t("每个档位需要一个启用的时段"), tier: schedule.id };
+      }
+      for (const [index, rule] of schedule.rules.entries()) {
+        const where = { period: index, tier: schedule.id };
+        if (!rule.label.trim()) return { message: t("请填写时段名称"), ...where };
+        if (draft.kind === "time.cap" && !((rule.priceCap ?? 0) > 0))
+          return { message: t("封顶金额需要大于 0"), ...where };
+        if (rule.pricing && !(rule.pricing.unitMinutes > 0))
+          return { message: t("每隔分钟数需要大于 0"), ...where };
       }
     }
     return null;
@@ -230,6 +256,7 @@ export function PricingEditor({
         if (problem) {
           // Browsers cannot focus a field in a collapsed period, so the check
           // runs here and opens the period that needs attention.
+          if (problem.tier !== undefined) selectTier(problem.tier);
           if (problem.period !== undefined) openPeriod(problem.period);
           throw new Error(problem.message);
         }
@@ -281,7 +308,7 @@ export function PricingEditor({
                       ? { id: draft.provider.id, label: draft.name, amount: 10 }
                       : { id: draft.provider.id, rules: [newRuleFor(kind)] },
                 });
-                setOpenRule(null);
+                selectTier("");
               }}
             >
               {Object.entries(kinds).map(([key, label]) => (
@@ -305,6 +332,67 @@ export function PricingEditor({
           </span>
         </label>
       </section>
+
+      {draft.kind === "time.priority" && (
+        <section className="grid gap-3 border-t border-ink/10 pt-4">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-44 flex-1">
+              <Field label="计费档位">
+                <select className={input} value={tierId} onChange={e => selectTier(e.target.value)}>
+                  <option value="">{t("普通价")}</option>
+                  {tiers.map(item => <option key={item.id} value={item.id}>{item.name === "" ? t("未命名档位") : item.name ?? item.id}</option>)}
+                </select>
+              </Field>
+            </div>
+            <button type="button" className={buttonQuiet} disabled={tiers.length >= 50 || !groups.data?.identityGroups.length} onClick={() => {
+              const id = crypto.randomUUID();
+              const recurring = (draft.provider.rules ?? []).filter(rule => rule.timeRange && !rule.dateTimeRange);
+              const copied = recurring.map(rule => ({ ...rule, id: crypto.randomUUID() }));
+              provider({ identityTiers: [...tiers, { id, name: "", identityGroupIds: [], rules: copied.length ? copied : [newRule()] }] });
+              selectTier(id);
+            }}><Plus size={16} />{t("添加身份档位")}</button>
+          </div>
+          {groups.error && <p role="alert" className="text-xs text-coral">{groups.error}</p>}
+          {groups.data?.identityGroups.length === 0 && <p className="text-xs text-ink/60">{t("请先在资产管理中创建身份组。")}</p>}
+          {tier && (
+            <div className="grid gap-3 rounded-xl border border-ink/10 p-3">
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-44 flex-1">
+                  <Field label="档位名称">
+                    <input className={input} maxLength={80} value={tier.name ?? ""} placeholder={tier.id} onChange={e => changeTier({ name: e.target.value })} />
+                  </Field>
+                </div>
+                <button type="button" className={buttonQuiet} disabled={tierIndex === 0} onClick={() => moveTier(-1)} aria-label={t("上移档位")}><ArrowUp size={16} /></button>
+                <button type="button" className={buttonQuiet} disabled={tierIndex === tiers.length - 1} onClick={() => moveTier(1)} aria-label={t("下移档位")}><ArrowDown size={16} /></button>
+                <button type="button" className={buttonQuiet} onClick={() => {
+                  provider({ identityTiers: tiers.filter(item => item.id !== tier.id) });
+                  selectTier("");
+                }} aria-label={t("删除档位")}><Trash2 size={16} /></button>
+              </div>
+              <fieldset>
+                <legend className="mb-2 text-sm font-medium">{t("身份组")}</legend>
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  {(groups.data?.identityGroups ?? []).map(group => (
+                    <label key={group.id} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={tier.identityGroupIds.includes(group.id)}
+                        onChange={e => changeTier({ identityGroupIds: e.target.checked
+                          ? [...tier.identityGroupIds, group.id] : tier.identityGroupIds.filter(id => id !== group.id) })} />
+                      {group.name}
+                    </label>
+                  ))}
+                  {groups.data && tier.identityGroupIds.filter(id => !groups.data!.identityGroups.some(group => group.id === id)).map(id => (
+                    <label key={id} className="flex items-center gap-2 text-sm text-coral">
+                      <input type="checkbox" checked onChange={() => changeTier({ identityGroupIds: tier.identityGroupIds.filter(value => value !== id) })} />
+                      {t("身份组已删除")} · {id}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <p className="text-xs text-ink/60">{t("命中任一身份组即可。多个档位按列表从上到下匹配，未命中时用普通价。")}</p>
+            </div>
+          )}
+        </section>
+      )}
 
       {draft.kind === "charge.fixed" ? (
         <section className="grid gap-3">
@@ -348,11 +436,7 @@ export function PricingEditor({
                 open={openRule === index}
                 onToggle={() => setOpenRule(openRule === index ? null : index)}
                 canRemove={rules.length > 1}
-                onRemove={() =>
-                  provider({
-                    rules: rules.filter((_, i) => i !== index),
-                  })
-                }
+                onRemove={() => updateRules(rules.filter((_, i) => i !== index))}
                 onChange={(patch) => changeRule(index, patch)}
                 weekdaysLabel={(day) => t(weekdayKey(day))}
                 t={t}
@@ -362,7 +446,7 @@ export function PricingEditor({
               type="button"
               className={`${buttonQuiet} min-h-10 justify-self-start px-2 text-sm`}
               onClick={() => {
-                provider({ rules: [...rules, newRuleFor(draft.kind)] });
+                updateRules([...rules, newRuleFor(draft.kind)]);
                 setOpenRule(rules.length);
               }}
             >
@@ -374,7 +458,7 @@ export function PricingEditor({
           {/* The day at a glance stays beside the periods; a segment opens its period. */}
           <div className="lg:sticky lg:top-0">
             <PricingRing
-              value={draft}
+              value={{ ...draft, provider: { ...draft.provider, rules, identityTiers: undefined } }}
               localDate={day}
               onDateChange={changeDay}
               title="当日预览"

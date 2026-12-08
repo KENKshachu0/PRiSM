@@ -1523,12 +1523,15 @@ async function readLiveBillingSnapshot(
   ]);
   const sessions = sessionRows.map((row) => {
     const session = toSession(row);
-    // Only billing activity flags leave the server; omit arbitrary operation metadata.
+    // Only billing inputs leave the server; omit arbitrary operation metadata.
+    const { pricingTierId, pricingTierVersionId } = session.metadata ?? {};
     session.metadata = {
       deviceOperated: Boolean(
         session.metadata?.deviceOperated || row.device_operated,
       ),
       hasDeviceActivity: Boolean(session.metadata?.hasDeviceActivity),
+      ...(pricingTierId === null || typeof pricingTierId === "string" ? { pricingTierId } : {}),
+      ...(typeof pricingTierVersionId === "string" ? { pricingTierVersionId } : {}),
     };
     return session;
   });

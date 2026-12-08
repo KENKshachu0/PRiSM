@@ -1,7 +1,8 @@
-import type { PriorityTimePricingProviderConfig, PriorityTimePricingRule, TimeCapPricingProviderConfig } from "./pricing-time";
+import type { IdentityPricingTier, PriorityTimePricingProviderConfig, PriorityTimePricingRule, TimeCapPricingProviderConfig } from "./pricing-time";
 import { createPriorityTimePricingProvider } from "./pricing-time";
 import { PrismDomainError } from "./errors";
 import { centsOf, quantizeMoney } from "./money";
+import type { Session } from "./session";
 import type { PricingProvider } from "./settlement";
 
 export type PricingConfigKind = "time.priority" | "time.cap" | "charge.fixed";
@@ -74,6 +75,24 @@ export function rulesForPricingTier(provider: PriorityTimePricingProviderConfig,
   const tier = provider.identityTiers?.find(tier => tier.id === tierId);
   if (!tier) throw new PrismDomainError("The pricing tier is missing from this plan version.", "PRICING_TIER_NOT_FOUND");
   return tier.rules;
+}
+
+/** The persisted selection. Old sessions use the plan version's default rules. */
+export function lockedPricingTierId(session: Session, config: PricingConfig): string | null {
+  const tier = session.metadata?.pricingTierId;
+  const version = session.metadata?.pricingTierVersionId;
+  if (version !== undefined && version !== config.versionId) {
+    throw new PrismDomainError("The session pricing tier belongs to a different version.", "PRICING_TIER_VERSION_MISMATCH");
+  }
+  if (tier == null) return null;
+  if (typeof tier !== "string" || config.kind !== "time.priority") {
+    throw new PrismDomainError("The session pricing tier is invalid.", "PRICING_TIER_NOT_FOUND");
+  }
+  return tier;
+}
+
+export function pricingTierName(provider: PriorityTimePricingProviderConfig, tierId: string | null): string | undefined {
+  return provider.identityTiers?.find(tier => tier.id === tierId)?.name;
 }
 
 /**
@@ -176,16 +195,45 @@ export function createPricingProviderFromConfig(config: PricingConfig): PricingP
 }
 
 export function validatePricingConfig(config: PricingConfig): void {
-  if (config.kind === "time.priority" && config.provider.identityTiers) {
+  if (config.kind !== "time.priority" && "identityTiers" in config.provider) {
+    throw new PrismDomainError("Only time plans can have pricing tiers.", "INVALID_PRICING_TIERS");
+  }
+  if (config.kind === "time.priority" && config.provider.identityTiers !== undefined) {
+    if (!Array.isArray(config.provider.identityTiers) || config.provider.identityTiers.length > 50) {
+      throw new PrismDomainError("A plan may have up to 50 pricing tiers.", "INVALID_PRICING_TIERS");
+    }
     const ids = new Set<string>();
-    for (const tier of config.provider.identityTiers) {
-      if (!tier.id.trim() || ids.has(tier.id)) {
+    for (const tier of config.provider.identityTiers as readonly IdentityPricingTier[]) {
+      if (!tier || typeof tier.id !== "string" || !tier.id.trim() || tier.id.length > 64 || ids.has(tier.id)) {
         throw new PrismDomainError("Pricing tier IDs must be non-empty and unique within a plan.", "INVALID_PRICING_TIER_ID");
       }
       ids.add(tier.id);
+      if (tier.name !== undefined && (typeof tier.name !== "string" || !tier.name.trim() || tier.name.length > 80)) {
+        throw new PrismDomainError("Pricing tier names must be 1–80 characters.", "INVALID_PRICING_TIER_NAME");
+      }
       const groups = tier.identityGroupIds;
-      if (!groups.length || groups.some(id => !id.trim()) || new Set(groups).size !== groups.length) {
+      if (!Array.isArray(groups) || !groups.length || groups.length > 50 || groups.some(id => typeof id !== "string" || !id.trim()) || new Set(groups).size !== groups.length) {
         throw new PrismDomainError("A pricing tier requires distinct identity group IDs.", "INVALID_PRICING_TIER_GROUPS");
+      }
+      const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+      if (!Array.isArray(tier.rules) || tier.rules.length > 100 || tier.rules.some((rule: PriorityTimePricingRule) =>
+        !rule?.pricing || typeof rule.id !== "string" || !rule.id || typeof rule.label !== "string" || !rule.label.trim()
+        || !Number.isSafeInteger(rule.priority) || !Number.isSafeInteger(rule.pricing.unitMinutes) || rule.pricing.unitMinutes <= 0
+        || !Number.isSafeInteger(rule.pricing.roundGraceMinutes) || rule.pricing.roundGraceMinutes < 0
+        || (!rule.timeRange && !rule.dateTimeRange)
+        || (rule.timeRange && (!clock.test(rule.timeRange.start) || !clock.test(rule.timeRange.end)))
+        || (rule.dateTimeRange && (!Number.isFinite(new Date(rule.dateTimeRange.start).getTime()) ||
+          !Number.isFinite(new Date(rule.dateTimeRange.end).getTime()) || new Date(rule.dateTimeRange.start) >= new Date(rule.dateTimeRange.end)))
+        || (rule.weekdays !== undefined && (!Array.isArray(rule.weekdays) || rule.weekdays.some((day: number) => !Number.isInteger(day) || day < 0 || day > 6)))
+        || (rule.specificDates !== undefined && (!Array.isArray(rule.specificDates) || rule.specificDates.some((day: string) =>
+          typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !validCalendarDate(day))))
+        || (rule.status !== undefined && rule.status !== "active" && rule.status !== "archived"))
+        || new Set(tier.rules.map((rule: PriorityTimePricingRule) => rule.id)).size !== tier.rules.length) {
+        throw new PrismDomainError("A pricing tier requires valid time rules.", "INVALID_PRICING_TIER_RULES");
+      }
+      for (const rule of tier.rules) {
+        assertFinitePrice(rule.pricing.unitPrice);
+        assertNonNegativePrice(rule.pricing.priceCap);
       }
       if (config.enabled && !hasActiveTimeRule(tier.rules)) {
         throw new PrismDomainError("Each tier in an enabled plan requires an active time rule.", "PRICING_TIER_REQUIRES_ACTIVE_TIME_RULE");
@@ -245,6 +293,11 @@ function createFixedChargePricingProvider(config: FixedChargePricingProviderConf
       ];
     },
   };
+}
+
+function validCalendarDate(day: string): boolean {
+  const date = new Date(day + "T00:00:00.000Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
 }
 
 function hasActiveTimeRule(rules: readonly { status?: PricingConfigStatus; timeRange?: unknown; dateTimeRange?: unknown }[]): boolean {

@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { createLiveBillingCalculator, hydrateLiveBillingSnapshot } from "@prism/application";
+import { centsOf } from "@prism/core";
+import { activityBill } from "../src/durable-objects/live-activity-billing.js";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createApp } from "../src/app.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
@@ -173,18 +176,33 @@ describe("scanning a resource", () => {
   });
 
   it("previews the player's tier rules, rejects stale prices and pins each newly opened plan", async () => {
-    const { sqlite, scan, active, call } = await fixture();
+    const { sqlite, scan, active, call, env } = await fixture();
     try {
       sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','pass','month','Monthly',1,'active')");
       sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','card','p1','pass','month',1)");
       sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','members','Members',?,?,?)",
         [JSON.stringify([{ type: "pass", code: "month" }]), NOW, NOW]);
       for (const [id, price] of [["base", 0], ["play", 1250]] as const) {
+        const url = `/api/v1/shops/shop-code/staff/pricing-configs/${id}`;
+        const current = (await call("GET", url, OWNER)).body.pricingConfig;
         const rule = { id: "member-hour", label: "Members", priority: 0, timeRange: { start: "00:00", end: "00:00" },
-          pricing: { unitMinutes: 60, unitPrice: price, roundGraceMinutes: 0, priceCap: 10000 } };
-        const tiers = [{ id: id + "-member", identityGroupIds: ["members"], rules: [rule] }];
-        sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.identityTiers',json(?)) WHERE shop_id='shop' AND id=?", [JSON.stringify(tiers), id]);
+          pricing: { unitMinutes: 30, unitPrice: price / 100, roundGraceMinutes: 0, priceCap: price / 100 } };
+        const tier = { id: id + "-member", name: "Monthly", identityGroupIds: ["members"], rules: [rule] };
+        const patch = { name: current.name, enabled: true, provider: { ...current.provider, identityTiers: [tier] } };
+        const wrong = await call("PATCH", url, OWNER, { ...patch, provider: {
+          ...patch.provider, identityTiers: [{ ...tier, identityGroupIds: ["another-shop"] }],
+        } });
+        expect(wrong.body.error.code).toBe("IDENTITY_GROUP_NOT_FOUND");
+        const saved = await call("PATCH", url, OWNER, patch);
+        expect(saved.status).toBe(200);
+        expect(saved.body.pricingConfig.provider.identityTiers).toEqual([tier]);
+        const legacy = await call("PATCH", url, OWNER, {
+          name: current.name, enabled: true, provider: current.provider,
+        });
+        expect(legacy.body.pricingConfig.provider.identityTiers).toEqual([tier]);
       }
+      const deletion = await call("DELETE", "/api/v1/shops/shop-code/staff/identity-groups/members", OWNER);
+      expect(deletion.body.error.code).toBe("IDENTITY_GROUP_IN_USE");
       const member = await scan("cabinet");
       expect(member.state.billing.preview.started.map((item: { pricingTierId: string }) => item.pricingTierId)).toEqual(["base-member", "play-member"]);
       expect(member.state.billing.rules.plans.map((item: any) => item.config.provider.rules[0].pricing.unitPrice)).toEqual([12.5, 0]);
@@ -227,6 +245,24 @@ describe("scanning a resource", () => {
         VALUES ('shop','stale-start','p1',?,'active','["special"]','unpaid','{"pricingTierVersionId":"outdated-version"}')`, [NOW]))
         .toThrow("PRICING_STATE_REVISION_MISMATCH");
       expect(active()).toHaveLength(2);
+
+      // New publications and revoked membership cannot change an unsettled visit.
+      sqlite.run("UPDATE pricing_configs SET provider_json=json_remove(provider_json,'$.identityTiers') WHERE shop_id='shop'");
+      sqlite.run("UPDATE sessions SET started_at=? WHERE shop_id='shop'", [new Date(Date.now() - 5 * 60_000).toISOString()]);
+      const root = "/api/v1/shops/shop-code/staff/players/p1";
+      const quote = await call("POST", root + "/checkout/preview", OWNER);
+      expect(quote.body.settlementPreview.total).toBe(12.5);
+      const browser = await call("GET", root + "/billing-inputs", OWNER);
+      const snapshot = hydrateLiveBillingSnapshot(browser.body.billingSnapshot);
+      expect((await createLiveBillingCalculator(snapshot).previewCheckout("p1")).settlementPreview.total).toBe(centsOf(12.5));
+      const live = await activityBill(env, "shop", "p1");
+      expect(live?.bill.amountCents).toBe(1250);
+      expect(live?.bill.planLabel).toContain("Updated（Members）");
+      sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','funds','p1','currency','paid',3000)");
+      const paid = await call("POST", root + "/checkout/confirm", OWNER, { operationId: crypto.randomUUID() });
+      expect(paid.status).toBe(200);
+      expect(paid.body.playerSettlement.total).toBe(12.5);
+      expect(active()).toEqual([]);
     } finally { sqlite.close(); }
   });
 

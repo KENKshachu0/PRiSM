@@ -15,7 +15,15 @@
 | --- | --- |
 | `GET /api/v1/shops/:shopCode/staff/identity-groups` | `{ identityGroups: [{ id, name, assets: [{ type, code }] }] }` |
 | `PUT .../identity-groups/:id` | `{ name, assets }`；名称 1–40 字且店内唯一（`409 IDENTITY_GROUP_NAME_TAKEN`），资产 1–50 个且必须存在 |
-| `DELETE .../identity-groups/:id` | 仍被某台机台的游戏引用时 `409 IDENTITY_GROUP_IN_USE`，提示引用它的资源 |
+| `DELETE .../identity-groups/:id` | 仍被游戏、现行计费档位或待生效调价计划引用时 `409 IDENTITY_GROUP_IN_USE`，提示引用来源 |
+
+## 月卡和身份计费
+
+在「资产」中创建通行证（`pass`），再用该资产创建会员身份组。到「玩家 → 发放资产」为玩家发放通行证，默认一份、有效 30 天，也可选择指定到期时间或永久。到期时间属于每位玩家的持有记录。按天计算时一天为 24 小时，指定到期时间用浏览器时区。
+
+续期优先延长仍生效且到期最晚的通行证。只有过期持有时从现在计，未持有时新发一份。已生效的永久通行证保持永久，未来才生效的通行证不参与本次续期。身份资格随持有记录到期自动失效。
+
+在按时计费方案中添加会员档位，选择会员身份组并设置时段收费。会员是否有效在开场时判断，本场价格随版本和档位锁定。配置与计费细节见[方案内身份档位](pricing-sessions.md#方案内身份档位与开场确认)。
 
 ## 游戏配置
 

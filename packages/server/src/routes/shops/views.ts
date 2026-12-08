@@ -676,12 +676,12 @@ export function toStaffUserManagementView(
 export function toBillingChangeView(result: {
   changed: boolean;
   created?: boolean;
-  started: readonly { planName: string; pricingTierId?: string | null }[];
-  stopped: readonly { planName: string; pricingTierId?: string | null }[];
-  kept: readonly { planName: string; pricingTierId?: string | null }[];
+  started: readonly { planName: string; pricingTierName?: string; pricingTierId?: string | null }[];
+  stopped: readonly { planName: string; pricingTierName?: string; pricingTierId?: string | null }[];
+  kept: readonly { planName: string; pricingTierName?: string; pricingTierId?: string | null }[];
 }): Record<string, unknown> {
   const pricingTiers = [...result.started, ...result.kept].flatMap(item =>
-    item.pricingTierId === undefined ? [] : [{ planName: item.planName, pricingTierId: item.pricingTierId }]);
+    item.pricingTierId === undefined ? [] : [{ planName: item.planName, pricingTierId: item.pricingTierId, pricingTierName: item.pricingTierName }]);
   return {
     ...(pricingTiers.length ? { pricingTiers } : {}),
     changed: result.changed,

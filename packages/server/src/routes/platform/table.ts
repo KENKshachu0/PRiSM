@@ -164,7 +164,7 @@ export async function previewTable(c: C, machine: ScannedResource, playerId: str
     const change = items.find(i => i.planId === planId);
     return {
       planId, planName: change?.planName ?? planId, reason: change?.reason ?? "kept",
-      ...(change?.pricingTierId !== undefined ? { pricingTierId: change.pricingTierId } : {}),
+      ...(change?.pricingTierId !== undefined ? { pricingTierId: change.pricingTierId, pricingTierName: change.pricingTierName } : {}),
       sessionId: session.id, startedAt: session.startedAt,
     };
   };

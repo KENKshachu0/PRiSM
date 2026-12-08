@@ -65,6 +65,11 @@ export function describeItem(item: PricingChangeItem, names: Names, t: Translate
     case "plan-enabled": return t("启用方案「{name}」", { name: item.name });
     case "plan-disabled": return t("停用方案「{name}」", { name: item.name });
     case "plan-renamed": return t("方案「{from}」改名为「{to}」", { from: item.from, to: item.to });
+    case "tier-added": return t("「{name}」新增档位「{tier}」", item);
+    case "tier-removed": return t("「{name}」删除档位「{tier}」", item);
+    case "tier-renamed": return t("「{name}」档位改名为「{tier}」", item);
+    case "tier-groups-changed": return t("「{name}」档位「{tier}」的身份组有变更", item);
+    case "tiers-reordered": return t("「{name}」档位匹配顺序改为 {order}", { name: item.name, order: item.order.join(" → ") });
     case "period-added": return t("「{name}」新增时段「{period}」", { name: item.name, period: item.period });
     case "period-removed": return t("「{name}」删除时段「{period}」", { name: item.name, period: item.period });
     case "amount-changed":
@@ -231,6 +236,12 @@ function ChangeItemRow({ item, names }: { item: PricingChangeItem; names: Names 
           <span className="rounded-md bg-ink/[0.06] px-1.5 py-0.5 text-xs text-ink/80">{item.period}</span>
         </span>
       );
+    case "tier-added":
+    case "tier-removed":
+    case "tier-renamed":
+    case "tier-groups-changed":
+    case "tiers-reordered":
+      return <span className="text-sm">{describeItem(item, names, t)}</span>;
     case "period-removed":
       return (
         <span className="flex flex-wrap items-center gap-1.5">

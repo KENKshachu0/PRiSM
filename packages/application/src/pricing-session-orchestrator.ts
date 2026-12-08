@@ -20,6 +20,7 @@ import {
   PrismDomainError,
   isStartablePricingKind,
   relationsOf,
+  pricingTierName,
   rulesForPricingTier,
   selectPricingTierId,
   satisfiesPricingRelations,
@@ -41,6 +42,7 @@ export type PricingSessionTransitionItem = {
   planId: string;
   planName: string;
   pricingTierId?: string | null;
+  pricingTierName?: string;
   sessionId?: string;
   startedAt?: Date;
   /** `requested`, `required-by-<plan>`, `conflicts-with-target`, `requires-target`, `kept` */
@@ -234,7 +236,7 @@ export function createPricingSessionOrchestrator(
       return {
         planId,
         planName: config?.name ?? planId,
-        ...(config?.kind === "time.priority" && config.provider.identityTiers?.length ? { pricingTierId: tier } : {}),
+        ...(config?.kind === "time.priority" && config.provider.identityTiers?.length ? { pricingTierId: tier, pricingTierName: pricingTierName(config.provider, tier) } : {}),
         reason: input.plan.reasonByPlanId[planId] ?? "kept",
         ...(session ? { sessionId: session.id, startedAt: session.startedAt } : {}),
       };

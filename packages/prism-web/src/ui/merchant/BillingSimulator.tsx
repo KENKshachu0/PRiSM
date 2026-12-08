@@ -11,6 +11,7 @@ type DraftSession = {
   startedAt: string;
   endedAt: string;
   pricingConfigId: string;
+  pricingTierId: string;
 };
 
 type SimulatedBill = {
@@ -26,6 +27,7 @@ const blankSession = (): DraftSession => ({
   startedAt: "",
   endedAt: "",
   pricingConfigId: "",
+  pricingTierId: "",
 });
 
 function toInstant(value: string, timeZone: string): string {
@@ -86,6 +88,7 @@ export function BillingSimulator({
           startedAt: toInstant(row.startedAt, zone),
           endedAt: toInstant(row.endedAt, zone),
           pricingConfigId: row.pricingConfigId,
+          ...(row.pricingTierId ? { pricingTierId: row.pricingTierId } : {}),
         })),
         ...(useProvidedConfigs
           ? {
@@ -130,34 +133,47 @@ export function BillingSimulator({
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
       <div className="grid gap-4 rounded-xl border border-ink/10 bg-panel p-4">
       <form className="grid gap-4" onSubmit={simulate}>
-        {sessions.map((session, index) => (
-          <fieldset key={session.id} className="grid gap-3 rounded-xl border border-ink/10 p-4">
-            <legend className="px-1 text-sm font-semibold">Session {index + 1}</legend>
-            <div className="grid gap-3">
-              <Field label="开启时间">
-                <input className={input} type="datetime-local" step="60" required
-                  value={session.startedAt}
-                  onChange={event => changeSessions(sessions.map(row => row.id === session.id ? { ...row, startedAt: event.target.value } : row))} />
-              </Field>
-              <Field label="关闭时间">
-                <input className={input} type="datetime-local" step="60" required
-                  value={session.endedAt}
-                  onChange={event => changeSessions(sessions.map(row => row.id === session.id ? { ...row, endedAt: event.target.value } : row))} />
-              </Field>
-              <Field label="计费方案">
-                <select className={input} required value={session.pricingConfigId}
-                  onChange={event => changeSessions(sessions.map(row => row.id === session.id ? { ...row, pricingConfigId: event.target.value } : row))}>
-                  <option value="">{t("选择方案")}</option>
-                  {plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
-                </select>
-              </Field>
-            </div>
-            {sessions.length > 1 && <button type="button" className={button + " justify-self-end"}
-              onClick={() => changeSessions(sessions.filter(row => row.id !== session.id))}>
-              {t("移除 Session")}
-            </button>}
-          </fieldset>
-        ))}
+        {sessions.map((session, index) => {
+          const tiers = plans.find(plan => plan.id === session.pricingConfigId)?.provider.identityTiers;
+          return (
+            <fieldset key={session.id} className="grid gap-3 rounded-xl border border-ink/10 p-4">
+              <legend className="px-1 text-sm font-semibold">Session {index + 1}</legend>
+              <div className="grid gap-3">
+                <Field label="开启时间">
+                  <input className={input} type="datetime-local" step="60" required
+                    value={session.startedAt}
+                    onChange={event => changeSessions(sessions.map(row => row.id === session.id ? { ...row, startedAt: event.target.value } : row))} />
+                </Field>
+                <Field label="关闭时间">
+                  <input className={input} type="datetime-local" step="60" required
+                    value={session.endedAt}
+                    onChange={event => changeSessions(sessions.map(row => row.id === session.id ? { ...row, endedAt: event.target.value } : row))} />
+                </Field>
+                <Field label="计费方案">
+                  <select className={input} required value={session.pricingConfigId}
+                    onChange={event => changeSessions(sessions.map(row => row.id === session.id ? { ...row, pricingConfigId: event.target.value, pricingTierId: "" } : row))}>
+                    <option value="">{t("选择方案")}</option>
+                    {plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
+                  </select>
+                </Field>
+                {!!tiers?.length && (
+                  <Field label="计费档位">
+                    <select className={input} value={session.pricingTierId}
+                      onChange={event => changeSessions(sessions.map(row => row.id === session.id
+                        ? { ...row, pricingTierId: event.target.value } : row))}>
+                      <option value="">{t("普通价")}</option>
+                      {tiers.map(tier => <option key={tier.id} value={tier.id}>{tier.name ?? tier.id}</option>)}
+                    </select>
+                  </Field>
+                )}
+              </div>
+              {sessions.length > 1 && <button type="button" className={button + " justify-self-end"}
+                onClick={() => changeSessions(sessions.filter(row => row.id !== session.id))}>
+                {t("移除 Session")}
+              </button>}
+            </fieldset>
+          );
+        })}
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" className={button} disabled={sessions.length >= 30}
             onClick={() => changeSessions([...sessions, blankSession()])}>

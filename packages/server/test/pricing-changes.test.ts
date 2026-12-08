@@ -135,6 +135,44 @@ describe("price list history", () => {
     } finally { sqlite.close(); }
   });
 
+  it("preserves tier prices through a scheduled change, history and restore", async () => {
+    const { sqlite, call, editable, timePasses } = await fixture();
+    try {
+      sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','monthly','Monthly','[]',?,?)", [NOW, NOW]);
+      const base = await editable("base");
+      const withTier = (price: number) => ({
+        ...base,
+        provider: { ...base.provider, identityTiers: [{
+          id: "monthly", name: "Monthly", identityGroupIds: ["monthly"],
+          rules: withPrice(base, price).provider.rules,
+        }] },
+      });
+      const schedule = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [withTier(6)] });
+      expect(schedule.status).toBe(201);
+      expect((await editable("base")).provider.identityTiers).toBeUndefined();
+      const blocked = await call("DELETE", "/api/v1/shops/shop-code/staff/identity-groups/monthly");
+      expect(blocked.body.error.code).toBe("IDENTITY_GROUP_IN_USE");
+      timePasses();
+      const history = await call("GET", `${BASE}/changes`);
+      const earlier = history.body.applied.find((entry: { id: string }) => entry.id === schedule.body.id);
+      expect(earlier.items).toContainEqual({ kind: "tier-added", planId: "base", name: base.name, tier: "Monthly" });
+      expect((await editable("base")).provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(6);
+      expect((await call("PATCH", `${BASE}/base`, withTier(4))).status).toBe(200);
+      const changed = await call("GET", `${BASE}/changes`);
+      expect(changed.body.applied[0].items).toContainEqual(expect.objectContaining({
+        kind: "period-changed", name: `${base.name} · Monthly`,
+        fields: [{ field: "unitPrice", from: 6, to: 4 }],
+      }));
+      const draft = await call("GET", `${BASE}/changes/${schedule.body.id}/restore-draft`);
+      const restored = await call("POST", `${BASE}/changes`, {
+        effectiveAt: null, plans: draft.body.snapshot.configs, bindings: draft.body.snapshot.bindings,
+        restoredFrom: schedule.body.id,
+      });
+      expect(restored.body.status).toBe("applied");
+      expect((await editable("base")).provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(6);
+    } finally { sqlite.close(); }
+  });
+
   it("refuses to give a period an absolute start and end", async () => {
     const { sqlite, call, editable } = await fixture();
     try {

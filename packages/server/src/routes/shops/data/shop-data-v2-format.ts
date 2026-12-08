@@ -309,7 +309,7 @@ const v2BusinessTables = [
   "checkout_report_states",
 ] as const;
 export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable | "cashier_payments";
-/** The tables the current format (v13) carries; export writes exactly these. */
+/** The tables the current format (v14) carries; export writes exactly these. */
 export const currentTablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? fullBusinessTables : fullConfigurationTables;
 const v7TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
@@ -407,7 +407,7 @@ v3Schemas.device_events = v5Events;
 const v2Schemas = buildSchemas([...v2BusinessTables, "cashier_payments"], [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema]);
 v2Schemas.player_checkouts = v11PlayerCheckouts;
 
-export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
+export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
 export function schemasFor(version: FormatVersion): Record<FullTable, TableSchema> {
   return version >= 12
     ? schemas
@@ -452,7 +452,7 @@ export function importColumns(table: FullTable, version: FormatVersion): string[
 export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13), z.literal(14)]),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -500,7 +500,7 @@ export function fullTables(header: FullHeader): readonly FullTable[] {
   }
   return tables;
 }
-export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 13): string[] {
+export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 14): string[] {
   const errors: string[] = [],
     schema = schemasFor(version)[table];
   const columns = schema.columns

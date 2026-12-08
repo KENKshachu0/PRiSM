@@ -41,6 +41,7 @@ export type CapProgress = {
 export async function capProgressAt(input: {
   configs: readonly PricingConfig[];
   planIds: readonly string[];
+  tierIds?: ReadonlyMap<string, string | null | undefined>;
   timeZone: string;
   playerId: string | null;
   at: Date;
@@ -56,7 +57,7 @@ export async function capProgressAt(input: {
   const wanted = new Set(input.planIds);
   const planWindows = input.configs.flatMap((config) => {
     if (config.kind !== "time.priority" || !wanted.has(config.id)) return [];
-    const versioned = historyVersionedConfig(config) as typeof config;
+    const versioned = historyVersionedConfig(config, input.tierIds?.get(config.id)) as typeof config;
     const window = priorityTimePricingWindowAt({
       config: { ...versioned.provider, timeZone: versioned.provider.timeZone ?? input.timeZone, pricingConfigId: config.id },
       at: input.at,

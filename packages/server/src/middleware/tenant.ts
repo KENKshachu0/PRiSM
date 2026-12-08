@@ -1,4 +1,4 @@
-import { playerIdentityGroupIds } from "../resources/identity-groups.js";
+import { assertPricingIdentityGroups, playerIdentityGroupIds } from "../resources/identity-groups.js";
 import type { Context, MiddlewareHandler } from "hono";
 import {
   createD1Executor,
@@ -260,7 +260,7 @@ export function createShopDependencies(input: {
     startPlaceholder: (command) => startPlaceholder(command),
     withPlayerLock: (playerId, action) =>
       withOperationLease({ repository: repos.operationLocks, scope: PLAYER_BILLING_LOCK_SCOPE, resourceId: playerId, id, now }, action),
-    capProgress: async ({ playerId, configs, planIds }) => {
+    capProgress: async ({ playerId, configs, planIds, tierIds }) => {
       // An unsettled bill has charged into the current windows already.
       const unsettled = playerId
         ? (await repos.sessions.findActiveByPlayerId(playerId)).length > 0
@@ -270,6 +270,7 @@ export function createShopDependencies(input: {
       return capProgressAt({
         configs,
         planIds,
+        tierIds,
         timeZone: input.shop.time_zone || "UTC",
         playerId,
         at: now(),
@@ -488,6 +489,7 @@ export function createShopDependencies(input: {
   const staffPricingCommands = createStaffPricingService({
     pricingConfigs: repos.pricingConfigs,
     events: repos.events,
+    validateIdentityGroups: config => assertPricingIdentityGroups(input.db, shopId, [config]),
     planUsers: async (planId) => [
       ...(await resourcePlanUsers(input.db, shopId, planId)),
       ...(await pendingPlanUsers(input.db, shopId, planId, input.shop.time_zone || "UTC")),

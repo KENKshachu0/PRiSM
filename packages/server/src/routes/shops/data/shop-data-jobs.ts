@@ -135,9 +135,12 @@ async function stage(
   if (table === "pricing_configs" || table === "pricing_config_versions")
     for (const row of input.rows) {
       try {
-        validatePricingConfig(
-          toPricingConfig({ ...row, id: row.id ?? row.config_id } as unknown as PricingConfigRow),
-        );
+        const config = toPricingConfig({ ...row, id: row.id ?? row.config_id } as unknown as PricingConfigRow);
+        validatePricingConfig(config);
+        if (config.kind === "time.priority" && config.provider.identityTiers?.length) {
+          if (header.version < 14) errors.push("身份计费档位需要 v14 备份");
+          if (config.provider.timeZone !== "UTC") errors.push("身份计费档位必须使用 UTC");
+        }
         if (
           table === "pricing_configs" &&
           row.kind !== "charge.fixed" &&
@@ -244,6 +247,24 @@ async function previewJob(
     ).bind(shop.id, job.id).all<{ name: string }>();
     for (const row of taken.results) errors.push(`目标店铺已有同名身份组「${row.name}」，请先改名或删除后再导入`);
   }
+  if (header.version >= 14) {
+    const missingGroup = await (c.env.DB as LegacyD1Database).prepare(`WITH plans(provider) AS (
+      SELECT json_extract(r.payload_json,'$.provider_json') FROM shop_data_rows r
+      WHERE r.job_id=?1 AND r.table_name='pricing_configs' AND json_extract(r.payload_json,'$.status')<>'archived'
+      UNION ALL
+      SELECT json_extract(plan.value,'$.provider_json') FROM shop_data_rows r
+      JOIN json_each(json_extract(r.payload_json,'$.target_json'),'$.configs') plan
+      WHERE r.job_id=?1 AND r.table_name='pricing_changes' AND json_extract(r.payload_json,'$.status')='pending'
+        AND json_extract(plan.value,'$.status')<>'archived'
+    )
+    SELECT 1 FROM plans JOIN json_each(plans.provider,'$.identityTiers') tier
+    JOIN json_each(tier.value,'$.identityGroupIds') member
+    WHERE NOT EXISTS (SELECT 1 FROM shop_data_keys k WHERE k.job_id=?1 AND k.table_name='identity_groups'
+      AND k.key_kind=0 AND k.key_json=json_array(member.value))
+      AND NOT (?2=1 AND EXISTS (SELECT 1 FROM identity_groups g WHERE g.shop_id=?3 AND g.id=member.value))
+    LIMIT 1`).bind(job.id, +(header.scope === "configuration"), shop.id).first();
+    if (missingGroup) errors.push("计费档位引用的身份组不存在");
+  }
   // Indexed staged keys validate relationships without loading the backup into Worker memory.
   const checks: string[] = [],
     messages: string[] = [];
@@ -292,6 +313,28 @@ async function previewJob(
     ]);
     if (result[0]!.results.length) errors.push("计费发布版本引用了不存在的规则版本");
     if (result[1]!.results.length) errors.push("未结会话缺少计费版本绑定");
+    if (header.version >= 14) {
+      const invalidTier = await (c.env.DB as LegacyD1Database).prepare(`WITH pinned AS (
+        SELECT json_extract(s.payload_json,'$.id') id,
+          json_extract(json_extract(s.payload_json,'$.pricing_config_ids_json'),'$[0]') plan,
+          json_extract(json_extract(s.payload_json,'$.metadata_json'),'$.pricingTierVersionId') version,
+          json_extract(json_extract(s.payload_json,'$.metadata_json'),'$.pricingTierId') tier
+        FROM shop_data_rows s WHERE s.job_id=?1 AND s.table_name='sessions'
+      )
+      SELECT 1 FROM pinned p WHERE (p.version IS NOT NULL OR p.tier IS NOT NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM shop_data_rows b
+        JOIN shop_data_rows r ON r.job_id=?1 AND r.table_name='pricing_releases'
+          AND json_extract(r.payload_json,'$.id')=json_extract(b.payload_json,'$.release_id')
+        JOIN json_each(json_extract(r.payload_json,'$.version_ids_json')) publication
+        JOIN shop_data_rows v ON v.job_id=?1 AND v.table_name='pricing_config_versions' AND json_extract(v.payload_json,'$.version_id')=publication.value
+        WHERE b.job_id=?1 AND b.table_name='session_pricing_releases' AND json_extract(b.payload_json,'$.session_id')=p.id
+          AND json_extract(v.payload_json,'$.config_id')=p.plan AND (p.version IS NULL OR publication.value=p.version)
+          AND (p.tier IS NULL OR EXISTS (SELECT 1 FROM json_each(json_extract(v.payload_json,'$.provider_json'),'$.identityTiers') tier
+            WHERE json_extract(tier.value,'$.id')=p.tier))
+      ) LIMIT 1`).bind(job.id).first();
+      if (invalidTier) errors.push("会话的计费档位与锁定版本不符");
+    }
   }
   const configRows = (
     await (c.env.DB as LegacyD1Database).prepare(

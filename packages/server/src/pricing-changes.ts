@@ -22,6 +22,7 @@ import { currentOrigin, fromOrigin } from "./events/event-origin.js";
 import { shopRepositories } from "./events/shop-repositories.js";
 import { writableStaffOfAccount } from "./middleware/auth.js";
 import { liveSeatsSql } from "./resources/capabilities/table-occupancy.js";
+import { assertPricingIdentityGroups } from "./resources/identity-groups.js";
 import { logger } from "./log.js";
 
 /**
@@ -369,7 +370,9 @@ export async function syncDirectEdit(
     const next = { configs: [...synced.configs.values()], bindings: synced.bindings };
     let kept = next;
     try {
-      validatePricingSnapshot(overlayPricingSnapshot(base, next));
+      const projected = overlayPricingSnapshot(base, next);
+      validatePricingSnapshot(projected);
+      await assertPricingIdentityGroups(db, shopId, projected.configs);
     } catch {
       kept = target;
       conflict.plans = [...new Set([...conflict.plans, ...changedPlans.filter((config) => plans.has(config.id)).map((config) => config.name)])];
@@ -468,6 +471,7 @@ export async function savePricingChange(
     },
   }) as CurrentSnapshot;
   validatePricingSnapshot(target);
+  await assertPricingIdentityGroups(db, shopId, target.configs);
   // Later versions are built on this one: what they left as it was follows
   // this change, what they changed themselves stays theirs and is reported.
   const carried = new Map<string, CurrentSnapshot>();
@@ -482,6 +486,7 @@ export async function savePricingChange(
     chain = overlayPricingSnapshot(chain, next);
     try {
       validatePricingSnapshot(chain);
+      await assertPricingIdentityGroups(db, shopId, chain.configs);
     } catch (error) {
       throw new PrismDomainError(
         `这样保存后，${formatLocal(later.effective_at!, input.timeZone ?? "UTC")} 的调价计划会无法生效：${(error as Error).message}`,
@@ -672,6 +677,7 @@ async function applyChange(
   };
   try {
     validatePricingSnapshot(snapshot);
+    await assertPricingIdentityGroups(db, shopId, snapshot.configs);
   } catch (error) {
     const code = error instanceof PrismDomainError ? error.code : "PRICING_CHANGE_INVALID";
     log.warn("scheduled change could not apply", { shopId, changeId: row.id, code, error });

@@ -531,6 +531,7 @@ export function AssetsPage() {
                       [
                         ["currency", "余额", "玩家充值得到的钱，结账时扣除"],
                         ["coupon", "优惠券", "券或次数，可关联优惠在结账时抵扣"],
+                        ["pass", "通行证", "月卡等身份凭证，发放时设置个人有效期"],
                       ] as const
                     ).map(([value, label, hint]) => (
                       <label
@@ -602,6 +603,9 @@ export function AssetsPage() {
                   defaultChecked={editing.stackable}
                 />
               </label>
+              {editing.type === "pass" && (
+                <p className="text-sm leading-relaxed text-ink/60">{t("通行证可用于身份组匹配。有效期在「玩家 → 发放资产」中按玩家设置，不要通过资产定义的到期时间统一限制所有人的月卡。")}</p>
+              )}
             </section>
           </ActionForm>
         </Modal>

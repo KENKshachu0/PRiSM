@@ -2,6 +2,7 @@ import {
   createPricingProviderFromConfig,
   isApiInstant,
   previewSessionSettlement,
+  rulesForPricingTier,
   PrismDomainError,
   yuanOf,
   type BillTimeline,
@@ -17,6 +18,7 @@ export type BillingSimulationSession = {
   startedAt: string;
   endedAt: string;
   pricingConfigId: string;
+  pricingTierId?: string | null;
 };
 
 export type BillingSimulationResult = {
@@ -55,7 +57,12 @@ export async function simulateBilling(input: {
     if (!plan) {
       throw new PrismDomainError("计费方案不存在、已禁用或属于全局封顶。", "INVALID_SIMULATION_PLAN");
     }
-    return { index, startedAt, endedAt, plan };
+    if (row.pricingTierId && plan.kind !== "time.priority")
+      throw new PrismDomainError("只有按时计费方案可以选择计费档位。", "INVALID_PRICING_TIERS");
+    const effective = plan.kind === "time.priority" ? {
+      ...plan, provider: { ...plan.provider, rules: rulesForPricingTier(plan.provider, row.pricingTierId ?? null), paidHistory: {} },
+    } : plan;
+    return { index, startedAt, endedAt, plan: effective };
   });
   const admission = new Date(Math.min(...rows.map(row => row.startedAt.getTime())));
   const departure = new Date(Math.max(...rows.map(row => row.endedAt.getTime())));
@@ -85,9 +92,7 @@ export async function simulateBilling(input: {
     // across all their charge items. Keep that ordering and rounding behavior.
     const preview = await previewSessionSettlement({
       session,
-      pricingProviders: [createPricingProviderFromConfig(row.plan.kind === "time.priority"
-        ? { ...row.plan, provider: { ...row.plan.provider, paidHistory: {} } }
-        : row.plan)],
+      pricingProviders: [createPricingProviderFromConfig(row.plan)],
       assetHoldings: [],
       now: departure,
     });

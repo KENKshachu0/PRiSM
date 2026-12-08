@@ -99,7 +99,7 @@ export function createResourceBilling(dependencies: {
   /** Runs under the player's billing lock, so the target is resolved against the state it changes. */
   withPlayerLock<T>(playerId: string, action: () => Promise<T>): Promise<T>;
   /** The caps over some plans of the player's release, counting what was charged in their windows so far. */
-  capProgress?(input: { playerId: string | null; configs: readonly PricingConfig[]; planIds: readonly string[] }): Promise<CapProgress>;
+  capProgress?(input: { playerId: string | null; configs: readonly PricingConfig[]; planIds: readonly string[]; tierIds: ReadonlyMap<string, string | null | undefined> }): Promise<CapProgress>;
   now: () => Date;
 }): ResourceBilling {
   const unpriced = async (playerId: string) =>
@@ -237,7 +237,7 @@ export function createResourceBilling(dependencies: {
       });
       const byId = new Map(effective.map(config => [config.id, config]));
       const caps = input.withCaps && dependencies.capProgress
-        ? await dependencies.capProgress({ playerId: input.playerId || null, configs: effective, planIds: closure })
+        ? await dependencies.capProgress({ playerId: input.playerId || null, configs: catalog, planIds: closure, tierIds: selections })
         : undefined;
       return {
         source,

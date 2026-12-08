@@ -1,6 +1,8 @@
 import {
   collectPriorityTimePricingHistoryLookupKeys,
   createPricingProviderFromConfig,
+  lockedPricingTierId,
+  rulesForPricingTier,
   PrismDomainError,
   type PricingConfig,
   type PricingProvider,
@@ -21,7 +23,6 @@ export function createVersionedPricingResolvers(input: {
 > {
   const fallbackPricingProviders = input.fallbackPricingProviders ?? [];
   const pluginPricingProviders = input.pluginPricingProviders ?? [];
-  const versioned = historyVersionedConfig;
   return {
     async pricingProviderResolver(context) {
       const pinned = await input.sessionPricing(context.session);
@@ -33,7 +34,7 @@ export function createVersionedPricingResolvers(input: {
           : allConfigs
       )
         .filter((config) => config.kind !== "time.cap")
-        .map(versioned);
+        .map(config => historyVersionedConfig(config, lockedPricingTierId(context.session, config)));
 
       if (configs.length === 0)
         return [...fallbackPricingProviders, ...pluginPricingProviders];
@@ -79,7 +80,18 @@ export function createVersionedPricingResolvers(input: {
 }
 
 /** A plan as its spending history is keyed: the provider ID of the version that recorded it. */
-export function historyVersionedConfig(config: PricingConfig): PricingConfig {
+export function historyVersionedConfig(config: PricingConfig, tierId: string | null = null): PricingConfig {
+  if (config.kind === "time.priority" && tierId !== null) {
+    const versioned = historyVersionedConfig(config) as typeof config;
+    return {
+      ...versioned,
+      provider: {
+        ...versioned.provider,
+        id: JSON.stringify([versioned.provider.id, tierId]),
+        rules: rulesForPricingTier(config.provider, tierId),
+      },
+    };
+  }
   if (config.kind === "time.priority" && config.provider.historyProviderId) {
     return {
       ...config,

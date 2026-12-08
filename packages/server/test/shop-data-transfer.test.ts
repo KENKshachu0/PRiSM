@@ -128,7 +128,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(13);
+    expect(current.version).toBe(14);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -196,7 +196,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -233,7 +233,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -399,7 +399,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -571,7 +571,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -581,6 +581,34 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     expect(JSON.parse(restored.config_json)).toEqual(host);
     expect(to.sqlite.query("SELECT entry_owned FROM table_seats WHERE shop_id='destination'").get()).toEqual({entry_owned:1});
     from.sqlite.close();to.sqlite.close();
+  });
+
+  it("restores pricing tiers and the version and tier pinned by an unpaid session", async () => {
+    const from = await transferFixture(), to = await transferFixture();
+    const now = new Date().toISOString();
+    try {
+      from.sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','player','active',?)", [now]);
+      from.sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','members','Members','[]',?,?)", [now, now]);
+      const rule = { id: "hour", label: "All day", priority: 0, timeRange: { start: "00:00", end: "00:00" },
+        pricing: { unitMinutes: 60, unitPrice: 1200, roundGraceMinutes: 0, priceCap: 0 } };
+      const tiers = [{ id: "member", name: "Monthly", identityGroupIds: ["members"], rules: [rule] }];
+      const provider = { id: "time", timeZone: "UTC", rules: [rule], identityTiers: tiers };
+      from.sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
+        VALUES ('source','plan','time.priority','Play',1,'active',?,?,?)`, [JSON.stringify(provider), now, now]);
+      const version = rowsOf(from.sqlite, "pricing_config_versions", "source")[0]!.version_id;
+      const metadata = JSON.stringify({ pricingTierId: "member", pricingTierVersionId: version });
+      from.sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status,metadata_json)
+        VALUES ('source','visit','player',?,'active','["plan"]','unpaid',?)`, [now, metadata]);
+      const backup = await exportBackup(from.app, from.env, from.headers);
+      await restore(to.app, to.env, to.headers, "destination", backup);
+      const copied = rowsOf(to.sqlite, "pricing_configs", "destination")[0]!;
+      expect(JSON.parse(String(copied.provider_json)).identityTiers).toEqual(tiers);
+      expect(JSON.parse(String(rowsOf(to.sqlite, "sessions", "destination")[0]!.metadata_json))).toEqual(JSON.parse(metadata));
+      expect(rowsOf(to.sqlite, "session_pricing_releases", "destination")).toEqual(rowsOf(from.sqlite, "session_pricing_releases", "source"));
+    } finally {
+      from.sqlite.close();
+      to.sqlite.close();
+    }
   });
 
   it("gives nodes copied beside their source shop channels of their own and no tokens",async()=>{

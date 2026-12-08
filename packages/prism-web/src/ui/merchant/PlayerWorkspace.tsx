@@ -36,6 +36,7 @@ import {
   type Roster,
 } from "./shared";
 import { useLiveBilling } from "./use-live-billing";
+import { assetGrantPayload, type AssetGrantInput } from "./asset-grant";
 
 type EntryPlan = {
   id: string;
@@ -1106,6 +1107,9 @@ function PlayerPanel({
   const [overrideTotal, setOverrideTotal] = useState("");
   const [rechargeAmount, setRechargeAmount] = useState("");
   const [walletDirection, setWalletDirection] = useState<"plus" | "minus">("plus");
+  const [grantAsset, setGrantAsset] = useState<string | null>(null);
+  const [grantOperation, setGrantOperation] = useState<AssetGrantInput["operation"]>("grant");
+  const [grantValidity, setGrantValidity] = useState<AssetGrantInput["validity"] | null>(null);
   const [ledgerOffset, setLedgerOffset] = useState(0);
   const quoteRequest = useRef<AbortController | null>(null);
   const checkoutsReload = useRef(() => {});
@@ -1154,6 +1158,9 @@ function PlayerPanel({
   const activeDefinitions = (definitions.data?.assetDefinitions ?? []).filter(
     (a) => a.status !== "archived",
   );
+  const selectedGrantAsset = grantAsset ?? (activeDefinitions[0] ? `${activeDefinitions[0].type}|${activeDefinitions[0].code}` : "");
+  const grantIsPass = selectedGrantAsset.split("|")[0] === "pass";
+  const effectiveGrantValidity = grantValidity ?? (grantIsPass ? "days" : "permanent");
   const currencyDefinitions = activeDefinitions.filter((a) => a.type === "currency");
   const entryPlans = (plans.data?.pricingConfigs ?? []).filter(
     (p) => p.enabled && p.status !== "archived" && p.kind !== "time.cap",
@@ -1199,6 +1206,11 @@ function PlayerPanel({
 
   const toggleInlineAction = (next: "wallet" | "entry" | "grant") => {
     setError("");
+    if (next === "grant" && action !== "grant") {
+      setGrantAsset(null);
+      setGrantOperation("grant");
+      setGrantValidity(null);
+    }
     setAction((cur) => (cur === next ? null : next));
   };
 
@@ -1422,27 +1434,31 @@ function PlayerPanel({
             {action === "grant" && (
               <ActionForm
                 done={done}
-                label="确认发放"
+                label={grantIsPass && grantOperation === "renew" ? "确认续期" : "确认发放"}
                 submit={(f) => {
-                  const [assetType, assetCode] = String(f.get("asset")).split("|");
+                  const [assetType, assetCode] = selectedGrantAsset.split("|");
+                  let grant: ReturnType<typeof assetGrantPayload>;
+                  try {
+                    grant = assetGrantPayload({
+                      assetType, assetCode,
+                      amount: grantIsPass ? 1 : Number(f.get("amount")),
+                      operation: grantIsPass ? grantOperation : "grant",
+                      validity: effectiveGrantValidity,
+                      days: Number(f.get("validityDays")),
+                      expiresAtLocal: String(f.get("expiresAtLocal") ?? ""),
+                    });
+                  } catch (error) {
+                    throw new Error(t(error instanceof Error ? error.message : "操作失败"));
+                  }
                   return request(`${base}/assets/grants`, "POST", {
-                    reason: f.get("reason"),
-                    grants: [
-                      {
-                        assetType,
-                        assetCode,
-                        amount: Number(f.get("amount")),
-                        mergeStrategy: "stack",
-                        activeAt: null,
-                        expiresAt: null,
-                      },
-                    ],
+                    reason: f.get("reason"), grants: [grant],
                   });
                 }}
               >
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="资产">
-                    <select name="asset" className={input} required>
+                    <select name="asset" className={input} required value={selectedGrantAsset}
+                      onChange={(e) => { setGrantAsset(e.target.value); setGrantValidity(null); setGrantOperation("grant"); }}>
                       {activeDefinitions.map((a) => (
                         <option
                           key={`${a.type}:${a.code}`}
@@ -1456,15 +1472,45 @@ function PlayerPanel({
                   <Field label="数量">
                     <input
                       className={input}
+                      key={grantIsPass ? "pass" : "other"}
                       type="number"
                       name="amount"
-                      min="0.01"
-                      step="0.01"
+                      min={grantIsPass ? "1" : "0.01"}
+                      max={grantIsPass ? "1" : undefined}
+                      step={grantIsPass ? "1" : "0.01"}
+                      readOnly={grantIsPass}
                       required
                       defaultValue="1"
                     />
                   </Field>
                 </div>
+                {grantIsPass && <Field label="发放方式">
+                  <select className={input} value={grantOperation} onChange={(e) => {
+                    const operation = e.target.value as AssetGrantInput["operation"];
+                    setGrantOperation(operation);
+                    if (operation === "renew") setGrantValidity("days");
+                  }}>
+                    <option value="grant">{t("发放新通行证")}</option>
+                    <option value="renew">{t("延长现有通行证")}</option>
+                  </select>
+                </Field>}
+                <Field label="有效期">
+                  <select className={input} value={effectiveGrantValidity} disabled={grantIsPass && grantOperation === "renew"}
+                    onChange={(e) => setGrantValidity(e.target.value as AssetGrantInput["validity"])}>
+                    <option value="permanent">{t("永久有效")}</option>
+                    <option value="days">{t("有效天数")}</option>
+                    <option value="exact">{t("指定到期时间")}</option>
+                  </select>
+                </Field>
+                {effectiveGrantValidity === "days" && <Field label="有效天数">
+                  <input className={input} type="number" name="validityDays" min="1" step="1" defaultValue="30" required />
+                </Field>}
+                {effectiveGrantValidity === "exact" && <Field label="到期时间">
+                  <input className={input} type="datetime-local" name="expiresAtLocal" required />
+                </Field>}
+                {effectiveGrantValidity === "exact" && <p className="text-xs text-ink/60">{t("到期时间使用当前浏览器时区：{zone}", { zone: Intl.DateTimeFormat().resolvedOptions().timeZone })}</p>}
+                {grantIsPass && grantOperation === "grant" && <p className="text-xs text-ink/60">{t("通行证默认有效30天；新发放单独计算有效期，不延长已有通行证，续费请选择延长现有通行证。")}</p>}
+                {grantIsPass && grantOperation === "renew" && <p className="text-xs text-ink/60">{t("未过期从原到期时间延长，已过期或未持有从现在起算；永久通行证保持永久。不增加持有数量。")}</p>}
                 <Field label="备注">
                   <input className={input} name="reason" required />
                 </Field>
@@ -2162,7 +2208,7 @@ function PlayerPanel({
 }
 
 type PlanPreview = {
-  pricingTiers?: { planName: string; pricingTierId: string | null }[];
+  pricingTiers?: { planName: string; pricingTierName?: string; pricingTierId: string | null }[];
   pricingConfigId: string;
   planName: string;
   revision: string;
@@ -2269,7 +2315,7 @@ function PlanStart({
         </p>
       )}
       {plan?.pricingTiers?.map((item, index) => (
-        <p key={index}>{item.planName} · {t("计费档位")} · {item.pricingTierId ?? t("普通价")}</p>
+        <p key={index}>{item.planName} · {t("计费档位")} · {item.pricingTierName ?? item.pricingTierId ?? t("普通价")}</p>
       ))}
       {rows.some(([, names]) => names.length) && (
         <dl className="grid gap-1.5 rounded-xl border border-ink/10 bg-panel p-3 text-xs">

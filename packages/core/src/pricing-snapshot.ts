@@ -56,6 +56,8 @@ export type PricingChangeItem =
       requires: { added: string[]; removed: string[] };
       conflicts: { added: string[]; removed: string[] };
     }
+  | { kind: "tier-added" | "tier-removed" | "tier-groups-changed" | "tier-renamed"; planId: string; name: string; tier: string }
+  | { kind: "tiers-reordered"; planId: string; name: string; order: string[] }
   | { kind: "binding-changed"; target: PricingBindingTarget; targetId: string; from: string | null; to: string | null };
 
 export function emptyPricingBindings(): PricingBindings {
@@ -112,32 +114,33 @@ function diffPlan(old: PricingConfig, config: PricingConfig): PricingChangeItem[
     if (old.provider.amount !== config.provider.amount)
       items.push({ kind: "amount-changed", ...base, from: old.provider.amount, to: config.provider.amount });
   } else if (old.kind !== "charge.fixed" && config.kind !== "charge.fixed") {
-    const oldRules = new Map(old.provider.rules.map((rule) => [rule.id, rule]));
-    const newRules = new Map(config.provider.rules.map((rule) => [rule.id, rule]));
-    for (const rule of config.provider.rules) {
-      const previous = oldRules.get(rule.id);
-      if (!previous) {
-        items.push({ kind: "period-added", ...base, period: rule.label });
+    items.push(...diffPeriods(old.provider.rules, config.provider.rules, base));
+  }
+  if (old.kind === "time.priority" && config.kind === "time.priority") {
+    const before = old.provider.identityTiers ?? [];
+    const after = config.provider.identityTiers ?? [];
+    const previous = new Map(before.map(tier => [tier.id, tier]));
+    const next = new Set(after.map(tier => tier.id));
+    const label = (tier: (typeof after)[number]) => tier.name ?? tier.id;
+    for (const tier of after) {
+      const original = previous.get(tier.id);
+      const detail = { ...base, tier: label(tier) };
+      if (!original) {
+        items.push({ kind: "tier-added", ...detail });
         continue;
       }
-      const fields: Array<{ field: PricingPeriodField; from?: number | string; to?: number | string }> = [];
-      if (previous.label !== rule.label) fields.push({ field: "label", from: previous.label, to: rule.label });
-      if (previous.priority !== rule.priority) fields.push({ field: "priority", from: previous.priority, to: rule.priority });
-      if ((previous.status ?? "active") !== (rule.status ?? "active"))
-        fields.push({ field: "status", from: previous.status ?? "active", to: rule.status ?? "active" });
-      if (scheduleKey(previous) !== scheduleKey(rule)) fields.push({ field: "schedule" });
-      const prices = (value: typeof rule): Record<string, number> =>
-        "pricing" in value ? { ...value.pricing } : { priceCap: (value as { priceCap: number }).priceCap };
-      const from = prices(previous);
-      const to = prices(rule);
-      for (const field of ["unitMinutes", "unitPrice", "roundGraceMinutes", "priceCap"] as const) {
-        if (from[field] !== to[field]) fields.push({ field, from: from[field], to: to[field] });
-      }
-      if (fields.length) items.push({ kind: "period-changed", ...base, period: rule.label, fields });
+      if (label(original) !== detail.tier) items.push({ kind: "tier-renamed", ...detail });
+      if (JSON.stringify([...original.identityGroupIds].sort()) !== JSON.stringify([...tier.identityGroupIds].sort()))
+        items.push({ kind: "tier-groups-changed", ...detail });
+      items.push(...diffPeriods(original.rules, tier.rules, { ...base, name: `${base.name} · ${detail.tier}` }));
     }
-    for (const rule of old.provider.rules) {
-      if (!newRules.has(rule.id)) items.push({ kind: "period-removed", ...base, period: rule.label });
+    for (const tier of before) {
+      if (!next.has(tier.id)) items.push({ kind: "tier-removed", ...base, tier: label(tier) });
     }
+    const oldOrder = before.filter(tier => next.has(tier.id)).map(tier => tier.id);
+    const newOrder = after.filter(tier => previous.has(tier.id)).map(tier => tier.id);
+    if (JSON.stringify(oldOrder) !== JSON.stringify(newOrder))
+      items.push({ kind: "tiers-reordered", ...base, order: after.map(label) });
   }
 
   const before = relationsOf(old);
@@ -150,6 +153,39 @@ function diffPlan(old: PricingConfig, config: PricingConfig): PricingChangeItem[
   const conflicts = change(before.conflicts, after.conflicts);
   if (requires.added.length || requires.removed.length || conflicts.added.length || conflicts.removed.length)
     items.push({ kind: "relations-changed", ...base, requires, conflicts });
+  return items;
+}
+
+type TimeRule = Exclude<PricingConfig, { kind: "charge.fixed" }>["provider"]["rules"][number];
+
+function diffPeriods(before: readonly TimeRule[], after: readonly TimeRule[], base: { planId: string; name: string }): PricingChangeItem[] {
+  const items: PricingChangeItem[] = [];
+  const oldRules = new Map(before.map((rule) => [rule.id, rule]));
+  const newRules = new Map(after.map((rule) => [rule.id, rule]));
+  for (const rule of after) {
+    const previous = oldRules.get(rule.id);
+    if (!previous) {
+      items.push({ kind: "period-added", ...base, period: rule.label });
+      continue;
+    }
+    const fields: Array<{ field: PricingPeriodField; from?: number | string; to?: number | string }> = [];
+    if (previous.label !== rule.label) fields.push({ field: "label", from: previous.label, to: rule.label });
+    if (previous.priority !== rule.priority) fields.push({ field: "priority", from: previous.priority, to: rule.priority });
+    if ((previous.status ?? "active") !== (rule.status ?? "active"))
+      fields.push({ field: "status", from: previous.status ?? "active", to: rule.status ?? "active" });
+    if (scheduleKey(previous) !== scheduleKey(rule)) fields.push({ field: "schedule" });
+    const prices = (value: typeof rule): Record<string, number> =>
+      "pricing" in value ? { ...value.pricing } : { priceCap: (value as { priceCap: number }).priceCap };
+    const from = prices(previous);
+    const to = prices(rule);
+    for (const field of ["unitMinutes", "unitPrice", "roundGraceMinutes", "priceCap"] as const) {
+      if (from[field] !== to[field]) fields.push({ field, from: from[field], to: to[field] });
+    }
+    if (fields.length) items.push({ kind: "period-changed", ...base, period: rule.label, fields });
+  }
+  for (const rule of before) {
+    if (!newRules.has(rule.id)) items.push({ kind: "period-removed", ...base, period: rule.label });
+  }
   return items;
 }
 

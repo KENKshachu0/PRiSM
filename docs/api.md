@@ -219,7 +219,7 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `POST` | `/api/v1/shops/:shopCode/staff/redeem-codes/:codeId/revoke` | 作废指定的 CDK 兑换码。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 获取系统已创建的计费规则配置，包含按时计费和固定收费方案。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/pricing-extensions` | 获取已注册的运行时插件扩展（展示其需要资产的状态）。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 创建新的计费方案规则；`time.priority` 使用多条 `provider.rules`，并可带 `relations: { requires, conflicts }`（方案 ID 列表）；`time.cap` 使用封顶 `provider.rules`（管店里所有按时计费的方案，请求里的 `provider.includedPricingConfigIds` 保存时清空），`charge.fixed` 使用 `provider.label` 和 `provider.amount`。关系无法满足（循环、矛盾、未知方案、非计时方案）时拒绝保存，错误码为 `PRICING_RELATION_*`。不带 `provider.id` 时取新规则的 ID：计费历史和封顶按它记账，缺了它结账会失败。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 创建新的计费方案规则；`time.priority` 使用多条 `provider.rules`，可加有序的 `provider.identityTiers: [{ id, name?, identityGroupIds, rules }]`，并可带 `relations: { requires, conflicts }`（方案 ID 列表）；`time.cap` 使用封顶 `provider.rules`（管店里所有按时计费的方案，请求里的 `provider.includedPricingConfigIds` 保存时清空），`charge.fixed` 使用 `provider.label` 和 `provider.amount`。关系无法满足（循环、矛盾、未知方案、非计时方案）时拒绝保存，错误码为 `PRICING_RELATION_*`。不带 `provider.id` 时取新规则的 ID：计费历史和封顶按它记账，缺了它结账会失败。 |
 | `PATCH` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId` | 修改现有计费方案；计费方案类型不可在更新时切换，后台会按原方案类型校验并提交完整 provider 内容。省略 `relations` 时保留原关系。管理视图对计时方案总是返回 `relations`。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/archive` | 软归档计费方案。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/restore` | 恢复已归档计费方案（默认处于禁用状态，需重新开启）。 |
@@ -286,6 +286,8 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 
 资产计费效果的 `config` 可包含 `applicableSessionLabels`、`applicablePricingConfigIds`、`applicableRuleIds` 以及最低消费门槛 `minSubtotal`（消费未达门槛时不触发减免）。结算时只有当前计时名称、费用项所属计费方案和费用项所属规则匹配且达到最低消费门槛时，效果才会作用到费用；针对特定方案的多张卡券叠加时，系统会跟踪并限制在目标费用项的剩余额度内，不会超出目标方案费用穿透到其他费用。资产持有量在扣减为 0 后不会在多场次结账中重复享受优惠；多张相同卡券生成的调整明细会带有持有唯一标识避免主键冲突；比例折扣按分保留两位小数；卡券有效窗口在开台时间或当前结算时间任一处于有效期内均可生效。后台 UI 会用中文控件生成这些配置，员工不需要手写 JSON。
 
+身份计费档位和默认价共用同一方案编号。编辑按时方案时，PATCH 省略 `provider.identityTiers` 会保留已有档位，传 `[]` 清空。计费模拟器的 Session 可传 `pricingTierId` 试算。开场预览返回选中的档位；开场确认版本或档位变化时返回 `409 PRICING_STATE_REVISION_MISMATCH`。
+
 员工计费时间轴预览使用与已保存计费配置相同的时间轴分段引擎。`time.priority` 草稿返回带 `pricing` 的收费时段，`time.cap` 草稿返回带 `priceCap` 的封顶时段；Staff Web 在保存前调用它来绘制草稿日时间轴，以便可视化预览与结账行为保持一致。预览圆环以接口返回的 `startMinute` / `endMinute` 为准，不在前端重新猜测跨日时段。未覆盖的时间轴段是非营业时间：玩家无法在其中启动计费场次，如果现有场次跨越这些分钟，结算将跳过这些分钟；全局封顶则只在覆盖到的分钟内限制选中方案合计。在可视化编辑器中，未保存的草稿规则可以直接移除；已保存规则会写回 `status: "archived"`，不再参与结算和时间轴，但保留规则 ID 供历史账单和计费封顶记录回查。迁移来的 `specificDates` 与 `dateTimeRange` 会随草稿预览和保存原样保留，避免节假日规则落到普通营业日；`dateTimeRange` 只能原样保留，新增或改动返回 `PRICING_RULE_DATE_TIME_RANGE_RETIRED`；当需要停用整个方案而不破坏历史数据时，已保存的计费方案应使用归档/还原逻辑。
 
 `time.priority` 规则允许负数 `unitPrice`，用于“在另一条 active session 上叠加抵扣”的场景。例如麻将 B 桌可用独立计时 session 按每小时 `-2` 生成负费用项，最终和玩家的标准入场计时一起统一结算。每个 session 的 `subtotal` / `total` 保留其真实正负计费贡献；后端只在汇总本次统一结账覆盖的全部 session、session 调整、全局封顶和整单调整后，将玩家级最终 `total` 限制为不低于 `0`。统一结账会持久化一条 `player_checkouts` 记录，并通过 `settlements.checkout_id` 关联各 session；营业汇总直接使用该批次的最终金额，不会提前把负数 session 单独归零，也不再依赖玩家和结账时间推断批次。
@@ -296,7 +298,7 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 
 时间计费规则中的 `roundGraceMinutes`（宽限分钟）具有设备操作联动机制：如果玩家入场后未进行任何设备操作并于宽限期内退场，系统视为进店后未游玩离场，计费金额为 `0`；若玩家在场次期间发起并成功执行了除 `door.open` 门禁外的有效设备操作（包括 `coin` 投币、`aime.scan` 刷卡、`power.on` / `power.off` 开关电源、空调调温等），场次元数据会被自动打上 `deviceOperated: true`（或在结算时通过命令流水回溯补齐），使场次的首次进店免单宽限立即失效，强制收取至少 1 个计费单位的基础费用（即使时长不足 1 分钟或立即登出）；后续尾数取整宽限（例如 30 分钟单位计费时游玩 32 分钟仍按 1 单位计费）继续正常生效。
 
-员工发放资产时，`mergeStrategy` 可为 `stack`、`extend-time` 或 `replace`；普通余额、券和道具发放默认使用 `stack`。为了兼容旧客户端和简单发放入口，`/api/v1/shops/:shopCode/staff/players/:playerId/assets/grants` 在请求体没有传 `mergeStrategy` 时会按 `stack` 处理。`extend-time` 必须提供正数 `durationMs`，用于从当前到期时间或当前时间继续延长；顶层可选 `reason` 会记在事件上并显示在资产流水里，空值时每笔变化的 `reason` 回退为 `staff.asset.grant`。资产流水（玩家资产接口的 `ledgerEntries`）每一项是一笔资产变化：`id`、`assetType`、`assetCode`、`assetName`、`delta`、`reason`、`createdAt`，以及引起它的事件 `event: { id, name, summary, note }`；旧版的 `refId`、`transactionId` 字段已去掉。
+员工发放资产时，`mergeStrategy` 可为 `stack`、`extend-time` 或 `replace`；普通余额、券和道具发放默认使用 `stack`。为了兼容旧客户端和简单发放入口，`/api/v1/shops/:shopCode/staff/players/:playerId/assets/grants` 在请求体没有传 `mergeStrategy` 时会按 `stack` 处理。`extend-time` 必须提供正的安全整数 `durationMs`，从正数量持有中到期最晚的一份的到期时间或当前时间（取较晚）继续延长；永久持有保持永久，零数量记录不参与，已有持有数量不增加。通行证续期只考虑已经生效的持有。普通新发限时资产以 `stack` 与个人绝对 `expiresAt` 提交（`durationMs` 仅用于延长），不修改资产定义的整体有效期；顶层可选 `reason` 会记在事件上并显示在资产流水里，空值时每笔变化的 `reason` 回退为 `staff.asset.grant`。资产流水（玩家资产接口的 `ledgerEntries`）每一项是一笔资产变化：`id`、`assetType`、`assetCode`、`assetName`、`delta`、`reason`、`createdAt`，以及引起它的事件 `event: { id, name, summary, note }`；旧版的 `refId`、`transactionId` 字段已去掉。
 
 报表汇总字段 `assetGrantTotal` 为兼容旧响应名称而保留，但当前语义是所选时间段内正向资产变化的笔数，不是把余额、券和时长等不同单位的 `delta` 相加。Dashboard 因此显示为“资产入账笔数”。报表日期范围由店铺配置的 `store.timeZone` 解释后转换为 UTC；结账和玩家排行列表通过 `offset` 继续读取，不能把首屏条数当成完整结果。
 

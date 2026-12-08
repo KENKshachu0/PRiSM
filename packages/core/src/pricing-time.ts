@@ -89,6 +89,7 @@ export type PriorityTimePricingProviderConfig = {
 
 export type IdentityPricingTier = {
   id: string;
+  name?: string;
   identityGroupIds: readonly string[];
   rules: readonly PriorityTimePricingRule[];
 };

@@ -56,6 +56,7 @@ pricingRouter.post("/simulate/preview", async (c) => {
       startedAt: z.string(),
       endedAt: z.string(),
       pricingConfigId: z.string().min(1),
+      pricingTierId: z.string().min(1).max(64).nullable().optional(),
     })).min(1).max(30),
     pricingConfigs: z.array(z.object({
       id: z.string().min(1),

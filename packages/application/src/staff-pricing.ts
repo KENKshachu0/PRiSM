@@ -1,6 +1,8 @@
 import { buildPricingRelationGraph, relationsOf, buildPriorityTimePricingTimeline, buildTimeCapPricingTimeline, convertPricingRuleClock, PrismDomainError, quantizePricingProvider, validatePricingConfig } from "@prism/core";
 import type {
   PricingConfig,
+  PriorityTimePricingRule,
+  TimeCapPricingRule,
   PricingConfigKind,
   PricingConfigRelations,
   PricingConfigRepository,
@@ -35,6 +37,7 @@ export type StaffPricingServiceDependencies = {
   events: ShopEventStore;
   /** What else bills through a plan (resource groups, resources, the shop default), by display name. */
   planUsers?(planId: string): Promise<string[]>;
+  validateIdentityGroups?(config: PricingConfig): Promise<void>;
   getDefaultTimeZone?: () => Promise<string | undefined>;
   id: () => string;
   now: () => Date;
@@ -59,6 +62,7 @@ export type StaffPricingService = {
 export function createStaffPricingService(dependencies: StaffPricingServiceDependencies): StaffPricingService {
   /** Saves a plan as one event, unless it already reads that way. Answers it as it is stored. */
   async function save(event: string, before: PricingConfig | null, after: PricingConfig, staffId?: string | null): Promise<PricingConfig> {
+    await dependencies.validateIdentityGroups?.(after);
     // A plan with no relations reads the same whether it says so or says nothing.
     const told = (config: PricingConfig) => ({ ...config, relations: relationsOf(config) });
     if (before && unchanged(told(before), told(after), ["updatedAt", "versionId", "version"])) return before;
@@ -111,6 +115,11 @@ export function createStaffPricingService(dependencies: StaffPricingServiceDepen
         ),
         input.relations ?? (existing.kind === "time.priority" ? existing.relations : undefined),
       );
+      // Older editors send replacement default rules only. Existing tiers are already in UTC.
+      if (config.kind === "time.priority" && existing.kind === "time.priority"
+        && !("identityTiers" in input.provider) && existing.provider.identityTiers) {
+        config.provider.identityTiers = existing.provider.identityTiers;
+      }
 
       validatePricingConfig(config);
       await assertRelationGraphHolds(config, dependencies);
@@ -246,24 +255,33 @@ export async function normalizePricingConfigDraft(
  */
 export function assertNoNewDateTimeRange(provider: PricingConfig["provider"], existing: PricingConfig | null): void {
   if (!("rules" in provider)) return;
-  const stored = new Map<string, string>();
-  if (existing && "rules" in existing.provider) {
-    for (const rule of existing.provider.rules) {
-      if (rule.dateTimeRange) stored.set(rule.id, dateTimeRangeKey(rule.dateTimeRange));
+  const groups = (value: typeof provider): Array<{ id: string | null; rules: readonly (PriorityTimePricingRule | TimeCapPricingRule)[] }> => [
+    { id: null, rules: value.rules },
+    ...("identityTiers" in value && Array.isArray(value.identityTiers) ? value.identityTiers : []),
+  ];
+  const storedGroups = existing && "rules" in existing.provider ? groups(existing.provider) : [];
+  for (const group of groups(provider)) {
+    if (!Array.isArray(group?.rules)) continue; // The config validator reports malformed tiers.
+    const stored = new Map(storedGroups.find(old => old.id === group.id)?.rules
+      .filter(rule => rule.dateTimeRange)
+      .map(rule => [rule.id, dateTimeRangeKey(rule.dateTimeRange!)]));
+    for (const rule of group.rules) {
+      if (rule?.dateTimeRange && stored.get(rule.id) !== dateTimeRangeKey(rule.dateTimeRange))
+        throw new PrismDomainError(
+          "时段不能再设置生效与结束时间，请用调价计划安排从某个时刻起生效的价目。",
+          "PRICING_RULE_DATE_TIME_RANGE_RETIRED",
+        );
     }
-  }
-  for (const rule of provider.rules as ReadonlyArray<{ id: string; dateTimeRange?: { start: Date | string; end: Date | string } }>) {
-    if (!rule.dateTimeRange) continue;
-    if (stored.get(rule.id) !== dateTimeRangeKey(rule.dateTimeRange))
-      throw new PrismDomainError(
-        "时段不能再设置生效与结束时间，请用调价计划安排从某个时刻起生效的价目。",
-        "PRICING_RULE_DATE_TIME_RANGE_RETIRED",
-      );
   }
 }
 
 function dateTimeRangeKey(range: { start: Date | string; end: Date | string }): string {
-  return `${new Date(range.start).toISOString()}/${new Date(range.end).toISOString()}`;
+  const start = new Date(range.start);
+  const end = new Date(range.end);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) {
+    throw new PrismDomainError("请输入有效的时段开始与结束时间。", "INVALID_PRICING_RULE_TIME");
+  }
+  return `${start.toISOString()}/${end.toISOString()}`;
 }
 
 function withRelations(config: PricingConfig, relations: PricingConfigRelations | undefined): PricingConfig {
@@ -291,6 +309,9 @@ async function createPricingConfigForKind(
   base: Omit<PricingConfig, "kind" | "provider">,
   dependencies: StaffPricingServiceDependencies,
 ): Promise<PricingConfig> {
+  if (kind !== "time.priority" && "identityTiers" in provider) {
+    throw new PrismDomainError("只有按时计费方案可以设置身份档位。", "INVALID_PRICING_TIERS");
+  }
   switch (kind) {
     case "time.priority":
       if (
@@ -300,16 +321,10 @@ async function createPricingConfigForKind(
       ) {
         throw new PrismDomainError("Time priority pricing requires time rules.", "INVALID_TIME_PRIORITY_PROVIDER");
       }
-      return {
-        ...base,
-        kind,
-        provider: quantizePricingProvider(
-          await withUtcPricingClock(
-            provider as Extract<PricingConfig, { kind: "time.priority" }>["provider"],
-            dependencies,
-          ),
-        ),
-      };
+      const timeProvider = provider as Extract<PricingConfig, { kind: "time.priority" }>["provider"];
+      const config = { ...base, kind, provider: timeProvider } as const;
+      if (timeProvider.identityTiers !== undefined) validatePricingConfig(config);
+      return { ...config, provider: quantizePricingProvider(await withUtcPricingClock(timeProvider, dependencies)) };
     case "time.cap":
       if (
         !("rules" in provider) ||
@@ -347,12 +362,18 @@ async function withUtcPricingClock(
 ): Promise<Extract<PricingConfig, { kind: "time.priority" }>["provider"]> {
   const { historyProviderId, ...editedProvider } = provider;
   const timeZone = provider.timeZone ?? "UTC";
+  const convert = (rule: (typeof provider.rules)[number], sourceZone: string) => {
+    const { historyRuleId, anchorAt, ...editedRule } = rule;
+    return convertPricingRuleClock(editedRule, sourceZone, "UTC", referenceDate);
+  };
   return {
     ...editedProvider,
     timeZone: "UTC",
-    rules: provider.rules.map(rule => {
-      const { historyRuleId, anchorAt, ...editedRule } = rule;
-      return convertPricingRuleClock(editedRule, timeZone, "UTC", referenceDate);
+    rules: provider.rules.map(rule => convert(rule, timeZone)),
+    ...(provider.identityTiers && {
+      identityTiers: provider.identityTiers.map(tier => ({
+        ...tier, name: tier.name?.trim(), rules: tier.rules.map(rule => convert(rule, timeZone)),
+      })),
     }),
   };
 }
