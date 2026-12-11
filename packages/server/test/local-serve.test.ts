@@ -116,6 +116,49 @@ describe("Local Server Entrypoint & Runtime", () => {
       expect(shopCount?.total).toBe(1);
     });
 
+    it("preserves an unpaid session's pinned pricing release when restarting after a tier price change", () => {
+      const db = new Database(":memory:");
+      const shopId = "test-shop";
+      const startedAt = "2026-12-08T12:00:00.000Z";
+      try {
+        initializeLocalDatabase(db, shopId);
+        const rule = {
+          id: "hour",
+          label: "All day",
+          priority: 0,
+          timeRange: { start: "00:00", end: "00:00" },
+          pricing: { unitMinutes: 60, unitPrice: 1200, roundGraceMinutes: 0, priceCap: 0 },
+        };
+        const provider = {
+          id: "tiered-plan",
+          rules: [rule],
+          identityTiers: [{ id: "member", name: "Member", identityGroupIds: ["members"], rules: [rule] }],
+        };
+        db.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
+          VALUES (?,'tiered-plan','time.priority','Tiered plan',1,'active',?,?,?)`, [shopId, JSON.stringify(provider), startedAt, startedAt]);
+        const originalVersion = db.query<{ version_id: string }, [string]>(
+          "SELECT version_id FROM pricing_config_versions WHERE shop_id=? AND config_id='tiered-plan' AND version=1",
+        ).get(shopId)!;
+        const releaseHead = db.query<{ release_id: string }, [string]>("SELECT release_id FROM pricing_release_heads WHERE shop_id=?");
+        const originalRelease = releaseHead.get(shopId)!;
+
+        db.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,'player','active',?)", [shopId, startedAt]);
+        db.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status,metadata_json)
+          VALUES (?,'visit','player',?,'active','["tiered-plan"]','unpaid',?)`, [
+          shopId, startedAt, JSON.stringify({ pricingTierId: "member", pricingTierVersionId: originalVersion.version_id }),
+        ]);
+
+        db.run(`UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.identityTiers[0].rules[0].pricing.unitPrice',1600)
+          WHERE shop_id=? AND id='tiered-plan'`, [shopId]);
+        expect(releaseHead.get(shopId)?.release_id).not.toBe(originalRelease.release_id);
+
+        initializeLocalDatabase(db, shopId);
+        expect(db.query("SELECT release_id FROM session_pricing_releases WHERE shop_id=? AND session_id='visit'").get(shopId))
+          .toEqual(originalRelease);
+      } finally {
+        db.close();
+      }
+    });
   });
 
   describe("createLocalServer", () => {

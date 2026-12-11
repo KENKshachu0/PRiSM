@@ -50,9 +50,11 @@ export const pricingVersionSchema = [
  FROM (SELECT shop_id FROM pricing_configs UNION SELECT shop_id FROM sessions) s
  WHERE NOT EXISTS(SELECT 1 FROM pricing_release_heads h WHERE h.shop_id=s.shop_id)`,
  `INSERT OR IGNORE INTO pricing_release_heads SELECT shop_id,id FROM pricing_releases`,
+ // Skip existing bindings before the BEFORE INSERT trigger checks them against the current release.
  `INSERT OR IGNORE INTO session_pricing_releases
  SELECT s.shop_id,s.id,h.release_id FROM sessions s JOIN pricing_release_heads h ON h.shop_id=s.shop_id
- WHERE s.payment_status='unpaid'`,
+ WHERE s.payment_status='unpaid' AND NOT EXISTS (
+ SELECT 1 FROM session_pricing_releases b WHERE b.shop_id=s.shop_id AND b.session_id=s.id)`,
  `CREATE TRIGGER IF NOT EXISTS pricing_config_version_insert AFTER INSERT ON pricing_configs
  BEGIN ${versionInsert("NEW.shop_id","NEW")} ${publish("NEW.shop_id")} END`,
  `CREATE TRIGGER IF NOT EXISTS pricing_config_version_update AFTER UPDATE ON pricing_configs
