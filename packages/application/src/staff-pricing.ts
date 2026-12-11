@@ -275,12 +275,19 @@ export function assertNoNewDateTimeRange(provider: PricingConfig["provider"], ex
   }
 }
 
-function dateTimeRangeKey(range: { start: Date | string; end: Date | string }): string {
+type DateTimeRangeInput = { start: Date | string; end: Date | string };
+
+function parseDateTimeRange(range: DateTimeRangeInput) {
   const start = new Date(range.start);
   const end = new Date(range.end);
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) {
     throw new PrismDomainError("请输入有效的时段开始与结束时间。", "INVALID_PRICING_RULE_TIME");
   }
+  return { start, end };
+}
+
+function dateTimeRangeKey(range: DateTimeRangeInput): string {
+  const { start, end } = parseDateTimeRange(range);
   return `${start.toISOString()}/${end.toISOString()}`;
 }
 
@@ -363,8 +370,11 @@ async function withUtcPricingClock(
   const { historyProviderId, ...editedProvider } = provider;
   const timeZone = provider.timeZone ?? "UTC";
   const convert = (rule: (typeof provider.rules)[number], sourceZone: string) => {
-    const { historyRuleId, anchorAt, ...editedRule } = rule;
-    return convertPricingRuleClock(editedRule, sourceZone, "UTC", referenceDate);
+    const { historyRuleId, anchorAt, dateTimeRange, ...editedRule } = rule;
+    return convertPricingRuleClock({
+      ...editedRule,
+      ...(dateTimeRange && { dateTimeRange: parseDateTimeRange(dateTimeRange) }),
+    }, sourceZone, "UTC", referenceDate);
   };
   return {
     ...editedProvider,

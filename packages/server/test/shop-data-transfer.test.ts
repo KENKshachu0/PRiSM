@@ -583,14 +583,19 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     from.sqlite.close();to.sqlite.close();
   });
 
-  async function exportTieredBackup({ sqlite, app, env, headers }: Awaited<ReturnType<typeof transferFixture>>) {
+  async function exportTieredBackup(
+    { sqlite, app, env, headers }: Awaited<ReturnType<typeof transferFixture>>,
+    dateTimeRange?: { start: string; end: string },
+  ) {
     const now = new Date().toISOString();
     sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','player','active',?)", [now]);
     sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','members','Members','[]',?,?)", [now, now]);
-    const rule = { id: "hour", label: "All day", priority: 0, timeRange: { start: "00:00", end: "00:00" },
+    const rule = { id: "hour", label: "All day", priority: 0,
       pricing: { unitMinutes: 60, unitPrice: 1200, roundGraceMinutes: 0, priceCap: 0 } };
-    const tiers = [{ id: "member", name: "Monthly", identityGroupIds: ["members"], rules: [rule] }];
-    const provider = { id: "time", timeZone: "UTC", rules: [rule], identityTiers: tiers };
+    const timeRange = { start: "00:00", end: "00:00" };
+    const tierRule = { ...rule, ...(dateTimeRange ? { dateTimeRange } : { timeRange }) };
+    const tiers = [{ id: "member", name: "Monthly", identityGroupIds: ["members"], rules: [tierRule] }];
+    const provider = { id: "time", timeZone: "UTC", rules: [{ ...rule, timeRange }], identityTiers: tiers };
     sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
       VALUES ('source','plan','time.priority','Play',1,'active',?,?,?)`, [JSON.stringify(provider), now, now]);
     const version = sqlite.query<{ version_id: string }, [number]>(
@@ -633,6 +638,51 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       from.sqlite.close();
       to.sqlite.close();
     }
+  });
+
+  it.each(["direct", "scheduled"] as const)("saves an imported absolute-date tier through a %s edit", async (mode) => {
+    const { sqlite, app, env, headers } = await transferFixture();
+    const dateTimeRange = { start: "2026-12-01T02:00:00.000Z", end: "2026-12-01T03:00:00.000Z" };
+    const base = "https://prism.test/api/v1/shops/destination/staff/pricing-configs";
+    const call = (method: string, path: string, body?: unknown) => app.fetch(new Request(`${base}/${path}`, {
+      method, headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    }), env);
+    try {
+      const { backup } = await exportTieredBackup({ sqlite, app, env, headers }, dateTimeRange);
+      await restore(app, env, headers, "destination", backup);
+      const readPlan = async () => {
+        const response = await call("GET", "plan");
+        expect(response.status).toBe(200);
+        return ((await response.json()) as {
+          data: { pricingConfig: { name: string; provider: { identityTiers: [{ rules: [{ dateTimeRange: typeof dateTimeRange }] }] } } };
+        }).data.pricingConfig;
+      };
+      const edited = { ...await readPlan(), name: "Renamed" };
+      const rule = edited.provider.identityTiers[0].rules[0];
+      expect(rule.dateTimeRange).toEqual(dateTimeRange);
+      const effectiveAt = new Date(Date.now() + 3_600_000).toISOString();
+      const save = () => mode === "direct"
+        ? call("PATCH", "plan", edited)
+        : call("POST", "changes", { effectiveAt, plans: [edited] });
+
+      rule.dateTimeRange = { ...dateTimeRange, end: "2026-12-01T04:00:00.000Z" };
+      const rejected = await save();
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: { code: "PRICING_RULE_DATE_TIME_RANGE_RETIRED" } });
+
+      rule.dateTimeRange = dateTimeRange;
+      const saved = await save();
+      expect(saved.status).toBe(mode === "direct" ? 200 : 201);
+      if (mode === "scheduled") {
+        const { data } = (await saved.json()) as { data: { id: string; status: string } };
+        expect(data.status).toBe("pending");
+        const applied = await call("POST", `changes/${data.id}/apply-now`);
+        expect(await applied.json()).toMatchObject({ data: { status: "applied" } });
+      }
+      const current = await readPlan();
+      expect(current.name).toBe("Renamed");
+      expect(current.provider.identityTiers[0].rules[0].dateTimeRange).toEqual(dateTimeRange);
+    } finally { sqlite.close(); }
   });
 
   it.each(["version", "tier"] as const)("rejects a paid session with a mismatched pricing %s", async (field) => {

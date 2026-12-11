@@ -581,4 +581,25 @@ describe("scheduled price changes", () => {
       expect((await editable("base")).provider.rules[0].pricing.unitPrice).toBe(12);
     } finally { sqlite.close(); }
   });
+
+  it("simulates a legacy absolute-date tier only within its stored interval", async () => {
+    const { sqlite, call, editable } = await fixture();
+    try {
+      const draft = withMonthlyTier(await editable("base"), 6);
+      const rule = draft.provider.identityTiers[0]!.rules[0];
+      delete rule.timeRange;
+      rule.dateTimeRange = { start: "2026-12-01T02:00:00.000Z", end: "2026-12-01T03:00:00.000Z" };
+      const preview = await call("POST", `${BASE}/simulate/preview`, {
+        sessions: [{
+          startedAt: "2026-12-01T01:00:00.000Z",
+          endedAt: "2026-12-01T03:00:00.000Z",
+          pricingConfigId: "base",
+          pricingTierId: "monthly",
+        }],
+        pricingConfigs: [draft],
+      });
+      expect(preview.status).toBe(200);
+      expect(preview.body.total).toBe(6);
+    } finally { sqlite.close(); }
+  });
 });
