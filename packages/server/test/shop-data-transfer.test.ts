@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -583,31 +583,72 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     from.sqlite.close();to.sqlite.close();
   });
 
-  it("restores pricing tiers and the version and tier pinned by an unpaid session", async () => {
-    const from = await transferFixture(), to = await transferFixture();
+  async function exportTieredBackup({ sqlite, app, env, headers }: Awaited<ReturnType<typeof transferFixture>>) {
     const now = new Date().toISOString();
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','player','active',?)", [now]);
+    sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','members','Members','[]',?,?)", [now, now]);
+    const rule = { id: "hour", label: "All day", priority: 0, timeRange: { start: "00:00", end: "00:00" },
+      pricing: { unitMinutes: 60, unitPrice: 1200, roundGraceMinutes: 0, priceCap: 0 } };
+    const tiers = [{ id: "member", name: "Monthly", identityGroupIds: ["members"], rules: [rule] }];
+    const provider = { id: "time", timeZone: "UTC", rules: [rule], identityTiers: tiers };
+    sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
+      VALUES ('source','plan','time.priority','Play',1,'active',?,?,?)`, [JSON.stringify(provider), now, now]);
+    const version = sqlite.query<{ version_id: string }, [number]>(
+      "SELECT version_id FROM pricing_config_versions WHERE shop_id='source' AND config_id='plan' AND version=?",
+    );
+    const metadata = JSON.stringify({ pricingTierId: "member", pricingTierVersionId: version.get(1)!.version_id });
+    const startSession = sqlite.query(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status,metadata_json)
+      VALUES ('source',?,'player',?,'active','["plan"]','unpaid',?)`);
+    startSession.run("paid-visit", now, metadata);
+    sqlite.run("UPDATE sessions SET status='closed',payment_status='paid',ended_at=? WHERE shop_id='source' AND id='paid-visit'", [now]);
+    startSession.run("visit", now, metadata);
+    sqlite.run(`UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.identityTiers[0].rules[0].pricing.unitPrice',1600)
+      WHERE shop_id='source' AND id='plan'`);
+    return { backup: await exportBackup(app, env, headers), newestVersionId: version.get(2)!.version_id };
+  }
+
+  it("restores pinned pricing for paid and unpaid sessions using indexed lookups", async () => {
+    const from = await transferFixture(), to = await transferFixture();
+    const prepare = spyOn(to.env.DB, "prepare");
     try {
-      from.sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','player','active',?)", [now]);
-      from.sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','members','Members','[]',?,?)", [now, now]);
-      const rule = { id: "hour", label: "All day", priority: 0, timeRange: { start: "00:00", end: "00:00" },
-        pricing: { unitMinutes: 60, unitPrice: 1200, roundGraceMinutes: 0, priceCap: 0 } };
-      const tiers = [{ id: "member", name: "Monthly", identityGroupIds: ["members"], rules: [rule] }];
-      const provider = { id: "time", timeZone: "UTC", rules: [rule], identityTiers: tiers };
-      from.sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
-        VALUES ('source','plan','time.priority','Play',1,'active',?,?,?)`, [JSON.stringify(provider), now, now]);
-      const version = rowsOf(from.sqlite, "pricing_config_versions", "source")[0]!.version_id;
-      const metadata = JSON.stringify({ pricingTierId: "member", pricingTierVersionId: version });
-      from.sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status,metadata_json)
-        VALUES ('source','visit','player',?,'active','["plan"]','unpaid',?)`, [now, metadata]);
-      const backup = await exportBackup(from.app, from.env, from.headers);
-      await restore(to.app, to.env, to.headers, "destination", backup);
-      const copied = rowsOf(to.sqlite, "pricing_configs", "destination")[0]!;
-      expect(JSON.parse(String(copied.provider_json)).identityTiers).toEqual(tiers);
-      expect(JSON.parse(String(rowsOf(to.sqlite, "sessions", "destination")[0]!.metadata_json))).toEqual(JSON.parse(metadata));
+      const { backup } = await exportTieredBackup(from);
+      expect(backup.version).toBe(14);
+      const { call, jobId, preview } = await previewBackup(to.app, to.env, to.headers, "destination", backup);
+      expect(preview).toMatchObject({ canImport: true, errors: [] });
+      const sql = prepare.mock.calls.find(([query]) => query.startsWith("WITH pinned AS ("))?.[0];
+      expect(sql).toBeDefined();
+      const plan = to.sqlite.query<{ detail: string }, [string]>(`EXPLAIN QUERY PLAN ${sql}`).all(jobId)
+        .map(({ detail }) => detail).join("\n");
+      for (const index of ["shop_data_rows_pricing_binding", "shop_data_rows_pricing_release", "shop_data_rows_pricing_version"]) {
+        expect(plan).toContain(`${index} (job_id=? AND <expr>=?)`);
+      }
+
+      const applied = await call(`/imports/${jobId}/apply`, { fingerprint: preview.fingerprint, operationId: crypto.randomUUID(), overwrite: true });
+      expect(applied.status).toBe(200);
+      expect(rowsOf(to.sqlite, "pricing_configs", "destination")).toEqual(rowsOf(from.sqlite, "pricing_configs", "source"));
+      expect(rowsOf(to.sqlite, "sessions", "destination")).toEqual(rowsOf(from.sqlite, "sessions", "source"));
       expect(rowsOf(to.sqlite, "session_pricing_releases", "destination")).toEqual(rowsOf(from.sqlite, "session_pricing_releases", "source"));
     } finally {
+      prepare.mockRestore();
       from.sqlite.close();
       to.sqlite.close();
+    }
+  });
+
+  it.each(["version", "tier"] as const)("rejects a paid session with a mismatched pricing %s", async (field) => {
+    const fixture = await transferFixture();
+    try {
+      const { backup, newestVersionId } = await exportTieredBackup(fixture);
+      const paidSession = backup.tables.sessions!.find(({ id }) => id === "paid-visit")!;
+      const metadata = JSON.parse(String(paidSession.metadata_json));
+      if (field === "version") metadata.pricingTierVersionId = newestVersionId;
+      else metadata.pricingTierId = "unknown-tier";
+      paidSession.metadata_json = JSON.stringify(metadata);
+
+      const { preview } = await previewBackup(fixture.app, fixture.env, fixture.headers, "destination", backup);
+      expect(preview).toMatchObject({ canImport: false, errors: ["会话的计费档位与锁定版本不符"] });
+    } finally {
+      fixture.sqlite.close();
     }
   });
 
@@ -733,6 +774,16 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     app:ReturnType<typeof createApp>,env:Env,headers:Record<string,string>,
     shop:string,backup:{tables:Tables;[key:string]:unknown},
   ){
+    const {call,jobId,preview}=await previewBackup(app,env,headers,shop,backup);
+    expect(preview.errors).toEqual([]);
+    const applied=await call(`/imports/${jobId}/apply`,{fingerprint:preview.fingerprint,operationId:crypto.randomUUID(),overwrite:true});
+    expect(applied.status).toBe(200);
+  }
+
+  async function previewBackup(
+    app:ReturnType<typeof createApp>,env:Env,headers:Record<string,string>,
+    shop:string,backup:{tables:Tables;[key:string]:unknown},
+  ){
     const call=async(path:string,body:unknown)=>app.fetch(new Request(`https://prism.test/api/v1/shops/${shop}/data${path}`,{
       method:"POST",headers:{...headers,"content-type":"application/json"},body:JSON.stringify(body),
     }),env);
@@ -751,10 +802,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     }
     const counts=Object.fromEntries(Object.entries(tables).map(([name,rows])=>[name,rows.length]));
     const checked=await call(`/imports/${jobId}/preview`,{counts,parts:part});
+    expect(checked.status).toBe(200);
     const preview=((await checked.json()) as {data:{canImport:boolean;errors:string[];fingerprint:string}}).data;
-    expect(preview.errors).toEqual([]);
-    const applied=await call(`/imports/${jobId}/apply`,{fingerprint:preview.fingerprint,operationId:crypto.randomUUID(),overwrite:true});
-    expect(applied.status).toBe(200);
+    return {call,jobId,preview};
   }
 
   it("keeps who had which present, from a current file and from one that called it redeem_records",async()=>{

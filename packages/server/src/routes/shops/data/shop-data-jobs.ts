@@ -314,6 +314,7 @@ async function previewJob(
     if (result[0]!.results.length) errors.push("计费发布版本引用了不存在的规则版本");
     if (result[1]!.results.length) errors.push("未结会话缺少计费版本绑定");
     if (header.version >= 14) {
+      // Keep the indexed lookups in dependency order, expanding only the session's bound release.
       const invalidTier = await (c.env.DB as LegacyD1Database).prepare(`WITH pinned AS (
         SELECT json_extract(s.payload_json,'$.id') id,
           json_extract(json_extract(s.payload_json,'$.pricing_config_ids_json'),'$[0]') plan,
@@ -324,11 +325,12 @@ async function previewJob(
       SELECT 1 FROM pinned p WHERE (p.version IS NOT NULL OR p.tier IS NOT NULL)
       AND NOT EXISTS (
         SELECT 1 FROM shop_data_rows b
-        JOIN shop_data_rows r ON r.job_id=?1 AND r.table_name='pricing_releases'
-          AND json_extract(r.payload_json,'$.id')=json_extract(b.payload_json,'$.release_id')
-        JOIN json_each(json_extract(r.payload_json,'$.version_ids_json')) publication
-        JOIN shop_data_rows v ON v.job_id=?1 AND v.table_name='pricing_config_versions' AND json_extract(v.payload_json,'$.version_id')=publication.value
+        CROSS JOIN shop_data_rows r
+        CROSS JOIN json_each(json_extract(r.payload_json,'$.version_ids_json')) publication
+        CROSS JOIN shop_data_rows v
         WHERE b.job_id=?1 AND b.table_name='session_pricing_releases' AND json_extract(b.payload_json,'$.session_id')=p.id
+          AND r.job_id=?1 AND r.table_name='pricing_releases' AND json_extract(r.payload_json,'$.id')=json_extract(b.payload_json,'$.release_id')
+          AND v.job_id=?1 AND v.table_name='pricing_config_versions' AND json_extract(v.payload_json,'$.version_id')=publication.value
           AND json_extract(v.payload_json,'$.config_id')=p.plan AND (p.version IS NULL OR publication.value=p.version)
           AND (p.tier IS NULL OR EXISTS (SELECT 1 FROM json_each(json_extract(v.payload_json,'$.provider_json'),'$.identityTiers') tier
             WHERE json_extract(tier.value,'$.id')=p.tier))
