@@ -462,8 +462,16 @@ export async function savePricingChange(
 
   const base = existing ? overlayPricingSnapshot(await projectedSnapshot(db, shopId, effectiveAt, existing.id), parseTarget(existing)) as CurrentSnapshot
     : await projectedSnapshot(db, shopId, effectiveAt);
+  const baseConfigs = new Map(base.configs.map((config) => [config.id, config]));
+  // Preserve omitted tiers for edits. Restores carry a full historical plan.
+  const configs = input.draft.configs.map((config) => {
+    if (input.restoredFrom || config.kind !== "time.priority" || config.provider.identityTiers !== undefined) return config;
+    const previous = baseConfigs.get(config.id);
+    if (previous?.kind !== "time.priority" || previous.provider.identityTiers === undefined) return config;
+    return { ...config, provider: { ...config.provider, identityTiers: previous.provider.identityTiers } };
+  });
   const target = overlayPricingSnapshot(base, {
-    configs: input.draft.configs,
+    configs,
     bindings: {
       groups: input.draft.bindings.groups ?? {},
       resources: input.draft.bindings.resources ?? {},

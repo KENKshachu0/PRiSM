@@ -286,7 +286,7 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 
 资产计费效果的 `config` 可包含 `applicableSessionLabels`、`applicablePricingConfigIds`、`applicableRuleIds` 以及最低消费门槛 `minSubtotal`（消费未达门槛时不触发减免）。结算时只有当前计时名称、费用项所属计费方案和费用项所属规则匹配且达到最低消费门槛时，效果才会作用到费用；针对特定方案的多张卡券叠加时，系统会跟踪并限制在目标费用项的剩余额度内，不会超出目标方案费用穿透到其他费用。资产持有量在扣减为 0 后不会在多场次结账中重复享受优惠；多张相同卡券生成的调整明细会带有持有唯一标识避免主键冲突；比例折扣按分保留两位小数；卡券有效窗口在开台时间或当前结算时间任一处于有效期内均可生效。后台 UI 会用中文控件生成这些配置，员工不需要手写 JSON。
 
-身份计费档位和默认价共用同一方案编号。编辑按时方案时，PATCH 省略 `provider.identityTiers` 会保留已有档位，传 `[]` 清空。计费模拟器的 Session 可传 `pricingTierId` 试算。开场预览返回选中的档位；开场确认版本或档位变化时返回 `409 PRICING_STATE_REVISION_MISMATCH`。
+身份计费档位和默认价共用同一方案编号。直接编辑按时方案时，PATCH 省略 `provider.identityTiers` 会保留已有档位，传 `[]` 清空。通过 `/changes` 发布普通价或保存调价计划时，省略档位会沿用该计划基准价目中的档位。带 `restoredFrom` 创建恢复计划时，以提交的历史方案为准。计费模拟器的 Session 可传 `pricingTierId` 试算。开场预览返回选中的档位。开场确认版本或档位变化时返回 `409 PRICING_STATE_REVISION_MISMATCH`。
 
 员工计费时间轴预览使用与已保存计费配置相同的时间轴分段引擎。`time.priority` 草稿返回带 `pricing` 的收费时段，`time.cap` 草稿返回带 `priceCap` 的封顶时段；Staff Web 在保存前调用它来绘制草稿日时间轴，以便可视化预览与结账行为保持一致。预览圆环以接口返回的 `startMinute` / `endMinute` 为准，不在前端重新猜测跨日时段。未覆盖的时间轴段是非营业时间：玩家无法在其中启动计费场次，如果现有场次跨越这些分钟，结算将跳过这些分钟；全局封顶则只在覆盖到的分钟内限制选中方案合计。在可视化编辑器中，未保存的草稿规则可以直接移除；已保存规则会写回 `status: "archived"`，不再参与结算和时间轴，但保留规则 ID 供历史账单和计费封顶记录回查。迁移来的 `specificDates` 与 `dateTimeRange` 会随草稿预览和保存原样保留，避免节假日规则落到普通营业日；`dateTimeRange` 只能原样保留，新增或改动返回 `PRICING_RULE_DATE_TIME_RANGE_RETIRED`；当需要停用整个方案而不破坏历史数据时，已保存的计费方案应使用归档/还原逻辑。
 

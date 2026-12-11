@@ -71,6 +71,8 @@
 
 `savePricingChange`：先执行已到期的计划，再以「生效时刻的预计价目」（当前价目依次叠加更早的待生效计划）为底，叠加请求里改过的规则和绑定，得到完整目标价目。编辑已有计划时以它保存的目标为底（`note` 省略时保留原备注，传 `null` 清空备注）。目标必须自身成立（`validatePricingSnapshot`：规则完整、关系图成立、未归档规则不依赖已归档规则、绑定的规则能计费）。
 
+发布普通价或保存调价计划时，按时方案省略 `provider.identityTiers` 会沿用上述基准价目的身份档位，传 `[]` 会清空。带 `restoredFrom` 创建恢复计划时，以提交的历史方案为准，历史方案省略档位表示该版本仅有普通价。
+
 保存较早的版本（含 `effectiveAt: null` 的整版批量修改）时，`carryForward` 会把这次改动的规则和绑定同步进更晚的待生效计划里**没有单独改过**的项（更晚版本自己改过的项保持自己的值，并在响应 `pendingConflicts` 中返回），并校验之后的每个计划叠加上去仍然成立，否则返回 `PRICING_CHANGE_BREAKS_LATER`。
 
 `effectiveAt` 为空表示立即生效：保存后马上在一个事务批次里原子执行，仅生成一条记录（未带 `restoredFrom` 时 `source='edit'`，带 `restoredFrom` 时 `source='restore'`），用于批量保存当前价目和从历史版本「覆盖现在」。
