@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -225,6 +225,70 @@ describe("price list history", () => {
       expect(provider.rules[0].pricing.unitPrice).toBe(16);
       expect(provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(4);
     } finally { sqlite.close(); }
+  });
+
+  it.each([
+    ["direct", "delete"],
+    ["direct", "save"],
+    ["scheduled", "delete"],
+    ["scheduled", "save"],
+  ] as const)("keeps tier references valid for a %s edit when %s commits first", async (mode, first) => {
+    const { sqlite, env, call, editable } = await fixture();
+    seedMonthlyGroup(sqlite);
+    const tiered = withMonthlyTier(await editable("base"), 6);
+    const deleteGroup = () => call("DELETE", "/api/v1/shops/shop-code/staff/identity-groups/monthly");
+    const save = () => mode === "direct"
+      ? call("PATCH", `${BASE}/base`, tiered)
+      : call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [tiered] });
+    let reachedWrite!: () => void;
+    let resumeWrite!: () => void;
+    const atWrite = new Promise<void>((resolve) => { reachedWrite = resolve; });
+    const resume = new Promise<void>((resolve) => { resumeWrite = resolve; });
+    const pausedSql = first === "save" ? "DELETE FROM identity_groups" : mode === "direct"
+      ? "UPDATE pricing_configs" : "INSERT INTO pricing_changes";
+    const writesToPause = new WeakSet<object>();
+    const prepare = env.DB.prepare.bind(env.DB);
+    const trackWrites = spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (!sql.startsWith(pausedSql)) return statement;
+      return { ...statement, bind(...values) {
+        const bound = statement.bind(...values);
+        writesToPause.add(bound);
+        return bound;
+      } };
+    });
+    const batch = env.DB.batch.bind(env.DB);
+    const pause = spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+      if (statements.some((statement) => writesToPause.has(statement))) {
+        reachedWrite();
+        await resume;
+      }
+      return batch(statements);
+    });
+    const waiting = first === "save" ? deleteGroup() : save();
+    try {
+      // Both requests pass their preflight reads before the paused write attempts to commit.
+      await Promise.race([atWrite, waiting.then(() => { throw new Error("Expected the request to reach its write batch"); })]);
+      const winner = await (first === "save" ? save() : deleteGroup());
+      expect(winner.status).toBe(first === "save" && mode === "scheduled" ? 201 : 200);
+      resumeWrite();
+      const rejected = await waiting;
+      expect(rejected.status).toBe(first === "save" ? 409 : 400);
+      expect(rejected.body.error.code).toBe(first === "save" ? "IDENTITY_GROUP_IN_USE" : "IDENTITY_GROUP_NOT_FOUND");
+
+      expect(sqlite.query("SELECT id FROM identity_groups WHERE shop_id='shop'").all())
+        .toEqual(first === "save" ? [{ id: "monthly" }] : []);
+      expect((await editable("base")).provider.identityTiers ?? [])
+        .toEqual(first === "save" && mode === "direct" ? tiered.provider.identityTiers : []);
+      expect(sqlite.query("SELECT 1 FROM pricing_changes WHERE shop_id='shop' AND status='pending'").all())
+        .toHaveLength(first === "save" && mode === "scheduled" ? 1 : 0);
+    } finally {
+      resumeWrite();
+      await waiting;
+      pause.mockRestore();
+      trackWrites.mockRestore();
+      sqlite.close();
+    }
   });
 
   it("refuses to give a period an absolute start and end", async () => {

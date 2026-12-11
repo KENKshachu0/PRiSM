@@ -618,6 +618,12 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     try {
       const { backup } = await exportTieredBackup(from);
       expect(backup.version).toBe(14);
+      const old = "2026-12-01T00:00:00.000Z";
+      to.sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','old-members','Old members','[]',?,?)", [old, old]);
+      to.sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
+        VALUES ('destination','old-plan','time.priority','Old plan',1,'active',
+          json_set(?, '$.identityTiers[0].identityGroupIds', json_array('old-members')),?,?)`,
+      [String(backup.tables.pricing_configs![0]!.provider_json), old, old]);
       const { call, jobId, preview } = await previewBackup(to.app, to.env, to.headers, "destination", backup);
       expect(preview).toMatchObject({ canImport: true, errors: [] });
       const sql = prepare.mock.calls.find(([query]) => query.startsWith("WITH pinned AS ("))?.[0];
@@ -630,6 +636,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
 
       const applied = await call(`/imports/${jobId}/apply`, { fingerprint: preview.fingerprint, operationId: crypto.randomUUID(), overwrite: true });
       expect(applied.status).toBe(200);
+      expect(rowsOf(to.sqlite, "identity_groups", "destination")).toEqual(rowsOf(from.sqlite, "identity_groups", "source"));
       expect(rowsOf(to.sqlite, "pricing_configs", "destination")).toEqual(rowsOf(from.sqlite, "pricing_configs", "source"));
       expect(rowsOf(to.sqlite, "sessions", "destination")).toEqual(rowsOf(from.sqlite, "sessions", "source"));
       expect(rowsOf(to.sqlite, "session_pricing_releases", "destination")).toEqual(rowsOf(from.sqlite, "session_pricing_releases", "source"));

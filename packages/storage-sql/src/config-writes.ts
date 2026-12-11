@@ -52,6 +52,12 @@ const keepsAnOwner: Pick<ConfigTable, "holds" | "refusals"> = {
 
 const settings: ConfigTable = { table: "app_settings", keys: ["key"], updatedAt: "iso" };
 
+export const pricingIdentityGroupRefusal: Refusal = {
+  when: "IDENTITY_GROUP_NOT_FOUND",
+  code: "IDENTITY_GROUP_NOT_FOUND",
+  message: "计费档位引用的身份组不存在。",
+};
+
 /** Where each thing a config effect changes is kept. */
 export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   resource: { table: "machines", keys: ["id"], updatedAt: "sql", remove: resourceRemoval },
@@ -62,7 +68,7 @@ export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   ha_connection: settings,
   location_settings: settings,
   // A plan keeps its own times, and each change that matters to billing makes a version of it (the table's triggers).
-  pricing_plan: { table: "pricing_configs", keys: ["id"] },
+  pricing_plan: { table: "pricing_configs", keys: ["id"], refusals: [pricingIdentityGroupRefusal] },
   pricing_effect: { table: "pricing_effects", keys: ["id"] },
   asset_definition: { table: "asset_definitions", keys: ["type", "code"] },
   present: { table: "presents", keys: ["id"] },
@@ -70,7 +76,10 @@ export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   gift_offer: { table: "self_service_gift_offers", keys: ["present_id"] },
   shop: { table: "shops", keys: [], shopColumn: "id", updatedAt: "sql" },
   billing_settings: { table: "shop_billing_settings", keys: [] },
-  identity_group: { table: "identity_groups", keys: ["id"], updatedAt: "iso", createdAt: "iso" },
+  identity_group: {
+    table: "identity_groups", keys: ["id"], updatedAt: "iso", createdAt: "iso",
+    refusals: [{ when: "IDENTITY_GROUP_IN_USE", code: "IDENTITY_GROUP_IN_USE", message: "身份组已被计费方案或待生效调价计划引用。" }],
+  },
   member: { table: "shop_members", keys: ["id"], ...keepsAnOwner },
   shop_setting: settings,
 };

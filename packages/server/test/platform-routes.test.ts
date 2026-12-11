@@ -771,6 +771,14 @@ describe("Platform & System Routes", () => {
       );
       expect(forbidRes.status).toBe(403);
 
+      const now = new Date().toISOString();
+      sqlite.run(`INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at)
+        VALUES (?,'member','Member','[]',?,?)`, [created.shop.id, now, now]);
+      const provider = JSON.stringify({ identityTiers: [{ identityGroupIds: ["member"] }] });
+      const target = JSON.stringify({ configs: [{ kind: "time.priority", status: "active", provider_json: provider }] });
+      sqlite.run(`INSERT INTO pricing_changes(shop_id,id,status,source,effective_at,target_json,created_at,updated_at)
+        VALUES (?,'pending','pending','schedule','2099-01-01T00:00:00Z',?,?,?)`, [created.shop.id, target, now, now]);
+
       // Owner can delete
       const delRes = await app.request(
         `https://prism.test/api/v1/shops/${created.shop.id}`,
@@ -778,6 +786,8 @@ describe("Platform & System Routes", () => {
         env,
       );
       expect(delRes.status).toBe(200);
+      expect(sqlite.query("SELECT 1 FROM pricing_changes WHERE shop_id=?").get(created.shop.id)).toBeNull();
+      expect(sqlite.query("SELECT 1 FROM identity_groups WHERE shop_id=?").get(created.shop.id)).toBeNull();
 
       // Verify it's gone
       const getRes = await app.request(

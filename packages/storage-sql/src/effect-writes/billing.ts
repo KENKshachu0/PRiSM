@@ -1,4 +1,5 @@
 import { billStatements } from "../bill-writes";
+import { pricingIdentityGroupRefusal } from "../config-writes";
 import { pricingScheduleStatements } from "../pricing-writes";
 import { visitStatements } from "../visit-writes";
 import type { CustomWrites } from "./types";
@@ -24,5 +25,8 @@ export const billingWrites: CustomWrites<"visit" | "seat" | "bill" | "pricing_sc
     ],
   },
   bill: { statements: (effect, { input }) => billStatements(input, effect) },
-  pricing_schedule: { statements: (effect, { shop, event }) => pricingScheduleStatements(shop, effect, event.occurredAt) },
+  pricing_schedule: {
+    statements: (effect, { shop, event }) => pricingScheduleStatements(shop, effect, event.occurredAt),
+    refusals: [pricingIdentityGroupRefusal],
+  },
 };

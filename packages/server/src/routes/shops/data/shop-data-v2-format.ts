@@ -250,14 +250,16 @@ const v7BusinessTables = [
  * import clears instead of keeping: they point at the price list being replaced.
  */
 export const addedInV8 = ["identity_groups", "shop_nodes", "self_service_gift_offers", "self_service_gift_order_proofs"] as const;
+// At restore time, pricing plans may reference the identity groups in the same file.
 export const fullConfigurationTables = [
-  ...v7ConfigurationTables,
   "identity_groups",
+  ...v7ConfigurationTables,
   "shop_nodes",
   "self_service_gift_offers",
 ] as const;
 export const fullBusinessTables = [
   "staff_users",
+  "identity_groups",
   ...businessTables,
   "app_settings",
   "shop_billing_settings",
@@ -270,7 +272,6 @@ export const fullBusinessTables = [
   "shop_events",
   "device_state",
   "account_links",
-  "identity_groups",
   "shop_nodes",
   "self_service_gift_offers",
   "self_service_gift_order_proofs",

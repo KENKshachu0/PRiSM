@@ -125,6 +125,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     except: {
       "storage-sql/src/pricing-change-schema.ts": "the schema writes down the price list a database already has",
       "server/src/pricing-changes.ts": "the list of applied prices is read off the plans and bindings after each edit",
+      "server/src/routes/platform/shops.ts": "deleting a shop removes pending schedules before their identity groups",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
     },
   },

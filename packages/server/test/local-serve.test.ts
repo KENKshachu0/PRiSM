@@ -134,8 +134,12 @@ describe("Local Server Entrypoint & Runtime", () => {
           rules: [rule],
           identityTiers: [{ id: "member", name: "Member", identityGroupIds: ["members"], rules: [rule] }],
         };
+        db.run(`INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at)
+          VALUES (?,'members','Members','[]',?,?)`, [shopId, startedAt, startedAt]);
         db.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
           VALUES (?,'tiered-plan','time.priority','Tiered plan',1,'active',?,?,?)`, [shopId, JSON.stringify(provider), startedAt, startedAt]);
+        expect(() => db.run("DELETE FROM identity_groups WHERE shop_id=? AND id='members'", [shopId]))
+          .toThrow("IDENTITY_GROUP_IN_USE");
         const originalVersion = db.query<{ version_id: string }, [string]>(
           "SELECT version_id FROM pricing_config_versions WHERE shop_id=? AND config_id='tiered-plan' AND version=1",
         ).get(shopId)!;

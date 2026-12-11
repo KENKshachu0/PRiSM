@@ -17,6 +17,8 @@
 | `PUT .../identity-groups/:id` | `{ name, assets }`；名称 1–40 字且店内唯一（`409 IDENTITY_GROUP_NAME_TAKEN`），资产 1–50 个且必须存在 |
 | `DELETE .../identity-groups/:id` | 仍被游戏、现行计费档位或待生效调价计划引用时 `409 IDENTITY_GROUP_IN_USE`，提示引用来源 |
 
+D1 和本地 SQLite 在写入时检查计费档位的身份组引用。保存方案或调价计划与删除身份组并发时，先提交的操作生效，后提交的操作会因 `IDENTITY_GROUP_NOT_FOUND` 或 `IDENTITY_GROUP_IN_USE` 回滚。D1 部署需应用 `20261211101247_guard_pricing_identity_groups.sql`。
+
 ## 月卡和身份计费
 
 在「资产」中创建通行证（`pass`），再用该资产创建会员身份组。到「玩家 → 发放资产」为玩家发放通行证，默认一份、有效 30 天，也可选择指定到期时间或永久。到期时间属于每位玩家的持有记录。按天计算时一天为 24 小时，指定到期时间用浏览器时区。

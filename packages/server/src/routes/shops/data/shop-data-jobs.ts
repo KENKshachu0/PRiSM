@@ -987,6 +987,8 @@ async function applyJob(
   try {
     await db.batch(statements);
   } catch (error) {
+    if (String(error).includes("IDENTITY_GROUP_NOT_FOUND"))
+      jsonError(409, "计费档位引用的身份组已不存在，请重新检查备份", "IDENTITY_GROUP_NOT_FOUND");
     if (String(error).includes("NOT NULL constraint failed: player_operations.id"))
       jsonError(409, "店铺数据或文件已变化，请重新导入", "IMPORT_TARGET_CHANGED");
     if (String(error).includes("constraint failed") || String(error).includes("CASHIER_PROFILE_RESTRICTED"))
