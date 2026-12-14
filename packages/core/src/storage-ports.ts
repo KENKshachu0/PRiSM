@@ -140,9 +140,20 @@ export type PlayerIdentity = {
   names?: Record<string, string>;
 };
 
+export type PlayerDeleteBlockers = {
+  sessions: number;
+  checkouts: number;
+  tableSeats: number;
+  pricingHistory: number;
+  presentClaims: number;
+  deviceOperations: number;
+  activeOccupancies: number;
+};
+
 export type PlayerRepository = {
   findById(playerId: string): Promise<Player | null>;
   listPlayers(): Promise<Player[]>;
+  findDeleteBlockers?(playerId: string): Promise<PlayerDeleteBlockers>;
 };
 
 export type PlayerIdentityRepository = {

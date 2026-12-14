@@ -3,6 +3,7 @@ import type {
   AssetGrant,
   AssetMergeStrategy,
   AssetRepository,
+  EventEffect,
   Player,
   PlayerIdentity,
   PlayerIdentityRepository,
@@ -49,6 +50,19 @@ export type StaffDeletePlayerIdentityInput = {
   subject: string;
 };
 
+export type StaffDeletePlayerInput = {
+  staffId?: string;
+  playerId: string;
+  clearAssets?: boolean;
+};
+
+export type StaffDeletePlayerResult = {
+  playerId: string;
+  displayName: string;
+  deletedIdentities: Array<{ provider: string; subject: string }>;
+  clearedHoldings: number;
+};
+
 export type ResolvePlayerIdentityInput = {
   provider: string;
   subject: string;
@@ -71,6 +85,7 @@ export type StaffPlayerService = {
   updatePlayerStatus(input: StaffUpdatePlayerStatusInput): Promise<Player>;
   bindPlayerIdentity(input: StaffBindPlayerIdentityInput): Promise<PlayerIdentity>;
   deletePlayerIdentity(input: StaffDeletePlayerIdentityInput): Promise<void>;
+  deletePlayer(input: StaffDeletePlayerInput): Promise<StaffDeletePlayerResult>;
   resolvePlayerIdentity(input: ResolvePlayerIdentityInput): Promise<Player | null>;
 };
 
@@ -210,6 +225,97 @@ export function createStaffPlayerService(dependencies: StaffPlayerServiceDepende
         occurredAt: dependencies.now(),
         payload: { provider: identity.provider, subject: identity.subject },
       }, [{ kind: "player_identity", action: "unbind", provider: identity.provider, subject: identity.subject }]);
+    },
+
+    async deletePlayer(input) {
+      const player = await dependencies.players.findById(input.playerId);
+      if (!player) {
+        throw new PrismDomainError("Player not found.", "PLAYER_NOT_FOUND");
+      }
+
+      if (dependencies.players.findDeleteBlockers) {
+        const blockers = await dependencies.players.findDeleteBlockers(input.playerId);
+        if (blockers.tableSeats > 0) {
+          throw new PrismDomainError("该玩家当前正在桌游桌位上，请先下桌后再删除。", "PLAYER_HAS_ACTIVE_SEAT");
+        }
+        if (blockers.activeOccupancies > 0) {
+          throw new PrismDomainError("该玩家当前存在进行中的资源占用，无法删除。", "PLAYER_HAS_ACTIVE_OCCUPANCY");
+        }
+        if (blockers.sessions > 0) {
+          throw new PrismDomainError("该玩家存在入场或计费场次记录，无法删除；如需停用请将状态设为停用。", "PLAYER_HAS_RECORDS");
+        }
+        if (blockers.checkouts > 0) {
+          throw new PrismDomainError("该玩家存在结账记录，无法删除；如需停用请将状态设为停用。", "PLAYER_HAS_RECORDS");
+        }
+        if (blockers.pricingHistory > 0) {
+          throw new PrismDomainError("该玩家存在计费历史记录，无法删除；如需停用请将状态设为停用。", "PLAYER_HAS_RECORDS");
+        }
+        if (blockers.presentClaims > 0) {
+          throw new PrismDomainError("该玩家存在礼物兑换记录，无法删除；如需停用请将状态设为停用。", "PLAYER_HAS_RECORDS");
+        }
+        if (blockers.deviceOperations > 0) {
+          throw new PrismDomainError("该玩家存在设备操作记录，无法删除；如需停用请将状态设为停用。", "PLAYER_HAS_RECORDS");
+        }
+      }
+
+      const [holdings, identities] = await Promise.all([
+        dependencies.assets ? dependencies.assets.listAssetHoldings(input.playerId) : Promise.resolve([]),
+        dependencies.playerIdentities ? dependencies.playerIdentities.listByPlayerId(input.playerId) : Promise.resolve([]),
+      ]);
+
+      const nonZeroHoldings = holdings.filter((holding) => holding.quantity !== 0);
+      if (nonZeroHoldings.length > 0 && !input.clearAssets) {
+        throw new PrismDomainError("该玩家仍持有余额或物品，请先清空或确认一并清空后再删除。", "PLAYER_HAS_ASSETS");
+      }
+
+      const now = dependencies.now();
+      const deletedIdentities = identities.map((identity) => ({
+        provider: identity.provider,
+        subject: identity.subject,
+      }));
+      const effects: EventEffect[] = [];
+      if (holdings.length > 0) {
+        if (!dependencies.assets) {
+          throw new PrismDomainError("Asset repository is required to clear holdings.", "ASSET_REPOSITORY_NOT_CONFIGURED");
+        }
+        effects.push(
+          assetEffect(
+            diffAssetHoldings(holdings, []),
+            nonZeroHoldings.map((holding) => ({
+              assetType: holding.assetType,
+              assetCode: holding.assetCode,
+              delta: -holding.quantity,
+              reason: "staff.player.delete",
+              refId: input.playerId,
+            })),
+          ),
+        );
+      }
+      effects.push({
+        kind: "player_delete",
+        displayName: player.displayName,
+        identityCount: deletedIdentities.length,
+      });
+
+      await dependencies.events.commit({
+        id: dependencies.id(),
+        name: "player.deleted",
+        playerId: input.playerId,
+        staffId: input.staffId ?? null,
+        occurredAt: now,
+        payload: {
+          displayName: player.displayName,
+          identities: deletedIdentities,
+          clearedHoldings: nonZeroHoldings.length,
+        },
+      }, effects);
+
+      return {
+        playerId: input.playerId,
+        displayName: player.displayName,
+        deletedIdentities,
+        clearedHoldings: nonZeroHoldings.length,
+      };
     },
 
     async resolvePlayerIdentity(input) {

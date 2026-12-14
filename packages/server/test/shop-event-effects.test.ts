@@ -257,3 +257,37 @@ test("listShopOperationEvents returns self-declared effect descriptions with res
   expect(onlyEffects.events.map((e) => e.name).filter((name) => name !== "test.seeded")).toEqual(["gift.redeemed"]);
   sqlite.close();
 });
+
+test("player_delete removes empty profile and related child rows under foreign_keys=ON and keeps audit history", async () => {
+  const { sqlite, db, deps } = await fixture();
+  sqlite.run("PRAGMA foreign_keys = ON");
+  sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','m1','m1-pub','舞萌 1 号','',1)");
+  await deps.staffPlayerCommands.bindPlayerIdentity({ playerId: "p2", provider: "qqbot", subject: "QQ_DEL_TEST" });
+  sqlite.run("INSERT INTO cashier_profiles(shop_id,player_id,card_kind,card_uid,created_at) VALUES ('shop','p2','felica','CARD_UID_1',?)", [NOW]);
+  sqlite.run("INSERT INTO player_cards(shop_id,id,player_id,card_hash,card_encrypted,card_type,source,created_at,last_used_at) VALUES ('shop','pc-1','p2','h1','e1','aime','scan',?,?)", [NOW, NOW]);
+  sqlite.run("INSERT INTO resource_occupancies(shop_id,id,resource_id,player_id,source,started_at,last_seen_at,ended_at,end_reason) VALUES ('shop','occ-ended','m1','p2','scan',?,?,?,'left')", [NOW, NOW, NOW]);
+  sqlite.run("INSERT INTO payment_proof_uploads(shop_id,player_id,key,part,data,created_at) VALUES ('shop','p2','proof-1',0,'data',?)", [NOW]);
+
+  const result = await deps.staffPlayerCommands.deletePlayer({ staffId: "s1", playerId: "p2" });
+  expect(result).toEqual({
+    playerId: "p2",
+    displayName: "p2",
+    deletedIdentities: [{ provider: "qqbot", subject: "QQ_DEL_TEST" }],
+    clearedHoldings: 0,
+  });
+
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE id='p2'").get()).toEqual({ n: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM player_identities WHERE player_id='p2'").get()).toEqual({ n: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM cashier_profiles WHERE player_id='p2'").get()).toEqual({ n: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM player_cards WHERE player_id='p2'").get()).toEqual({ n: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM resource_occupancies WHERE player_id='p2'").get()).toEqual({ n: 0 });
+  expect(sqlite.query("SELECT COUNT(*) AS n FROM payment_proof_uploads WHERE player_id='p2'").get()).toEqual({ n: 0 });
+
+  const history = await listShopOperationEvents(db, "shop", { names: "player.deleted" });
+  expect(history.events).toHaveLength(1);
+  expect(history.events[0]!.display).toEqual({ title: "删除玩家档案", details: ["档案：p2"] });
+  expect(history.events[0]!.effects).toMatchObject([
+    { kind: "player_delete", label: "删除玩家", text: "删除玩家档案「p2」" },
+  ]);
+  sqlite.close();
+});

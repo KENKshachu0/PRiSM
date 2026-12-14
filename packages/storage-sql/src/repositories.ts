@@ -427,6 +427,39 @@ function createPlayerRepository(executor: SqlExecutor): PlayerRepository {
       const names = await resolveSqlPlayerDisplayNames(executor, rows.map((r) => r.id));
       return rows.map((row) => toPlayer(row, names.get(row.id) ?? row.id));
     },
+
+    async findDeleteBlockers(playerId) {
+      const shop = sqlShop(executor);
+      const row = await executor.first<{
+        sessions: number;
+        checkouts: number;
+        table_seats: number;
+        pricing_history: number;
+        present_claims: number;
+        device_operations: number;
+        active_occupancies: number;
+      }>(
+        `SELECT
+           (SELECT COUNT(*) FROM sessions WHERE shop_id = ${shop} AND player_id = ?) AS sessions,
+           (SELECT COUNT(*) FROM player_checkouts WHERE shop_id = ${shop} AND player_id = ?) AS checkouts,
+           (SELECT COUNT(*) FROM table_seats WHERE shop_id = ${shop} AND player_id = ?) AS table_seats,
+           (SELECT COUNT(*) FROM pricing_history_entries WHERE shop_id = ${shop} AND player_id = ?)
+             + (SELECT COUNT(*) FROM pricing_cap_history_entries WHERE shop_id = ${shop} AND player_id = ?) AS pricing_history,
+           (SELECT COUNT(*) FROM present_claims WHERE shop_id = ${shop} AND player_id = ?) AS present_claims,
+           (SELECT COUNT(*) FROM device_operations WHERE shop_id = ${shop} AND player_id = ?) AS device_operations,
+           (SELECT COUNT(*) FROM resource_occupancies WHERE shop_id = ${shop} AND player_id = ? AND ended_at IS NULL) AS active_occupancies`,
+        [playerId, playerId, playerId, playerId, playerId, playerId, playerId, playerId],
+      );
+      return {
+        sessions: Number(row?.sessions ?? 0),
+        checkouts: Number(row?.checkouts ?? 0),
+        tableSeats: Number(row?.table_seats ?? 0),
+        pricingHistory: Number(row?.pricing_history ?? 0),
+        presentClaims: Number(row?.present_claims ?? 0),
+        deviceOperations: Number(row?.device_operations ?? 0),
+        activeOccupancies: Number(row?.active_occupancies ?? 0),
+      };
+    },
   };
 }
 
