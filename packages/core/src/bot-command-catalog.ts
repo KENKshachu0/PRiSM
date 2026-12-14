@@ -411,7 +411,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     defaultLabel: "group.name",
     zhDefaultAlias: "群名",
     shortDesc: "设置当前群备注名",
-    fullDesc: "仅限店员在群聊内使用。为当前群设置备注名称，设置后自动刷新本群指令面板并将群名写入播报来源；留空参数时查看当前群备注与群地址。",
+    fullDesc: "仅限店员在群聊内使用。群聊支持自动获取名称时无需手动设置；使用此命令可为当前群自定义备注名并同步到全店群聊目录。",
     args: { zh: "[群备注名]", en: "[group_name]" },
     builtinAliases: ["群名", "设置群名", "群备注"],
     playerMenu: false,
@@ -591,15 +591,7 @@ export const BOT_QUICK_ACTION_CATALOG: readonly BotQuickActionSpec[] = [
   { id: "events", label: "近期动态", commandId: "events", staffOnly: true },
 ];
 
-export const DEFAULT_BOT_QUICK_ACTIONS: readonly BotQuickActionId[] = [
-  "list",
-  "show",
-  "table.list",
-  "login",
-  "logout",
-  "billing",
-  "events",
-];
+export const DEFAULT_BOT_QUICK_ACTIONS: readonly BotQuickActionId[] = [];
 
 const BOT_QUICK_ACTION_ID_SET = new Set<string>(BOT_QUICK_ACTION_CATALOG.map((item) => item.id));
 

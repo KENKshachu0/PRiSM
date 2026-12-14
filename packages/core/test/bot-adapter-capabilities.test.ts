@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   BOT_ADAPTER_CAPABILITIES,
+  DEFAULT_BOT_QUICK_ACTIONS,
   botAnnouncementTemplates,
   botReplyTemplateError,
   botReplyTemplates,
@@ -33,7 +34,12 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
 
     expect(resolveBotAdapterId({})).toBe("koishi");
     expect(resolveBotAdapterId({ qqOfficial: { appId: "123" } })).toBe("qq_official");
+    // Explicit adapter wins over dormant peer credentials during lossless switching.
+    expect(resolveBotAdapterId({ adapter: "koishi", qqOfficial: { appId: "123" } })).toBe("koishi");
+    expect(resolveBotAdapterId({ adapter: "qq_official", qqOfficial: { appId: "123" } })).toBe("qq_official");
+    expect(DEFAULT_BOT_QUICK_ACTIONS).toEqual([]);
     expect(botUsesMarkdownDefaults({})).toBe(false);
+    expect(botUsesMarkdownDefaults({ adapter: "koishi", qqOfficial: { appId: "123", richMessages: true } })).toBe(false);
     expect(botUsesMarkdownDefaults({ qqOfficial: { appId: "123", richMessages: true } })).toBe(true);
     expect(botUsesMarkdownDefaults({ qqOfficial: { appId: "123", richMessages: false } })).toBe(false);
 
@@ -65,8 +71,15 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
     // Safe QQ inline command tag is allowed.
     expect(botReplyTemplateError("bind.success", '已绑定 <qqbot-cmd-input text="/list" show="查看名单" />')).toBeNull();
 
-    // Every announcement template has a Markdown default too.
-    expect(botAnnouncementTemplates.every((t) => !!t.markdownText)).toBe(true);
+    // Every reply and announcement Markdown default avoids gray `> ` blockquotes and `***` dividers.
+    expect(botReplyTemplates.every((t) => {
+      const md = defaultBotTemplateText(t, true);
+      return !md.includes("\n> ") && !md.startsWith("> ") && !md.includes("***");
+    })).toBe(true);
+    expect(botAnnouncementTemplates.every((t) => {
+      if (!t.markdownText) return false;
+      return !t.markdownText.includes("\n> ") && !t.markdownText.startsWith("> ") && !t.markdownText.includes("***");
+    })).toBe(true);
   });
 
   it("supports both legacy {receipt}/{result} and granular variables + row sub-templates", () => {
