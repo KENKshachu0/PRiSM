@@ -28,8 +28,11 @@ import {
   exportBotConfig,
   getEffectiveBotAdapterCapabilities,
   keyTextFromVk,
+  normalizeBotChatRuleChannel,
+  parseBotChatChannel,
   parseBotConfigImport,
   resolveBotAdapterId,
+  synthesizeBotChatRulesFromLegacy,
   vkFromKeyText,
 } from "@prism/core";
 import {
@@ -44,6 +47,8 @@ import {
   type QqOfficialBotSettings,
   type Resource,
   type ResourceLocationMode,
+  type ShopBotChat,
+  type ShopBotChatDirectory,
   type ShopNodeBinding,
   type TTLockLockOption,
 } from "../../api";
@@ -60,7 +65,8 @@ import {
   type CapabilityId,
 } from "./resource-capabilities";
 import { BotReplyEditor } from "./BotReplyEditor";
-import { BotAnnouncementGroups } from "./BotAnnouncementGroups";
+import { BotChatsWorkspace } from "./BotChatsWorkspace";
+import { BotDefaultsPanel } from "./BotDefaultsPanel";
 import { QqOfficialBotFields } from "./QqOfficialBotFields";
 import { isScheduleRuleInvalid } from "./bot-schedules";
 import { RotateTokenConfirm } from "./RotateTokenConfirm";
@@ -374,11 +380,23 @@ export function ResourceEditor({
 
   const [issued, setIssued] = useState<IssuedCredential | null>(null);
   const [live, setLive] = useState<Resource | null>(value ?? null);
-  const [botPane, setBotPane] = useState<"permissions" | "broadcasts" | "replies" | "connection">("permissions");
-  const [bot, setBot] = useState<BotSettings>(() => ({ ...defaultBotSettings, ...(value?.bot ?? {}) }));
+  const [botPane, setBotPane] = useState<"chats" | "defaults" | "templates" | "connection">("chats");
+  const [bot, setBot] = useState<BotSettings>(() => {
+    const initial: BotSettings = { ...defaultBotSettings, ...(value?.bot ?? {}) };
+    return {
+      ...initial,
+      chatRules: synthesizeBotChatRulesFromLegacy(initial),
+      replyGroups: [],
+      announceGroups: [],
+    };
+  });
   const changeBot = (patch: Partial<BotSettings>) => setBot((current) => ({ ...current, ...patch }));
   const [qqOfficialSecret, setQqOfficialSecret] = useState("");
   const [botToken, setBotToken] = useState<string | null>(null);
+  const [shopChats, setShopChats] = useState<ShopBotChat[]>([]);
+  const [shopChatsBots, setShopChatsBots] = useState<ShopBotChatDirectory["bots"]>([]);
+  const [shopChatsLoading, setShopChatsLoading] = useState(false);
+  const [shopChatsError, setShopChatsError] = useState<string | null>(null);
   const [botTransferNotice, setBotTransferNotice] = useState<{
     kind: "ok" | "error";
     text: string;
@@ -424,26 +442,35 @@ export function ResourceEditor({
         warnings.push(t("当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置"));
       }
       setBot((current) => {
-        if (!importedQq || !current.qqOfficial) {
-          return { ...restSettings, qqOfficial: current.qqOfficial };
-        }
-        const existingGroups = new Map(
-          (current.qqOfficial.knownGroups ?? []).map((g) => [g.groupOpenId, g]),
-        );
+        const mergedBase: BotSettings =
+          !importedQq || !current.qqOfficial
+            ? { ...restSettings, adapter: current.adapter, qqOfficial: current.qqOfficial }
+            : (() => {
+                const existingGroups = new Map(
+                  (current.qqOfficial.knownGroups ?? []).map((g) => [g.groupOpenId, g]),
+                );
+                return {
+                  ...restSettings,
+                  adapter: current.adapter,
+                  qqOfficial: {
+                    ...importedQq,
+                    appId: current.qqOfficial.appId,
+                    knownGroups: importedQq.knownGroups.map((g) => {
+                      const prev = existingGroups.get(g.groupOpenId);
+                      return {
+                        ...g,
+                        joinedAt: prev?.joinedAt ?? "",
+                        ...(prev?.rejectProactive !== undefined ? { rejectProactive: prev.rejectProactive } : {}),
+                      };
+                    }),
+                  },
+                };
+              })();
         return {
-          ...restSettings,
-          qqOfficial: {
-            ...importedQq,
-            appId: current.qqOfficial.appId,
-            knownGroups: importedQq.knownGroups.map((g) => {
-              const prev = existingGroups.get(g.groupOpenId);
-              return {
-                ...g,
-                joinedAt: prev?.joinedAt ?? "",
-                ...(prev?.rejectProactive !== undefined ? { rejectProactive: prev.rejectProactive } : {}),
-              };
-            }),
-          },
+          ...mergedBase,
+          chatRules: synthesizeBotChatRulesFromLegacy(mergedBase),
+          replyGroups: [],
+          announceGroups: [],
         };
       });
       setBotTransferNotice({
@@ -455,6 +482,26 @@ export function ResourceEditor({
       setBotTransferNotice({ kind: "error", text: t("读取配置文件失败") });
     }
   }
+
+  const loadShopChats = () => {
+    setShopChatsLoading(true);
+    setShopChatsError(null);
+    api<ShopBotChatDirectory>(`/api/v1/merchant/bot-chats?shopId=${encodeURIComponent(shopId)}`)
+      .then((res) => {
+        setShopChats(res.chats);
+        setShopChatsBots(res.bots);
+      })
+      .catch((err) => {
+        setShopChatsError(err instanceof Error ? err.message : t("加载群聊目录失败"));
+      })
+      .finally(() => setShopChatsLoading(false));
+  };
+
+  useEffect(() => {
+    if (!caps.bot) return;
+    loadShopChats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [caps.bot, shopId]);
 
   useEffect(() => {
     if (!caps.table) return;
@@ -552,27 +599,30 @@ export function ResourceEditor({
         const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
         if (error) return `${key}：${error}`;
       }
-      for (const group of bot.replyGroups ?? []) {
-        for (const [key, text] of Object.entries(group.templates)) {
+      for (const rule of bot.chatRules ?? []) {
+        const norm = normalizeBotChatRuleChannel(rule.channel) || rule.channel;
+        const ruleName =
+          norm === "*"
+            ? t("默认规则")
+            : shopChats.find((c) => c.channel === norm)?.displayName || norm;
+        for (const [key, text] of Object.entries(rule.replyTemplates ?? {})) {
           const error = botReplyTemplateError(key, text);
-          if (error) return `${group.name} · ${key}：${error}`;
+          if (error) return `${ruleName} · ${key}：${error}`;
         }
-        for (const [key, cfg] of Object.entries(group.buttons ?? {})) {
+        for (const [key, cfg] of Object.entries(rule.replyButtons ?? {})) {
           const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
-          if (error) return `${group.name} · ${key}：${error}`;
+          if (error) return `${ruleName} · ${key}：${error}`;
         }
-      }
-      for (const group of bot.announceGroups ?? []) {
-        if ((group.schedules ?? []).some(isScheduleRuleInvalid)) {
+        if ((rule.announcements?.schedules ?? []).some(isScheduleRuleInvalid)) {
           return t("请填写定时播报的内容、时间和日期或星期");
         }
-        for (const [key, text] of Object.entries(group.templates)) {
+        for (const [key, text] of Object.entries(rule.announcements?.templates ?? {})) {
           const error = botReplyTemplateError(key, text);
-          if (error) return `${group.name} · ${key}：${error}`;
+          if (error) return `${ruleName} · ${key}：${error}`;
         }
-        for (const [key, cfg] of Object.entries(group.buttons ?? {})) {
+        for (const [key, cfg] of Object.entries(rule.announcements?.buttons ?? {})) {
           const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
-          if (error) return `${group.name} · ${key}：${error}`;
+          if (error) return `${ruleName} · ${key}：${error}`;
         }
       }
     }
@@ -793,28 +843,6 @@ export function ResourceEditor({
           const reason = incomplete(id);
           if (reason) {
             setPane(id);
-            if (id === "bot") {
-              const btnCaps = getEffectiveBotAdapterCapabilities(bot).buttons;
-              const buttonValidationCaps = btnCaps.supported ? btnCaps : undefined;
-              const invalidReplies =
-                Object.entries(bot.replyTemplates ?? {}).some(([key, text]) => botReplyTemplateError(key, text)) ||
-                Object.entries(bot.replyButtons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)) ||
-                (bot.replyGroups ?? []).some(
-                  (group) =>
-                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)) ||
-                    Object.entries(group.buttons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)),
-                );
-              if (invalidReplies) setBotPane("replies");
-              else if (
-                (bot.announceGroups ?? []).some(
-                  (group) =>
-                    (group.schedules ?? []).some(isScheduleRuleInvalid) ||
-                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)) ||
-                    Object.entries(group.buttons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)),
-                )
-              )
-                setBotPane("broadcasts");
-            }
             throw new Error(reason);
           }
         }
@@ -827,12 +855,13 @@ export function ResourceEditor({
           setPane("hinata_io");
           throw new Error(t("请先签发设备令牌，或改为外部中继。"));
         }
-        if (caps.bot && bot.qqOfficial && !bot.qqOfficial.appId.trim()) {
+        const activeBotAdapter = resolveBotAdapterId(bot);
+        if (caps.bot && activeBotAdapter === "qq_official" && !bot.qqOfficial?.appId.trim()) {
           setPane("bot");
           setBotPane("connection");
           throw new Error(t("请填写 QQ 官方机器人 AppID"));
         }
-        if (caps.bot && bot.qqOfficial && !live?.hasQqOfficialSecret && !qqOfficialSecret.trim()) {
+        if (caps.bot && activeBotAdapter === "qq_official" && !live?.hasQqOfficialSecret && !qqOfficialSecret.trim()) {
           setPane("bot");
           setBotPane("connection");
           throw new Error(t("请填写 QQ 官方机器人 AppSecret"));
@@ -856,34 +885,38 @@ export function ResourceEditor({
               : null,
             shop: caps.shop ? { products } : null,
             bot: caps.bot
-              ? {
-                  ...bot,
-                  qqOfficial: bot.qqOfficial?.appId.trim()
-                    ? {
-                        appId: bot.qqOfficial.appId.trim(),
-                        sandbox: !!bot.qqOfficial.sandbox,
-                        richMessages: bot.qqOfficial.richMessages !== false,
-                        welcomeEnabled: bot.qqOfficial.welcomeEnabled !== false,
-                        nameDisplayMode: bot.qqOfficial.nameDisplayMode ?? "group_card",
-                        ...(bot.qqOfficial.quickActions !== undefined
-                          ? { quickActions: bot.qqOfficial.quickActions }
-                          : {}),
-                        broadcastQuickActions: bot.qqOfficial.broadcastQuickActions !== false,
-                        ...(bot.qqOfficial.knownGroups?.length
-                          ? {
-                              knownGroups: bot.qqOfficial.knownGroups.map((g) => ({
-                                groupOpenId: g.groupOpenId,
-                                ...(g.name?.trim() ? { name: g.name.trim() } : {}),
-                                showAdminCommands: !!g.showAdminCommands,
-                              })),
-                            }
-                          : {}),
-                      }
-                    : null,
-                }
+              ? (() => {
+                  const { replyGroups: _rg, announceGroups: _ag, ...botPayload } = bot;
+                  return {
+                    ...botPayload,
+                    chatRules: bot.chatRules ?? [],
+                    adapter: activeBotAdapter,
+                    qqOfficial: bot.qqOfficial?.appId.trim()
+                      ? {
+                          appId: bot.qqOfficial.appId.trim(),
+                          sandbox: !!bot.qqOfficial.sandbox,
+                          richMessages: bot.qqOfficial.richMessages !== false,
+                          welcomeEnabled: bot.qqOfficial.welcomeEnabled !== false,
+                          nameDisplayMode: bot.qqOfficial.nameDisplayMode ?? "group_card",
+                          ...(bot.qqOfficial.quickActions !== undefined
+                            ? { quickActions: bot.qqOfficial.quickActions }
+                            : {}),
+                          broadcastQuickActions: bot.qqOfficial.broadcastQuickActions !== false,
+                          ...(bot.qqOfficial.knownGroups?.length
+                            ? {
+                                knownGroups: bot.qqOfficial.knownGroups.map((g) => ({
+                                  groupOpenId: g.groupOpenId,
+                                  ...(g.name?.trim() ? { name: g.name.trim() } : {}),
+                                  showAdminCommands: !!g.showAdminCommands,
+                                })),
+                              }
+                            : {}),
+                        }
+                      : undefined,
+                  };
+                })()
               : null,
-            ...(caps.bot && bot.qqOfficial && qqOfficialSecret.trim() ? { qqOfficialSecret: qqOfficialSecret.trim() } : {}),
-            ...(caps.bot && !bot.qqOfficial && live?.hasQqOfficialSecret ? { qqOfficialSecret: null } : {}),
+            ...(caps.bot && qqOfficialSecret.trim() ? { qqOfficialSecret: qqOfficialSecret.trim() } : {}),
             ...(caps.bot && intent === "rotate-bot" ? { rotateBotToken: true } : {}),
             resourceGroupId: groupId,
             pricingConfigOverrideId: overrideId || null,
@@ -2117,49 +2150,73 @@ export function ResourceEditor({
       )}
       {pane === "bot" && caps.bot && (
         <CapabilityPane meta={capabilityMeta.bot} problem={incomplete("bot")}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <nav aria-label={t("Bot 设置")} className="flex flex-wrap gap-1.5">
-              {([
-                ["permissions", "使用权限"], ["broadcasts", "播报"], ["replies", "命令"], ["connection", "接入凭据"],
-              ] as const).map(([id, label]) => (
-                <button key={id} type="button" aria-pressed={botPane === id}
-                  className={`focus-ring admin-chip ${botPane === id ? "is-active" : ""}`}
-                  onClick={() => setBotPane(id)}>{t(label)}</button>
-              ))}
-            </nav>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                className={compactActionBtn}
-                onClick={handleExportBotConfig}
-                title={t("导出当前 Bot 配置为 JSON（不含接入凭据）")}
-              >
-                <Download size={14} aria-hidden="true" />
-                {t("导出配置")}
-              </button>
-              <button
-                type="button"
-                className={compactActionBtn}
-                disabled={!shopResourcesLoaded}
-                onClick={() => botImportInputRef.current?.click()}
-                title={t("从 JSON 导入 Bot 配置（保留当前接入凭据）")}
-              >
-                <Upload size={14} aria-hidden="true" />
-                {t("导入配置")}
-              </button>
-              <input
-                ref={botImportInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0] ?? null;
-                  e.target.value = "";
-                  void handleImportBotConfig(file);
-                }}
-              />
-            </div>
-          </div>
+          {(() => {
+            const activeAdapter = resolveBotAdapterId(bot);
+            const concreteChatCount = [...new Set([
+              ...shopChats.map((c) => c.channel),
+              ...(bot.chatRules ?? [])
+                .map((r) => normalizeBotChatRuleChannel(r.channel) || r.channel.trim())
+                .filter((c) => c && c !== "*"),
+            ])].filter((ch) => {
+              const provider = parseBotChatChannel(ch)?.provider;
+              return activeAdapter === "qq_official" ? provider === "qqbot" : provider !== "qqbot";
+            }).length;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <nav aria-label={t("Bot 设置")} className="flex flex-wrap gap-1.5">
+                  {([
+                    ["chats", "群聊"],
+                    ["defaults", "默认行为"],
+                    ["templates", "默认文案与别名"],
+                    ["connection", "平台接入"],
+                  ] as const).map(([id, label]) => (
+                    <button key={id} type="button" aria-pressed={botPane === id}
+                      className={`focus-ring admin-chip ${botPane === id ? "is-active" : ""}`}
+                      onClick={() => setBotPane(id)}>
+                      <span>{t(label)}</span>
+                      {id === "chats" && concreteChatCount > 0 && (
+                        <span className="ml-1 rounded-full bg-ink/[0.08] px-1.5 py-0.5 text-[10px] leading-none tabular-nums">
+                          {concreteChatCount}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </nav>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    className={compactActionBtn}
+                    onClick={handleExportBotConfig}
+                    title={t("导出当前 Bot 配置为 JSON（不含接入凭据）")}
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    {t("导出配置")}
+                  </button>
+                  <button
+                    type="button"
+                    className={compactActionBtn}
+                    disabled={!shopResourcesLoaded}
+                    onClick={() => botImportInputRef.current?.click()}
+                    title={t("从 JSON 导入 Bot 配置（保留当前接入凭据）")}
+                  >
+                    <Upload size={14} aria-hidden="true" />
+                    {t("导入配置")}
+                  </button>
+                  <input
+                    ref={botImportInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] ?? null;
+                      e.target.value = "";
+                      void handleImportBotConfig(file);
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
           {botTransferNotice && (
             <div
               role={botTransferNotice.kind === "error" ? "alert" : "status"}
@@ -2185,134 +2242,75 @@ export function ResourceEditor({
               </button>
             </div>
           )}
-          <div hidden={botPane !== "permissions"}>
-            <div className="grid gap-4">
-            <fieldset className="bill-entry !mb-0 grid gap-2.5">
-              <legend className="mb-0.5 text-sm font-medium">{t("玩家命令")}</legend>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {(["all", "readonly"] as const).map((mode) => (
-                  <label key={mode} className={optionCardClass(bot.playerCommands === mode)}>
-                    <input
-                      type="radio"
-                      name="bot-player-commands"
-                      checked={bot.playerCommands === mode}
-                      onChange={() => changeBot({ playerCommands: mode })}
-                    />
-                    {t(mode === "all" ? "全部命令" : "只读")}
-                  </label>
-                ))}
-              </div>
-              <p className="text-xs text-ink/55">{t("只读时，玩家在 Bot 里只能绑定身份、查余额和账单、兑换。")}</p>
-              {bot.playerCommands === "readonly" && (
-                <Field label="只读提示">
-                  <input
-                    className={input}
-                    maxLength={200}
-                    value={bot.readOnlyNotice}
-                    onChange={(e) => changeBot({ readOnlyNotice: e.target.value })}
-                  />
-                </Field>
-              )}
-            </fieldset>
-            <fieldset className="bill-entry !mb-0 grid gap-2.5">
-              <legend className="mb-0.5 text-sm font-medium">{t("店员权限")}</legend>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {([["staffCommands", "店员代为操作"], ["powerOffStaffOnly", "仅店员可关机"]] as const).map(([key, label]) => (
-                  <label key={key} className={toggleRowClass}>
-                    <span>{t(label)}</span>
-                    <input type="checkbox" role="switch" className="admin-switch" checked={bot[key]} onChange={(e) => changeBot({ [key]: e.target.checked })} />
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset className="bill-entry !mb-0 grid gap-2.5">
-              <legend className="mb-0.5 text-sm font-medium">{t("入场与门锁")}</legend>
-              <label className={toggleRowClass}>
-                <span>{t("入场后自动获取门锁密码")}</span>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  className="admin-switch"
-                  checked={bot.doorPasswordOnEntry}
-                  onChange={(e) => changeBot({ doorPasswordOnEntry: e.target.checked })}
-                />
-              </label>
-              <Field label="默认门锁">
-                <select
-                  className={input}
-                  value={bot.doorResourceId ?? ""}
-                  onChange={(e) => changeBot({ doorResourceId: e.target.value || null })}
-                >
-                  <option value="">{t(doors.length === 1 ? "自动" : "未设置")}</option>
-                  {doors.map((door) => (
-                    <option key={door.id} value={door.id}>{door.name}</option>
-                  ))}
-                </select>
-              </Field>
-              {bot.doorPasswordOnEntry && (
-                <p className="text-xs text-ink/55">
-                  {t("玩家用 login／入场 进来时，Bot 会顺带生成一个门锁临时密码并回复；不下场也会在 3 分钟后失效。没有门锁时不生效。")}
-                </p>
-              )}
-            </fieldset>
-            </div>
+          <div hidden={botPane !== "chats"}>
+            <BotChatsWorkspace
+              shopId={shopId}
+              rules={bot.chatRules ?? []}
+              onChangeRules={(chatRules) => changeBot({ chatRules })}
+              defaultPlayerCommands={bot.playerCommands}
+              defaultTemplates={bot.replyTemplates ?? {}}
+              defaultButtons={bot.replyButtons ?? {}}
+              commandAliases={bot.commandAliases ?? {}}
+              adapterId={resolveBotAdapterId(bot)}
+              adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
+              privacyModeEnabled={privacyModeEnabled}
+              shopChats={shopChats}
+              bots={shopChatsBots}
+              chatsLoading={shopChatsLoading}
+              chatsError={shopChatsError}
+              onReloadChats={loadShopChats}
+              onDirectoryUpdated={(dir) => {
+                setShopChats(dir.chats);
+                setShopChatsBots(dir.bots);
+              }}
+              onOpenDefaultsTab={() => setBotPane("defaults")}
+            />
           </div>
-          <div hidden={botPane !== "broadcasts"}>
-            <div className="grid gap-4">
-              <BotAnnouncementGroups
-                value={bot.announceGroups ?? []}
-                onChange={(announceGroups) => changeBot({ announceGroups })}
-                adapterId={resolveBotAdapterId(bot)}
-                adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
-                commandAliases={bot.commandAliases ?? {}}
-                privacyModeEnabled={privacyModeEnabled}
-              />
-              <div className="bill-entry !mb-0 grid gap-3">
-                <Field label="闲置关机提醒提前量" unit="分钟">
-                  <input
-                    className={input}
-                    type="number"
-                    min="0"
-                    max="120"
-                    value={bot.idleReminderMinutes}
-                    onChange={(e) => changeBot({ idleReminderMinutes: Number(e.target.value) || 0 })}
-                  />
-                </Field>
-                <details className="border-t border-ink/[0.06] pt-3 text-xs text-ink/55">
-                  <summary className="cursor-pointer font-medium text-ink/70">{t("播报说明")}</summary>
-                  <p className="mt-2 leading-relaxed">
-                    {t("「尝试」是有人要求做某件事，以及结果：已发出表示机器接受了命令，不代表真的完成。「事实」是真的发生了的事，比如机器开了、游戏读到了卡。同时勾选会各播报一次。每个播报组各自决定播什么、怎么说、发到哪里；同一个地方被两个组都选中时只说一次。本 Bot 自己执行的命令不会再播报。提前量为 0 时不发闲置关机提醒。")}
-                  </p>
-                </details>
-              </div>
-            </div>
+          <div hidden={botPane !== "defaults"}>
+            <BotDefaultsPanel
+              bot={bot}
+              onChangeBot={changeBot}
+              doors={doors}
+              privacyModeEnabled={privacyModeEnabled}
+              onOpenChatsTab={() => setBotPane("chats")}
+            />
           </div>
-          <div hidden={botPane !== "replies"}>
+          <div hidden={botPane !== "templates"}>
             <BotReplyEditor
+              mode="global_defaults"
               value={bot.replyTemplates ?? {}}
               onChange={(replyTemplates) => changeBot({ replyTemplates })}
               buttons={bot.replyButtons ?? {}}
               onButtonsChange={(replyButtons) => changeBot({ replyButtons })}
-              groups={bot.replyGroups ?? []}
-              onGroupsChange={(replyGroups) => changeBot({ replyGroups })}
               commandAliases={bot.commandAliases ?? {}}
               onCommandAliasesChange={(commandAliases) => changeBot({ commandAliases })}
               adapterId={resolveBotAdapterId(bot)}
               adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
               privacyModeEnabled={privacyModeEnabled}
+              shopChats={shopChats}
+              onOpenChatsTab={() => setBotPane("chats")}
             />
           </div>
           <div hidden={botPane !== "connection"}>
             <BotTokenPanel
               live={live}
               hasBotToken={!!live?.hasBotToken}
+              adapter={resolveBotAdapterId(bot)}
+              onChangeAdapter={(adapter) => {
+                changeBot({
+                  adapter,
+                  ...(adapter === "qq_official" && !bot.qqOfficial ? { qqOfficial: { appId: "", sandbox: false } } : {}),
+                });
+              }}
               qqOfficial={bot.qqOfficial ?? null}
               onChangeQqOfficial={(qqOfficial) => {
                 changeBot({ qqOfficial });
-                if (!qqOfficial) setQqOfficialSecret("");
               }}
               qqOfficialSecret={qqOfficialSecret}
               onChangeQqOfficialSecret={setQqOfficialSecret}
+              shopChats={shopChats}
+              onOpenChatsTab={() => setBotPane("chats")}
+              onOpenRepliesTab={() => setBotPane("chats")}
             />
           </div>
         </CapabilityPane>
@@ -2395,6 +2393,7 @@ const defaultBotSettings: BotSettings = {
   powerOffStaffOnly: false,
   doorResourceId: null,
   doorPasswordOnEntry: false,
+  chatRules: [],
   announceGroups: [],
   idleReminderMinutes: 5,
 };
@@ -2409,7 +2408,6 @@ const capabilityList = [
   "iot",
   "door",
   "table",
-  "bot",
   "shop",
 ] as const satisfies readonly CapabilityId[];
 
@@ -2552,35 +2550,44 @@ function EdgeTokenPanel({
 function BotTokenPanel({
   live,
   hasBotToken,
+  adapter,
+  onChangeAdapter,
   qqOfficial,
   onChangeQqOfficial,
   qqOfficialSecret,
   onChangeQqOfficialSecret,
+  shopChats,
+  onOpenChatsTab,
+  onOpenRepliesTab,
 }: {
   live: Resource | null;
   hasBotToken: boolean;
+  adapter: "koishi" | "qq_official";
+  onChangeAdapter: (next: "koishi" | "qq_official") => void;
   qqOfficial: QqOfficialBotSettings | null;
   onChangeQqOfficial: (next: QqOfficialBotSettings | null) => void;
   qqOfficialSecret: string;
   onChangeQqOfficialSecret: (value: string) => void;
+  shopChats: ShopBotChat[];
+  onOpenChatsTab: () => void;
+  onOpenRepliesTab: () => void;
 }) {
   const { t } = useI18n();
-  const lastQqRef = useRef<QqOfficialBotSettings | null>(qqOfficial);
-  if (qqOfficial) lastQqRef.current = qqOfficial;
-  const mode: "koishi" | "qq" = qqOfficial !== null ? "qq" : "koishi";
+  const mode = adapter;
+  const hasStoredQq = Boolean(qqOfficial?.appId?.trim()) || !!live?.hasQqOfficialSecret;
 
   return (
     <div className="grid gap-4">
       <fieldset className="bill-entry !mb-0 grid gap-2.5">
         <legend className="mb-0.5 text-sm font-medium">{t("接入方式")}</legend>
         <div className="grid gap-2 sm:grid-cols-2">
-          <label className={`${optionCardClass(mode === "qq")} !items-start`}>
+          <label className={`${optionCardClass(mode === "qq_official")} !items-start`}>
             <input
               type="radio"
               name="bot-connection-mode"
               className="mt-0.5"
-              checked={mode === "qq"}
-              onChange={() => onChangeQqOfficial(lastQqRef.current ?? { appId: "", sandbox: false })}
+              checked={mode === "qq_official"}
+              onChange={() => onChangeAdapter("qq_official")}
             />
             <span className="grid gap-0.5">
               <span className="font-medium text-ink">{t("QQ 官方机器人")}</span>
@@ -2593,7 +2600,7 @@ function BotTokenPanel({
               name="bot-connection-mode"
               className="mt-0.5"
               checked={mode === "koishi"}
-              onChange={() => onChangeQqOfficial(null)}
+              onChange={() => onChangeAdapter("koishi")}
             />
             <span className="grid gap-0.5">
               <span className="font-medium text-ink">{t("Koishi 插件")}</span>
@@ -2601,10 +2608,18 @@ function BotTokenPanel({
             </span>
           </label>
         </div>
+        <p className="text-xs leading-relaxed text-ink/55">
+          {t("切换接入方式不会吊销或清空另一方的凭据与密钥，可随时无损切回。")}
+        </p>
       </fieldset>
 
       {mode === "koishi" ? (
         <div className="bill-entry !mb-0 grid gap-3">
+          {hasStoredQq && (
+            <p className="rounded-xl border border-ink/10 bg-ink/[0.03] px-3 py-2 text-xs text-ink/70">
+              {t("已保存的 QQ 官方机器人 AppID 与密钥会继续保留；当前模式下 QQ 开放平台回调已暂停。")}
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-medium text-ink">{t("Koishi 接入凭据")}</span>
             <span className={`${statusPill} ${hasBotToken ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
@@ -2630,13 +2645,23 @@ function BotTokenPanel({
           )}
         </div>
       ) : (
-        <QqOfficialBotFields
-          live={live}
-          value={qqOfficial!}
-          onChange={onChangeQqOfficial}
-          secret={qqOfficialSecret}
-          onChangeSecret={onChangeQqOfficialSecret}
-        />
+        <div className="grid gap-3">
+          {hasBotToken && (
+            <p className="rounded-xl border border-ink/10 bg-ink/[0.03] px-3 py-2 text-xs text-ink/70">
+              {t("已签发的 Koishi 接入凭据会继续保留；切回 Koishi 并保存即可恢复连接（QQ 官方机器人模式下 Koishi 连接暂停）。")}
+            </p>
+          )}
+          <QqOfficialBotFields
+            live={live}
+            value={qqOfficial ?? { appId: "", sandbox: false }}
+            onChange={(next) => onChangeQqOfficial(next)}
+            secret={qqOfficialSecret}
+            onChangeSecret={onChangeQqOfficialSecret}
+            shopChats={shopChats}
+            onOpenChatsTab={onOpenChatsTab}
+            onOpenRepliesTab={onOpenRepliesTab}
+          />
+        </div>
       )}
     </div>
   );

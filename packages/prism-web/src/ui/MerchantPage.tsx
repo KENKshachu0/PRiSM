@@ -7,6 +7,7 @@ import {
 } from "react-router-dom";
 import {
   BarChart3,
+  Bot,
   ChevronDown,
   Compass,
   Cpu,
@@ -42,6 +43,7 @@ import { ReportsPage } from "./merchant/Reports";
 import { SettingsPage } from "./merchant/Settings";
 import { BillingSetupFields, defaultBillingSetup } from "./merchant/BillingSetup";
 import { ResourcesPage } from "./merchant/Resources";
+import { BotsPage } from "./merchant/bots/BotsPage";
 import { ShopForm, MembersPanel } from "./merchant/ShopDetails";
 import { SetupContext, ShopGuide, useSetupStatus } from "./merchant/ShopGuide";
 import { SetupTourProvider } from "./merchant/SetupTour";
@@ -326,6 +328,7 @@ function Workspace({
     ...(canDashboard ? [{ key: "dashboard", label: "仪表板", icon: LayoutDashboard }] : []),
     ...(canPlayers ? [{ key: "players", label: "玩家", icon: Users }] : []),
     ...(canResources ? [{ key: "resources", label: "资源", icon: Cpu }] : []),
+    ...(canResources ? [{ key: "bots", label: "机器人", icon: Bot }] : []),
     ...(canPricing ? [{ key: "pricing", label: "计费", icon: Receipt }] : []),
     ...(canAssets ? [{ key: "assets", label: "资产", icon: Ticket }] : []),
     ...(canHistory ? [{ key: "history", label: "历史", icon: BarChart3 }] : []),
@@ -408,6 +411,8 @@ function Workspace({
                 <ShopGuide />
               ) : section === "resources" && canResources ? (
                 <ResourcesPage />
+              ) : section === "bots" && canResources ? (
+                <BotsPage />
               ) : section === "cashier" && canDashboard ? (
                 <CashierRedirect shopCode={shop.publicId} />
               ) : section === "dashboard" && canDashboard ? (

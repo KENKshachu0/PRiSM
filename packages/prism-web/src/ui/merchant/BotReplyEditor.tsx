@@ -16,11 +16,14 @@ import {
   type BotAdapterId,
   type BotCommandAliasMap,
   type BotReplyGroup,
+  type BotReplyGroupRole,
   type BotSceneButtonConfig,
 } from "@prism/core";
+import type { ShopBotChat } from "../../api";
 import { useI18n } from "../../i18n";
 import { Field, button, input, useMerchant } from "./shared";
 import { BotButtonEditor } from "./BotButtonEditor";
+import { BotTargetPicker } from "./BotTargetPicker";
 
 const catalogByRuntimeKey = new Map(BOT_COMMAND_CATALOG.map((entry) => [entry.runtimeKey, entry]));
 
@@ -44,6 +47,11 @@ export function BotReplyEditor({
   adapterId = "koishi",
   adapterCaps: adapterCapsProp,
   privacyModeEnabled: privacyModeProp,
+  shopChats = [],
+  onOpenChatsTab,
+  mode = "full",
+  fallbackTemplates,
+  fallbackButtons,
 }: {
   value: Record<string, string>;
   onChange: (value: Record<string, string>) => void;
@@ -56,6 +64,11 @@ export function BotReplyEditor({
   adapterId?: BotAdapterId;
   adapterCaps?: BotAdapterCapabilities;
   privacyModeEnabled?: boolean;
+  shopChats?: ShopBotChat[];
+  onOpenChatsTab?: () => void;
+  mode?: "full" | "global_defaults" | "single_chat";
+  fallbackTemplates?: Readonly<Record<string, string>>;
+  fallbackButtons?: Readonly<Record<string, BotSceneButtonConfig>>;
 }) {
   const { t, locale } = useI18n();
   const merchant = useMerchant();
@@ -68,13 +81,18 @@ export function BotReplyEditor({
   const [activeTab, setActiveTab] = useState<string>("__default__");
   const [command, setCommand] = useState<string>(commands[0]![0]);
   const [scene, setScene] = useState("bind.success");
-  const group = activeTab !== "__default__" ? groups.find((one) => one.id === activeTab) : undefined;
+  const group = mode === "full" && activeTab !== "__default__" ? groups.find((one) => one.id === activeTab) : undefined;
   const choices = catalog.filter(item => item.key.startsWith(`${command}.`));
   const definition = choices.find(item => item.key === scene) ?? choices[0]!;
   const activeTemplates = group ? group.templates : value;
   const activeButtons = group ? (group.buttons ?? {}) : buttons;
+  const botDefaults = fallbackTemplates ?? value;
+  const botDefaultButtons = fallbackButtons ?? buttons;
   const adapterDefault = defaultBotTemplateText(definition, adapterCaps.supportsMarkdown);
-  const defaultTemplateText = group ? value[definition.key] || adapterDefault : adapterDefault;
+  const defaultTemplateText =
+    group || mode === "single_chat"
+      ? botDefaults[definition.key] || adapterDefault
+      : adapterDefault;
   const text = activeTemplates[definition.key] ?? "";
   const hasCustom = !!text.trim();
   const error = botReplyTemplateError(definition.key, text);
@@ -162,7 +180,32 @@ export function BotReplyEditor({
   const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto";
   return (
     <section aria-label={t("命令回复")} className="grid gap-3">
-      {onGroupsChange && (
+      {mode === "global_defaults" && onCommandAliasesChange && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-ink/55">
+            {t("设置当前 Bot 的命令别名与默认回复文案（留空使用系统默认）；单个群聊可在「群聊」标签页单独覆写，保存资源后生效。")}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs`}
+              onClick={() => onCommandAliasesChange(applyChineseDefaultAliases(commandAliases))}
+            >
+              {t("默认别名批量设为中文")}
+            </button>
+            {hasAnyCustomDefaultAlias && (
+              <button
+                type="button"
+                className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs text-ink/70`}
+                onClick={() => onCommandAliasesChange(resetDefaultAliasesToEnglish(commandAliases))}
+              >
+                {t("恢复英文默认")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {mode === "full" && onGroupsChange && (
         <div className="flex flex-wrap items-center gap-2">
           <div className="admin-segmented flex flex-wrap items-center" role="tablist" aria-label={t("回复组")}>
             <button
@@ -174,18 +217,31 @@ export function BotReplyEditor({
             >
               {t("默认模板")}
             </button>
-            {groups.map((one) => (
-              <button
-                key={one.id}
-                type="button"
-                role="tab"
-                aria-selected={one.id === group?.id}
-                className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
-                onClick={() => setActiveTab(one.id)}
-              >
-                {one.name}
-              </button>
-            ))}
+            {groups.map((one) => {
+              const role: BotReplyGroupRole = one.role ?? "player";
+              return (
+                <button
+                  key={one.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={one.id === group?.id}
+                  className="focus-ring admin-seg-btn inline-flex items-center gap-1.5 !px-3 !py-1.5 !text-xs"
+                  onClick={() => setActiveTab(one.id)}
+                >
+                  <span>{one.name}</span>
+                  {role === "admin" && (
+                    <span className="rounded bg-mint/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-[#23815d] dark:text-emerald-400">
+                      {t("管理")}
+                    </span>
+                  )}
+                  {role === "disabled" && (
+                    <span className="rounded bg-coral/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-coral">
+                      {t("停用")}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
           <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => addGroup(newReplyGroup(groups))}>
             {t("新建回复组")}
@@ -243,53 +299,97 @@ export function BotReplyEditor({
               {t("删除")}
             </button>
           </div>
-          <div className="grid gap-1 sm:col-span-2">
-            <Field label="回复目标">
-              <textarea
-                className={`${input} min-h-16 font-mono text-xs`}
-                value={group.to.join("\n")}
-                onChange={(e) =>
-                  changeGroup({
-                    to: e.target.value
-                      .split("\n")
-                      .map((line) => line.trim())
-                      .filter(Boolean),
-                  })
-                }
-              />
-            </Field>
-            <p className="text-xs text-ink/55">
-              {t("每行一个目标，写法同播报组：群写 平台:群号，私聊写 平台:private:用户号，或写 * 匹配全部未指定目标。")}
+          <div className="grid gap-1.5 sm:col-span-2">
+            <span className="text-xs font-medium text-ink/70">{t("群聊角色")}</span>
+            <div className="admin-segmented inline-flex flex-wrap items-center self-start" role="radiogroup" aria-label={t("群聊角色")}>
+              {([
+                ["player", "玩家群"],
+                ["admin", "管理群"],
+                ["disabled", "停用"],
+              ] as const).map(([roleValue, roleLabel]) => {
+                const currentRole: BotReplyGroupRole = group.role ?? "player";
+                const selected = currentRole === roleValue;
+                return (
+                  <button
+                    key={roleValue}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
+                    onClick={() =>
+                      changeGroup({
+                        role: roleValue,
+                        ...(roleValue === "admin" && privacyModeEnabled ? { ignorePrivacyMode: true } : {}),
+                      })
+                    }
+                  >
+                    {t(roleLabel)}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs leading-relaxed text-ink/55">
+              {(group.role ?? "player") === "admin"
+                ? t("管理群会在 QQ 指令面板额外展示店员操作指令，回复中的玩家名称会附带 PRiSM ID；建议同时开启忽略隐私模式。")
+                : (group.role ?? "player") === "disabled"
+                  ? t("停用群会忽略这些群里的命令；若接入 QQ 官方机器人，对应的快捷指令面板也会隐藏。")
+                  : adapterId === "qq_official"
+                    ? t("玩家群仅展示玩家可用指令与面板（未配置回复组时，所有 QQ 群默认均按玩家群处理）。")
+                    : t("玩家群按默认玩家权限执行命令。")}
             </p>
           </div>
-          <label className="flex cursor-pointer items-start gap-2.5 text-sm sm:col-span-2">
-            <input
-              type="checkbox"
-              role="switch"
-              className="admin-switch mt-0.5 shrink-0"
-              checked={!!group.ignorePrivacyMode}
-              disabled={!privacyModeEnabled}
-              onChange={(e) => changeGroup({ ignorePrivacyMode: e.target.checked })}
+          <div className="grid gap-1.5 sm:col-span-2">
+            <span className="text-xs font-medium text-ink/70">{t("适用群聊 / 私聊")}</span>
+            <BotTargetPicker
+              value={group.to}
+              onChange={(to) => changeGroup({ to })}
+              shopChats={shopChats}
+              allowWildcard
+              onOpenChatsTab={onOpenChatsTab}
             />
-            <span className="grid gap-0.5">
-              <span>{t("忽略玩家隐私模式")}</span>
-              {!privacyModeEnabled && <span className="text-xs text-ink/50">{t("（店铺未开启隐私模式）")}</span>}
-            </span>
-          </label>
+          </div>
+          {(group.role ?? "player") !== "disabled" && (
+            <label className="flex cursor-pointer items-start gap-2.5 text-sm sm:col-span-2">
+              <input
+                type="checkbox"
+                role="switch"
+                className="admin-switch mt-0.5 shrink-0"
+                checked={!!group.ignorePrivacyMode}
+                disabled={!privacyModeEnabled}
+                onChange={(e) => changeGroup({ ignorePrivacyMode: e.target.checked })}
+              />
+              <span className="grid gap-0.5">
+                <span>{t("忽略玩家隐私模式")}</span>
+                {!privacyModeEnabled && <span className="text-xs text-ink/50">{t("（店铺未开启隐私模式）")}</span>}
+              </span>
+            </label>
+          )}
         </div>
       ) : (
-        onGroupsChange && (
+        mode === "full" && onGroupsChange && (
           <p className="text-xs leading-relaxed text-ink/55">
             {groups.length === 0
-              ? t("未配置回复组时所有群聊与私聊均可触发命令；新建回复组后将只对指定群/私聊回复，并可按群设置隐私模式例外。")
+              ? t("未配置回复组时所有群聊与私聊均可触发命令（默认为玩家群）；新建回复组后可分别指定管理群、玩家群或停用群，并按群设置隐私模式例外。")
               : t("默认模板会作为各回复组未单独覆盖时的兜底文案。")}
           </p>
         )
       )}
-      <p className="text-xs leading-relaxed text-ink/55">
-        {t("仅修改当前 Bot 的消息。留空使用系统默认；预览为示例数据，保存资源后生效。")}
-      </p>
-      <div className="grid overflow-hidden rounded-2xl border border-ink/10 bg-panel sm:grid-cols-[16rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-ink/10">
+      {group && (group.role ?? "player") === "disabled" ? (
+        <div className="rounded-2xl border border-ink/10 bg-panel px-4 py-5 text-center text-xs text-ink/60">
+          {t("该分组已设为「停用」，命中目标中的命令会被忽略，QQ 官方机器人的群快捷菜单也会隐藏。如需自定义文案或恢复响应，请切回「玩家群」或「管理群」。")}
+        </div>
+      ) : (
+        <>
+          {mode !== "global_defaults" && (
+            <p className="text-xs leading-relaxed text-ink/55">
+              {t(
+                mode === "single_chat"
+                  ? "仅覆盖当前群聊在此 Bot 下的回复（留空回退本 Bot 默认文案）；预览为示例数据，保存资源后生效。"
+                  : "仅修改当前 Bot 的消息。留空使用系统默认；预览为示例数据，保存资源后生效。",
+              )}
+            </p>
+          )}
+          <div className="grid overflow-hidden rounded-2xl border border-ink/10 bg-panel sm:grid-cols-[16rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-ink/10">
         <nav aria-label={t("命令")} className={`grid content-start gap-1 p-2.5 ${paneScroll}`}>
           <div className="px-2.5 py-1 text-xs font-medium text-ink/50">{t("命令")}</div>
           {commands.map(([key, label]) => {
@@ -344,14 +444,14 @@ export function BotReplyEditor({
                 {(activeCatalogEntry.target || activeCatalogEntry.args) && (
                   <p className="text-[11px] leading-relaxed text-ink/50">
                     {activeCatalogEntry.target === "required"
-                      ? t("需由店员 @ 指定目标玩家（须在「使用权限」开启「店员代为操作」）；<尖括号> 为必填，[方括号] 为可选。")
+                      ? t("需由店员 @ 指定目标玩家（须在「默认行为」开启「店员代为操作」）；<尖括号> 为必填，[方括号] 为可选。")
                       : activeCatalogEntry.target === "optional"
                         ? t("默认操作发送者本人；开启「店员代为操作」后，店员可附加 @玩家 代他人执行。<尖括号> 为必填，[方括号] 为可选。")
                         : t("<尖括号> 为必填参数，[方括号] 为可选参数。")}
                   </p>
                 )}
               </div>
-              {!group && onCommandAliasesChange && (
+              {mode !== "single_chat" && !group && onCommandAliasesChange && (
                 <div className="grid gap-2.5 border-t border-ink/[0.07] pt-3">
                   <div className="grid gap-2.5 sm:grid-cols-2">
                     <Field label="默认别名">
@@ -384,7 +484,7 @@ export function BotReplyEditor({
                       ` ${t("内置别名：{aliases}。", {
                         aliases: activeCatalogEntry.builtinAliases.join("、"),
                       })}`}
-                    {activeCatalogEntry.playerMenu ? ` ${t("保存后可在「接入凭据」同步到 QQ 指令面板。")}` : ""}
+                    {activeCatalogEntry.playerMenu ? ` ${t("保存后可在「平台接入」同步到 QQ 指令面板。")}` : ""}
                   </p>
                 </div>
               )}
@@ -479,7 +579,7 @@ export function BotReplyEditor({
               adapterCaps={adapterCaps}
               value={activeButtons[definition.key]}
               onChange={changeSceneButton}
-              inheritedFromBot={!!group && !group.buttons?.[definition.key] && !!buttons[definition.key]}
+              inheritedFromBot={(!!group && !group.buttons?.[definition.key] && !!buttons[definition.key]) || (mode === "single_chat" && !activeButtons[definition.key] && !!botDefaultButtons[definition.key])}
               contextVars={Object.keys(definition.samples).map((key) => ({
                 key,
                 label: definition.paramLabels?.[key],
@@ -489,6 +589,8 @@ export function BotReplyEditor({
           )}
         </div>
       </div>
+        </>
+      )}
     </section>
   );
 }

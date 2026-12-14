@@ -181,6 +181,7 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `GET` | `/api/v1/shops/:shopCode/staff/players` | 获取玩家列表，附带钱包余额总额、活跃会话摘要和外部身份绑定摘要。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players` | 创建新玩家，支持在创建时直接给予初始化资产。 |
 | `PATCH` | `/api/v1/shops/:shopCode/staff/players/:playerId/status` | 设置玩家状态（`active` / `disabled` / `banned`）。 |
+| `DELETE` | `/api/v1/shops/:shopCode/staff/players/:playerId` | 删除玩家档案（仅限无入场/结账/桌位/计费历史/兑换/设备操作记录的档案）。需 `players.manage` 权限；若档案仍持有非零余额或资产，未传 `clearAssets: true` 时返回 `409 PLAYER_HAS_ASSETS`，传入 `{ clearAssets: true }` 则需同时具备 `players.balance` 权限并在同一 `player.deleted` 事件中原子清零与删除。存在关联业务记录或占位/占用时返回 `409`（`PLAYER_HAS_RECORDS` / `PLAYER_HAS_ACTIVE_SEAT` / `PLAYER_HAS_ACTIVE_OCCUPANCY`），删除后会解除该档案在本店绑定的全部身份。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/identities` | 绑定玩家外部物理卡或 平台身份。 |
 | `DELETE` | `/api/v1/shops/:shopCode/staff/players/:playerId/identities/:provider/:subject` | 解除指定的档案身份，包括 PRiSM 账号和 `aime` 身份。店内加密卡片绑定由平台独立管理。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/session/preview` | 预览为玩家开始一个方案会新增、结束、保留哪些方案。请求 `{pricingConfigId}`，必须指定（没有默认方案，不传返回 `PRICING_TARGET_REQUIRED`）；响应 `{pricingConfigId, planName, revision, changed, started, stopped, kept}`（方案名）。 |
@@ -229,6 +230,8 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `GET` | `/api/v1/shops/:shopCode/staff/settings` | 读取店铺通用、营业模式、注册赠礼、定位与硬件设置（仅店主）。 |
 | `PUT` | `/api/v1/shops/:shopCode/staff/settings` | 更改店铺配置、投币冷却时间、新用户注册礼物包、Home Assistant、TTLock（含区域预设与 `callbackSecret`）和 Hinata IO 设置（仅店主）；`registration.defaultPresentId` 填现有礼物 ID，填 `null` 表示关闭。 |
 | `GET` / `PUT` | `/api/v1/shops/:shopCode/staff/device-settings` | 读取或修改设备与连接运行设置（`operations.coinCooldownMs` 与 `ttLockConnection`，需要 `resources.manage` 权限）。 |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/v1/merchant/bots[/:id]` | 独立的店铺机器人（`shop_bots`）管理 API：`GET ?shopId=` 列出全店机器人（含 `adapter`、`config: BotConfigV2`、Koishi 在线状态与 QQ Webhook 地址）；`POST` 新建并可选签发 Koishi 密钥或加密保存 QQ AppSecret；`PATCH /:id` 更新配置/轮换密钥/无损切换适配器（经 `commitConfig` 记录 `bot.created` / `bot.updated` / `bot.deleted` 审计事件）；另提供 `POST /bots/:id/qq-bot/sync-commands`、`GET /bots/:id/export`、`POST /bots/:id/import` 与 `GET /bots/:id/chats`（按 `botId` 严格隔离 `qqbot:*` OpenID）。 |
+| `GET` / `PUT` | `/api/v1/merchant/bot-chats?shopId=[&botId=]` | 读写全店共享 Bot 群聊备注通讯录（`app_settings` `"bot.chats"`），并合并 `shop_bot_state` 中的观测频道（传 `botId` 时按该机器人隔离 `qqbot:*` OpenID）。 |
 | `GET` / `POST` / `DELETE` | `/api/v1/merchant/shop-members`、`PUT /api/v1/merchant/shop-members/:id/permissions` | 店铺成员与细粒度权限管理（仅店主）。成员分为 `owner`（天然拥有全部权限，不可降权为最后一位负责人）与 `staff`（按 18 项细粒度权限 `permissions` 控制各模块读写与操作，`POST /shop-members` 将 `owner` 降级为 `staff` 时自动清空全部权限并停用其 `staff_users` 行）。兼容路由 `GET/PUT /api/v1/shops/:shopCode/billing-members` 同步读写同一权限真源。 |
 | `GET` | `/api/v1/merchant/ttlock/locks?shopId=` | 商家后台发现 TTLock 账号名下门锁列表并刷新各关联资源的 `door/summary` 缓存（需可配置资源权限）。 |
 | `POST` | `/api/v1/merchant/ttlock/test?shopId=` | 测试 TTLock 连接凭据并预览可发现门锁数，不写入数据库配置。 |
@@ -346,7 +349,7 @@ Integration RPC 面向聊天机器人、自助入口、扫码入口等可信外�
 
 - 只校验 Bot 凭据。店铺没有整店计费开关，没有资源计费的店铺也能让玩家绑定身份、查询钱包；开始计费等动作是否可行由目标资源决定（免费资源返回 `RESOURCE_NOT_BILLED`）。
 
-Bot 向玩家开放哪些命令由 Bot 自己配置，后台不做限制：后台分不清一条请求是管理员还是玩家发的（管理员白名单只在 Bot 里），而凭据本身就在店家自己的 Bot 里。Koishi 插件的 `playerCommands: "readonly"` 让玩家只能绑定、查询和兑换，见插件 README。
+机器人已从 `machines` / `device_capabilities` 彻底独立为 `shop_bots` 表与规范化 `BotConfigV2`（四根正交支柱：`access` 将**群身份** `player | admin | disabled` 与**统一三态命令权限** `all | staff | disabled`、`commandPreset` `all | readonly`、`staffCommands`、隐私开关、单群 `/login` 计费覆盖与 `broadcastProfileIds` 绑定收拢于一处；`broadcasts` 不写死群号的解耦播报方案 `profiles[]` 与 `idleReminderMinutes`；`commands` 纯管理指令别名、受限提示文案与按作用域切换的默认/单群回复文案与按钮；`entryPricing` + `door` + `connection` 入场计费、门锁联动与无损适配器切换）。运行时由 `resolveBotV2ChatPolicy`、`resolveBotV2AnnouncementDeliveries`、`resolveBotEntryPlanId` 实时裁决（设为 `disabled` 的命令对所有人返回 `BOT_COMMAND_DISABLED_IN_CHAT`，设为 `staff` 的非店员写操作返回 `BOT_READ_ONLY` 或 `FORBIDDEN`），同时 `GET /integration/bot` 与 `/integration/ws` 保持向后兼容，旧版 `POST /api/v1/merchant/machines` 提交 `bot` 字段返回 `400 BOT_MOVED`。当机器人 `adapter === "qq_official"` 时，保留 Koishi `token_id` 但拦截 Koishi HTTP/WS（`409 BOT_ADAPTER_INACTIVE` / WS `4004`）。
 
 | 请求方法 | 路由路径 | 接口用途 |
 | --- | --- | --- |
@@ -466,7 +469,7 @@ HINATA IO 机台可以直接连到本平台：`GET /io/ws`，WebSocket 升级请
 
 ### 店铺绑定要求与身份转换
 
-新店铺（无论是否启用计费）创建时写入 `identityBindingRequired: true`、`autoRegister: true`：要求绑定平台身份，第一次通过 Bot 绑定时自动建档。`autoRegister` 只影响 Bot 绑定与 Bot 命令的建档；不要求绑定时，网页账号第一次进店总会自动建档。
+新店铺（无论是否启用计费）创建时写入 `identityBindingRequired: true`、`autoRegister: true`：要求绑定平台身份，第一次通过 Bot 绑定时自动建档。`autoRegister` 只影响 Bot 绑定（`/bind`）与非 QQ 官方机器人 Bot 命令的建档；**QQ 官方机器人（`qqbot`）收到未绑定玩家的日常命令时不会直接创建空档案**，而是返回网页自助绑定链接（`/t/:shopCode`）和 `/bind 绑定码` 引导，仅当玩家前往网页生成绑定码并在群内 `/bind` 且对应网页账号尚未在本店建档时才在 `autoRegister` 允许下创建新档案（若网页账号在本店已有档案则直接把 `qqbot` 挂回原档案）。不要求绑定时，网页账号第一次进店总会自动建档。
 
 店铺负责人还可在「设置 → 玩家与身份」中配置**必绑平台身份规则**（存储在 `app_settings` 键 `player.binding_policy`，形状为 `{ providers: string[], mode: "any" | "all" }`，默认 `{ providers: [], mode: "any" }`）：
 - `GET /api/v1/shops/:shopCode`（`shop.*`）与 `GET/PUT /api/v1/shops/:shopCode/settings` 返回 `requiredBindingProviders` 与 `requiredBindingMode`（`settings` 同时返回由店铺 Bot 配置和现有 `player_identities` 自动发现的 `availableBindingProviders`）；`PUT /settings` 接收并校验可选的 `requiredBindingProviders`（非系统平台标识数组，最多 20 项，包含 `web-account`/`aime`/`cashier` 或非法标识返回 `400 INVALID_BINDING_PROVIDER`）与 `requiredBindingMode`（`"any" | "all"`）。

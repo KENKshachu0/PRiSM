@@ -285,4 +285,46 @@ describe("setup guide", () => {
     }));
     expect(status.complete).toBe(true);
   });
+
+  it("counts active broadcast channels from canonical chatRules (excluding wildcard and inactive chats)", () => {
+    const status = setupStatus(signals({
+      machines: [
+        bot({
+          bot: {
+            playerCommands: "all",
+            readOnlyNotice: "",
+            staffCommands: true,
+            powerOffStaffOnly: false,
+            doorResourceId: null,
+            doorPasswordOnEntry: false,
+            announceGroups: [],
+            chatRules: [
+              { channel: "*", role: "player" },
+              {
+                channel: "qqbot:G1",
+                role: "admin",
+                announcements: { events: { "power.changed.on": { on: true, sources: [] } }, templates: {} },
+              },
+              {
+                channel: "onebot:200",
+                role: "disabled",
+                announcements: {
+                  events: {},
+                  templates: {},
+                  schedules: [{ id: "s1", enabled: true, time: "10:00", text: "hi", kind: "daily" }],
+                },
+              },
+              {
+                channel: "qqbot:G2",
+                role: "player",
+                announcements: { events: { "power.changed.on": { on: false, sources: [] } }, templates: {} },
+              },
+            ],
+            idleReminderMinutes: 5,
+          },
+        }),
+      ],
+    }));
+    expect(status.botAnnounceGroups).toBe(2);
+  });
 });

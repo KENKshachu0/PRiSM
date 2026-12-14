@@ -17,12 +17,15 @@ import {
   type AnnouncementSchedule,
   type BotAdapterCapabilities,
   type BotAdapterId,
+  type BotChatAnnouncementConfig,
   type BotCommandAliasMap,
   type BotSceneButtonConfig,
 } from "@prism/core";
+import type { ShopBotChat } from "../../api";
 import { useI18n } from "../../i18n";
 import { billTime } from "../bill-time";
 import { BotButtonEditor } from "./BotButtonEditor";
+import { BotTargetPicker } from "./BotTargetPicker";
 import { switchAllEvents } from "./bot-announcement-selection";
 import {
   SCHEDULE_DAY_LABELS,
@@ -83,6 +86,200 @@ const KIND_WORDS: Record<AnnouncementEntry["kind"], string> = { attempt: "尝试
 const templatesOf = (key: string) => botAnnouncementTemplates.filter((template) =>
   template.key === `announce.${key}.message` || template.key.startsWith(`announce.${key}.`));
 
+/** Single-chat/group proactive announcement events + schedules editor (reused by both chat-first workspace and legacy group view). */
+export function BotAnnouncementEventPanel({
+  scopeKey,
+  value,
+  onChange,
+  adapterId = "koishi",
+  adapterCaps: adapterCapsProp,
+  commandAliases = {},
+  emptyNotice,
+}: {
+  scopeKey: string;
+  value: BotChatAnnouncementConfig;
+  onChange(next: BotChatAnnouncementConfig): void;
+  adapterId?: BotAdapterId;
+  adapterCaps?: BotAdapterCapabilities;
+  commandAliases?: BotCommandAliasMap;
+  emptyNotice?: string;
+}) {
+  const { t } = useI18n();
+  const adapterCaps = adapterCapsProp ?? getBotAdapterCapabilities(adapterId);
+  const [section, setSection] = useState<"events" | "schedules">("events");
+  const [activeTag, setActiveTag] = useState<string>("all");
+  const [itemId, setItemId] = useState(items[0]!.id);
+  const visibleItems = activeTag === "all" ? items : items.filter((one) => one.tags.includes(tagMatch(activeTag)));
+  const item = visibleItems.find((one) => one.id === itemId) ?? visibleItems[0] ?? items[0]!;
+  const groupedSections: ReadonlyArray<{ tag: string; listed: Item[] }> =
+    activeTag === "all"
+      ? announcementTags
+          .map((tag) => ({ tag, listed: items.filter((one) => (one.tags[0] ?? "其他") === tag) }))
+          .filter((entry) => entry.listed.length > 0)
+      : [{ tag: activeTag, listed: visibleItems }];
+
+  const patchValue = (patch: Partial<BotChatAnnouncementConfig>) => onChange({ ...value, ...patch });
+  const enabledEventCount = items.filter((one) => one.keys.some((key) => value.events[key]?.on)).length;
+  const scheduleCount = value.schedules?.length ?? 0;
+  const allOn = items.every((one) => one.keys.every((key) => value.events[key]?.on));
+  const syntheticGroup: AnnouncementGroup = {
+    id: scopeKey,
+    name: scopeKey,
+    to: [],
+    events: value.events,
+    templates: value.templates,
+    ...(value.buttons ? { buttons: value.buttons } : {}),
+    ...(value.schedules ? { schedules: value.schedules } : {}),
+  };
+  const changeAsGroup = (patch: Partial<AnnouncementGroup>) => {
+    onChange({
+      events: patch.events ?? value.events,
+      templates: patch.templates ?? value.templates,
+      ...(patch.buttons !== undefined ? { buttons: patch.buttons } : value.buttons ? { buttons: value.buttons } : {}),
+      ...(patch.schedules !== undefined ? { schedules: patch.schedules } : value.schedules ? { schedules: value.schedules } : {}),
+    });
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-ink/10 bg-panel sm:max-h-[calc(90dvh-16rem)]">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--admin-outline-soft)] px-3 py-2">
+        <div className="admin-segmented inline-flex items-center" role="tablist" aria-label={t("播报设置")}>
+          {([
+            ["events", "事件", enabledEventCount],
+            ["schedules", "定时播报", scheduleCount],
+          ] as const).map(([key, label, count]) => {
+            const active = section === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className="focus-ring admin-seg-btn !px-3 !py-1 !text-xs"
+                onClick={() => setSection(key)}
+              >
+                <span>{t(label)}</span>
+                {count > 0 && <span className="tabular-nums opacity-75">{count}</span>}
+              </button>
+            );
+          })}
+        </div>
+        {section === "events" && (
+          <button
+            type="button"
+            className={`${button} !min-h-8 shrink-0 whitespace-nowrap !px-3 !py-1 !text-xs`}
+            onClick={() => patchValue({ events: switchAllEvents(value.events, !allOn) })}
+          >
+            {t(allOn ? "取消全选" : "全选所有事件")}
+          </button>
+        )}
+      </div>
+      {section === "schedules" ? (
+        <ScheduleEditor
+          key={scopeKey}
+          rules={value.schedules ?? []}
+          onChange={(schedules) => patchValue({ schedules })}
+        />
+      ) : (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {emptyNotice && (
+            <p className="border-b border-ink/[0.06] bg-ink/[0.02] px-3 py-2 text-xs text-ink/60">{emptyNotice}</p>
+          )}
+          <div
+            className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-ink/[0.06] px-3 py-2"
+            role="group"
+            aria-label={t("按标签筛选")}
+          >
+            <button
+              type="button"
+              aria-pressed={activeTag === "all"}
+              className={`focus-ring rounded-full px-2.5 py-0.5 text-xs transition-colors ${
+                activeTag === "all"
+                  ? "bg-mint/15 font-medium text-mint"
+                  : "bg-ink/[0.04] text-ink/60 hover:bg-ink/[0.08] hover:text-ink"
+              }`}
+              onClick={() => setActiveTag("all")}
+            >
+              {t("全部标签")}
+            </button>
+            {announcementTags.map((tag) => {
+              const active = activeTag === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-pressed={active}
+                  className={`focus-ring rounded-full px-2.5 py-0.5 text-xs transition-colors ${
+                    active
+                      ? "bg-mint/15 font-medium text-mint"
+                      : "bg-ink/[0.04] text-ink/60 hover:bg-ink/[0.08] hover:text-ink"
+                  }`}
+                  onClick={() => {
+                    setActiveTag(tag);
+                    const nextItem = items.find((one) => one.tags.includes(tag));
+                    if (nextItem && !item.tags.includes(tag)) setItemId(nextItem.id);
+                  }}
+                >
+                  {t(tag)}
+                </button>
+              );
+            })}
+          </div>
+          <div className="grid min-h-0 min-w-0 flex-1 divide-y divide-ink/10 sm:grid-cols-[11rem_minmax(0,1fr)] sm:items-stretch sm:divide-x sm:divide-y-0">
+            <nav aria-label={t("事件")} className="grid min-w-0 grid-cols-1 content-start gap-3 p-3 sm:min-h-0 sm:overflow-y-auto">
+              {groupedSections.map(({ tag, listed: tagItems }) => (
+                <div key={tag} className="grid min-w-0 grid-cols-1 gap-0.5">
+                  <span className="px-2 text-xs font-semibold text-ink/70">{t(tag)}</span>
+                  {(["attempt", "fact", "notice"] as const).map((kind) => {
+                    const listed = tagItems.filter((one) => one.kind === kind);
+                    if (!listed.length) return null;
+                    return (
+                      <div key={kind} className="grid min-w-0 grid-cols-1 gap-0.5">
+                        <span className="px-2 pt-1 text-[11px] text-ink/45">{t(KIND_WORDS[kind])}</span>
+                        {listed.map((one) => {
+                          const on = one.keys.some((key) => value.events[key]?.on);
+                          const worded = one.keys.some((key) => templatesOf(key).some((template) => value.templates[template.key]));
+                          return (
+                            <div key={one.id} className="grid min-w-0 grid-cols-1 gap-2">
+                              <button
+                                type="button"
+                                aria-current={one.id === item.id}
+                                title={t(on ? "播报中" : "未播报")}
+                                className={`focus-ring flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors ${one.id === item.id ? "bg-mint/10 font-medium text-ink" : "text-ink/75 hover:bg-ink/5"}`}
+                                onClick={() => setItemId(one.id)}
+                              >
+                                <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${on ? "bg-mint" : "bg-ink/20"}`} />
+                                <span className="min-w-0 flex-1 truncate">{t(one.label)}</span>
+                                {worded && <span aria-hidden className="text-xs text-ink/45">✎</span>}
+                              </button>
+                              {one.id === item.id && (
+                                <div className="rounded-xl border border-ink/10 bg-ink/[0.015] p-3 sm:hidden">
+                                  <ItemEditor group={syntheticGroup} item={item} change={changeAsGroup} adapterCaps={adapterCaps} commandAliases={commandAliases} />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+            <div className="hidden bg-ink/[0.01] p-4 sm:block sm:min-h-0 sm:overflow-y-auto">
+              <ItemEditor group={syntheticGroup} item={item} change={changeAsGroup} adapterCaps={adapterCaps} commandAliases={commandAliases} />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function tagMatch(activeTag: string) {
+  return activeTag;
+}
+
 const newGroup = (groups: readonly AnnouncementGroup[]): AnnouncementGroup => ({
   id: `group-${Date.now().toString(36)}`,
   name: `播报组 ${groups.length + 1}`,
@@ -102,6 +299,8 @@ export function BotAnnouncementGroups({
   adapterCaps: adapterCapsProp,
   commandAliases = {},
   privacyModeEnabled: privacyModeProp,
+  shopChats,
+  onOpenChatsTab,
 }: {
   value: AnnouncementGroup[];
   onChange(groups: AnnouncementGroup[]): void;
@@ -109,6 +308,8 @@ export function BotAnnouncementGroups({
   adapterCaps?: BotAdapterCapabilities;
   commandAliases?: BotCommandAliasMap;
   privacyModeEnabled?: boolean;
+  shopChats?: ShopBotChat[];
+  onOpenChatsTab?: () => void;
 }) {
   const { t } = useI18n();
   const merchant = useMerchant();
@@ -176,44 +377,13 @@ export function BotAnnouncementGroups({
               </div>
               <div className="grid gap-2 border-t border-ink/[0.06] pt-3">
                 <span className="text-sm font-medium">{t("发到")}</span>
-                <p className="text-xs leading-relaxed text-ink/55">{t("每行一个目的地，群和人写法一样：群写 平台:群号，个人写 平台:private:用户号。")}</p>
-                {/* Keep one trailing empty row so adding another destination needs no extra button. */}
-                {[...group.to, ""].map((target, index) => {
-                  const draft = index === group.to.length;
-                  return (
-                    <div className="flex items-center gap-1.5" key={index}>
-                      <input
-                        className={`${input} min-h-9 font-mono text-xs`}
-                        value={target}
-                        aria-label={`${t("发到")} ${index + 1}`}
-                        autoComplete="off"
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          if (index < group.to.length) {
-                            change({ to: group.to.map((current, i) => (i === index ? next : current)) });
-                          } else if (next.trim()) {
-                            change({ to: [...group.to, next] });
-                          }
-                        }}
-                        onBlur={() => {
-                          if (index < group.to.length && !group.to[index]?.trim()) {
-                            change({ to: group.to.filter((_, i) => i !== index) });
-                          }
-                        }}
-                      />
-                      {!draft && (
-                        <button
-                          type="button"
-                          className={`${buttonQuiet} size-9 shrink-0 justify-center text-ink/50 hover:text-coral`}
-                          aria-label={`${t("删除")} ${index + 1}`}
-                          onClick={() => change({ to: group.to.filter((_, i) => i !== index) })}
-                        >
-                          <X size={15} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+                <BotTargetPicker
+                  value={group.to}
+                  onChange={(to) => change({ to })}
+                  shopChats={shopChats ?? []}
+                  allowWildcard={false}
+                  onOpenChatsTab={onOpenChatsTab}
+                />
               </div>
               <label className="flex cursor-pointer items-start gap-2.5 border-t border-ink/[0.06] pt-3 text-sm">
                 <input
