@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { createLiveBillingCalculator, hydrateLiveBillingSnapshot } from "@prism/application";
+import { centsOf } from "@prism/core";
+import { activityBill } from "../src/durable-objects/live-activity-billing.js";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createApp } from "../src/app.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
@@ -88,7 +91,7 @@ async function fixture() {
     const bootstrap = await call("GET", `/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(ticket)}`, PLAYER);
     const confirm = (extra: Record<string, unknown> = {}) =>
       call("POST", "/api/v1/shops/shop-code/player/session/start", PLAYER, { ticket, consent: true, operationId: crypto.randomUUID(), ...extra });
-    return { state: bootstrap.body.state, machine: bootstrap.body.machine, confirm };
+    return { state: bootstrap.body.state, machine: bootstrap.body.machine, confirm, ticket };
   };
   const active = () => (sqlite.query(
     "SELECT json_extract(pricing_config_ids_json,'$[0]') AS plan, started_at AS startedAt FROM sessions WHERE status='active' ORDER BY plan",
@@ -170,6 +173,125 @@ describe("scanning a resource", () => {
     expect(confirmed.status).toBe(200);
     expect(active().map((s) => s.plan)).toEqual(["base", "play"]);
     expect((await scan("cabinet")).state.gate).toBe("ready");
+  });
+
+  it("rejects a changed ordinary dependency even when the selected tier is unchanged", async () => {
+    const { sqlite, scan, active } = await fixture();
+    try {
+      sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','members','Members','[]',?,?)", [NOW, NOW]);
+      sqlite.run(`UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.identityTiers',
+        json_array(json_object('id','member','identityGroupIds',json_array('members'),'rules',json_extract(provider_json,'$.rules'))))
+        WHERE id='play'`);
+      const stale = await scan("cabinet");
+      expect(stale.state.billing.preview.started[1].pricingTierId).toBeNull();
+      sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.rules[0].pricing.unitPrice',3000) WHERE id='base'");
+      const denied = await stale.confirm({ expectedRevision: stale.state.billing.preview.revision });
+      expect(denied.status).toBe(409);
+      expect(denied.body.error.code).toBe("PRICING_STATE_REVISION_MISMATCH");
+      expect(active()).toEqual([]);
+
+      const fresh = await scan("cabinet");
+      expect((await fresh.confirm({ expectedRevision: fresh.state.billing.preview.revision })).status).toBe(200);
+      expect(sqlite.query(`SELECT COUNT(*) n FROM sessions s JOIN pricing_config_versions v
+        ON v.version_id=json_extract(s.metadata_json,'$.pricingTierVersionId') WHERE v.config_id='base' AND v.version=2`).get()).toEqual({ n: 1 });
+    } finally { sqlite.close(); }
+  });
+
+  it("previews the player's tier rules, rejects stale prices and pins each newly opened plan", async () => {
+    const { sqlite, scan, active, call, env } = await fixture();
+    try {
+      sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','pass','month','Monthly',1,'active')");
+      sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','card','p1','pass','month',1)");
+      sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','members','Members',?,?,?)",
+        [JSON.stringify([{ type: "pass", code: "month" }]), NOW, NOW]);
+      for (const [id, price] of [["base", 0], ["play", 1250]] as const) {
+        const url = `/api/v1/shops/shop-code/staff/pricing-configs/${id}`;
+        const current = (await call("GET", url, OWNER)).body.pricingConfig;
+        const rule = { id: "member-hour", label: "Members", priority: 0, timeRange: { start: "00:00", end: "00:00" },
+          pricing: { unitMinutes: 30, unitPrice: price / 100, roundGraceMinutes: 0, priceCap: price / 100 } };
+        const tier = { id: id + "-member", name: "Monthly", identityGroupIds: ["members"], rules: [rule] };
+        const identityTiers = [tier, { ...tier, id: "unused-tier" }];
+        const patch = { name: current.name, enabled: true, provider: { ...current.provider, identityTiers } };
+        const wrong = await call("PATCH", url, OWNER, { ...patch, provider: {
+          ...patch.provider, identityTiers: [{ ...tier, identityGroupIds: ["another-shop"] }],
+        } });
+        expect(wrong.body.error.code).toBe("IDENTITY_GROUP_NOT_FOUND");
+        const saved = await call("PATCH", url, OWNER, patch);
+        expect(saved.status).toBe(200);
+        expect(saved.body.pricingConfig.provider.identityTiers).toEqual(identityTiers);
+        const legacy = await call("PATCH", url, OWNER, {
+          name: current.name, enabled: true, provider: current.provider,
+        });
+        expect(legacy.body.pricingConfig.provider.identityTiers).toEqual(identityTiers);
+      }
+      const deletion = await call("DELETE", "/api/v1/shops/shop-code/staff/identity-groups/members", OWNER);
+      expect(deletion.body.error.code).toBe("IDENTITY_GROUP_IN_USE");
+      const member = await scan("cabinet");
+      expect(member.state.billing.preview.started.map((item: { pricingTierId: string }) => item.pricingTierId)).toEqual(["base-member", "play-member"]);
+      expect(member.state.billing.rules.plans.map((item: any) => item.config.provider.rules[0].pricing.unitPrice)).toEqual([12.5, 0]);
+      expect(member.state.billing.rules.plans[0].config.provider).not.toHaveProperty("identityTiers");
+      const priceChange = await scan("cabinet");
+      sqlite.run("UPDATE pricing_configs SET name='Updated' WHERE shop_id='shop' AND id='play'");
+      expect((await priceChange.confirm({ expectedRevision: priceChange.state.billing.preview.revision })).body.error.code)
+        .toBe("PRICING_STATE_REVISION_MISMATCH");
+      const latest = await scan("cabinet");
+      sqlite.run("UPDATE asset_holdings SET expires_at='2000-01-01T00:00:00.000Z' WHERE id='card'");
+      const stale = await latest.confirm({ expectedRevision: latest.state.billing.preview.revision });
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe("PRICING_STATE_REVISION_MISMATCH");
+      expect(active()).toEqual([]);
+      const stalePage = await call("POST", "/api/v1/devices/session/action", PLAYER, {
+        action: "entry", ticket: latest.ticket, operationId: crypto.randomUUID(),
+        payload: { consent: true, expectedRevision: latest.state.billing.preview.revision },
+      });
+      expect(stalePage.body.ok).toBe(false);
+      expect(stalePage.body.notices[0].code).toBe("PRICING_STATE_REVISION_MISMATCH");
+      expect(stalePage.body.page.blocks).toContainEqual(expect.objectContaining({ text: "Updated · 计费档位 · 普通价" }));
+      const ordinary = await scan("cabinet");
+      expect(ordinary.state.billing.preview.started[1].pricingTierId).toBeNull();
+      expect(ordinary.state.billing.rules.plans[0].config.provider.rules[0].pricing.unitPrice).toBe(1);
+
+      sqlite.run("UPDATE asset_holdings SET expires_at=NULL WHERE id='card'");
+      const fresh = await scan("cabinet");
+      expect((await fresh.confirm({ expectedRevision: fresh.state.billing.preview.revision })).status).toBe(200);
+      sqlite.run("UPDATE asset_holdings SET quantity=0 WHERE id='card'");
+      const stored = sqlite.query(`SELECT json_extract(s.metadata_json,'$.pricingTierId') AS tier
+        FROM sessions s JOIN session_pricing_releases b ON b.shop_id=s.shop_id AND b.session_id=s.id
+        JOIN pricing_releases r ON r.shop_id=b.shop_id AND r.id=b.release_id
+        WHERE json_extract(s.metadata_json,'$.pricingTierVersionId') IN (SELECT value FROM json_each(r.version_ids_json))
+        ORDER BY tier`).all();
+      expect(stored).toEqual([{ tier: "base-member" }, { tier: "play-member" }]);
+      const again = await call("POST", "/api/v1/shops/shop-code/staff/players/p1/session/preview", OWNER, { pricingConfigId: "play" });
+      expect(again.body.pricingTiers.map((item: any) => item.pricingTierId)).toEqual(["base-member", "play-member"]);
+      expect(active()).toHaveLength(2);
+      expect(() => sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status,metadata_json)
+        VALUES ('shop','stale-start','p1',?,'active','["special"]','unpaid','{"pricingTierVersionId":"outdated-version"}')`, [NOW]))
+        .toThrow("PRICING_STATE_REVISION_MISMATCH");
+      expect(active()).toHaveLength(2);
+
+      // New publications and revoked membership cannot change an unsettled visit.
+      sqlite.run("UPDATE pricing_configs SET provider_json=json_remove(provider_json,'$.identityTiers') WHERE shop_id='shop'");
+      sqlite.run("UPDATE sessions SET started_at=? WHERE shop_id='shop'", [new Date(Date.now() - 5 * 60_000).toISOString()]);
+      const root = "/api/v1/shops/shop-code/staff/players/p1";
+      const quote = await call("POST", root + "/checkout/preview", OWNER);
+      expect(quote.body.settlementPreview.total).toBe(12.5);
+      const browser = await call("GET", root + "/billing-inputs", OWNER);
+      const snapshot = hydrateLiveBillingSnapshot(browser.body.billingSnapshot);
+      const playerBill = await call("GET", "/api/v1/shops/shop-code/player/billing-inputs", PLAYER);
+      const inputs = playerBill.body.billingSnapshot;
+      expect(JSON.stringify(inputs)).not.toContain("unused-tier");
+      expect(JSON.stringify(inputs)).not.toContain('"members"');
+      expect((await createLiveBillingCalculator(hydrateLiveBillingSnapshot(inputs)).previewCheckout("p1")).settlementPreview.total).toBe(centsOf(12.5));
+      expect((await createLiveBillingCalculator(snapshot).previewCheckout("p1")).settlementPreview.total).toBe(centsOf(12.5));
+      const live = await activityBill(env, "shop", "p1");
+      expect(live?.bill.amountCents).toBe(1250);
+      expect(live?.bill.planLabel).toContain("Updated（Members）");
+      sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','funds','p1','currency','paid',3000)");
+      const paid = await call("POST", root + "/checkout/confirm", OWNER, { operationId: crypto.randomUUID() });
+      expect(paid.status).toBe(200);
+      expect(paid.body.playerSettlement.total).toBe(12.5);
+      expect(active()).toEqual([]);
+    } finally { sqlite.close(); }
   });
 
   it("switches play to rest through another group's resource, keeping base running", async () => {

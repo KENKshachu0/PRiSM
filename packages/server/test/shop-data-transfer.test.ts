@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -128,7 +128,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(13);
+    expect(current.version).toBe(14);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -196,7 +196,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -233,7 +233,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -399,7 +399,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -571,7 +571,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -581,6 +581,154 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     expect(JSON.parse(restored.config_json)).toEqual(host);
     expect(to.sqlite.query("SELECT entry_owned FROM table_seats WHERE shop_id='destination'").get()).toEqual({entry_owned:1});
     from.sqlite.close();to.sqlite.close();
+  });
+
+  async function exportTieredBackup(
+    { sqlite, app, env, headers }: Awaited<ReturnType<typeof transferFixture>>,
+    dateTimeRange?: { start: string; end: string },
+  ) {
+    const now = new Date().toISOString();
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('source','player','active',?)", [now]);
+    sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('source','members','Members','[]',?,?)", [now, now]);
+    const rule = { id: "hour", label: "All day", priority: 0,
+      pricing: { unitMinutes: 60, unitPrice: 1200, roundGraceMinutes: 0, priceCap: 0 } };
+    const timeRange = { start: "00:00", end: "00:00" };
+    const tierRule = { ...rule, ...(dateTimeRange ? { dateTimeRange } : { timeRange }) };
+    const tiers = [{ id: "member", name: "Monthly", identityGroupIds: ["members"], rules: [tierRule] }];
+    const provider = { id: "time", timeZone: "UTC", rules: [{ ...rule, timeRange }], identityTiers: tiers };
+    sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
+      VALUES ('source','plan','time.priority','Play',1,'active',?,?,?)`, [JSON.stringify(provider), now, now]);
+    const version = sqlite.query<{ version_id: string }, [number]>(
+      "SELECT version_id FROM pricing_config_versions WHERE shop_id='source' AND config_id='plan' AND version=?",
+    );
+    const metadata = JSON.stringify({ pricingTierId: "member", pricingTierVersionId: version.get(1)!.version_id });
+    const startSession = sqlite.query(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json,payment_status,metadata_json)
+      VALUES ('source',?,'player',?,'active','["plan"]','unpaid',?)`);
+    startSession.run("paid-visit", now, metadata);
+    sqlite.run("UPDATE sessions SET status='closed',payment_status='paid',ended_at=? WHERE shop_id='source' AND id='paid-visit'", [now]);
+    startSession.run("visit", now, metadata);
+    sqlite.run(`UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.identityTiers[0].rules[0].pricing.unitPrice',1600)
+      WHERE shop_id='source' AND id='plan'`);
+    return { backup: await exportBackup(app, env, headers), newestVersionId: version.get(2)!.version_id };
+  }
+
+  it("restores pinned pricing for paid and unpaid sessions using indexed lookups", async () => {
+    const from = await transferFixture(), to = await transferFixture();
+    const prepare = spyOn(to.env.DB, "prepare");
+    try {
+      const { backup } = await exportTieredBackup(from);
+      expect(backup.version).toBe(14);
+      const old = "2026-12-01T00:00:00.000Z";
+      to.sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('destination','old-members','Old members','[]',?,?)", [old, old]);
+      to.sqlite.run(`INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
+        VALUES ('destination','old-plan','time.priority','Old plan',1,'active',
+          json_set(?, '$.identityTiers[0].identityGroupIds', json_array('old-members')),?,?)`,
+      [String(backup.tables.pricing_configs![0]!.provider_json), old, old]);
+      const { call, jobId, preview } = await previewBackup(to.app, to.env, to.headers, "destination", backup);
+      expect(preview).toMatchObject({ canImport: true, errors: [] });
+      const sql = prepare.mock.calls.find(([query]) => query.startsWith("WITH pinned AS ("))?.[0];
+      expect(sql).toBeDefined();
+      const plan = to.sqlite.query<{ detail: string }, [string]>(`EXPLAIN QUERY PLAN ${sql}`).all(jobId)
+        .map(({ detail }) => detail).join("\n");
+      for (const index of ["shop_data_rows_pricing_binding", "shop_data_rows_pricing_release", "shop_data_rows_pricing_version"]) {
+        expect(plan).toContain(`${index} (job_id=? AND <expr>=?)`);
+      }
+
+      const applied = await call(`/imports/${jobId}/apply`, { fingerprint: preview.fingerprint, operationId: crypto.randomUUID(), overwrite: true });
+      expect(applied.status).toBe(200);
+      expect(rowsOf(to.sqlite, "identity_groups", "destination")).toEqual(rowsOf(from.sqlite, "identity_groups", "source"));
+      expect(rowsOf(to.sqlite, "pricing_configs", "destination")).toEqual(rowsOf(from.sqlite, "pricing_configs", "source"));
+      expect(rowsOf(to.sqlite, "sessions", "destination")).toEqual(rowsOf(from.sqlite, "sessions", "source"));
+      expect(rowsOf(to.sqlite, "session_pricing_releases", "destination")).toEqual(rowsOf(from.sqlite, "session_pricing_releases", "source"));
+    } finally {
+      prepare.mockRestore();
+      from.sqlite.close();
+      to.sqlite.close();
+    }
+  });
+
+  it.each(["direct", "scheduled"] as const)("saves an imported absolute-date tier through a %s edit", async (mode) => {
+    const { sqlite, app, env, headers } = await transferFixture();
+    const dateTimeRange = { start: "2026-12-01T02:00:00.000Z", end: "2026-12-01T03:00:00.000Z" };
+    const base = "https://prism.test/api/v1/shops/destination/staff/pricing-configs";
+    const call = (method: string, path: string, body?: unknown) => app.fetch(new Request(`${base}/${path}`, {
+      method, headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    }), env);
+    try {
+      const { backup } = await exportTieredBackup({ sqlite, app, env, headers }, dateTimeRange);
+      await restore(app, env, headers, "destination", backup);
+      const readPlan = async () => {
+        const response = await call("GET", "plan");
+        expect(response.status).toBe(200);
+        return ((await response.json()) as {
+          data: { pricingConfig: { name: string; provider: { identityTiers: [{ rules: [{ dateTimeRange: typeof dateTimeRange }] }] } } };
+        }).data.pricingConfig;
+      };
+      const edited = { ...await readPlan(), name: "Renamed" };
+      const rule = edited.provider.identityTiers[0].rules[0];
+      expect(rule.dateTimeRange).toEqual(dateTimeRange);
+      const effectiveAt = new Date(Date.now() + 3_600_000).toISOString();
+      const save = () => mode === "direct"
+        ? call("PATCH", "plan", edited)
+        : call("POST", "changes", { effectiveAt, plans: [edited] });
+
+      rule.dateTimeRange = { ...dateTimeRange, end: "2026-12-01T04:00:00.000Z" };
+      const rejected = await save();
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ error: { code: "PRICING_RULE_DATE_TIME_RANGE_RETIRED" } });
+
+      rule.dateTimeRange = dateTimeRange;
+      const saved = await save();
+      expect(saved.status).toBe(mode === "direct" ? 200 : 201);
+      if (mode === "scheduled") {
+        const { data } = (await saved.json()) as { data: { id: string; status: string } };
+        expect(data.status).toBe("pending");
+        const applied = await call("POST", `changes/${data.id}/apply-now`);
+        expect(await applied.json()).toMatchObject({ data: { status: "applied" } });
+      }
+      const current = await readPlan();
+      expect(current.name).toBe("Renamed");
+      expect(current.provider.identityTiers[0].rules[0].dateTimeRange).toEqual(dateTimeRange);
+    } finally { sqlite.close(); }
+  });
+
+  it("rejects a pending price change with unreadable tier rules during upload", async () => {
+    const fixture = await transferFixture();
+    const { sqlite, app, env, headers } = fixture;
+    try {
+      const { backup } = await exportTieredBackup(fixture);
+      const { tables, ...header } = backup;
+      const plan = tables.pricing_configs![0]!;
+      const provider = JSON.parse(String(plan.provider_json));
+      provider.identityTiers[0].rules = null;
+      const target = { configs: [{ ...plan, provider_json: JSON.stringify(provider) }], bindings: {} };
+      const now = new Date().toISOString();
+      sqlite.run(`INSERT INTO pricing_changes(shop_id,id,status,source,effective_at,target_json,created_at,updated_at)
+        VALUES ('source','next','pending','schedule','2999-01-01T00:00:00.000Z',?,?,?)`, [JSON.stringify(target), now, now]);
+      const rows = rowsOf(sqlite, "pricing_changes", "source");
+      const post = backupPost(app, env, headers, "destination");
+      const { data } = await (await post("/imports", header)).json() as { data: { jobId: string } };
+      const upload = await post(`/imports/${data.jobId}/parts`, { table: "pricing_changes", part: 0, rows });
+      expect(upload.status).toBe(400);
+      expect(await upload.json()).toMatchObject({ error: { code: "INVALID_BACKUP" } });
+    } finally { sqlite.close(); }
+  });
+
+  it.each(["version", "tier", "null-version"] as const)("rejects mismatched session pricing on import (%s)", async (field) => {
+    const fixture = await transferFixture();
+    try {
+      const { backup, newestVersionId } = await exportTieredBackup(fixture);
+      const session = backup.tables.sessions!.find(({ id }) => id === (field === "null-version" ? "visit" : "paid-visit"))!;
+      const metadata = JSON.parse(String(session.metadata_json));
+      if (field === "tier") metadata.pricingTierId = "unknown-tier";
+      else metadata.pricingTierVersionId = field === "version" ? newestVersionId : null;
+      session.metadata_json = JSON.stringify(metadata);
+
+      const { preview } = await previewBackup(fixture.app, fixture.env, fixture.headers, "destination", backup);
+      expect(preview).toMatchObject({ canImport: false, errors: ["会话的计费档位与锁定版本不符"] });
+    } finally {
+      fixture.sqlite.close();
+    }
   });
 
   it("gives nodes copied beside their source shop channels of their own and no tokens",async()=>{
@@ -705,9 +853,23 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     app:ReturnType<typeof createApp>,env:Env,headers:Record<string,string>,
     shop:string,backup:{tables:Tables;[key:string]:unknown},
   ){
-    const call=async(path:string,body:unknown)=>app.fetch(new Request(`https://prism.test/api/v1/shops/${shop}/data${path}`,{
+    const {call,jobId,preview}=await previewBackup(app,env,headers,shop,backup);
+    expect(preview.errors).toEqual([]);
+    const applied=await call(`/imports/${jobId}/apply`,{fingerprint:preview.fingerprint,operationId:crypto.randomUUID(),overwrite:true});
+    expect(applied.status).toBe(200);
+  }
+
+  function backupPost(app: ReturnType<typeof createApp>, env: Env, headers: Record<string, string>, shop: string) {
+    return async(path:string,body:unknown)=>app.fetch(new Request(`https://prism.test/api/v1/shops/${shop}/data${path}`,{
       method:"POST",headers:{...headers,"content-type":"application/json"},body:JSON.stringify(body),
     }),env);
+  }
+
+  async function previewBackup(
+    app:ReturnType<typeof createApp>,env:Env,headers:Record<string,string>,
+    shop:string,backup:{tables:Tables;[key:string]:unknown},
+  ){
+    const call = backupPost(app, env, headers, shop);
     const {tables:carried,...header}=backup;
     const created=await call("/imports",header);
     expect(created.status).toBe(200);
@@ -723,10 +885,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     }
     const counts=Object.fromEntries(Object.entries(tables).map(([name,rows])=>[name,rows.length]));
     const checked=await call(`/imports/${jobId}/preview`,{counts,parts:part});
+    expect(checked.status).toBe(200);
     const preview=((await checked.json()) as {data:{canImport:boolean;errors:string[];fingerprint:string}}).data;
-    expect(preview.errors).toEqual([]);
-    const applied=await call(`/imports/${jobId}/apply`,{fingerprint:preview.fingerprint,operationId:crypto.randomUUID(),overwrite:true});
-    expect(applied.status).toBe(200);
+    return {call,jobId,preview};
   }
 
   it("keeps who had which present, from a current file and from one that called it redeem_records",async()=>{

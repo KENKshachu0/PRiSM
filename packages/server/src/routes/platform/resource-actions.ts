@@ -323,6 +323,7 @@ async function performResourceAction(
         await deps.resourceBilling.activate({
           resourceId: machine.id,
           playerId: player!.id,
+          expectedRevision: body.expectedRevision,
         });
       }
       const command = isGameAction(body.action) ? await gameCommand(c, device, gamePlayerId, body) : null;

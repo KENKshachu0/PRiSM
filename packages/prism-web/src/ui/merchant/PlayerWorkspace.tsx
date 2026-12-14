@@ -1,3 +1,4 @@
+import { ApiError } from "../../api";
 import type { StaffReportCheckout } from "@prism/application";
 import { browserCheckoutPreview } from "../../browser-billing";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
@@ -2161,6 +2162,7 @@ function PlayerPanel({
 }
 
 type PlanPreview = {
+  pricingTiers?: { planName: string; pricingTierName?: string; pricingTierId: string | null }[];
   pricingConfigId: string;
   planName: string;
   revision: string;
@@ -2181,8 +2183,9 @@ function PlanStart({
   const { t } = useI18n();
   const request = useStaffApi();
   const [planId, setPlanId] = useState(plans[0]?.id ?? "");
-  const [plan, setPlan] = useState<PlanPreview | null>(null);
+  const [plan, setPlan] = useState<(PlanPreview & { requestedId: string }) | null>(null);
   const [previewError, setPreviewError] = useState("");
+  const [previewAttempt, setPreviewAttempt] = useState(0);
 
   useEffect(() => {
     if (plans.length && !plans.some((item) => item.id === planId)) {
@@ -2199,7 +2202,8 @@ function PlanStart({
       pricingConfigId: planId,
     })
       .then((result) => {
-        if (active) setPlan(result);
+        // A shop with only fixed charges returns a placeholder plan.
+        if (active) setPlan({ ...result, requestedId: planId });
       })
       .catch((caught) => {
         if (active) {
@@ -2211,7 +2215,7 @@ function PlanStart({
     return () => {
       active = false;
     };
-  }, [base, planId, request, t]);
+  }, [base, planId, request, t, previewAttempt]);
 
   if (!plans.length) {
     return (
@@ -2231,12 +2235,20 @@ function PlanStart({
     <ActionForm
       label="开启计费"
       done={done}
-      submit={() =>
-        request(`${base}/session/start`, "POST", {
-          pricingConfigId: planId,
-          ...(plan?.revision ? { expectedRevision: plan.revision } : {}),
-        })
-      }
+      submitDisabled={plan?.requestedId !== planId}
+      submit={async () => {
+        try {
+          return await request(`${base}/session/start`, "POST", {
+            pricingConfigId: planId, expectedRevision: plan!.revision,
+          });
+        } catch (error) {
+          if (error instanceof ApiError && error.code === "PRICING_STATE_REVISION_MISMATCH") {
+            setPlan(null);
+            setPreviewAttempt(value => value + 1);
+          }
+          throw error;
+        }
+      }}
     >
       <Field label="计费方案">
         <select
@@ -2257,6 +2269,9 @@ function PlanStart({
           {previewError}
         </p>
       )}
+      {plan?.pricingTiers?.map((item, index) => (
+        <p key={index}>{item.planName} · {t("计费档位")} · {item.pricingTierName ?? item.pricingTierId ?? t("普通价")}</p>
+      ))}
       {rows.some(([, names]) => names.length) && (
         <dl className="grid gap-1.5 rounded-xl border border-ink/10 bg-panel p-3 text-xs">
           {rows

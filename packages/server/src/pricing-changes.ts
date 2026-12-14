@@ -22,6 +22,7 @@ import { currentOrigin, fromOrigin } from "./events/event-origin.js";
 import { shopRepositories } from "./events/shop-repositories.js";
 import { writableStaffOfAccount } from "./middleware/auth.js";
 import { liveSeatsSql } from "./resources/capabilities/table-occupancy.js";
+import { assertPricingIdentityGroups } from "./resources/identity-groups.js";
 import { logger } from "./log.js";
 
 /**
@@ -137,7 +138,7 @@ function canonical(value: unknown): string {
       : item);
 }
 
-function parseTarget(row: ChangeRow): PricingSnapshot & { bindings: PricingBindings } {
+export function parseTarget(row: Pick<ChangeRow, "target_json">): PricingSnapshot & { bindings: PricingBindings } {
   const stored = JSON.parse(row.target_json ?? '{"configs":[],"bindings":{}}') as StoredTarget;
   return {
     configs: stored.configs.map(toPricingConfig),
@@ -369,7 +370,9 @@ export async function syncDirectEdit(
     const next = { configs: [...synced.configs.values()], bindings: synced.bindings };
     let kept = next;
     try {
-      validatePricingSnapshot(overlayPricingSnapshot(base, next));
+      const projected = overlayPricingSnapshot(base, next);
+      validatePricingSnapshot(projected);
+      await assertPricingIdentityGroups(db, shopId, projected.configs);
     } catch {
       kept = target;
       conflict.plans = [...new Set([...conflict.plans, ...changedPlans.filter((config) => plans.has(config.id)).map((config) => config.name)])];
@@ -459,8 +462,16 @@ export async function savePricingChange(
 
   const base = existing ? overlayPricingSnapshot(await projectedSnapshot(db, shopId, effectiveAt, existing.id), parseTarget(existing)) as CurrentSnapshot
     : await projectedSnapshot(db, shopId, effectiveAt);
+  const baseConfigs = new Map(base.configs.map((config) => [config.id, config]));
+  // Preserve omitted tiers for edits. Restores carry a full historical plan.
+  const configs = input.draft.configs.map((config) => {
+    if (input.restoredFrom || config.kind !== "time.priority" || config.provider.identityTiers !== undefined) return config;
+    const previous = baseConfigs.get(config.id);
+    if (previous?.kind !== "time.priority" || previous.provider.identityTiers === undefined) return config;
+    return { ...config, provider: { ...config.provider, identityTiers: previous.provider.identityTiers } };
+  });
   const target = overlayPricingSnapshot(base, {
-    configs: input.draft.configs,
+    configs,
     bindings: {
       groups: input.draft.bindings.groups ?? {},
       resources: input.draft.bindings.resources ?? {},
@@ -468,6 +479,7 @@ export async function savePricingChange(
     },
   }) as CurrentSnapshot;
   validatePricingSnapshot(target);
+  await assertPricingIdentityGroups(db, shopId, target.configs);
   // Later versions are built on this one: what they left as it was follows
   // this change, what they changed themselves stays theirs and is reported.
   const carried = new Map<string, CurrentSnapshot>();
@@ -482,6 +494,7 @@ export async function savePricingChange(
     chain = overlayPricingSnapshot(chain, next);
     try {
       validatePricingSnapshot(chain);
+      await assertPricingIdentityGroups(db, shopId, chain.configs);
     } catch (error) {
       throw new PrismDomainError(
         `这样保存后，${formatLocal(later.effective_at!, input.timeZone ?? "UTC")} 的调价计划会无法生效：${(error as Error).message}`,
@@ -652,11 +665,6 @@ async function applyChange(
     readCurrentSnapshot(db, shopId),
     db.prepare(`SELECT DISTINCT machine_id AS id FROM (${liveSeatsSql}) WHERE shop_id = ?`).bind(shopId).all<{ id: string }>(),
   ]);
-  const { snapshot, notes } = reconcilePricingTarget({
-    current,
-    target: parseTarget(row),
-    seatedTables: new Set(seated.results.map((seat) => seat.id)),
-  });
   const name = made?.name ?? await changeName(db, shopId, row.effective_at!);
   /** Commits a way this change ends, unless it has already ended another. */
   const end = async (status: "applied" | "failed", effects: EventEffect[]): Promise<PricingChangeStatus> => {
@@ -670,8 +678,16 @@ async function applyChange(
     }
     return status;
   };
+  // A malformed stored schedule must fail once, not break every later admission.
+  let resolved: ReturnType<typeof reconcilePricingTarget>;
   try {
-    validatePricingSnapshot(snapshot);
+    resolved = reconcilePricingTarget({
+      current,
+      target: parseTarget(row),
+      seatedTables: new Set(seated.results.map(seat => seat.id)),
+    });
+    validatePricingSnapshot(resolved.snapshot);
+    await assertPricingIdentityGroups(db, shopId, resolved.snapshot.configs);
   } catch (error) {
     const code = error instanceof PrismDomainError ? error.code : "PRICING_CHANGE_INVALID";
     log.warn("scheduled change could not apply", { shopId, changeId: row.id, code, error });
@@ -682,7 +698,8 @@ async function applyChange(
     })]);
   }
 
-  const changes = await priceListEffects(shop, current, snapshot as CurrentSnapshot, now);
+  const { snapshot, notes } = resolved;
+  const changes = await priceListEffects(shop, current, snapshot, now);
   const status = await end("applied", [
     ...changes,
     // Last, so that it names the release those changes leave the shop on.

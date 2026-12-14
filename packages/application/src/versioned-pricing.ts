@@ -1,6 +1,8 @@
 import {
   collectPriorityTimePricingHistoryLookupKeys,
   createPricingProviderFromConfig,
+  lockedPricingTierId,
+  resolveEffectivePricing,
   PrismDomainError,
   type PricingConfig,
   type PricingProvider,
@@ -21,7 +23,6 @@ export function createVersionedPricingResolvers(input: {
 > {
   const fallbackPricingProviders = input.fallbackPricingProviders ?? [];
   const pluginPricingProviders = input.pluginPricingProviders ?? [];
-  const versioned = historyVersionedConfig;
   return {
     async pricingProviderResolver(context) {
       const pinned = await input.sessionPricing(context.session);
@@ -33,7 +34,7 @@ export function createVersionedPricingResolvers(input: {
           : allConfigs
       )
         .filter((config) => config.kind !== "time.cap")
-        .map(versioned);
+        .map(config => historyVersionedConfig(config, lockedPricingTierId(context.session, config)));
 
       if (configs.length === 0)
         return [...fallbackPricingProviders, ...pluginPricingProviders];
@@ -79,19 +80,17 @@ export function createVersionedPricingResolvers(input: {
 }
 
 /** A plan as its spending history is keyed: the provider ID of the version that recorded it. */
-export function historyVersionedConfig(config: PricingConfig): PricingConfig {
-  if (config.kind === "time.priority" && config.provider.historyProviderId) {
-    return {
-      ...config,
-      provider: { ...config.provider, id: config.provider.historyProviderId },
-    };
-  }
-  // Version 1 keeps the pre-migration history key so an upgrade cannot reset caps.
-  if (!config.versionId || config.version === 1) return config;
+export function historyVersionedConfig(config: PricingConfig, tierId: string | null = null): PricingConfig {
+  // The first version keeps pre-migration history. A tier has its own period cap
+  // even if it uses the same rule ID as another tier or the default price.
+  const id = config.versionId && config.version !== 1 ? config.versionId : config.provider.id;
+  if (config.kind !== "time.priority") return { ...config, provider: { ...config.provider, id } } as PricingConfig;
+  const effective = resolveEffectivePricing(config, tierId);
+  const base = config.provider.historyProviderId ?? id;
   return {
-    ...config,
-    provider: { ...config.provider, id: config.versionId },
-  } as PricingConfig;
+    ...effective,
+    provider: { ...effective.provider, id: tierId === null ? base : JSON.stringify([base, tierId]) },
+  };
 }
 
 /** The time plans a cap across plans holds: every one of the release it is in. */

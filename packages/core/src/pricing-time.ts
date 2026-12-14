@@ -81,8 +81,17 @@ export type PriorityTimePricingProviderConfig = {
   id: string;
   pricingConfigId?: string;
   rules: readonly PriorityTimePricingRule[];
+  /** Ordered alternatives to the default rules within this plan version. */
+  identityTiers?: readonly IdentityPricingTier[];
   timeZone?: string;
   paidHistory?: Record<string, Cents>;
+};
+
+export type IdentityPricingTier = {
+  id: string;
+  name?: string;
+  identityGroupIds: readonly string[];
+  rules: readonly PriorityTimePricingRule[];
 };
 
 export type TimeCapPricingProviderConfig = {

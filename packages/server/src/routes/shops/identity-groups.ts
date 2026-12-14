@@ -6,7 +6,7 @@ import { commitConfig, configEffect, readConfigRow } from "../../events/config-e
 import { jsonError } from "../../http.js";
 import { requireShopAnyPermission, requireShopPermission } from "../../middleware/auth.js";
 import { getShop } from "../../middleware/tenant.js";
-import { listIdentityGroups, resourcesUsingIdentityGroup } from "../../resources/identity-groups.js";
+import { listIdentityGroups, pricingUsingIdentityGroup, resourcesUsingIdentityGroup } from "../../resources/identity-groups.js";
 
 export const identityGroupsRouter = new Hono<AppBindings>();
 
@@ -17,7 +17,7 @@ const groupSchema = z.object({
 
 identityGroupsRouter.get("/identity-groups", async (c) => {
   const shop = getShop(c);
-  await requireShopAnyPermission(c, shop, ["assets.read", "resources.read"]);
+  await requireShopAnyPermission(c, shop, ["assets.read", "resources.read", "pricing.read", "pricing.manage"]);
   return c.json({ identityGroups: await listIdentityGroups(c.env.DB, shop.id) });
 });
 
@@ -50,8 +50,12 @@ identityGroupsRouter.delete("/identity-groups/:groupId", async (c) => {
   const shop = getShop(c);
   const { staffId } = await requireShopPermission(c, shop, "assets.manage");
   const id = c.req.param("groupId");
-  const used = await resourcesUsingIdentityGroup(c.env.DB, shop.id, id);
-  if (used.length) jsonError(409, `身份组正在被这些资源使用：${used.join("、")}`, "IDENTITY_GROUP_IN_USE");
+  const [resources, pricing] = await Promise.all([
+    resourcesUsingIdentityGroup(c.env.DB, shop.id, id),
+    pricingUsingIdentityGroup(c.env.DB, shop.id, id),
+  ]);
+  const used = [...resources, ...pricing];
+  if (used.length) jsonError(409, `身份组正在被使用：${used.join("、")}`, "IDENTITY_GROUP_IN_USE");
   const stored = await readConfigRow(c.env.DB, shop.id, "identity_group", { id });
   if (stored) {
     await commitConfig({

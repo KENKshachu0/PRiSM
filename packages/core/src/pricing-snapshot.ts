@@ -56,6 +56,7 @@ export type PricingChangeItem =
       requires: { added: string[]; removed: string[] };
       conflicts: { added: string[]; removed: string[] };
     }
+  | { kind: "tiers-changed"; planId: string; name: string }
   | { kind: "binding-changed"; target: PricingBindingTarget; targetId: string; from: string | null; to: string | null };
 
 export function emptyPricingBindings(): PricingBindings {
@@ -139,6 +140,10 @@ function diffPlan(old: PricingConfig, config: PricingConfig): PricingChangeItem[
       if (!newRules.has(rule.id)) items.push({ kind: "period-removed", ...base, period: rule.label });
     }
   }
+
+  if (old.kind === "time.priority" && config.kind === "time.priority"
+    && JSON.stringify(old.provider.identityTiers ?? []) !== JSON.stringify(config.provider.identityTiers ?? []))
+    items.push({ kind: "tiers-changed", ...base });
 
   const before = relationsOf(old);
   const after = relationsOf(config);

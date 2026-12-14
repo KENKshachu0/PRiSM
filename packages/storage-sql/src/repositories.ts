@@ -46,6 +46,8 @@ import type {
   SessionRepository,
   SettlementRecord,
   PricingConfigRelations,
+  PriorityTimePricingRule,
+  TimeCapPricingRule,
   SettlementRepository,
   StaffUser,
   SystemRepository,
@@ -1392,21 +1394,19 @@ export function serializePricingProviderConfig(
     // New bare clocks are UTC. Keep explicit legacy source zones for migration;
     // API writes normalize those before reaching persistence.
     timeZone: provider.timeZone ?? "UTC",
-    rules: provider.rules.map((rule) => {
-      const { dateTimeRange, ...rest } = rule;
-      return {
-        ...rest,
-        ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
-        ...(dateTimeRange
-          ? {
-              dateTimeRange: {
-                start: dateTimeRange.start.toISOString(),
-                end: dateTimeRange.end.toISOString(),
-              },
-            }
-          : {}),
-      };
+    rules: provider.rules.map(serializeRule),
+    ...("identityTiers" in provider && provider.identityTiers && {
+      identityTiers: provider.identityTiers.map(tier => ({ ...tier, rules: tier.rules.map(serializeRule) })),
     }),
+  };
+}
+
+function serializeRule(rule: PriorityTimePricingRule | TimeCapPricingRule) {
+  const { dateTimeRange, ...rest } = rule;
+  return {
+    ...rest,
+    ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
+    ...(dateTimeRange && { dateTimeRange: { start: dateTimeRange.start.toISOString(), end: dateTimeRange.end.toISOString() } }),
   };
 }
 
@@ -1415,9 +1415,12 @@ function mapPricingProviderMoney(provider: PricingConfig["provider"], convert: (
   if ("includedPricingConfigIds" in provider) return {
     ...provider, rules: provider.rules.map(rule => ({ ...rule, priceCap: convert(rule.priceCap) })),
   };
-  return { ...provider, rules: provider.rules.map(rule => ({
+  const mapRule = (rule: PriorityTimePricingRule) => ({
     ...rule, pricing: { ...rule.pricing, unitPrice: convert(rule.pricing.unitPrice), priceCap: convert(rule.pricing.priceCap) },
-  })) };
+  });
+  return { ...provider, rules: provider.rules.map(mapRule),
+    ...(provider.identityTiers && { identityTiers: provider.identityTiers.map(tier => ({ ...tier, rules: tier.rules.map(mapRule) })) }),
+  };
 }
 
 export function mapEffectConfigMoney(config: Record<string, unknown>, convert: (value: number) => number): Record<string, unknown> {
@@ -1439,46 +1442,22 @@ function pricingCapHistoryKey(key: PricingCapHistoryLookupKey): string {
 function deserializeTimePriorityPricingProviderConfig(
   provider: Extract<PricingConfig, { kind: "time.priority" }>["provider"],
 ): Extract<PricingConfig, { kind: "time.priority" }>["provider"] {
-  return {
-    ...provider,
-    rules: provider.rules.map((rule) => {
-      const { dateTimeRange, ...rest } = rule;
-      return {
-        ...rest,
-        ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
-        ...(dateTimeRange
-          ? {
-              dateTimeRange: {
-                start: new Date(dateTimeRange.start),
-                end: new Date(dateTimeRange.end),
-              },
-            }
-          : {}),
-      };
-    }),
+  return { ...provider, rules: provider.rules.map(deserializeRule),
+    ...(provider.identityTiers && { identityTiers: provider.identityTiers.map(tier => ({ ...tier, rules: tier.rules.map(deserializeRule) })) }),
   };
 }
 
 function deserializeTimeCapPricingProviderConfig(
   provider: Extract<PricingConfig, { kind: "time.cap" }>["provider"],
 ): Extract<PricingConfig, { kind: "time.cap" }>["provider"] {
+  return { ...provider, rules: provider.rules.map(deserializeRule) };
+}
+
+function deserializeRule<T extends PriorityTimePricingRule | TimeCapPricingRule>(rule: T): T {
   return {
-    ...provider,
-    rules: provider.rules.map((rule) => {
-      const { dateTimeRange, ...rest } = rule;
-      return {
-        ...rest,
-        ...(rule.anchorAt ? { anchorAt: new Date(rule.anchorAt) } : {}),
-        ...(dateTimeRange
-          ? {
-              dateTimeRange: {
-                start: new Date(dateTimeRange.start),
-                end: new Date(dateTimeRange.end),
-              },
-            }
-          : {}),
-      };
-    }),
+    ...rule,
+    ...(rule.anchorAt && { anchorAt: new Date(rule.anchorAt) }),
+    ...(rule.dateTimeRange && { dateTimeRange: { start: new Date(rule.dateTimeRange.start), end: new Date(rule.dateTimeRange.end) } }),
   };
 }
 
@@ -1542,14 +1521,24 @@ async function readLiveBillingSnapshot(
     createAssetDefinitionRepository(executor).listAll(),
     createPricingConfigRepository(executor).listAll(),
   ]);
+  // The browser calculates existing bills. It never needs to match identity groups.
+  const selectedTiers = new Map<string, Set<string>>();
   const sessions = sessionRows.map((row) => {
     const session = toSession(row);
-    // Only billing activity flags leave the server; omit arbitrary operation metadata.
+    // Only billing inputs leave the server; omit arbitrary operation metadata.
+    const { pricingTierId, pricingTierVersionId } = session.metadata ?? {};
+    if (typeof pricingTierId === "string" && typeof pricingTierVersionId === "string") {
+      const selected = selectedTiers.get(pricingTierVersionId) ?? new Set<string>();
+      selected.add(pricingTierId);
+      selectedTiers.set(pricingTierVersionId, selected);
+    }
     session.metadata = {
       deviceOperated: Boolean(
         session.metadata?.deviceOperated || row.device_operated,
       ),
       hasDeviceActivity: Boolean(session.metadata?.hasDeviceActivity),
+      ...(pricingTierId === null || typeof pricingTierId === "string" ? { pricingTierId } : {}),
+      ...(typeof pricingTierVersionId === "string" ? { pricingTierVersionId } : {}),
     };
     return session;
   });
@@ -1585,8 +1574,19 @@ async function readLiveBillingSnapshot(
       "Pinned pricing release not found.",
       "PRICING_RELEASE_NOT_FOUND",
     );
+  function forBilling(config: PricingConfig): PricingConfig {
+    if (config.kind !== "time.priority" || !config.provider.identityTiers) return config;
+    const { identityTiers, ...provider } = config.provider;
+    const selected = config.versionId && selectedTiers.get(config.versionId);
+    if (!selected) return { ...config, provider };
+    return { ...config, provider: {
+      ...provider,
+      identityTiers: identityTiers.filter(tier => selected.has(tier.id))
+        .map(({ id, rules }) => ({ id, rules, identityGroupIds: [] })),
+    } };
+  }
   const configsByVersion = new Map(
-    versionRows.map((row) => [row.version_id, toPricingConfig(row)]),
+    versionRows.map((row) => [row.version_id, forBilling(toPricingConfig(row))]),
   );
   const releases = releaseRows.map((row) => {
     const ids = new Set<string>(JSON.parse(row.version_ids_json));
@@ -1645,7 +1645,7 @@ async function readLiveBillingSnapshot(
   return {
     ...empty,
     assetDefinitions: definitions,
-    currentPricingConfigs: configs,
+    currentPricingConfigs: configs.map(forBilling),
     pricingReleases: releases,
     players: [...players.values()],
   };

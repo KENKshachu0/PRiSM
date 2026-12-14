@@ -27,5 +27,8 @@ export function pricingInZone(value: Pricing, from: string, to: string, referenc
   if (value.kind === "charge.fixed") return value;
   return { ...value, provider: { ...value.provider, timeZone: to,
     rules: value.provider.rules?.map(rule => convertPricingRuleClock(rule, from, to, referenceDate)),
+    ...(value.provider.identityTiers && { identityTiers: value.provider.identityTiers.map(tier => ({
+      ...tier, rules: tier.rules.map(rule => convertPricingRuleClock(rule, from, to, referenceDate)),
+    })) }),
   } };
 }

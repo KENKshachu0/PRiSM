@@ -183,7 +183,7 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `PATCH` | `/api/v1/shops/:shopCode/staff/players/:playerId/status` | 设置玩家状态（`active` / `disabled` / `banned`）。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/identities` | 绑定玩家外部物理卡或 平台身份。 |
 | `DELETE` | `/api/v1/shops/:shopCode/staff/players/:playerId/identities/:provider/:subject` | 解除指定的档案身份，包括 PRiSM 账号和 `aime` 身份。店内加密卡片绑定由平台独立管理。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/session/preview` | 预览为玩家开始一个方案会新增、结束、保留哪些方案。请求 `{pricingConfigId}`，必须指定（没有默认方案，不传返回 `PRICING_TARGET_REQUIRED`）；响应 `{pricingConfigId, planName, revision, changed, started, stopped, kept}`（方案名）。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/session/preview` | 预览为玩家开始一个方案会新增、结束、保留哪些方案。请求 `{pricingConfigId}`，必须指定（没有默认方案，不传返回 `PRICING_TARGET_REQUIRED`）；响应 `{pricingConfigId, planName, revision, changed, started, stopped, kept, pricingTiers?}`。分档方案在 `pricingTiers` 中列出方案名、档位编号和可选的档位名称。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/session/start` | 店员为玩家开始一个方案的计费，请求 `{pricingConfigId?, expectedRevision?}`（旧的 `pricingConfigIds` 最多一个）；必须指定方案，不传返回 `PRICING_TARGET_REQUIRED`。带预览的 `expectedRevision` 时，状态已变化返回 `409 PRICING_STATE_REVISION_MISMATCH`。一条 session 只计一个方案；同一方案最多一条，再次开始已在计费的方案返回原 session（`billing.created: false`）。响应 `{session, billing}`，`billing` 同扫码确认。与扫码、前台收银、机器人走同一个入口，见 [计费状态编排](pricing-sessions.md)。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/players/:playerId/assets` | 检查并审计指定玩家的资产持有和变更流水。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/players/:playerId/assets/grants` | 给玩家赠送/分发资产（货币、道具、月卡等）。 |
@@ -219,7 +219,7 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 | `POST` | `/api/v1/shops/:shopCode/staff/redeem-codes/:codeId/revoke` | 作废指定的 CDK 兑换码。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 获取系统已创建的计费规则配置，包含按时计费和固定收费方案。 |
 | `GET` | `/api/v1/shops/:shopCode/staff/pricing-extensions` | 获取已注册的运行时插件扩展（展示其需要资产的状态）。 |
-| `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 创建新的计费方案规则；`time.priority` 使用多条 `provider.rules`，并可带 `relations: { requires, conflicts }`（方案 ID 列表）；`time.cap` 使用封顶 `provider.rules`（管店里所有按时计费的方案，请求里的 `provider.includedPricingConfigIds` 保存时清空），`charge.fixed` 使用 `provider.label` 和 `provider.amount`。关系无法满足（循环、矛盾、未知方案、非计时方案）时拒绝保存，错误码为 `PRICING_RELATION_*`。不带 `provider.id` 时取新规则的 ID：计费历史和封顶按它记账，缺了它结账会失败。 |
+| `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs` | 创建新的计费方案规则；`time.priority` 使用多条 `provider.rules`，可加有序的 `provider.identityTiers: [{ id, name?, identityGroupIds, rules }]`，并可带 `relations: { requires, conflicts }`（方案 ID 列表）；`time.cap` 使用封顶 `provider.rules`（管店里所有按时计费的方案，请求里的 `provider.includedPricingConfigIds` 保存时清空），`charge.fixed` 使用 `provider.label` 和 `provider.amount`。关系无法满足（循环、矛盾、未知方案、非计时方案）时拒绝保存，错误码为 `PRICING_RELATION_*`。不带 `provider.id` 时取新规则的 ID：计费历史和封顶按它记账，缺了它结账会失败。 |
 | `PATCH` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId` | 修改现有计费方案；计费方案类型不可在更新时切换，后台会按原方案类型校验并提交完整 provider 内容。省略 `relations` 时保留原关系。管理视图对计时方案总是返回 `relations`。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/archive` | 软归档计费方案。 |
 | `POST` | `/api/v1/shops/:shopCode/staff/pricing-configs/:pricingConfigId/restore` | 恢复已归档计费方案（默认处于禁用状态，需重新开启）。 |
@@ -285,6 +285,8 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 玩家级 `globalCapWindows` 按全局封顶规则的锚定窗口分组，而不是按 session 或单次调整分组。每项包含稳定的 `key`、`capConfigId`、`capRuleId`、`ruleLabel`、窗口完整带偏移 ISO 8601 范围 `windowStartedAt` / `windowEndedAt`、`priceCap`、历史已计入金额 `paidBefore`、本次参与封顶前的 `currentAmount`、本次最终计入封顶的 `amountApplied`、`priceCapReached`、这个封顶对应的调整金额 `heldBack`（各封顶的调整相加等于报价减实收），以及按 session/计费方案列出的 `contributions`（`amount` 为所有封顶之后的实收）。所有封顶（含时段封顶）一起按实际收的钱结算，见 [计费流程](billing-flow.md)。历史结账会进入同一个窗口的 `paidBefore`，因此客户端必须用这些 history-aware 值解释窗口余量；达到封顶时应展示 `priceCap` 这个封顶后的最终金额，未达到时展示 `amountApplied` 这个当前计入金额，不应把封顶产生的调整差额当成应收金额。`stop` 是独立的现场动作，只结束某个 session 的计时并保留待结算状态；停止后的 session 仍应显示在现场账单中，状态为已停止，直到玩家级 `confirm-all` 执行统一扣款。这样可以支持“音游计时 + 麻将服务叠加”等门店自定义计费方式，同时不把某个 session 设定成业务上的主从关系。
 
 资产计费效果的 `config` 可包含 `applicableSessionLabels`、`applicablePricingConfigIds`、`applicableRuleIds` 以及最低消费门槛 `minSubtotal`（消费未达门槛时不触发减免）。结算时只有当前计时名称、费用项所属计费方案和费用项所属规则匹配且达到最低消费门槛时，效果才会作用到费用；针对特定方案的多张卡券叠加时，系统会跟踪并限制在目标费用项的剩余额度内，不会超出目标方案费用穿透到其他费用。资产持有量在扣减为 0 后不会在多场次结账中重复享受优惠；多张相同卡券生成的调整明细会带有持有唯一标识避免主键冲突；比例折扣按分保留两位小数；卡券有效窗口在开台时间或当前结算时间任一处于有效期内均可生效。后台 UI 会用中文控件生成这些配置，员工不需要手写 JSON。
+
+身份计费档位和默认价共用同一方案编号。直接编辑按时方案时，PATCH 省略 `provider.identityTiers` 会保留已有档位，传 `[]` 清空。通过 `/changes` 发布普通价或保存调价计划时，省略档位会沿用该计划基准价目中的档位。带 `restoredFrom` 创建恢复计划时，以提交的历史方案为准。开场预览返回所选档位。确认时只要新开的任一方案（包括普通价依赖方案）版本或档位变化，就会返回 `409 PRICING_STATE_REVISION_MISMATCH`。
 
 员工计费时间轴预览使用与已保存计费配置相同的时间轴分段引擎。`time.priority` 草稿返回带 `pricing` 的收费时段，`time.cap` 草稿返回带 `priceCap` 的封顶时段；Staff Web 在保存前调用它来绘制草稿日时间轴，以便可视化预览与结账行为保持一致。预览圆环以接口返回的 `startMinute` / `endMinute` 为准，不在前端重新猜测跨日时段。未覆盖的时间轴段是非营业时间：玩家无法在其中启动计费场次，如果现有场次跨越这些分钟，结算将跳过这些分钟；全局封顶则只在覆盖到的分钟内限制选中方案合计。在可视化编辑器中，未保存的草稿规则可以直接移除；已保存规则会写回 `status: "archived"`，不再参与结算和时间轴，但保留规则 ID 供历史账单和计费封顶记录回查。迁移来的 `specificDates` 与 `dateTimeRange` 会随草稿预览和保存原样保留，避免节假日规则落到普通营业日；`dateTimeRange` 只能原样保留，新增或改动返回 `PRICING_RULE_DATE_TIME_RANGE_RETIRED`；当需要停用整个方案而不破坏历史数据时，已保存的计费方案应使用归档/还原逻辑。
 

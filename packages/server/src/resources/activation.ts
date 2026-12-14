@@ -21,7 +21,7 @@ import type {
   PricingSessionOrchestrator,
   PricingSessionTransitionItem,
 } from "@prism/application";
-import { buildPricingRelationGraph, isStartablePricingKind, PLACEHOLDER_PRICING_CONFIG_ID, PrismDomainError, type PricingConfig, type Session, type SessionRepository } from "@prism/core";
+import { resolveEffectivePricing, buildPricingRelationGraph, isStartablePricingKind, PLACEHOLDER_PRICING_CONFIG_ID, PrismDomainError, type PricingConfig, type Session, type SessionRepository } from "@prism/core";
 import { resolveResourcePlanId, resourceGroupIdOf } from "./billing.js";
 import { findBillableResource, findResourceGroup } from "./repository.js";
 
@@ -78,7 +78,7 @@ export type ResourceBilling = {
     metadata?: Record<string, unknown>;
   }): Promise<BillingActivation>;
   /** The plans scanning this resource bills; table may select its game plan instead of its waiting plan. */
-  rulesOf(input: { resourceId: string; playerId: string; pricingConfigId?: string; withCaps?: boolean }): Promise<ResourcePlanRules | null>;
+  rulesOf(input: { resourceId: string; playerId: string; pricingConfigId?: string; selection?: Pick<ResourceBillingPreview, "started" | "kept"> | null; withCaps?: boolean }): Promise<ResourcePlanRules | null>;
   /** The running session of the resource's plan; null when the player must confirm first, or the resource is free. */
   activeSession(input: { resourceId: string; playerId: string }): Promise<Session | null>;
   /** Whether the player may use the resource now: it is free, or its plan runs for them. */
@@ -99,7 +99,7 @@ export function createResourceBilling(dependencies: {
   /** Runs under the player's billing lock, so the target is resolved against the state it changes. */
   withPlayerLock<T>(playerId: string, action: () => Promise<T>): Promise<T>;
   /** The caps over some plans of the player's release, counting what was charged in their windows so far. */
-  capProgress?(input: { playerId: string | null; configs: readonly PricingConfig[]; planIds: readonly string[] }): Promise<CapProgress>;
+  capProgress?(input: { playerId: string | null; configs: readonly PricingConfig[]; planIds: readonly string[]; tierIds: ReadonlyMap<string, string | null | undefined> }): Promise<CapProgress>;
   now: () => Date;
 }): ResourceBilling {
   const unpriced = async (playerId: string) =>
@@ -191,6 +191,7 @@ export function createResourceBilling(dependencies: {
       return dependencies.withPlayerLock(input.playerId, async () => {
         await assertTarget(input);
         if (await unpriced(input.playerId)) {
+          if (input.expectedRevision) throw new PrismDomainError("计费状态已变化，请重新确认", "PRICING_STATE_REVISION_MISMATCH");
           const running = await placeholderOf(input.playerId);
           const session = running
             ? { ...running, status: "active" as const }
@@ -225,19 +226,22 @@ export function createResourceBilling(dependencies: {
       if (!planId || await unpriced(input.playerId)) return null;
       const catalog = await dependencies.pricingCatalog(input.playerId);
       const graph = buildPricingRelationGraph(catalog.filter((config) => isStartablePricingKind(config.kind)));
-      const byId = new Map(catalog.map((config) => [config.id, config]));
       // Dependencies first from the graph; the resource's own plan leads on the page.
       const closure = graph.requireClosure(planId).reverse();
+      const selections = new Map([...(input.selection?.started ?? []), ...(input.selection?.kept ?? [])]
+        .map(item => [item.planId, item.pricingTierId]));
+      const byId = new Map(catalog.map(config => [config.id, config]));
       const caps = input.withCaps && dependencies.capProgress
-        ? await dependencies.capProgress({ playerId: input.playerId || null, configs: catalog, planIds: closure })
+        ? await dependencies.capProgress({ playerId: input.playerId || null, configs: catalog, planIds: closure, tierIds: selections })
         : undefined;
       return {
         source,
         ...(caps ? { caps } : {}),
         plans: closure.map((id) => {
+          const config = byId.get(id)!;
           const requiredBy = id === planId ? undefined : closure.find((other) => graph.requiresOf(other).includes(id));
           return {
-            config: byId.get(id)!,
+            config: config.kind === "time.priority" ? resolveEffectivePricing(config, selections.get(id) ?? null) : config,
             role: id === planId ? "resource" as const : "required" as const,
             ...(requiredBy ? { requiredBy: byId.get(requiredBy)?.name ?? requiredBy } : {}),
           };

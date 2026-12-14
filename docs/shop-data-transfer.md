@@ -61,7 +61,9 @@ v2／v3 恢复来源店铺的资料及设置，保留目标店铺的编号、所
 
 旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）和 `self_service_gift_orders`（订单就是购买事件，见迁移 `20261130044745_orders_from_events.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；
 
-当前导出 **v13**。与 v12 相比业务备份多了小卖铺库存表 `resource_shop_stock`（导入到另一家店时资源编号随资源一起换）；导入 v12 及更早的文件时不动目标店铺现有的库存。v13 需要迁移 **20261201072658_kiosk_product_stock.sql**。
+当前导出 **v14**，包括方案内身份档位和业务备份中会话锁定的档位与方案版本。导入校验现行方案、待生效调价中的身份组引用，以及会话、发布版本和档位的一致性。v13 及更早的备份继续可导入；旧价格按普通价处理。
+
+**v13** 与 v12 相比业务备份多了小卖铺库存表 `resource_shop_stock`（导入到另一家店时资源编号随资源一起换）；导入 v12 及更早的文件时不动目标店铺现有的库存。v13 需要迁移 **20261201072658_kiosk_product_stock.sql**。
 
 **v12**：与 v11 相比去掉 `cashier_payments` 和 `checkout_report_states` 两张表：前台收款信息并入 `player_checkouts` 的 `cashier_staff_id` / `cashier_method` / `cashier_collected_at` 列，结账归档状态改为 `shop_events` 中的 `checkout.archived` / `checkout.restored` 事件（并删除旧表 `machine_login_events`、`device_commands`、`device_states`、`machine_connections`）。导入 v1–v11 文件时，`cashier_payments` 自动回填到 `player_checkouts`，`checkout_report_states` 自动转为 `shop_events` 事件。
 
@@ -86,6 +88,10 @@ v7 与 v6 相比把座位表从 `mahjong_seats` 改为 `table_seats`，并把能
 ## 大文件与一致性
 
 新版 UI 不再设置 10 MiB 文件上限或 128 KiB 单行上限。导出先原子获取店铺锁，再按现有主键／唯一键索引逐页读取（账号关联先分页标识，再组装关联内容），JSON 在浏览器组成。不往 D1 写入或复制任何导出内容；D1 仅保存少量锁、进度和月度额度元数据。数据库触发器拒绝该店铺的新增、更新和删除，包括后台、Bot、设备及后台任务；其他店铺不受影响。正在持有业务操作锁时不能开始导出。导入逐行读取文件，按约 256 KiB 或最多 1000 行上传分片；较大单行可以独占分片。分片请求必须小于 2 MiB，仍受 D1 单值／行大小、数据库容量及查询执行时间等服务限制。普通账单超过 128 KiB 可以导入，超过 D1 本身支持范围的记录会明确报错，不会截断。
+
+v14 业务备份预检通过 **20261214051346_identity_pricing.sql** 新增的 D1 暂存索引，依次按会话 ID、发布 ID 和方案版本 ID 查找计费记录。上传时会检查待生效调价的档位规则。已结账历史与未结账会话都按各自绑定的发布版本校验档位。旧会话可缺少版本字段，显式写入 `null` 或指定档位却缺少匹配版本会被拒绝。部署新版 Worker 前应先应用该迁移。
+
+恢复备份时，先写入身份组，再写入引用它们的计费方案和待生效计划。业务覆盖导入也会按依赖顺序清理旧价目和旧身份组，整个恢复在同一批次中执行。
 
 浏览器下载最终 JSON Blob 仍需与文件大小相应的本地资源；不会把全部记录装进 Worker 内存。导出不需要 D1 快照空间，只有导入需要暂存空间。
 

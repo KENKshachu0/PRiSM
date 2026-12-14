@@ -65,6 +65,7 @@ export function describeItem(item: PricingChangeItem, names: Names, t: Translate
     case "plan-enabled": return t("启用方案「{name}」", { name: item.name });
     case "plan-disabled": return t("停用方案「{name}」", { name: item.name });
     case "plan-renamed": return t("方案「{from}」改名为「{to}」", { from: item.from, to: item.to });
+    case "tiers-changed": return t("「{name}」身份计费档位有变更", { name: item.name });
     case "period-added": return t("「{name}」新增时段「{period}」", { name: item.name, period: item.period });
     case "period-removed": return t("「{name}」删除时段「{period}」", { name: item.name, period: item.period });
     case "amount-changed":
@@ -223,6 +224,7 @@ function ChangeItemRow({ item, names }: { item: PricingChangeItem; names: Names 
           <ValueTransition from={item.from} to={item.to} />
         </span>
       );
+    case "tiers-changed": return <span>{t("「{name}」身份计费档位有变更", { name: item.name })}</span>;
     case "period-added":
       return (
         <span className="flex flex-wrap items-center gap-1.5">

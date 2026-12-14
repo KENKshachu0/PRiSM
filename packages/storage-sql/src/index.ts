@@ -2,6 +2,7 @@ import { cashierSchema } from "./cashier-schema";
 import { deviceEventSchema } from "./device-event-schema";
 import { pricingVersionSchema } from "./pricing-version-schema";
 import { pricingChangeSchema } from "./pricing-change-schema";
+import { pricingIdentityGroupSchema } from "./pricing-identity-group-schema";
 import { utcPricingSchema } from "./utc-pricing-schema";
 
 export const sqliteSchema = [
@@ -334,6 +335,7 @@ export const sqliteSchema = [
   `CREATE INDEX IF NOT EXISTS idx_bot_webhook_dedup_expires ON bot_webhook_dedup(expires_at)`,
   ...pricingVersionSchema,
   ...pricingChangeSchema,
+  ...pricingIdentityGroupSchema,
   ...utcPricingSchema,
   ...cashierSchema,
 ] as const;

@@ -1,6 +1,8 @@
 import type { Locale } from "../notices.js";
 
 const EN: Record<string, string> = {
+  "计费档位": "Pricing tier",
+  "普通价": "Standard rate",
   "需含金额、完整订单号和支付时间；分几笔付款时每笔传一张": "Show the amount, full order number and payment time. Paid in parts? One picture per transfer.",
   "转账凭证": "Transfer receipts",
   "将从背包扣除 {total}。": "{total} will be taken from your backpack.",

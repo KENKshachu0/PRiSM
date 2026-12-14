@@ -40,7 +40,9 @@ export function replaceBusinessStatements(
     remove(table);
   if (full) {
     // A file from before v8 cannot say what these hold, so the shop keeps its own.
-    if (version >= 8) for (const table of addedInV8) remove(table);
+    if (version >= 8) for (const table of addedInV8) {
+      if (table !== "identity_groups") remove(table);
+    }
     statements.push(
       db
         .prepare(
@@ -90,6 +92,8 @@ export function replaceBusinessStatements(
   // pricing-changes.ts, ensurePricingBaseline).
   remove("pricing_changes");
   for (const table of [...businessTables].reverse()) remove(table);
+  // Remove pricing references before removing the groups they name.
+  if (full && version >= 8) remove("identity_groups");
   if (full) {
     remove("app_settings");
     remove("shop_billing_settings");

@@ -16,7 +16,7 @@ import type {
   SettlementRepository,
 } from "@prism/core";
 import { centsOf, createPricingProviderFromConfig, yuanOf } from "@prism/core";
-import { createPricingSessionOrchestrator, createSettlementService } from "../src/index";
+import { createPricingSessionOrchestrator, createSettlementService, historyVersionedConfig } from "../src/index";
 import { recording } from "./memory-billing";
 import { MemoryAssetRepository } from "./memory-assets";
 
@@ -222,6 +222,22 @@ function fixture() {
 }
 
 describe("pricing session billing regression (design §14.1)", () => {
+  it("keeps period cap history separate for tiers that share a rule ID", () => {
+    const config = plan("play", "Play", 20);
+    if (config.kind !== "time.priority") throw new Error("Expected a time plan");
+    config.versionId = "published";
+    config.version = 2;
+    config.provider.identityTiers = ["member", "staff"].map(id => ({
+      id, identityGroupIds: [id], rules: config.provider.rules,
+    }));
+    const key = (tier: string | null) => historyVersionedConfig(config, tier).provider.id;
+    expect(key(null)).toBe("published");
+    expect(new Set([key(null), key("member"), key("staff")]).size).toBe(3);
+    const former = key("member");
+    config.versionId = "next";
+    expect(key("member")).not.toBe(former);
+  });
+
   it("bills 13 元/h normal play plus the 2 元/h eight-seat surcharge as 26 + 2 = 28 元", async () => {
     const { orchestrator, sessions, settlement, advance } = fixture();
 
