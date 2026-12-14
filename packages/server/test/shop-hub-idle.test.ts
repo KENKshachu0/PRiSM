@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { groupsOf } from "./announce-groups.js";
+import { parseBotConfigV2 } from "@prism/core";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -108,8 +108,17 @@ function listening(hub: unknown, sockets: unknown[], lead: number, fails = false
   };
   target.botOf = async () => ({
     bot: {
-      id: "bot", name: "Bot", enabled: true,
-      config: { announceGroups: groupsOf([{ events: ["idle.reminder"], sources: [], to: ["onebot:1"] }]), replyTemplates: {}, idleReminderMinutes: lead },
+      id: "bot",
+      name: "Bot",
+      enabled: true,
+      config: parseBotConfigV2({
+        version: 2,
+        access: { chats: { "onebot:1": { broadcastProfileIds: ["g1"] } } },
+        broadcasts: {
+          idleReminderMinutes: lead,
+          profiles: [{ id: "g1", name: "Idle", enabled: true, events: { "idle.reminder": { on: true, sources: [] } }, templates: {} }],
+        },
+      }),
     },
     view: { staff: [] },
   });

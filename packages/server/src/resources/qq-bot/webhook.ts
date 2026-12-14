@@ -76,7 +76,7 @@ async function handleInteractionEvent(options: {
     (typeof innerData.button_data === "string" ? innerData.button_data : "") ||
     (typeof data.button_data === "string" ? data.button_data : "");
   const commandText = rawButtonData.startsWith("cmd:") ? rawButtonData.slice(4).trim() : rawButtonData.trim();
-  const parsed = commandText ? parseQqCommandText(commandText, undefined, loaded.bot.config.commandAliases) : null;
+  const parsed = commandText ? parseQqCommandText(commandText, undefined, loaded.bot.config.commands.aliases) : null;
   if (!parsed) {
     await ackPromise;
     return;
@@ -127,7 +127,7 @@ async function handleMessageCommandEvent(options: {
   const groupOpenId = !isPrivate && typeof data.group_openid === "string" ? data.group_openid : "";
   if (!userOpenId || (!isPrivate && !groupOpenId)) return;
 
-  const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commandAliases);
+  const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commands.aliases);
   if (!parsed) {
     if (isPrivate && content.trim()) {
       const shopRow = await readTenantShop(env.DB, loaded.shopId).catch(() => null);
@@ -135,7 +135,7 @@ async function handleMessageCommandEvent(options: {
         shopName: shopRow?.name || loaded.bot.name || "PRiSM",
         shopCode: shopRow?.public_id,
         appOrigin: env.APP_ORIGIN,
-        commandAliases: loaded.bot.config.commandAliases,
+        commandAliases: loaded.bot.config.commands.aliases,
       });
       if (loaded.qqOfficial.richMessages !== false) {
         let seq = 1;

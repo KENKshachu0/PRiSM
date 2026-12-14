@@ -16,6 +16,9 @@ import {
   NON_PLATFORM_IDENTITY_PROVIDERS,
   evaluatePlatformBinding,
   isValidPlatformBindingProvider,
+  listBotV2ReferencedChannels,
+  parseBotChatChannel,
+  parseBotConfigV2,
   parseIdentityNames,
   parsePlatformBindingPolicyJson,
   resolveIdentityName,
@@ -152,6 +155,16 @@ export async function accountBindingProgress(
   };
 }
 
+function addDestinationProvider(target: unknown, add: (provider: string) => void): void {
+  if (typeof target !== "string") return;
+  const trimmed = target.trim();
+  const sep = trimmed.indexOf(":");
+  if (sep <= 0) return;
+  const prefix = trimmed.slice(0, sep).trim().toLowerCase();
+  if (prefix === "private") return;
+  add(prefix);
+}
+
 function collectDestinationProviders(groups: unknown, add: (provider: string) => void): void {
   if (!Array.isArray(groups)) return;
   for (const group of groups) {
@@ -159,14 +172,16 @@ function collectDestinationProviders(groups: unknown, add: (provider: string) =>
     const to = (group as { to?: unknown }).to;
     if (!Array.isArray(to)) continue;
     for (const target of to) {
-      if (typeof target !== "string") continue;
-      const trimmed = target.trim();
-      const sep = trimmed.indexOf(":");
-      if (sep <= 0) continue;
-      const prefix = trimmed.slice(0, sep).trim().toLowerCase();
-      if (prefix === "private") continue;
-      add(prefix);
+      addDestinationProvider(target, add);
     }
+  }
+}
+
+function collectChatRuleProviders(rules: unknown, add: (provider: string) => void): void {
+  if (!Array.isArray(rules)) return;
+  for (const rule of rules) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue;
+    addDestinationProvider((rule as { channel?: unknown }).channel, add);
   }
 }
 
@@ -193,9 +208,9 @@ export async function listShopBindingProviderOptions(
 
   const [botRows, identityRows] = await Promise.all([
     db
-      .prepare("SELECT config_json FROM device_capabilities WHERE shop_id = ? AND capability = 'bot'")
+      .prepare("SELECT adapter, config_json FROM shop_bots WHERE shop_id = ?")
       .bind(shopId)
-      .all<{ config_json: string | null }>(),
+      .all<{ adapter: string; config_json: string | null }>(),
     db
       .prepare(
         `SELECT DISTINCT provider FROM player_identities
@@ -206,20 +221,18 @@ export async function listShopBindingProviderOptions(
   ]);
 
   for (const row of botRows.results) {
-    let config: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(row.config_json || "{}") as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        config = parsed as Record<string, unknown>;
-      }
-    } catch {
-      continue;
-    }
-    if (config.qqOfficial && typeof config.qqOfficial === "object" && !Array.isArray(config.qqOfficial)) {
+    if (row.adapter === "qq_official") {
       add("qqbot");
     }
-    collectDestinationProviders(config.announceGroups, add);
-    collectDestinationProviders(config.replyGroups, add);
+    try {
+      const cfg = parseBotConfigV2(JSON.parse(row.config_json || "{}"));
+      for (const ch of listBotV2ReferencedChannels(cfg)) {
+        const provider = parseBotChatChannel(ch)?.provider;
+        if (provider) add(provider);
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
   }
 
   for (const row of identityRows.results) {

@@ -109,33 +109,33 @@ describe("editing a shop's setup is an event", () => {
     expect(JSON.stringify(sqlite.query("SELECT effects_json, payload_json FROM shop_events").all())).not.toMatch(/p@ss-word|ha-secret-token|another/);
   });
 
-  it("revokes and issues a bot's credential in the same event, and removes a resource with all it had", async () => {
+  it("revokes and issues a bot's credential in the same event, and removes a bot with all it had", async () => {
     const { call, told, one, lines, keptSecrets, sqlite } = await fixture();
-    const created = await call("POST", "/machines", { shopId: "shop", name: "店铺 Bot", bot: {} });
-    const id = created.body.machine.id as string;
+    const created = await call("POST", "/bots", { shopId: "shop", name: "店铺 Bot" });
+    const id = created.body.bot.id as string;
     expect(one().effects.map((effect) => [effect.entity, effect.action])).toEqual([
-      ["resource", "created"], ["capability", "created"], ["api_token", "created"],
+      ["api_token", "created"], ["shop_bot", "created"],
     ]);
 
-    expect((await call("PATCH", `/machines/${id}`, { rotateBotToken: true })).status).toBe(200);
+    expect((await call("PATCH", `/bots/${id}`, { rotateToken: true })).status).toBe(200);
     const rotated = one();
     expect(rotated.effects.map((effect) => [effect.entity, effect.action])).toEqual([
-      ["capability", "updated"], ["api_token", "updated"], ["api_token", "created"],
+      ["api_token", "created"], ["api_token", "updated"], ["shop_bot", "updated"],
     ]);
     expect(lines(rotated)).toContain("修改接入密钥「店铺 Bot」：状态 有效 → 已撤销");
     expect(keptSecrets()).toEqual([]);
 
-    expect((await call("DELETE", `/machines/${id}`)).status).toBe(200);
+    expect((await call("DELETE", `/bots/${id}`)).status).toBe(200);
     const removed = told().at(-1)!;
-    // The resource is gone, so the event names it and points at nothing.
-    expect([removed.name, removed.deviceId, removed.payload.name]).toEqual(["resource.deleted", null, "店铺 Bot"]);
+    // The bot is gone, so the event names it and points at nothing.
+    expect([removed.name, removed.deviceId, removed.payload.name]).toEqual(["bot.deleted", null, "店铺 Bot"]);
     expect(removed.effects.map((effect) => [effect.entity, effect.action])).toEqual([
-      ["api_token", "updated"], ["capability", "deleted"], ["resource", "deleted"],
+      ["shop_bot", "deleted"], ["api_token", "updated"],
     ]);
-    expect(sqlite.query("SELECT 1 FROM machines").all()).toEqual([]);
+    expect(sqlite.query("SELECT 1 FROM shop_bots").all()).toEqual([]);
     expect(sqlite.query("SELECT 1 FROM api_tokens WHERE status='active'").all()).toEqual([]);
-    // What happened to it stays on the log, saying where.
-    expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(device_id) AS here FROM shop_events WHERE name IN ('resource.created','resource.updated')").get())
+    // What happened to it stays on the log, without pointing at a machine resource.
+    expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(device_id) AS here FROM shop_events WHERE name IN ('bot.created','bot.updated')").get())
       .toEqual({ n: 2, here: 0 });
   });
 

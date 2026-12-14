@@ -263,6 +263,38 @@ export const platformSchema = [
     checked INTEGER NOT NULL DEFAULT 0 CHECK(checked IN (0,1)),
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS shop_bots (
+    shop_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    public_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    adapter TEXT NOT NULL DEFAULT 'koishi',
+    token_id TEXT,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secret_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, id),
+    UNIQUE (public_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shop_bots_shop ON shop_bots(shop_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_shop_bots_token ON shop_bots(shop_id, token_id) WHERE token_id IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS shop_bot_state (
+    shop_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, bot_id, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+    bot_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (bot_id, event_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_webhook_dedup_expires ON bot_webhook_dedup(bot_id, expires_at)`,
 ] as const;
 
 export type SqliteD1PreparedStatement = D1PreparedStatementLike & D1BoundStatementLike;
@@ -518,6 +550,31 @@ export function initializeLocalDatabase(
   if (!privacyMode) db.run("ALTER TABLE players ADD COLUMN privacy_mode INTEGER NOT NULL DEFAULT 0 CHECK (privacy_mode IN (0,1))");
   const seatOwned = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('table_seats') WHERE name = 'entry_owned'").get();
   if (!seatOwned) db.run("ALTER TABLE table_seats ADD COLUMN entry_owned INTEGER NOT NULL DEFAULT 0");
+  db.run(`CREATE TABLE IF NOT EXISTS shop_bots (
+    shop_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    public_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    adapter TEXT NOT NULL DEFAULT 'koishi',
+    token_id TEXT,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secret_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, id),
+    UNIQUE (public_id)
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_shop_bots_shop ON shop_bots(shop_id)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_shop_bots_token ON shop_bots(shop_id, token_id) WHERE token_id IS NOT NULL");
+  db.run(`CREATE TABLE IF NOT EXISTS shop_bot_state (
+    shop_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, bot_id, key)
+  )`);
   db.run("UPDATE device_capabilities SET capability = 'table' WHERE capability = 'mahjong'");
   db.run("UPDATE resource_occupancies SET source = 'table' WHERE source = 'mahjong'");
   db.run("UPDATE device_operations SET capability = 'table' WHERE capability = 'mahjong'");

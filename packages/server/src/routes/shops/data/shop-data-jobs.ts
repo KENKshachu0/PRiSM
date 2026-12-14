@@ -160,7 +160,7 @@ async function stage(
     for (const row of input.rows)
       for (const key of ["hinata_url", "hinata_password", "ha_binding_json"])
         if (row[key]) row[key] = await seal(row[key]);
-  if (table === "device_capabilities")
+  if (table === "device_capabilities" || table === "shop_bots")
     for (const row of input.rows) {
       const secrets = JSON.parse(String(row.secret_json)) as Record<string, unknown>;
       for (const [name, value] of Object.entries(secrets))
@@ -768,6 +768,14 @@ async function applyJob(
         `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.credential_hash=json_extract(payload_json,'$.credential_hash'))
         THEN NULL ELSE json_extract(payload_json,'$.credential_hash') END`;
     }
+    if (table === "shop_bots") {
+      // `public_id` is globally unique (used as the webhook path segment). Keep it when restoring into an
+      // empty/isolated database, and mint a fresh one if another shop in the same DB already owns it.
+      expressions[cols.indexOf("public_id")] =
+        `CASE WHEN EXISTS(SELECT 1 FROM shop_bots x WHERE x.shop_id!=? AND x.public_id=json_extract(payload_json,'$.public_id'))
+        THEN lower(hex(randomblob(12)))
+        ELSE json_extract(payload_json,'$.public_id') END`;
+    }
     // The relay link of a restored device is whatever it is now, not what it was.
     if (table === "device_state")
       expressions[cols.indexOf("value_json")] =
@@ -780,7 +788,8 @@ async function applyJob(
       conflict =
         " ON CONFLICT(shop_id) DO UPDATE SET " + cols.map((col) => `${col}=excluded.${col}`).join(",");
     // The inserted row's shop, then one for each other-shop check in the expressions above.
-    const otherShopChecks = table === "device_capabilities" ? 2 : table === "shop_nodes" ? 3 : 0;
+    const otherShopChecks =
+      table === "device_capabilities" ? 2 : table === "shop_nodes" ? 3 : table === "shop_bots" ? 1 : 0;
     const params: (string | number)[] = [shop.id, ...Array<string>(otherShopChecks).fill(shop.id), job.id, table];
     if (table === "staff_users") params.push(shop.id);
     statements.push(

@@ -11,7 +11,7 @@ import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyA
 import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
-import { announcementDeliveries, botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, resolveBotCommand, resolveBotReplyTarget, type BotCommandAliasMap, type BotMessage } from "@prism/core";
+import { botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, parseBotChatChannel, resolveBotCommand, resolveBotV2AnnouncementDeliveries, resolveBotV2ChatPolicy, resolveBotV2ScheduledRules, type BotCommandAliasMap, type BotMessage } from "@prism/core";
 import {
   applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake,
   parseIdleSettings, setIdleEmpty, settleIdleOff,
@@ -42,6 +42,7 @@ import {
   climatesToSwitchOff, devicesSeenOn, heldResources, idleGroups, loadIdleSettings, shopIsEmpty, switchOff, type IdleNotice,
 } from "./shop-hub-idle.js";
 import { recordChatNames } from "../resources/player-names.js";
+import { recordObservedBotChat } from "../resources/bot-chats.js";
 import { commandDoneFrame, DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
 import { dispatchBotCommand } from "../resources/bot-channel.js";
 import type { BotView } from "../resources/bot-commands.js";
@@ -306,6 +307,7 @@ export class ShopHub extends BaseDurableObject<Env> {
   private readonly claimedCommands = new Set<string>();
   /** What each connected commands bot is told, by token; cleared whenever the shop's bots are told something changed. */
   private readonly botViews = new Map<string, { bot: BotResource; view: BotView }>();
+  private readonly observedBotChats = new Map<string, { name?: string; at: number }>();
   private shop: string | null = null;
   private lastResync = 0;
   /** The last watcher list sent to the boards, so a board hears only about a change. */
@@ -361,11 +363,10 @@ export class ShopHub extends BaseDurableObject<Env> {
     }));
     if (!hashes.length) return [];
     const rows = await this.env.DB.prepare(
-      `SELECT m.id, t.id AS tokenId, t.last_used_at FROM api_tokens t
-       JOIN device_capabilities c ON c.shop_id=t.shop_id AND c.capability='bot'
-         AND json_extract(c.config_json,'$.tokenId')=t.id
-       JOIN machines m ON m.shop_id=c.shop_id AND m.id=c.device_id
-       WHERE t.shop_id=? AND t.role='integration' AND t.status='active' AND m.enabled=1
+      `SELECT b.id, t.id AS tokenId, t.last_used_at FROM api_tokens t
+       JOIN shop_bots b ON b.shop_id = t.shop_id AND b.token_id = t.id
+       WHERE t.shop_id=? AND t.role='integration' AND t.status='active' AND b.enabled=1
+         AND b.adapter = 'koishi'
          AND t.token_hash IN (SELECT value FROM json_each(?))`,
     ).bind(shopId, JSON.stringify(hashes)).all<{ id: string; tokenId: string; last_used_at: string | null }>();
     const now = new Date().toISOString();
@@ -719,10 +720,18 @@ export class ShopHub extends BaseDurableObject<Env> {
       // command: one revoked or disabled since is disconnected now.
       const attachment = ws.deserializeAttachment() as BotAttachment | null;
       if (attachment?.commands) {
-        const found = await this.botOf(shopId, attachment.token).catch(() => null);
+        const found = await this.rawBotOf(shopId, attachment.token).catch(() => null);
         if (!found || !found.bot.enabled) {
           try {
             ws.close(4003, "credentials revoked");
+          } catch {
+            // Already closed.
+          }
+          continue;
+        }
+        if (found.bot.adapter !== "koishi") {
+          try {
+            ws.close(4004, "adapter switched");
           } catch {
             // Already closed.
           }
@@ -758,7 +767,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         const sameBot = announcement.botId === found.bot.id;
         if (sameBot && !announcement.botChannel) continue;
         const skip = sameBot ? announcement.botChannel : undefined;
-        for (const { to, templates, ignorePrivacyMode } of announcementDeliveries(found.bot.config.announceGroups, { key: announcement.key, via: announcement.via ?? null })) {
+        for (const { to, templates, ignorePrivacyMode } of resolveBotV2AnnouncementDeliveries(found.bot.config, { key: announcement.key, via: announcement.via ?? null })) {
           const destinations = skip ? to.filter((one) => one !== skip) : to;
           if (!destinations.length) continue;
           const rawMessage = announcementMessage(announcement, templates);
@@ -846,18 +855,22 @@ export class ShopHub extends BaseDurableObject<Env> {
       const shopId = (await this.shopId()) ?? "";
       const commands = frame.commands === 1 ? await this.botOf(shopId, attachment.token) : null;
       if (frame.schedules) {
-        const groups = commands?.bot.enabled ? commands.bot.config.announceGroups : [];
-        const rules = groups.flatMap(group => (group.schedules ?? [])
-          .filter(rule => rule.enabled && group.to.length)
-          .map(rule => ({ ...rule, id: JSON.stringify([group.id, rule.id]), to: [...new Set(group.to)] })));
+        const rules = commands?.bot.enabled
+          ? resolveBotV2ScheduledRules(commands.bot.config).map(({ profileId, schedule, to }) => ({
+              ...schedule,
+              groupId: profileId,
+              id: JSON.stringify([profileId, schedule.id]),
+              to,
+            }))
+          : [];
         const zone = rules.length ? await this.env.DB.prepare("SELECT json_extract(value_json, '$.timeZone') AS time_zone FROM app_settings WHERE shop_id = ? AND key = 'store.profile'")
           .bind(shopId).first<{ time_zone: string }>() : null;
         ws.send(JSON.stringify({ type: "schedules", timeZone: zone?.time_zone || "Asia/Shanghai", rules }));
       }
       // A reminder is planned only for a bot with somewhere to say it and a lead to say it by.
-      const reminded = commands && commands.bot.config.idleReminderMinutes > 0
-        && announcementDeliveries(commands.bot.config.announceGroups, { key: "idle.reminder", via: "system" }).length > 0;
-      const lead = reminded ? commands.bot.config.idleReminderMinutes * 60 : undefined;
+      const reminded = commands && commands.bot.config.broadcasts.idleReminderMinutes > 0
+        && resolveBotV2AnnouncementDeliveries(commands.bot.config, { key: "idle.reminder", via: "system" }).length > 0;
+      const lead = reminded ? commands.bot.config.broadcasts.idleReminderMinutes * 60 : undefined;
       const { commands: _was, ...rest } = attachment;
       ws.serializeAttachment({
         ...rest,
@@ -957,17 +970,44 @@ export class ShopHub extends BaseDurableObject<Env> {
     let shopId = "";
     try {
       shopId = (await this.shopId()) ?? "";
-      const found = await this.botOf(shopId, attachment.token);
+      const found = await this.rawBotOf(shopId, attachment.token);
       if (!found) {
         // Its credential no longer stands: the connection ends with this answer.
         send([sayFrame(botMessage("Bot 凭据已失效"), { replyTo: frame.id, done: true })]);
         ws.close(4003, "credentials revoked");
         return;
       }
+      if (found.bot.adapter !== "koishi") {
+        send([sayFrame(botMessage("当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停"), { replyTo: frame.id, done: true })]);
+        ws.close(4004, "adapter switched");
+        return;
+      }
+      if (found.bot.enabled) {
+        const parsedChannel = parseBotChatChannel(frame.channel);
+        if (parsedChannel?.kind === "group") {
+          const obsKey = `${found.bot.id}:${parsedChannel.channel}`;
+          const prev = this.observedBotChats.get(obsKey);
+          const nowMs = Date.now();
+          const nameChanged = !!frame.channelName && prev?.name !== frame.channelName;
+          if (!prev || nameChanged || nowMs - prev.at >= 60 * 60 * 1000) {
+            if (this.observedBotChats.size > 500) this.observedBotChats.clear();
+            this.observedBotChats.set(obsKey, {
+              name: frame.channelName ?? prev?.name,
+              at: nowMs,
+            });
+            this.later(
+              recordObservedBotChat(this.env.DB, shopId, found.bot.id, {
+                channel: parsedChannel.channel,
+                ...(frame.channelName ? { fetchedName: frame.channelName } : {}),
+              }),
+            );
+          }
+        }
+      }
       if (
         found.bot.enabled
-        && resolveBotReplyTarget(found.bot.config, frame.channel, frame.from.provider).allowed
-        && !this.claimCrossBotCommand(frame, found.bot.config.commandAliases)
+        && resolveBotV2ChatPolicy(found.bot.config, frame.channel, frame.from.provider).allowed
+        && !this.claimCrossBotCommand(frame, found.bot.config.commands.aliases)
       ) {
         // Another eligible bot already claimed the same group command fingerprint; acknowledge silently so the plugin does not time out.
         const frames: Array<SayFrame | CommandDoneFrame> = [commandDoneFrame(frame.id)];
@@ -990,6 +1030,7 @@ export class ShopHub extends BaseDurableObject<Env> {
           from: frame.from,
           ...(frame.target ? { target: frame.target } : {}),
           channel: frame.channel,
+          ...(frame.channelName ? { channelName: frame.channelName } : {}),
         },
         {
           deliver: async ({ says }) => {
@@ -1041,7 +1082,7 @@ export class ShopHub extends BaseDurableObject<Env> {
    * The bot a token belongs to and what it is told, while the token stands.
    * Kept until the shop's bots are told something changed.
    */
-  private async botOf(shopId: string, token: string): Promise<{ bot: BotResource; view: BotView } | null> {
+  private async rawBotOf(shopId: string, token: string): Promise<{ bot: BotResource; view: BotView } | null> {
     const cached = this.botViews.get(token);
     if (cached) return cached;
     const row = await this.env.DB.prepare("SELECT id FROM api_tokens WHERE shop_id = ? AND token_hash = ? AND status = 'active' AND role = 'integration'")
@@ -1050,6 +1091,12 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (!bot) return null;
     const found = { bot, view: await botConfigView(this.env.DB, shopId, bot) };
     this.botViews.set(token, found);
+    return found;
+  }
+
+  private async botOf(shopId: string, token: string): Promise<{ bot: BotResource; view: BotView } | null> {
+    const found = await this.rawBotOf(shopId, token);
+    if (!found || found.bot.adapter !== "koishi") return null;
     return found;
   }
 
@@ -1712,7 +1759,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         if (!done || done.told.includes(found.bot.id)) return found.bot.id;
         await this.ctx.storage.put("maintenanceDone", { ...done, told: [...done.told, found.bot.id] } satisfies MaintenanceDone);
       }
-      for (const { to, templates } of announcementDeliveries(found.bot.config.announceGroups, { key: "platform.maintenance", via: "system" })) {
+      for (const { to, templates } of resolveBotV2AnnouncementDeliveries(found.bot.config, { key: "platform.maintenance", via: "system" })) {
         this.sayTo(ws, to, maintenanceMessage(notice, templates));
       }
       return found.bot.id;
@@ -1732,7 +1779,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         try {
           const found = await this.botOf(shopId, attachment.token);
           if (!found) continue;
-          for (const { to, templates } of announcementDeliveries(found.bot.config.announceGroups, { key: "idle.reminder", via: "system" })) {
+          for (const { to, templates } of resolveBotV2AnnouncementDeliveries(found.bot.config, { key: "idle.reminder", via: "system" })) {
             this.sayTo(ws, to, idleReminderMessage(notice, templates));
           }
         } catch {

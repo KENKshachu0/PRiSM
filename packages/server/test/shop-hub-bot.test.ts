@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { parseBotConfigV2 } from "@prism/core";
 import { groupsOf } from "./announce-groups.js";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -34,11 +35,33 @@ afterEach(() => {
   delete (globalThis as any).WebSocketPair;
 });
 
-/** The bot resource someone added for the fixture's credential. */
+/** Insert or replace a standalone `shop_bots` row using canonical `BotConfigV2`. */
+function insertBot(
+  sqlite: Database,
+  id: string,
+  config: Record<string, unknown> = {},
+  opts: { name?: string; enabled?: number; tokenId?: string | null; adapter?: "koishi" | "qq_official" } = {},
+) {
+  const { tokenId: cfgToken, ...rest } = config as { tokenId?: unknown };
+  const tokenId = opts.tokenId !== undefined ? opts.tokenId : typeof cfgToken === "string" ? cfgToken : "t1";
+  sqlite.run(
+    `INSERT OR REPLACE INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+     VALUES ('shop',?,?,?,?,?,?,?,'{}','2026-01-01','2026-01-01')`,
+    [
+      id,
+      `pub-${id}`,
+      opts.name ?? "前台 Bot",
+      opts.enabled ?? 1,
+      opts.adapter ?? "koishi",
+      tokenId,
+      JSON.stringify(parseBotConfigV2(rest)),
+    ],
+  );
+}
+
+/** The standalone bot holding the fixture's credential. */
 function addBot(sqlite: Database) {
-  sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','bot-1','bot-1-pub','bot','',1)");
-  sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-    VALUES ('shop','bot-1','bot','{"tokenId":"t1"}','{}','2026-01-01','2026-01-01')`);
+  insertBot(sqlite, "bot-1", {}, { name: "bot" });
   return { id: "bot-1" };
 }
 
@@ -160,9 +183,9 @@ describe("bot connection", () => {
   it("excludes live sockets whose resource is disabled or whose credential is revoked or rotated", async () => {
     const { hub, sqlite } = await fixture();
     const bot = addBot(sqlite);
-    sqlite.run("UPDATE machines SET enabled=0 WHERE id=?", [bot.id]);
+    sqlite.run("UPDATE shop_bots SET enabled=0 WHERE id=?", [bot.id]);
     expect(await hub.connectedBots()).toEqual([]);
-    sqlite.run("UPDATE machines SET enabled=1 WHERE id=?", [bot.id]);
+    sqlite.run("UPDATE shop_bots SET enabled=1 WHERE id=?", [bot.id]);
     sqlite.run("UPDATE api_tokens SET status='revoked' WHERE id='t1'");
     expect(await hub.connectedBots()).toEqual([]);
     sqlite.run("UPDATE api_tokens SET status='active',token_hash=? WHERE id='t1'", [await sha256Hex("rotated-token")]);
@@ -212,12 +235,9 @@ describe("bot connection", () => {
 
   it("says a deployment ahead where its rules send it, and that it is over once, when the bot is back", async () => {
     const { hub, ws, sqlite } = await fixture();
-    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot-res','pub-bot','前台 Bot','')");
-    sqlite.run(
-      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-       VALUES ('shop','bot-res','bot',?,'{}','2026-01-01','2026-01-01')`,
-      [JSON.stringify({ tokenId: "t1", announceGroups: groupsOf([{ events: ["platform.maintenance"], sources: [], to: ["onebot:42"] }]) })],
-    );
+    insertBot(sqlite, "bot-res", {
+      announceGroups: groupsOf([{ events: ["platform.maintenance"], sources: [], to: ["onebot:42"] }]),
+    });
     await hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", commands: 1 }));
     const said = () => ws.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.type === "say")
       .map((frame) => [frame.to, (frame.message as Array<{ text?: string }>).map((part) => part.text ?? "").join("")]);
@@ -242,31 +262,47 @@ describe("bot connection", () => {
 
   it("sends local schedules on hello and clears them when the bot is disabled", async () => {
     const { hub, ws, sqlite } = await fixture();
-    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot-res','pub-bot','Bot','')");
-    sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-      VALUES ('shop','bot-res','bot',?,'{}','2026-01-01','2026-01-01')`, [JSON.stringify({ tokenId: "t1", announceGroups: [{
-      id: "group", name: "Group", to: ["onebot:42"], events: {}, templates: {},
-      schedules: [{ id: "rule", enabled: true, time: "18:00", additionalTimes: ["19:00"], text: "hello" }],
-    }] })]);
+    insertBot(
+      sqlite,
+      "bot-res",
+      {
+        announceGroups: [
+          {
+            id: "group",
+            name: "Group",
+            to: ["onebot:42"],
+            events: {},
+            templates: {},
+            schedules: [{ id: "rule", enabled: true, time: "18:00", additionalTimes: ["19:00"], text: "hello" }],
+          },
+        ],
+      },
+      { name: "Bot" },
+    );
     const hello = async () => {
       await hub.botsChanged();
       await hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", commands: 1, schedules: true }));
       return ws.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === "schedules").at(-1);
     };
-    expect((await hello()).rules).toEqual([{ id: JSON.stringify(["group", "rule"]), enabled: true, time: "18:00", additionalTimes: ["19:00"], text: "hello", to: ["onebot:42"] }]);
-    sqlite.run("UPDATE machines SET enabled=0 WHERE id='bot-res'");
+    expect((await hello()).rules).toEqual([
+      {
+        id: JSON.stringify(["group", "rule"]),
+        groupId: "group",
+        enabled: true,
+        time: "18:00",
+        additionalTimes: ["19:00"],
+        text: "hello",
+        to: ["onebot:42"],
+      },
+    ]);
+    sqlite.run("UPDATE shop_bots SET enabled=0 WHERE id='bot-res'");
     expect((await hello()).rules).toEqual([]);
     sqlite.close();
   });
 
   it("plans an idle reminder only for a bot whose rules say it somewhere, by the lead it is set to", async () => {
     const { hub, ws, sqlite, state } = await fixture();
-    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot-res','pub-bot','前台 Bot','')");
-    const configure = (config: Record<string, unknown>) => sqlite.run(
-      `INSERT OR REPLACE INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-       VALUES ('shop','bot-res','bot',?,'{}','2026-01-01','2026-01-01')`,
-      [JSON.stringify({ tokenId: "t1", ...config })],
-    );
+    const configure = (config: Record<string, unknown>) => insertBot(sqlite, "bot-res", config);
     const lead = async () => {
       await hub.botsChanged();
       await hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", commands: 1 }));
@@ -327,7 +363,7 @@ describe("bot connection route", () => {
     const unheld = await connect(TOKEN);
     expect(unheld.status).toBe(403);
     expect(await unheld.json()).toMatchObject({ error: { code: "BOT_RESOURCE_MISSING" } });
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM machines").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_bots").get()).toEqual({ n: 0 });
     addBot(sqlite);
     // No middleware may rebuild the handshake, or the Bot sees a 500.
     try {
@@ -367,12 +403,9 @@ describe("bot frames", () => {
 describe("what a bot is told", () => {
   /** A bot resource holding the test token, announcing `types` in one group. */
   function botResource(sqlite: Database, types: string[]) {
-    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot-res','pub-bot','前台 Bot','')");
-    sqlite.run(
-      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-       VALUES ('shop','bot-res','bot',?,'{}','2026-01-01','2026-01-01')`,
-      [JSON.stringify({ tokenId: "t1", announceGroups: groupsOf([{ events: types, sources: [], to: ["onebot:42"] }]) })],
-    );
+    insertBot(sqlite, "bot-res", {
+      announceGroups: groupsOf([{ events: types, sources: [], to: ["onebot:42"] }]),
+    });
   }
   const event = (key: string, extra: Record<string, unknown> = {}) =>
     ({ key, resourceId: "m1", resourceName: "舞萌", player: null, values: { verb: "刷卡" }, ...extra });
@@ -405,8 +438,9 @@ describe("what a bot is told", () => {
     const { sqlite, hub, ws, send } = await fixture();
     botResource(sqlite, ["card.consumed"]);
     await send({ type: "hello", commands: 1 });
-    sqlite.run(`UPDATE device_capabilities SET config_json=? WHERE device_id='bot-res'`,
-      [JSON.stringify({ tokenId: "t1", announceGroups: groupsOf([{ events: ["power.changed.on"], sources: [], to: ["onebot:42"] }]) })]);
+    insertBot(sqlite, "bot-res", {
+      announceGroups: groupsOf([{ events: ["power.changed.on"], sources: [], to: ["onebot:42"] }]),
+    });
     await hub.botsChanged();
     await hub.shopEvent(event("card.consumed"));
     await hub.shopEvent(event("power.changed.on"));
@@ -417,12 +451,7 @@ describe("what a bot is told", () => {
 
 describe("a bot's commands", () => {
   function botResource(sqlite: Database, config: Record<string, unknown> = {}) {
-    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot-res','pub-bot','前台 Bot','')");
-    sqlite.run(
-      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-       VALUES ('shop','bot-res','bot',?,'{}','2026-01-01','2026-01-01')`,
-      [JSON.stringify({ tokenId: "t1", ...config })],
-    );
+    insertBot(sqlite, "bot-res", config);
   }
   const from = { provider: "onebot", subject: "10001", name: "一号" };
   const command = (id: string, name: string, args: string[] = [], extra: Record<string, unknown> = {}) =>
@@ -439,7 +468,7 @@ describe("a bot's commands", () => {
     expect(text(says(ws).at(-1))).toBe("余额：0 余额");
     await hub.webSocketMessage(ws as any, JSON.stringify(command("l1", "入场")));
     expect(text(says(ws).at(-1))).toBe("本群无需入场");
-    sqlite.run(`UPDATE device_capabilities SET config_json=? WHERE device_id='bot-res'`, [JSON.stringify({ tokenId: "t1", replyTemplates: {} })]);
+    insertBot(sqlite, "bot-res", { replyTemplates: {} });
     await hub.botsChanged();
     await hub.webSocketMessage(ws as any, JSON.stringify(command("w2", "wallet")));
     expect(text(says(ws).at(-1))).toContain("💰 --- 钱包余额 ---");
@@ -565,7 +594,7 @@ describe("a bot's commands", () => {
       ["onebot:99", "📦 前台 库存调整：可乐 +12"],
     ]);
 
-    sqlite.run("UPDATE device_capabilities SET config_json=? WHERE device_id='bot-res'", [JSON.stringify({ tokenId: "t1", staffCommands: false })]);
+    insertBot(sqlite, "bot-res", { staffCommands: false });
     await hub.botsChanged();
     expect(await say("补货", ["前台 可乐 1"])).toBe("员工命令未启用");
     expect(await say("库存")).toContain("- 可乐：15");
@@ -614,8 +643,12 @@ describe("a bot's commands", () => {
       "announce.card.consumed.message": "{device} 欢迎 {player}", "announce.idle.reminder.shop_empty": "无人，{minutes} 分钟后关机",
     } }]) });
     sqlite.run(`INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','t2','second','integration','integ',?,'active','2026-01-01')`, [await sha256Hex("second")]);
-    sqlite.run(`INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot2','pub-bot2','第二个 Bot','')`);
-    sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','bot2','bot',?,'{}','2026-01-01','2026-01-01')`, [JSON.stringify({ tokenId: "t2", announceGroups: groupsOf([{ events: ["card.consumed", "idle.reminder"], sources: [], to: ["onebot:42"] }]) })]);
+    insertBot(
+      sqlite,
+      "bot2",
+      { announceGroups: groupsOf([{ events: ["card.consumed", "idle.reminder"], sources: [], to: ["onebot:42"] }]) },
+      { name: "第二个 Bot", tokenId: "t2" },
+    );
     const second = new FakeSocket();
     second.tags = ["bot"];
     second.attachment = { ...(ws.attachment as object), token: "second" };
@@ -633,7 +666,7 @@ describe("a bot's commands", () => {
     await (hub as any).notify([{ reason: "shop_empty", at: 1, devices: [] }]);
     expect(text(says(ws).at(-1))).toBe("无人，1 分钟后关机");
     expect(text(says(second).at(-1))).toBe("店里没人，1 分钟后全部关机");
-    sqlite.run(`UPDATE device_capabilities SET config_json=json_set(config_json,'$.announceGroups[0].templates',json('{}')) WHERE device_id='bot-res'`);
+    sqlite.run(`UPDATE shop_bots SET config_json=json_set(config_json,'$.broadcasts.profiles[0].templates',json('{}')) WHERE id='bot-res'`);
     await hub.botsChanged();
     await hub.shopEvent(event);
     expect(says(ws).at(-1).message).toEqual(says(second).at(-1).message);
@@ -679,7 +712,7 @@ describe("a bot's commands", () => {
     await told("checkout.settled", "page", { botId: "bot-res" });
     expect(says(ws).map((frame) => [frame.to, text(frame)])).toEqual([
       ["onebot:staff", "checkout.settled"], ["onebot:private:20001", "checkout.settled"],
-      ["onebot:staff", "✅ 店员 在扫码页开启了 舞萌"], ["onebot:private:20001", "✅ 店员 在扫码页开启了 舞萌"],
+      ["onebot:staff", "✅ 玩家 在扫码页开启了 舞萌"], ["onebot:private:20001", "✅ 玩家 在扫码页开启了 舞萌"],
       ["onebot:42", "💳 未绑定的卡 在 舞萌 刷卡"],
     ]);
     sqlite.close();
@@ -783,14 +816,25 @@ describe("a bot's commands", () => {
       "INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json) VALUES ('shop','s1','p1','2026-01-01T00:00:00.000Z','active','[\"base\"]'),('shop','s2','p2','2026-01-01T00:00:00.000Z','active','[\"base\"]')",
     );
     botResource(sqlite, {
-      announceGroups: [
-        { id: "g-public", name: "公开群", to: ["onebot:42"], ignorePrivacyMode: false, events: { "card.consumed": { on: true, sources: [] } }, templates: {} },
-        { id: "g-staff", name: "管理群", to: ["onebot:99"], ignorePrivacyMode: true, events: { "card.consumed": { on: true, sources: [] } }, templates: {} },
-      ],
-      replyGroups: [
-        { id: "r-public", name: "公开群", to: ["onebot:42"], ignorePrivacyMode: false, templates: {} },
-        { id: "r-staff", name: "管理群", to: ["onebot:99", "onebot:private:10001"], ignorePrivacyMode: true, templates: {} },
-      ],
+      version: 2,
+      access: {
+        defaultRole: "disabled",
+        defaultCommandPreset: "all",
+        staffCommands: true,
+        defaultIgnorePrivacy: false,
+        chats: {
+          "onebot:42": { role: "player", ignorePrivacy: false, broadcastProfileIds: ["g-public"] },
+          "onebot:99": { role: "admin", ignorePrivacy: true, broadcastProfileIds: ["g-staff"] },
+          "onebot:private:10001": { role: "admin", ignorePrivacy: true },
+        },
+      },
+      broadcasts: {
+        idleReminderMinutes: 5,
+        profiles: [
+          { id: "g-public", name: "公开群", enabled: true, events: { "card.consumed": { on: true, sources: [] } }, templates: {} },
+          { id: "g-staff", name: "管理群", enabled: true, events: { "card.consumed": { on: true, sources: [] } }, templates: {} },
+        ],
+      },
     });
     await hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", commands: 1 }));
 
@@ -863,8 +907,7 @@ describe("what a page drawn from /session/page hears", () => {
     sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,created_at,updated_at) VALUES ('shop','default','默认',1,'base','2026-01-01','2026-01-01')");
     sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
     sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES ('shop','u1','p1','2026-01-01', 'web-account')");
-    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','bot-res','pub-bot','前台 Bot','')");
-    sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','bot-res','bot',?,'{}','2026-01-01','2026-01-01')", [JSON.stringify({ tokenId: "t1" })]);
+    insertBot(sqlite, "bot-res", {});
     sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p1','onebot','1','2026-01-01')");
     await hub.webSocketMessage(ws as any, JSON.stringify({ type: "hello", commands: 1 }));
     const open = async (deviceId: string, userId: string, query = "?v=2") => {
@@ -974,12 +1017,8 @@ describe("what a page drawn from /session/page hears", () => {
          VALUES ('shop','t2','bot2','integration','integ',?, 'active', '2026-01-01')`,
         [await sha256Hex(TOKEN2)],
       );
-      sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','bot-1','bot-1-pub','bot-1','',1)");
-      sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-        VALUES ('shop','bot-1','bot','{"tokenId":"t1"}','{}','2026-01-01','2026-01-01')`);
-      sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','bot-2','bot-2-pub','bot-2','',1)");
-      sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-        VALUES ('shop','bot-2','bot','{"tokenId":"t2"}','{}','2026-01-01','2026-01-01')`);
+      insertBot(sqlite, "bot-1", {}, { name: "bot-1", tokenId: "t1" });
+      insertBot(sqlite, "bot-2", {}, { name: "bot-2", tokenId: "t2" });
       sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','paid','余额',1,'active')");
       sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','free','赠送余额',1,'active')");
       sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('owner-u','user','2026-01-01','2026-01-01')");
@@ -1074,10 +1113,21 @@ describe("what a page drawn from /session/page hears", () => {
       expect(says(ws1).length - beforeDm1).toBe(1);
       expect(says(ws2).length - beforeDm2).toBe(1);
 
-      // 5. A bot filtered out by replyGroups arriving first must NOT claim the fingerprint or block an eligible second bot.
-      sqlite.run(
-        `UPDATE device_capabilities SET config_json=? WHERE shop_id='shop' AND device_id='bot-1' AND capability='bot'`,
-        [JSON.stringify({ tokenId: "t1", replyGroups: [{ id: "only-other", name: "其他群", to: ["onebot:other-group"], templates: {} }] })],
+      // 5. A bot muted for this chat must NOT claim the fingerprint or block an eligible second bot.
+      insertBot(
+        sqlite,
+        "bot-1",
+        {
+          version: 2,
+          access: {
+            defaultRole: "disabled",
+            defaultCommandPreset: "all",
+            staffCommands: true,
+            defaultIgnorePrivacy: false,
+            chats: { "onebot:other-group": { role: "player" } },
+          },
+        },
+        { name: "bot-1", tokenId: "t1" },
       );
       await hub.botsChanged();
       const beforeFilter1 = says(ws1).length;
@@ -1097,15 +1147,20 @@ describe("what a page drawn from /session/page hears", () => {
       expect(ws1.sent.map((raw) => JSON.parse(raw))).toContainEqual({ type: "command.done", replyTo: "b1-filtered" });
 
       // 6. Custom commandAliases resolve to the canonical English command ID for cross-bot dedup.
-      sqlite.run(
-        `UPDATE device_capabilities SET config_json=? WHERE shop_id='shop' AND device_id='bot-1' AND capability='bot'`,
-        [JSON.stringify({
-          tokenId: "t1",
-          commandAliases: {
-            login: { aliases: ["摸鱼"] },
-            "table.list": { label: "开台" },
+      insertBot(
+        sqlite,
+        "bot-1",
+        {
+          version: 2,
+          commands: {
+            defaultTemplates: {},
+            aliases: {
+              login: { aliases: ["摸鱼"] },
+              "table.list": { label: "开台" },
+            },
           },
-        })],
+        },
+        { name: "bot-1", tokenId: "t1" },
       );
       await hub.botsChanged();
       const beforeCustom1 = says(ws1).length;

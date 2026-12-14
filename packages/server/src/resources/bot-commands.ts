@@ -20,7 +20,7 @@ import {
   botMessage,
   botMessageText,
   botReplyTemplates,
-  botUsesMarkdownDefaults,
+  botV2UsesMarkdownDefaults,
   canonicalBotCommand,
   centsOf,
   chatName,
@@ -32,8 +32,13 @@ import {
   isZeroCents,
   renderBotReplyTemplate,
   resolveBotCommand,
+  resolveBotV2ChatPolicy,
   substituteBotTemplateText,
   yuanOf,
+  baseCommandAccessForPreset,
+  type BotCommandAccess,
+  type BotCommandId,
+  type BotEntryPricingRef,
   type BotMessage,
   type BotReplyAction,
   type BotSceneButtonConfig,
@@ -56,7 +61,7 @@ import {
   toPlayerCheckoutResultView,
   toRedeemGiftView,
 } from "../routes/shops/views.js";
-import type { BotResource, botConfigView } from "./bot.js";
+import { resolveBotEntryPlanId, type BotResource, type botConfigView } from "./bot.js";
 import {
   ENTRY_DOOR_FAILED,
   deviceActionMarkdown,
@@ -103,6 +108,7 @@ import { writableStaffOfAccount } from "../middleware/auth.js";
 import { eventPlayer } from "./shop-events.js";
 import { listShopOperationEvents } from "../events/operation-history.js";
 import { notifyBotsChanged } from "../durable-objects/shop-hub-client.js";
+import { QQ_BOT_PROVIDER } from "./qq-bot/client.js";
 import { logger } from "../log.js";
 
 const log = logger("bot");
@@ -128,8 +134,27 @@ export type BotCommandContext = {
   replyTemplates?: Record<string, string>;
   /** Resolved per-group (or bot-level) per-scene custom button configs for this channel. */
   replyButtons?: Record<string, BotSceneButtonConfig>;
-  /** Whether the matched reply group ignores player privacy mode in this channel. */
+  /** Whether the matched reply group / chat rule ignores player privacy mode in this channel. */
   ignorePrivacyMode?: boolean;
+  /** Effective per-chat player commands permission mode (`all` | `readonly`). */
+  effectivePlayerCommands?: "all" | "readonly";
+  /** Resolved per-command 3-state access map (`all` | `staff` | `disabled`) for this channel. */
+  effectiveCommandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
+  /** Effective per-chat (or bot default) `/login` entry pricing reference. */
+  entryPricing?: BotEntryPricingRef;
+};
+
+const isReadonlyForCtx = (ctx: Pick<BotCommandContext, "effectivePlayerCommands" | "view">) =>
+  (ctx.effectivePlayerCommands ?? ctx.view.settings.playerCommands) === "readonly";
+
+const cmdAccessForCtx = (
+  ctx: Pick<BotCommandContext, "effectiveCommandAccess" | "view" | "effectivePlayerCommands">,
+  cmdId: BotCommandId,
+): BotCommandAccess => {
+  if (ctx.effectiveCommandAccess?.[cmdId]) return ctx.effectiveCommandAccess[cmdId];
+  const readonly = isReadonlyForCtx(ctx);
+  if (cmdId === "off" && ctx.view.settings.powerOffStaffOnly) return "staff";
+  return baseCommandAccessForPreset(cmdId, readonly ? "readonly" : "all");
 };
 
 export type StaffPlayerRef = {
@@ -208,7 +233,7 @@ const saying = (
 
 function hasCustomTemplate(ctx: BotCommandContext, scene: string): boolean {
   const key = `${canonicalBotCommand(ctx.name)}.${scene}`;
-  const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
+  const templates = ctx.replyTemplates ?? ctx.bot.config.commands.defaultTemplates;
   return typeof templates?.[key] === "string" && templates[key]!.trim().length > 0;
 }
 
@@ -216,7 +241,7 @@ function hasCustomTemplate(ctx: BotCommandContext, scene: string): boolean {
 function hasCustomSubTemplate(ctx: BotCommandContext, scene: string): boolean {
   if (scene !== "success") return false;
   const prefix = `${canonicalBotCommand(ctx.name)}.`;
-  const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
+  const templates = ctx.replyTemplates ?? ctx.bot.config.commands.defaultTemplates;
   if (!templates) return false;
   return botReplyTemplates.some(
     (item) => item.isSubTemplate && item.key.startsWith(prefix) && typeof templates[item.key] === "string" && templates[item.key]!.trim().length > 0,
@@ -230,10 +255,10 @@ function renderRowList(
   rows: ReadonlyArray<Record<string, string | BotMessage>>,
 ): BotMessage {
   if (!rows.length) return botMessage("");
-  const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
+  const templates = ctx.replyTemplates ?? ctx.bot.config.commands.defaultTemplates;
   const def = botReplyTemplates.find((item) => item.key === subKey);
   const custom = templates?.[subKey]?.trim();
-  const tpl = custom || (def ? defaultBotTemplateText(def, botUsesMarkdownDefaults(ctx.bot.config)) : "");
+  const tpl = custom || (def ? defaultBotTemplateText(def, botV2UsesMarkdownDefaults(ctx.bot.config)) : "");
   if (!tpl) return botMessage("");
   const parts: Array<string | BotMessage> = [];
   rows.forEach((row, idx) => {
@@ -274,7 +299,7 @@ function sceneButtonsFor(
   values: Parameters<typeof renderBotReplyTemplate>[3] = {},
   staffPlayer?: StaffPlayerRef,
 ): { buttonConfig: BotSceneButtonConfig; buttonContext: Record<string, string> } | Record<string, never> {
-  const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.replyButtons)?.[sceneKey];
+  const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.commands.defaultButtons)?.[sceneKey];
   if (!buttonConfig) return {};
   return { buttonConfig, buttonContext: buildButtonContext(ctx, values, staffPlayer) };
 }
@@ -377,7 +402,7 @@ function receiptTemplateValues(
 }
 
 function cmdSlash(ctx: BotCommandContext, id: Parameters<typeof botCommandDisplayLabel>[0]): string {
-  return `/${botCommandDisplayLabel(id, ctx.bot.config.commandAliases)}`;
+  return `/${botCommandDisplayLabel(id, ctx.bot.config.commands.aliases)}`;
 }
 
 function shopWebUrl(env: Env, shop: TenantShop): string | null {
@@ -387,7 +412,7 @@ function shopWebUrl(env: Env, shop: TenantShop): string | null {
 }
 
 function messageFor(ctx: BotCommandContext, scene: string, message: BotMessage, values: Parameters<typeof renderBotReplyTemplate>[3] = {}): BotMessage {
-  return renderBotReplyTemplate(`${canonicalBotCommand(ctx.name)}.${scene}`, ctx.replyTemplates ?? ctx.bot.config.replyTemplates, message, {
+  return renderBotReplyTemplate(`${canonicalBotCommand(ctx.name)}.${scene}`, ctx.replyTemplates ?? ctx.bot.config.commands.defaultTemplates, message, {
     result: message, receipt: message, reason: message, ...values,
   });
 }
@@ -399,6 +424,7 @@ const answer = (
   values: Parameters<typeof renderBotReplyTemplate>[3] = {},
   extras?: {
     markdown?: BotMessage;
+    customMarkdown?: boolean;
     actions?: BotReplyAction[];
     staffPlayer?: StaffPlayerRef;
     staffPlayers?: StaffPlayerRef[];
@@ -413,7 +439,7 @@ const answer = (
   let useCustomMarkdown = custom;
   if (subCustom) {
     const parentDef = botReplyTemplates.find((item) => item.key === sceneKey);
-    const usesMd = botUsesMarkdownDefaults(ctx.bot.config);
+    const usesMd = botV2UsesMarkdownDefaults(ctx.bot.config);
     const parentTpl = usesMd ? parentDef?.markdownText : (parentDef?.plainListText ?? parentDef?.text);
     if (parentTpl) {
       const mergedValues: Record<string, string | BotMessage> = { result: message, receipt: message, reason: message, ...(enrichedValues as Record<string, any>) };
@@ -425,7 +451,11 @@ const answer = (
     }
   }
   return saying(rendered, {
-    ...(useCustomMarkdown ? { markdown: rendered, customMarkdown: true } : extras?.markdown ? { markdown: extras.markdown } : {}),
+    ...(useCustomMarkdown
+      ? { markdown: rendered, customMarkdown: true }
+      : extras?.markdown
+        ? { markdown: extras.markdown, ...(extras.customMarkdown ? { customMarkdown: true } : {}) }
+        : {}),
     ...(extras?.actions?.length ? { actions: extras.actions } : {}),
     ...sceneButtonsFor(ctx, sceneKey, enrichedValues, extras?.staffPlayer),
     ...(extras?.staffPlayer ? { staffPlayer: extras.staffPlayer } : {}),
@@ -441,10 +471,14 @@ const notice = (
 
 /* ------------------------------- who ------------------------------------- */
 
+function isQqBotContext(ctx: Pick<BotCommandContext, "who" | "bot">): boolean {
+  return ctx.who.provider === QQ_BOT_PROVIDER || ctx.bot.adapter === "qq_official";
+}
+
 function identityInput(ctx: BotCommandContext) {
   return {
     identity: { provider: ctx.who.provider, subject: ctx.who.subject },
-    autoRegister: !!ctx.shop.auto_register,
+    autoRegister: !isQqBotContext(ctx) && !!ctx.shop.auto_register,
     ...(ctx.who.name ? { displayName: ctx.who.name } : {}),
   };
 }
@@ -541,7 +575,7 @@ async function deviceActionSay(
     log.warn(`bot ${ctx.bot.id} could not ${type} ${target.ref}: ${view.status}`, { event: "bot_device_command_failed", shopId: ctx.shop.id, botId: ctx.bot.id, type, target: target.ref, status: view.status, failure: (view.payload as Record<string, unknown> | null)?.executorFailure ?? null });
   }
   const req = { type, ref: target.ref, count: options.count, onEntry: options.onEntry };
-  const templates = ctx.replyTemplates ?? ctx.bot.config.replyTemplates;
+  const templates = ctx.replyTemplates ?? ctx.bot.config.commands.defaultTemplates;
   const message = deviceActionMessage(view, req, templates);
   const cmdKey = (
     { "power.on": "on", "power.off": "off", "power.keep": "keep", "door.open": "lock", "aime.scan": "scan", coin: "coin" } as Record<string, string>
@@ -572,7 +606,7 @@ async function doorCodeSay(ctx: BotCommandContext, onEntry: boolean): Promise<Sa
     if (onEntry) {
       return {
         message: messageFor({ ...ctx, name: "lock" }, "error", botMessage(ENTRY_DOOR_FAILED)),
-        markdown: botMessage(`### 🔑 门锁提示 · ${ctx.shop.name}\n> ${ENTRY_DOOR_FAILED}`),
+        markdown: botMessage(`### 🔑 门锁提示\n${ENTRY_DOOR_FAILED}`),
       };
     }
     throw error;
@@ -585,7 +619,7 @@ function power(state: "on" | "off"): BotCommand {
     async run(ctx, [ref]) {
       if (!ref?.trim()) return notice(ctx, "请指定设备");
       // Switching off may be staff's alone; staff then act as staff, not as a player.
-      const staffOnly = state === "off" && !!ctx.view.settings.powerOffStaffOnly;
+      const staffOnly = state === "off" && cmdAccessForCtx(ctx, "off") === "staff";
       if (staffOnly && !isStaff(ctx.view, ctx.from)) return notice(ctx, "关闭失败，权限不足");
       return [await deviceActionSay(ctx, `power.${state}`, { kind: "facility", ref: ref.trim() }, { state }, { staffOverride: staffOnly })];
     },
@@ -690,10 +724,17 @@ const join: BotCommand = {
 };
 
 const entry = async (ctx: BotCommandContext): Promise<Say[]> => {
+  const planId = await resolveBotEntryPlanId(
+    ctx.env.DB,
+    ctx.shop.id,
+    ctx.entryPricing ?? ctx.bot.config.entryPricing,
+    { throwOnDisabledGroup: true },
+  );
+  if (!planId) return answer(ctx, "free", botMessage(RESOURCE_NOT_BILLED_NOTICE));
   const player = await ctx.deps.integrationCommands.resolveOrRegisterPlayerByIdentity(identityInput(ctx));
   const result = await ctx.deps.resourceBilling.activate({
     playerId: player.id,
-    resourceId: ctx.bot.id,
+    pricingConfigId: planId,
     // Audit trail only: records which bot started this session.
     metadata: { createdBy: "integration", botResourceId: ctx.bot.id },
   });
@@ -704,13 +745,23 @@ const entry = async (ctx: BotCommandContext): Promise<Say[]> => {
   const created = result.created !== false;
   const stopped = billing.stopped as string[];
   const who = await addressee(ctx, player.id);
-  const readonly = ctx.view.settings.playerCommands === "readonly";
+  const canLock = cmdAccessForCtx(ctx, "lock") === "all";
+  const canLogout = cmdAccessForCtx(ctx, "logout") === "all";
+  // Entering and getting the door code as one command, when the shop asks for it.
+  // A door that fails must not undo an entry that succeeded.
+  const autoDoorSay = created && ctx.view.settings.doorPasswordOnEntry && ctx.view.door ? await doorCodeSay(ctx, true) : null;
+  const doorAutoSucceeded = Boolean(
+    autoDoorSay &&
+    !botMessageText(autoDoorSay.message).includes("没有生成") &&
+    !botMessageText(autoDoorSay.message).includes("失败"),
+  );
   const selfActions: BotReplyAction[] = !ctx.onBehalf
     ? [
         { id: "entry_billing", label: "预览账单", command: cmdSlash(ctx, "billing"), style: "primary" },
-        { id: "entry_show", label: "设备状态", command: cmdSlash(ctx, "show") },
-        ...(ctx.view.door && !readonly ? [{ id: "entry_lock", label: "门锁密码", command: cmdSlash(ctx, "lock") }] : []),
-        ...(!readonly
+        ...(ctx.view.door && canLock && !doorAutoSucceeded
+          ? [{ id: "entry_lock", label: "门锁密码", command: cmdSlash(ctx, "lock") }]
+          : []),
+        ...(canLogout
           ? [
               {
                 id: "entry_logout",
@@ -736,14 +787,12 @@ const entry = async (ctx: BotCommandContext): Promise<Say[]> => {
       player: who.player ?? player.id,
     },
     {
-      markdown: entryMarkdown({ created, planName, stopped }, { shopName: ctx.shop.name, who }),
+      markdown: entryMarkdown({ created, planName, stopped }, { shopName: ctx.shop.name, who: ctx.onBehalf ? who : undefined }),
       ...(selfActions.length ? { actions: selfActions } : {}),
       ...(staffPlayer ? { staffPlayer } : {}),
     },
   );
-  // Entering and getting the door code as one command, when the shop asks for it.
-  // A door that fails must not undo an entry that succeeded.
-  if (created && ctx.view.settings.doorPasswordOnEntry && ctx.view.door) says.push(await doorCodeSay(ctx, true));
+  if (autoDoorSay) says.push(autoDoorSay);
   return says;
 };
 
@@ -881,7 +930,7 @@ export const botCommands: Record<string, BotCommand> = {
               {},
               {
                 markdown: botMessage(
-                  `### ✅ 已绑定 ${currentLabel} · ${ctx.shop.name}\n> 请返回网页继续绑定以下剩余必绑平台：**${remainingLabels}**`,
+                  `### ✅ 已绑定 ${currentLabel}\n请返回网页继续绑定以下剩余必绑平台：**${remainingLabels}**`,
                 ),
                 actions: [
                   ...(webUrl ? [{ id: "bind_web", label: "返回网页继续绑定", url: webUrl, style: "primary" as const }] : []),
@@ -898,7 +947,7 @@ export const botCommands: Record<string, BotCommand> = {
         botMessage("绑定成功，请返回网页继续操作"),
         {},
         {
-          markdown: botMessage(`### ✅ 账号绑定成功 · ${ctx.shop.name}\n> 您的账号已与店铺网页档案关联，现在可使用全部自助查询与快捷功能。`),
+          markdown: botMessage(`### ✅ 账号绑定成功\n您的账号已与店铺网页档案关联，现在可使用全部自助查询与快捷功能。`),
           actions: [
             { id: "bind_list", label: "在店名单", command: cmdSlash(ctx, "list"), style: "primary" },
             { id: "bind_wallet", label: "钱包余额", command: cmdSlash(ctx, "wallet") },
@@ -927,7 +976,7 @@ export const botCommands: Record<string, BotCommand> = {
         const playerId = result.settlementPreview.playerId;
         const who = await addressee(ctx, playerId);
         const balanceAfter = Number(view.wallet?.balanceAfter ?? 0);
-        const readonly = ctx.view.settings.playerCommands === "readonly";
+        const canLogout = cmdAccessForCtx(ctx, "logout") === "all";
         const webUrl = shopWebUrl(ctx.env, ctx.shop);
         const selfActions: BotReplyAction[] = !ctx.onBehalf
           ? balanceAfter < 0
@@ -938,7 +987,7 @@ export const botCommands: Record<string, BotCommand> = {
               ]
             : [
                 { id: "bill_refresh", label: "刷新账单", command: cmdSlash(ctx, "billing"), style: "primary" },
-                ...(!readonly
+                ...(canLogout
                   ? [
                       {
                         id: "bill_logout",
@@ -1035,7 +1084,6 @@ export const botCommands: Record<string, BotCommand> = {
         ? [
             { id: "wal_billing", label: "预览账单", command: cmdSlash(ctx, "billing"), style: "primary" },
             { id: "wal_items", label: "拥有物品", command: cmdSlash(ctx, "items") },
-            { id: "wal_history", label: "游玩记录", command: cmdSlash(ctx, "history") },
             ...(webUrl ? [{ id: "wal_web", label: "网页充值", url: webUrl }] : []),
           ]
         : [];
@@ -1043,7 +1091,7 @@ export const botCommands: Record<string, BotCommand> = {
       const renderedWallet = walletMessage(
         rows,
         ctx.view.currencyName,
-        ctx.replyTemplates ?? ctx.bot.config.replyTemplates,
+        ctx.replyTemplates ?? ctx.bot.config.commands.defaultTemplates,
         { shop: ctx.shop.name, player: who?.player ?? who?.subject ?? "" },
       );
       const { paid, free, total } = summarizeWalletRows(rows);
@@ -1054,7 +1102,7 @@ export const botCommands: Record<string, BotCommand> = {
               markdown: walletMarkdown(rows, {
                 shopName: ctx.shop.name,
                 currency: ctx.view.currencyName,
-                who,
+                who: ctx.onBehalf ? who : undefined,
               }),
             }),
         ...(selfActions.length ? { actions: selfActions } : {}),
@@ -1105,7 +1153,7 @@ export const botCommands: Record<string, BotCommand> = {
           ),
         },
         {
-          markdown: itemsMarkdown(holdings, { shopName: ctx.shop.name, timeZone: ctx.shop.time_zone || "UTC", who }),
+          markdown: itemsMarkdown(holdings, { shopName: ctx.shop.name, timeZone: ctx.shop.time_zone || "UTC", who: ctx.onBehalf ? who : undefined }),
           ...(selfActions.length ? { actions: selfActions } : {}),
         },
       );
@@ -1152,7 +1200,7 @@ export const botCommands: Record<string, BotCommand> = {
             shopName: ctx.shop.name,
             currency: ctx.view.currencyName,
             timeZone: ctx.shop.time_zone || "UTC",
-            who,
+            who: ctx.onBehalf ? who : undefined,
           }),
           ...(selfActions.length ? { actions: selfActions } : {}),
         },
@@ -1252,7 +1300,7 @@ export const botCommands: Record<string, BotCommand> = {
       const hidePrivate = !!ctx.shop.privacy_mode_enabled && !ctx.ignorePrivacyMode && !staff;
       const roster = name ? await ctx.deps.roster.only(name) : await ctx.deps.roster.list();
       if (name && !roster) jsonError(404, `找不到「${name}」`, "ROSTER_TARGET_NOT_FOUND");
-      const readonly = ctx.view.settings.playerCommands === "readonly";
+      const readonly = isReadonlyForCtx(ctx);
       const staffPlayers: StaffPlayerRef[] | undefined = staff && roster
         ? (() => {
             const seen = new Set<string>();
@@ -1330,7 +1378,7 @@ export const botCommands: Record<string, BotCommand> = {
       if (!events.length) {
         const emptyText = filter.key === "all" ? "近期暂无店铺动态。" : `近期暂无「${filter.label}」动态。`;
         return saying(botMessage(emptyText), {
-          markdown: botMessage(`### 📋 近期动态 · ${ctx.shop.name}\n> 筛选：**${filter.label}** · ${emptyText}`),
+          markdown: botMessage(`### 📋 近期动态\n筛选：**${filter.label}** · ${emptyText}`),
           actions: filterActions,
         });
       }
@@ -1410,28 +1458,31 @@ export const botCommands: Record<string, BotCommand> = {
             || aliases(device).some((alias) => alias.trim().toLowerCase() === name.toLowerCase()))
         : states;
 
-      const readonly = ctx.view.settings.playerCommands === "readonly";
-      const offStaffOnly = !!ctx.view.settings.powerOffStaffOnly;
+      const staff = isStaff(ctx.view, ctx.from);
+      const readonly = isReadonlyForCtx(ctx);
+      const canOn = cmdAccessForCtx(ctx, "on") === "all";
+      const offAccess = cmdAccessForCtx(ctx, "off");
+      const canOffButton = offAccess === "all" || (offAccess === "staff" && (!readonly || staff));
       const actions: BotReplyAction[] = [];
-      if (!readonly) {
+      if (canOn || canOffButton) {
         const actionable = shown.filter((d) => d.status !== "offline" && (d.state === "on" || d.state === "off")).slice(0, 3);
         for (let idx = 0; idx < actionable.length; idx++) {
           const d = actionable[idx]!;
           const refName = d.label || d.deviceId;
-          if (d.state === "off") {
+          if (d.state === "off" && canOn) {
             actions.push({
               id: `dev_on_${idx}`,
               label: `开 ${refName}`,
               command: `${cmdSlash(ctx, "on")} ${refName}`,
               style: "primary",
             });
-          } else {
+          } else if (d.state === "on" && canOffButton) {
             actions.push({
               id: `dev_off_${idx}`,
               label: `关 ${refName}`,
               command: `${cmdSlash(ctx, "off")} ${refName}`,
               style: "danger",
-              adminOnly: offStaffOnly,
+              adminOnly: offAccess === "staff",
               confirm: { content: `确认关闭「${refName.slice(0, 20)}」电源吗？`, confirmText: "关闭", cancelText: "取消" },
             });
           }
@@ -1523,7 +1574,7 @@ export const botCommands: Record<string, BotCommand> = {
         {},
         {
           markdown: botMessage(
-            `### 📦 补货完成 · ${ctx.shop.name}\n> **${kiosk.resource.name}** · ${product.name}\n> 本次补货 **\`+${count}\`**，当前剩余 **\`${now} 件\`**`,
+            `### 📦 补货完成\n**${kiosk.resource.name}** · ${product.name}\n本次补货 **\`+${count}\`** · 当前剩余 **\`${now} 件\`**`,
           ),
           actions: [{ id: "restock_view", label: "查看库存", command: cmdSlash(ctx, "shop.stock") }],
         },
@@ -1536,20 +1587,25 @@ export const botCommands: Record<string, BotCommand> = {
         const state = await tableState(runtime(ctx), (await loadScannedResource(runtime(ctx), ctx.shop.id, resource.id))!, { playerId: "" });
         return { name: resource.name, aliases: resource.aliases, capacity: state?.capacity ?? 0, seats: state?.seats ?? [] };
       }));
-      const readonly = ctx.view.settings.playerCommands === "readonly";
+      const canJoin = cmdAccessForCtx(ctx, "table.join") === "all";
+      const canLeave = cmdAccessForCtx(ctx, "table.leave") === "all";
       const actions: BotReplyAction[] = [];
-      if (!readonly) {
-        const openTables = tables.filter((t) => t.seats.length < (t.capacity || 4)).slice(0, 3);
-        for (let idx = 0; idx < openTables.length; idx++) {
-          const t = openTables[idx]!;
-          actions.push({
-            id: `tbl_join_${idx}`,
-            label: `上 ${t.name}`,
-            command: `${cmdSlash(ctx, "table.join")} ${t.name}`,
-            style: "primary",
-          });
+      if (tables.length > 0 && (canJoin || canLeave)) {
+        if (canJoin) {
+          const openTables = tables.filter((t) => t.seats.length < (t.capacity || 4)).slice(0, 3);
+          for (let idx = 0; idx < openTables.length; idx++) {
+            const t = openTables[idx]!;
+            actions.push({
+              id: `tbl_join_${idx}`,
+              label: `上 ${t.name}`,
+              command: `${cmdSlash(ctx, "table.join")} ${t.name}`,
+              style: "primary",
+            });
+          }
         }
-        actions.push({ id: "tbl_leave", label: "离开桌位", command: cmdSlash(ctx, "table.leave"), style: "danger" });
+        if (canLeave) {
+          actions.push({ id: "tbl_leave", label: "离开桌位", command: cmdSlash(ctx, "table.leave"), style: "danger" });
+        }
       }
       return answer(
         ctx,
@@ -1857,45 +1913,76 @@ export async function recordCommandChatNames(
 
 /** `runBotCommand`, also saying how the command ended. */
 export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: Say[]; outcome: BotCommandOutcome }> {
-  const replyTarget = resolveBotReplyTarget(input.bot.config, input.channel, input.from.provider);
-  if (!replyTarget.allowed) {
+  const chatPolicy = resolveBotV2ChatPolicy(input.bot.config, input.channel, input.from.provider);
+  if (!chatPolicy.allowed) {
     return { says: [], outcome: { status: "refused", code: "BOT_CHANNEL_FILTERED" } };
   }
-  const resolved = resolveBotCommand(input.name, input.bot.config.commandAliases);
+  const resolved = resolveBotCommand(input.name, input.bot.config.commands.aliases);
   const runtimeName = resolved?.runtimeKey ?? input.name;
   const ctx: BotCommandContext = {
     ...input,
     name: runtimeName,
     who: input.from,
     onBehalf: false,
-    replyTemplates: replyTarget.templates,
-    ...(replyTarget.buttons ? { replyButtons: replyTarget.buttons } : {}),
-    ignorePrivacyMode: replyTarget.ignorePrivacyMode,
+    replyTemplates: chatPolicy.templates,
+    ...(Object.keys(chatPolicy.buttons).length ? { replyButtons: chatPolicy.buttons } : {}),
+    ignorePrivacyMode: chatPolicy.ignorePrivacy,
+    effectivePlayerCommands: chatPolicy.playerCommands,
+    effectiveCommandAccess: chatPolicy.commandAccess,
+    entryPricing: chatPolicy.entryPricing,
   };
   const refused = (says: Say[], code: string) => ({ says, outcome: { status: "refused" as const, code } });
   const command = botCommands[runtimeName];
   if (!command) return refused(notice(ctx, "不支持这个命令"), "BOT_COMMAND_UNKNOWN");
-  const { view, from } = input;
-  const staff = isStaff(view, from);
-  if (command.effect && view.settings.playerCommands === "readonly" && !staff) {
-    const readOnlyText = view.settings.readOnlyNotice || DEFAULT_READ_ONLY_NOTICE;
-    const webUrl = shopWebUrl(input.env, input.shop);
+
+  const cmdAccess: BotCommandAccess = resolved
+    ? (chatPolicy.commandAccess[resolved.id] ?? (command.staffOnly ? "staff" : "all"))
+    : (command.staffOnly ? "staff" : "all");
+
+  if (cmdAccess === "disabled") {
     return refused(
-      notice(ctx, readOnlyText, {
-        markdown: botMessage(`### 🌐 请前往网页自助操作 · ${input.shop.name}\n> ${readOnlyText}`),
-        actions: [
-          ...(webUrl ? [{ id: "ro_web", label: "打开店铺网页", url: webUrl, style: "primary" as const }] : []),
-          { id: "ro_list", label: "在店名单", command: cmdSlash(ctx, "list") },
-          { id: "ro_show", label: "设备状态", command: cmdSlash(ctx, "show") },
-        ],
+      notice(ctx, "管理员已在本群停用此命令。", {
+        markdown: botMessage("### ℹ️ 本群未开放此命令\n管理员已在本群关闭该命令，如需使用请在店铺网页或前往其他群聊操作。"),
       }),
-      "BOT_READ_ONLY",
+      "BOT_COMMAND_DISABLED_IN_CHAT",
     );
   }
-  if (command.entry && !view.billingEnabled) return refused(answer(ctx, "free", botMessage(RESOURCE_NOT_BILLED_NOTICE)), "RESOURCE_NOT_BILLED");
+  const { view, from } = input;
+  const staff = isStaff(view, from);
   if (command.staffOnly) {
     if (!view.settings.staffCommands) return refused(notice(ctx, "员工命令未启用"), "BOT_STAFF_COMMANDS_OFF");
     if (!staff) return refused(notice(ctx, "权限不足"), "FORBIDDEN");
+  } else if (cmdAccess === "staff" && !staff) {
+    if (command.effect) {
+      if (resolved?.id === "off" && chatPolicy.commandPreset !== "readonly") {
+        return refused(notice(ctx, "关闭失败，权限不足"), "FORBIDDEN");
+      }
+      const readOnlyText = view.settings.readOnlyNotice || DEFAULT_READ_ONLY_NOTICE;
+      const webUrl = shopWebUrl(input.env, input.shop);
+      return refused(
+        notice(ctx, readOnlyText, {
+          markdown: botMessage(`### ℹ️ 当前仅支持查询\n${readOnlyText}`),
+          actions: [
+            ...(webUrl ? [{ id: "ro_web", label: "打开店铺网页", url: webUrl, style: "primary" as const }] : []),
+          ],
+        }),
+        "BOT_READ_ONLY",
+      );
+    }
+    return refused(notice(ctx, "权限不足，此命令仅限店员使用"), "FORBIDDEN");
+  }
+  if (command.entry) {
+    try {
+      const effectivePlanId = await resolveBotEntryPlanId(input.env.DB, input.shop.id, chatPolicy.entryPricing, {
+        throwOnDisabledGroup: true,
+      });
+      if (!effectivePlanId) return refused(answer(ctx, "free", botMessage(RESOURCE_NOT_BILLED_NOTICE)), "RESOURCE_NOT_BILLED");
+    } catch (error) {
+      if (error instanceof PrismDomainError && error.code === "RESOURCE_GROUP_DISABLED") {
+        return refused(answer(ctx, "error", botMessage(error.message)), "RESOURCE_GROUP_DISABLED");
+      }
+      throw error;
+    }
   }
   let who = from;
   let effectiveArgs = input.args;
@@ -1966,6 +2053,21 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
     const webUrl = shopWebUrl(input.env, input.shop);
     const errorActions: BotReplyAction[] = [];
     if (refusal.code === "PLAYER_IDENTITY_NOT_FOUND") {
+      if (ctx.onBehalf) {
+        return {
+          says: answer(
+            ctx,
+            "error",
+            botMessage("该玩家尚未绑定账号，请先让对方前往店铺网页绑定。"),
+            {},
+            {
+              markdown: botMessage(`### 💡 对方尚未绑定账号\n该玩家尚未绑定账号，请先让对方前往店铺网页绑定。`),
+              customMarkdown: true,
+            },
+          ),
+          outcome: { status: "refused", code: refusal.code },
+        };
+      }
       if (webUrl) errorActions.push({ id: "err_bind_web", label: "网页自助绑定", url: webUrl, style: "primary" });
       errorActions.push({ id: "err_list", label: "在店名单", command: cmdSlash(ctx, "list") });
     } else if (refusal.code === "INSUFFICIENT_BALANCE") {

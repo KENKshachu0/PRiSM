@@ -154,6 +154,49 @@ function createTestEnvironment(): { db: D1DatabaseLike; sqlite: Database; env: E
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (shop_id, key)
     );
+    CREATE TABLE IF NOT EXISTS live_activity_tokens (
+      id TEXT PRIMARY KEY,
+      shop_id TEXT NOT NULL REFERENCES shops(id),
+      user_id TEXT NOT NULL REFERENCES users(id),
+      activity_id TEXT NOT NULL,
+      token TEXT NOT NULL,
+      environment TEXT NOT NULL CHECK(environment IN ('sandbox','production')),
+      bundle_id TEXT NOT NULL,
+      session_id TEXT,
+      attributes_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(shop_id, user_id, activity_id)
+    );
+    CREATE TABLE IF NOT EXISTS shop_bots (
+      shop_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      public_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      adapter TEXT NOT NULL DEFAULT 'koishi',
+      token_id TEXT,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      secret_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (shop_id, id),
+      UNIQUE (public_id)
+    );
+    CREATE TABLE IF NOT EXISTS shop_bot_state (
+      shop_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (shop_id, bot_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+      bot_id TEXT NOT NULL,
+      event_key TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      PRIMARY KEY (bot_id, event_key)
+    );
     CREATE TABLE IF NOT EXISTS api_tokens (
       shop_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -646,10 +689,16 @@ describe("Platform & System Routes", () => {
       expect(data.shop.timeZone).toBe("Asia/Shanghai");
       expect(data.shop.radiusMeters).toBe(100);
       expect(data.botToken).toMatch(/^prism_integration_/);
-      // The bot is a resource from the start, in the default group, so the shop
-      // sees it before it ever connects and its credential names one resource.
-      const bot = sqlite.query("SELECT m.id, m.resource_group_id AS grp FROM machines m JOIN device_capabilities c ON c.device_id=m.id AND c.capability='bot'").get() as { id: string; grp: string | null };
-      expect(bot.grp).toBeNull();
+      // The standalone bot starts bound to the shop's default resource group and holds a live token.
+      const bot = sqlite
+        .query(
+          "SELECT id, adapter, enabled, token_id, json_extract(config_json, '$.entryPricing') AS entryPricing FROM shop_bots",
+        )
+        .get() as { id: string; adapter: string; enabled: number; token_id: string | null; entryPricing: string };
+      expect(bot.enabled).toBe(1);
+      expect(bot.adapter).toBe("koishi");
+      expect(bot.token_id).toBeTruthy();
+      expect(JSON.parse(bot.entryPricing)).toEqual({ mode: "resource_group", targetId: null });
 
       // Verify owner can list the shop
       const listRes = await app.request(

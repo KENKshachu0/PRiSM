@@ -71,12 +71,18 @@ async function fixture_() {
     return { status: response.status, body: json?.data ?? json };
   };
   const createBot = async (name: string, resourceGroupId?: string) => {
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
-      shopId: "shop", name, bot: {}, ...(resourceGroupId ? { resourceGroupId } : {}),
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name,
+      config: {
+        version: 2,
+        entryPricing: { mode: "resource_group", targetId: resourceGroupId ?? null },
+      },
     });
     const token = created.body.botToken as string;
     return {
-      id: created.body.machine.id as string,
+      id: created.body.bot.id as string,
+      config: created.body.bot.config as Record<string, any>,
       get: (path: string) => call("GET", `/api/v1/shops/shop-code/integration/${path}`, token),
       post: (path: string, body: unknown) => call("POST", `/api/v1/shops/shop-code/integration/${path}`, token, body),
     };
@@ -117,7 +123,9 @@ describe("one way to start a plan", () => {
       .toMatchObject({ created: true, planName: "base" });
 
     // Its own plan replaces its group's; a disabled group admits nobody.
-    await call("PATCH", `/api/v1/merchant/machines/${bot.id}`, OWNER, { shopId: "shop", pricingConfigOverrideId: "night" });
+    await call("PATCH", `/api/v1/merchant/bots/${bot.id}`, OWNER, {
+      config: { ...bot.config, entryPricing: { mode: "plan", targetId: "night" } },
+    });
     expect((await bot.post("players/by-identity/session/start", alice)).body)
       .toMatchObject({ created: true, planName: "night", billing: { started: ["night"] } });
     await call("PATCH", "/api/v1/merchant/resource-groups/rhythm-zone", OWNER, { shopId: "shop", enabled: false });
@@ -135,7 +143,9 @@ describe("one way to start a plan", () => {
     expect(await flag(rhythmBot)).toBe(true);
     expect((await bot.post("players/by-identity/session/start", alice)).body.error.code).toBe("RESOURCE_NOT_BILLED");
     // Its own plan bills even in a free group.
-    await call("PATCH", `/api/v1/merchant/machines/${bot.id}`, OWNER, { shopId: "shop", pricingConfigOverrideId: "night" });
+    await call("PATCH", `/api/v1/merchant/bots/${bot.id}`, OWNER, {
+      config: { ...bot.config, entryPricing: { mode: "plan", targetId: "night" } },
+    });
     expect(await flag(bot)).toBe(true);
   });
 

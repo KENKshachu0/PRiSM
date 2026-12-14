@@ -4,6 +4,7 @@
 import {
   botCommandDisplayLabel,
   resolveBotCommand,
+  resolveBotV2ChatPolicy,
   type BotCommandAliasMap,
   type BotMessage,
   type BotReplyAction,
@@ -11,9 +12,9 @@ import {
 } from "@prism/core";
 import type { Env, TenantShop } from "../../bindings.js";
 import type { ChatIdentity } from "../../durable-objects/shop-hub-bot.js";
-import { commitConfig, configEffect, readConfigRow } from "../../events/config-events.js";
 import { logger } from "../../log.js";
 import { dispatchBotCommand } from "../bot-channel.js";
+import { listShopBotChats, upsertShopBotChatRemark } from "../bot-chats.js";
 import {
   botCommands,
   botStaffId,
@@ -27,7 +28,7 @@ import {
   type QqRichMessageInput,
   type QqSendMessageInput,
 } from "./client.js";
-import { syncQqBotPanelsForShop } from "./panels.js";
+import { resolveQqGroupPanelRouting, syncQqBotPanelsForShop } from "./panels.js";
 import {
   applyQqSceneButtonConfig,
   buildQqEntityButtons,
@@ -42,10 +43,8 @@ import {
   shortQqOpenIdLabel,
 } from "./render.js";
 import {
-  mergeQqKnownGroups,
   readQqBotGroupsState,
   type LoadedQqOfficialBot,
-  type QqObservedGroup,
 } from "./store.js";
 
 const log = logger("qq-bot");
@@ -150,57 +149,6 @@ export function parseQqCommandText(
   return { name: commandName, args, ...(target ? { target } : {}) };
 }
 
-/** Update merchant-configured group remark name via `commitConfig` so config changes remain event-audited. */
-async function commitQqGroupRemarkName(input: {
-  env: Env;
-  loaded: LoadedQqOfficialBot;
-  staffId: string;
-  groupOpenId: string;
-  nextName: string;
-}): Promise<Array<{ groupOpenId: string; name?: string; showAdminCommands: boolean }>> {
-  const { env, loaded, staffId, groupOpenId, nextName } = input;
-  const key = { device_id: loaded.bot.id, capability: "bot" };
-  const before = await readConfigRow(env.DB, loaded.shopId, "capability", key);
-  if (!before) return loaded.qqOfficial.knownGroups ?? [];
-
-  let rawConfig: Record<string, unknown>;
-  try {
-    rawConfig = JSON.parse(String(before.config_json ?? "{}")) as Record<string, unknown>;
-  } catch {
-    return loaded.qqOfficial.knownGroups ?? [];
-  }
-  const qqRaw =
-    rawConfig.qqOfficial && typeof rawConfig.qqOfficial === "object" && !Array.isArray(rawConfig.qqOfficial)
-      ? (rawConfig.qqOfficial as Record<string, unknown>)
-      : null;
-  if (!qqRaw) return loaded.qqOfficial.knownGroups ?? [];
-
-  const existing = loaded.qqOfficial.knownGroups ?? [];
-  const prev = existing.find((g) => g.groupOpenId === groupOpenId);
-  const rest = existing.filter((g) => g.groupOpenId !== groupOpenId);
-  const nextGroups = [
-    { groupOpenId, name: nextName, showAdminCommands: prev?.showAdminCommands ?? false },
-    ...rest,
-  ].slice(0, 100);
-
-  const nextConfig = { ...rawConfig, qqOfficial: { ...qqRaw, knownGroups: nextGroups } };
-  const after = { ...before, config_json: JSON.stringify(nextConfig), updated_at: new Date().toISOString() };
-  const effect = configEffect("capability", key, loaded.bot.name, before, after);
-  if (effect) {
-    await commitConfig({
-      db: env.DB,
-      env,
-      shopId: loaded.shopId,
-      editor: { staffId },
-      event: "resource.updated",
-      name: loaded.bot.name,
-      resourceId: loaded.bot.id,
-      effects: [effect],
-    });
-  }
-  return nextGroups;
-}
-
 async function handleGroupNameCommand(input: {
   env: Env;
   loaded: LoadedQqOfficialBot;
@@ -213,28 +161,41 @@ async function handleGroupNameCommand(input: {
   staffCommandsEnabled: boolean;
   groupOpenId: string;
   groupName?: string;
-  observedGroups: readonly QqObservedGroup[];
+  fetchedName?: string;
   defer: (promise: Promise<unknown>) => void;
 }): Promise<{ says: QqSayItem[]; outcome: BotCommandOutcome }> {
-  const { env, loaded, client, shop, from, parsed, isPrivate, isStaffUser, staffCommandsEnabled, groupOpenId, groupName, observedGroups, defer } = input;
+  const { env, loaded, client, shop, from, parsed, isPrivate, isStaffUser, staffCommandsEnabled, groupOpenId, groupName, fetchedName, defer } = input;
   if (!staffCommandsEnabled) return { says: [{ message: [{ text: "员工命令未启用" }] }], outcome: { status: "refused", code: "BOT_STAFF_COMMANDS_OFF" } };
   if (!isStaffUser) return { says: [{ message: [{ text: "权限不足" }] }], outcome: { status: "refused", code: "FORBIDDEN" } };
   if (isPrivate || !groupOpenId) return { says: [{ message: [{ text: "该命令仅支持在 QQ 群内使用。" }] }], outcome: { status: "refused", code: "QQ_GROUP_ONLY" } };
+
+  if (fetchedName) {
+    return {
+      says: [{ message: [{ text: `当前群已自动获取群名「${fetchedName}」，无需手动设置备注。\n群地址：qqbot:${groupOpenId}` }] }],
+      outcome: { status: "answered" },
+    };
+  }
 
   const nextName = parsed.args.join(" ").trim().slice(0, 64);
   if (!nextName) {
     const currentName = groupName || "未设置";
     return {
-      says: [{ message: [{ text: `当前群备注：${currentName}\n群地址：qqbot:${groupOpenId}\n发送 /${botCommandDisplayLabel("group.name", loaded.bot.config.commandAliases)} <群备注名> 即可修改。` }] }],
+      says: [{ message: [{ text: `当前群备注：${currentName}\n群地址：qqbot:${groupOpenId}\n发送 /${botCommandDisplayLabel("group.name", loaded.bot.config.commands.aliases)} <群备注名> 即可修改。` }] }],
       outcome: { status: "answered" },
     };
   }
 
   const staffId = (await botStaffId({ env, shop, from })) ?? `bot:${loaded.bot.id}`;
-  const updatedConfigGroups = await commitQqGroupRemarkName({ env, loaded, staffId, groupOpenId, nextName });
-  const updatedMerged = mergeQqKnownGroups(updatedConfigGroups, observedGroups);
+  await upsertShopBotChatRemark({
+    db: env.DB,
+    env,
+    shopId: loaded.shopId,
+    editor: { staffId },
+    channel: `${QQ_BOT_PROVIDER}:${groupOpenId}`,
+    name: nextName,
+  });
   defer(
-    syncQqBotPanelsForShop(env, loaded, client, { scopes: ["group"], knownGroupsOverride: updatedMerged }).catch((error) =>
+    syncQqBotPanelsForShop(env, loaded, client, { scopes: ["group"] }).catch((error) =>
       log.warn("failed to auto-sync group panels after /group.name", { event: "qq_bot_group_panel_autosync_failed", groupOpenId, error }),
     ),
   );
@@ -298,15 +259,20 @@ async function deliverQqCommandSays(input: {
   const { env, loaded, client, shop, commandName, outcomeCode, says, channel, isPrivate, isStaffUser, isAdminGroup, userOpenId, groupOpenId, msgId, eventId, nextSeq } = input;
   const useRich = loaded.qqOfficial.richMessages !== false;
   const nameDisplayMode = loaded.qqOfficial.nameDisplayMode ?? "group_card";
-  const readonly = loaded.bot.config.playerCommands === "readonly";
+  const policy = resolveBotV2ChatPolicy(loaded.bot.config, channel, QQ_BOT_PROVIDER);
+  const readonly = policy.playerCommands === "readonly";
+  const aliases = loaded.bot.config.commands.aliases;
+  const currentCommandId = resolveBotCommand(commandName, aliases)?.id;
+  const includePlayerId = isStaffUser || isAdminGroup;
   const defaultQuickKeyboard = useRich
     ? buildQqQuickActionsKeyboard({
         quickActions: loaded.qqOfficial.quickActions,
         isPrivate,
-        playerCommands: loaded.bot.config.playerCommands,
+        playerCommands: policy.playerCommands,
         isStaff: isStaffUser,
         isAdminGroup,
-        commandAliases: loaded.bot.config.commandAliases,
+        commandAliases: aliases,
+        currentCommandId,
       })
     : undefined;
 
@@ -316,7 +282,7 @@ async function deliverQqCommandSays(input: {
     const renderGroupOpenId = targetDest
       ? (targetDest.kind === "group" ? targetDest.openId : undefined)
       : (!isPrivate ? groupOpenId : undefined);
-    const text = renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId }).trim();
+    const text = renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId, includePlayerId }).trim();
     const images = extractQqBotImages(say.message);
     const isLastSay = i === says.length - 1;
     const sameChannel = !say.to || say.to === channel;
@@ -328,7 +294,7 @@ async function deliverQqCommandSays(input: {
       ? buildQqStaffPlayerRows(say.staffPlayer, {
           shopCode: shop.public_id,
           appOrigin: env.APP_ORIGIN,
-          commandAliases: loaded.bot.config.commandAliases,
+          commandAliases: aliases,
           mode: "reply",
         })
       : [];
@@ -340,10 +306,11 @@ async function deliverQqCommandSays(input: {
         ? buildQqQuickActionsKeyboard({
             quickActions: loaded.qqOfficial.quickActions,
             isPrivate,
-            playerCommands: loaded.bot.config.playerCommands,
+            playerCommands: policy.playerCommands,
             isStaff: isStaffUser,
             isAdminGroup,
-            commandAliases: loaded.bot.config.commandAliases,
+            commandAliases: aliases,
+            currentCommandId,
             prefixRows,
           })
         : isLastSay
@@ -352,16 +319,16 @@ async function deliverQqCommandSays(input: {
 
     const keyboard = !useRich || !sameChannel
       ? undefined
-      : applyQqSceneButtonConfig(baseKeyboard, say.buttonConfig, say.buttonContext);
+      : applyQqSceneButtonConfig(baseKeyboard, say.buttonConfig, say.buttonContext, aliases);
 
     if (text) {
       try {
         if (useRich) {
           const renderedSayMarkdown = say.markdown
-            ? renderQqBotMessage(say.markdown, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true }).trim()
+            ? renderQqBotMessage(say.markdown, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true, includePlayerId }).trim()
             : "";
           const baseMarkdown = renderedSayMarkdown || formatQqMarkdownReply(
-            renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true }).trim() || text,
+            renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true, includePlayerId }).trim() || text,
             { shopName: shop.name, commandName },
           );
           const hasStaffContext = !say.customMarkdown && isStaffUser && (
@@ -381,7 +348,7 @@ async function deliverQqCommandSays(input: {
                 shopCode: shop.public_id,
                 appOrigin: env.APP_ORIGIN,
                 isPrivate,
-                commandAliases: loaded.bot.config.commandAliases,
+                commandAliases: aliases,
                 staffPlayer: say.staffPlayer,
                 staffPlayers: say.staffPlayers,
                 staffListHint: say.staffListHint,
@@ -394,7 +361,7 @@ async function deliverQqCommandSays(input: {
                 isPrivate,
                 readonly,
                 outcomeCode,
-                commandAliases: loaded.bot.config.commandAliases,
+                commandAliases: aliases,
               });
           const richInput: QqRichMessageInput = {
             text,
@@ -452,9 +419,18 @@ export async function executeQqCommandAndReply(input: {
 }): Promise<void> {
   const { env, loaded, client, parsed, isPrivate, userOpenId, groupOpenId, authorNickname, authorGroupCard, msgId, eventId } = input;
   const observedGroups = !isPrivate ? await readQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id) : [];
-  const mergedGroups = !isPrivate ? mergeQqKnownGroups(loaded.qqOfficial.knownGroups, observedGroups) : [];
-  const currentGroup = !isPrivate ? mergedGroups.find((g) => g.groupOpenId === groupOpenId) : undefined;
-  const groupName = currentGroup?.name?.trim() || undefined;
+  const currentObserved = !isPrivate ? observedGroups.find((g) => g.groupOpenId === groupOpenId) : undefined;
+  const chatDirectory = !isPrivate ? await listShopBotChats(env.DB, loaded.shopId, { botId: loaded.bot.id }).catch(() => null) : null;
+  const directoryGroup = !isPrivate
+    ? chatDirectory?.chats.find((chat) => chat.channel === `${QQ_BOT_PROVIDER}:${groupOpenId}`)
+    : undefined;
+  const groupName =
+    directoryGroup && directoryGroup.displayName !== directoryGroup.channel
+      ? directoryGroup.displayName
+      : currentObserved?.fetchedName?.trim() || undefined;
+  const isAdminGroup =
+    !isPrivate &&
+    resolveQqGroupPanelRouting(loaded.bot.config, observedGroups.map((g) => g.groupOpenId)).roleForGroup(groupOpenId) === "admin";
 
   const authorFallbackName = authorNickname || authorGroupCard;
   const from: ChatIdentity = {
@@ -499,7 +475,7 @@ export async function executeQqCommandAndReply(input: {
             says: [{
               message: [{ text: msgText }],
               markdown: [{
-                text: `### 💡 请前往店铺群或网页操作 · ${shop.name}\n> ${msgText}${webUrl ? `\n\n***\n> 🌐 [打开店铺网页自助办理](${webUrl})` : ""}`,
+                text: `### 💡 请前往店铺群或网页操作\n${msgText}${webUrl ? `\n\n🌐 [打开店铺网页自助办理](${webUrl})` : ""}`,
               }],
               ...(webUrl ? { actions: [{ id: "c2c_web_go", label: "打开店铺网页", url: webUrl, style: "primary" as const }] } : {}),
             }],
@@ -519,7 +495,7 @@ export async function executeQqCommandAndReply(input: {
             staffCommandsEnabled: view.settings.staffCommands,
             groupOpenId,
             groupName,
-            observedGroups,
+            fetchedName: currentObserved?.fetchedName?.trim() || directoryGroup?.fetchedName?.trim() || undefined,
             defer,
           });
         }
@@ -546,7 +522,7 @@ export async function executeQqCommandAndReply(input: {
           channel,
           isPrivate,
           isStaffUser: isStaff,
-          isAdminGroup: Boolean(currentGroup?.showAdminCommands),
+          isAdminGroup,
           userOpenId,
           groupOpenId,
           msgId,

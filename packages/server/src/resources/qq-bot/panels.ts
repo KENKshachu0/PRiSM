@@ -4,11 +4,18 @@
 import {
   BOT_COMMAND_CATALOG,
   botCommandDisplayLabel,
+  listBotV2QqGroupOpenIds,
+  resolveBotV2ChatPolicy,
+  type BotCommandAccess,
   type BotCommandAliasMap,
   type BotCommandCatalogEntry,
+  type BotCommandId,
+  type BotConfigV2,
+  type BotReplyGroupRole,
 } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import { botConfigView } from "../bot.js";
+import { listShopBotChats } from "../bot-chats.js";
 import {
   QQ_BOT_PROVIDER,
   type QqBotOpenApiClient,
@@ -19,16 +26,15 @@ import {
 } from "./client.js";
 import { isHttpsUrl } from "./render.js";
 import {
-  mergeQqKnownGroups,
   readQqBotGroupsState,
   type LoadedQqOfficialBot,
-  type QqMergedKnownGroup,
 } from "./store.js";
 
 export type QqPanelTier =
   | "group_uninitialized"
   | "group_player"
   | "group_admin"
+  | "group_disabled"
   | "c2c_unbound"
   | "c2c_player"
   | "c2c_staff";
@@ -43,11 +49,39 @@ export type QqPanelSyncEntry = {
 };
 
 export const PRISM_QQ_PANEL_REMARK = "PRiSM 指令面板";
+export const PRISM_QQ_CUSTOM_GROUP_PANEL_PREFIX = "PRiSM 自定义面板:";
+
+export type QqCustomGroupPanelSpec = {
+  key: string;
+  role: "player" | "admin";
+  playerCommands: "all" | "readonly";
+  disabledCommands: readonly BotCommandId[];
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
+  groupOpenIds: readonly string[];
+};
+
+function customPanelSignatureKey(
+  role: "player" | "admin",
+  playerCommands: "all" | "readonly",
+  disabledCommands: readonly string[],
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>,
+): string {
+  const input = commandAccess
+    ? `${role}:${BOT_COMMAND_CATALOG.map((e) => `${e.id}:${commandAccess[e.id] ?? "all"}`).join(",")}`
+    : `${role}:${playerCommands}:${[...new Set(disabledCommands)].sort().join(",")}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `pr-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
 
 export const PRISM_QQ_PANEL_REMARKS: Record<QqPanelTier, string> = {
   group_uninitialized: "PRiSM 群聊指令（待初始化）",
   group_player: "PRiSM 群聊指令（玩家）",
   group_admin: "PRiSM 群聊指令（含管理）",
+  group_disabled: "PRiSM 群聊停用面板",
   c2c_unbound: "PRiSM 私聊指令（未绑定）",
   c2c_player: "PRiSM 私聊指令（玩家）",
   c2c_staff: "PRiSM 私聊指令（店员）",
@@ -128,12 +162,55 @@ export function botCommandPanelDesc(entry: BotCommandCatalogEntry): string {
  * Build PRiSM command panel items (<= 20 items) for a target audience.
  * Never sets `only_admin` on QQ panel items; authorization is enforced by PRiSM backend.
  */
+export type QqGroupPanelRouting = {
+  defaultRole: BotReplyGroupRole;
+  roleForGroup: (groupOpenId: string) => BotReplyGroupRole;
+  playerGroupOpenIds: string[];
+  adminGroupOpenIds: string[];
+  disabledGroupOpenIds: string[];
+};
+
+/**
+ * Derive QQ Official Bot group panel tiers from `BotConfigV2.access`.
+ */
+export function resolveQqGroupPanelRouting(
+  config: BotConfigV2,
+  allQqGroupOpenIds: readonly string[],
+): QqGroupPanelRouting {
+  const defaultRole: BotReplyGroupRole = config.access.defaultRole;
+
+  const roleForGroup = (groupOpenId: string): BotReplyGroupRole =>
+    resolveBotV2ChatPolicy(config, `${QQ_BOT_PROVIDER}:${groupOpenId.trim()}`, QQ_BOT_PROVIDER).role;
+
+  const allIds = uniqueOpenIds([...allQqGroupOpenIds, ...listBotV2QqGroupOpenIds(config)]);
+  const playerGroupOpenIds: string[] = [];
+  const adminGroupOpenIds: string[] = [];
+  const disabledGroupOpenIds: string[] = [];
+
+  for (const openId of allIds) {
+    const role = roleForGroup(openId);
+    if (role === "admin") adminGroupOpenIds.push(openId);
+    else if (role === "disabled") disabledGroupOpenIds.push(openId);
+    else playerGroupOpenIds.push(openId);
+  }
+
+  return {
+    defaultRole,
+    roleForGroup,
+    playerGroupOpenIds,
+    adminGroupOpenIds,
+    disabledGroupOpenIds,
+  };
+}
+
 export function buildPrismQqPanelItems(
   options: {
-    audience?: "group_init" | "unbound" | "c2c_player" | "player" | "admin";
+    audience?: "group_init" | "unbound" | "c2c_player" | "player" | "admin" | "disabled";
     includeBind?: boolean;
     playerCommands?: "all" | "readonly";
+    disabledCommands?: ReadonlySet<BotCommandId>;
     powerOffStaffOnly?: boolean;
+    commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
     commandAliases?: BotCommandAliasMap | null;
     linkItem?: { name: string; desc: string; url: string } | null;
   } = {},
@@ -141,12 +218,26 @@ export function buildPrismQqPanelItems(
   const audience = options.audience ?? "player";
   const includeBind = options.includeBind ?? true;
   const readonly = options.playerCommands === "readonly";
+  const disabledSet = options.disabledCommands;
   const offStaffOnly = readonly || !!options.powerOffStaffOnly;
+  const accessMap = options.commandAccess;
   const hasLink = !!options.linkItem && isHttpsUrl(options.linkItem.url);
+  if (audience === "disabled" && hasLink && options.linkItem) {
+    return [
+      {
+        type: "link",
+        name: options.linkItem.name.slice(0, 14),
+        desc: options.linkItem.desc.slice(0, 30),
+        link: options.linkItem.url.trim(),
+      },
+    ];
+  }
   const maxCmdItems = hasLink ? 19 : 20;
 
   let entries = [...BOT_COMMAND_CATALOG];
-  if (audience === "group_init") {
+  if (audience === "disabled") {
+    entries = entries.filter((entry) => entry.id === "list");
+  } else if (audience === "group_init") {
     entries = entries.filter((entry) => entry.id === "group.name");
   } else if (audience === "unbound") {
     entries = entries.filter((entry) => C2C_UNBOUND_PANEL_COMMAND_IDS.has(entry.id));
@@ -156,6 +247,8 @@ export function buildPrismQqPanelItems(
     entries = entries.filter((entry) => {
       if (!entry.playerMenu) return false;
       if (!includeBind && entry.id === "bind") return false;
+      if (accessMap) return accessMap[entry.id] === "all";
+      if (disabledSet?.has(entry.id)) return false;
       if (readonly && entry.requiresEffect) return false;
       if (offStaffOnly && entry.powerOff) return false;
       return true;
@@ -163,7 +256,12 @@ export function buildPrismQqPanelItems(
   } else {
     const byId = new Map(entries.map((entry) => [entry.id as string, entry]));
     entries = ADMIN_PANEL_PRIORITY_ORDER
-      .filter((id) => includeBind || id !== "bind")
+      .filter((id) => {
+        if (!includeBind && id === "bind") return false;
+        const cmdId = id as BotCommandId;
+        if (accessMap) return accessMap[cmdId] !== "disabled";
+        return !disabledSet?.has(cmdId);
+      })
       .map((id) => byId.get(id))
       .filter((entry): entry is (typeof BOT_COMMAND_CATALOG)[number] => !!entry);
   }
@@ -293,8 +391,14 @@ export async function syncQqBotCommandPanels(
     powerOffStaffOnly?: boolean;
     commandAliases?: BotCommandAliasMap | null;
     scopes?: readonly QqPanelScope[];
+    defaultGroupRole?: BotReplyGroupRole;
+    defaultGroupPlayerCommands?: "all" | "readonly";
+    defaultGroupDisabledCommands?: ReadonlySet<BotCommandId>;
+    defaultGroupCommandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
     playerGroupOpenIds?: readonly string[];
     adminGroupOpenIds?: readonly string[];
+    disabledGroupOpenIds?: readonly string[];
+    customGroupPanels?: readonly QqCustomGroupPanelSpec[];
     c2cPlayerOpenIds?: readonly string[];
     c2cStaffOpenIds?: readonly string[];
     shopWebUrl?: string | null;
@@ -315,48 +419,105 @@ export async function syncQqBotCommandPanels(
     const existing = await client.listCommandPanels(scope);
 
     if (scope === "group") {
-      const initPanel: QqPanelConfig = {
+      const requestedDefaultRole: BotReplyGroupRole = options.defaultGroupRole ?? "player";
+      const effectiveDefaultRole: BotReplyGroupRole =
+        requestedDefaultRole === "admin" && !staffEnabled ? "player" : requestedDefaultRole;
+
+      const defaultAudience =
+        effectiveDefaultRole === "admin"
+          ? "admin"
+          : effectiveDefaultRole === "disabled"
+            ? "disabled"
+            : "player";
+      const defaultTier: QqPanelTier =
+        effectiveDefaultRole === "admin"
+          ? "group_admin"
+          : effectiveDefaultRole === "disabled"
+            ? "group_disabled"
+            : "group_player";
+      const defaultPanel: QqPanelConfig = {
         items: buildPrismQqPanelItems({
-          audience: "group_init",
+          audience: defaultAudience,
+          includeBind: true,
+          playerCommands: options.defaultGroupPlayerCommands ?? options.playerCommands,
+          disabledCommands: options.defaultGroupDisabledCommands,
+          powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAccess: options.defaultGroupCommandAccess,
           commandAliases: options.commandAliases,
+          linkItem: effectiveDefaultRole === "admin" ? merchantLink : shopLink,
         }),
-        remark: PRISM_QQ_PANEL_REMARKS.group_uninitialized,
+        remark: PRISM_QQ_PANEL_REMARKS[defaultTier],
       };
       const globalTarget =
         existing.find(
           (record) =>
             record.target_type === "all" &&
-            (record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_uninitialized ||
-              record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_player ||
+            (record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_player ||
+              record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_admin ||
+              record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_disabled ||
+              record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_uninitialized ||
               record.panel?.remark === PRISM_QQ_PANEL_REMARK),
         ) ?? existing.find((record) => record.target_type === "all");
 
       if (globalTarget?.panel_id) {
-        await client.updateCommandPanel(globalTarget.panel_id, initPanel);
+        await client.updateCommandPanel(globalTarget.panel_id, defaultPanel);
         results.push({
           scope: "group",
           targetType: "all",
-          tier: "group_uninitialized",
+          tier: defaultTier,
           panelId: globalTarget.panel_id,
           action: "updated",
         });
       } else {
-        const created = await client.createCommandPanel({ scope: "group", target_type: "all", panel: initPanel });
+        const created = await client.createCommandPanel({ scope: "group", target_type: "all", panel: defaultPanel });
         results.push({
           scope: "group",
           targetType: "all",
-          tier: "group_uninitialized",
+          tier: defaultTier,
           panelId: created.panel_id,
           action: "created",
         });
       }
 
-      const adminGroupIds = staffEnabled ? uniqueOpenIds(options.adminGroupOpenIds) : [];
+      const disabledGroupIds = uniqueOpenIds(options.disabledGroupOpenIds);
+      const disabledGroupSet = new Set(disabledGroupIds);
+      const customGroupSet = new Set<string>();
+      const customPanelSpecs: Array<{
+        remark: string;
+        role: "player" | "admin";
+        playerCommands: "all" | "readonly";
+        disabledCommands: BotCommandId[];
+        commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
+        groupOpenIds: string[];
+      }> = [];
+      for (const spec of options.customGroupPanels ?? []) {
+        const filteredIds = uniqueOpenIds(spec.groupOpenIds).filter(
+          (id) => !disabledGroupSet.has(id) && !customGroupSet.has(id),
+        );
+        if (!filteredIds.length) continue;
+        for (const id of filteredIds) customGroupSet.add(id);
+        const effRole: "player" | "admin" = spec.role === "admin" && !staffEnabled ? "player" : spec.role;
+        customPanelSpecs.push({
+          remark: `${PRISM_QQ_CUSTOM_GROUP_PANEL_PREFIX}${spec.key}`,
+          role: effRole,
+          playerCommands: spec.playerCommands,
+          disabledCommands: [...new Set(spec.disabledCommands)],
+          ...(spec.commandAccess ? { commandAccess: spec.commandAccess } : {}),
+          groupOpenIds: filteredIds,
+        });
+      }
+      const adminGroupIds = staffEnabled
+        ? uniqueOpenIds(options.adminGroupOpenIds).filter(
+            (id) => !disabledGroupSet.has(id) && !customGroupSet.has(id),
+          )
+        : [];
       const adminGroupSet = new Set(adminGroupIds);
       const rawPlayerGroupIds = staffEnabled
         ? (options.playerGroupOpenIds ?? [])
         : [...(options.playerGroupOpenIds ?? []), ...(options.adminGroupOpenIds ?? [])];
-      const playerGroupIds = uniqueOpenIds(rawPlayerGroupIds).filter((id) => !adminGroupSet.has(id));
+      const playerGroupIds = uniqueOpenIds(rawPlayerGroupIds).filter(
+        (id) => !adminGroupSet.has(id) && !disabledGroupSet.has(id) && !customGroupSet.has(id),
+      );
 
       const playerGroupEntry = await syncSpecificQqPanel(client, existing, {
         scope: "group",
@@ -366,11 +527,13 @@ export async function syncQqBotCommandPanels(
           audience: "player",
           includeBind: true,
           playerCommands: options.playerCommands,
+          disabledCommands: options.defaultGroupDisabledCommands,
           powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAccess: options.defaultGroupCommandAccess,
           commandAliases: options.commandAliases,
           linkItem: shopLink,
         }),
-        targetIds: playerGroupIds,
+        targetIds: effectiveDefaultRole === "player" ? [] : playerGroupIds,
       });
       if (playerGroupEntry) results.push(playerGroupEntry);
 
@@ -382,13 +545,66 @@ export async function syncQqBotCommandPanels(
           audience: "admin",
           includeBind: true,
           playerCommands: options.playerCommands,
+          disabledCommands: options.defaultGroupDisabledCommands,
           powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAccess: options.defaultGroupCommandAccess,
           commandAliases: options.commandAliases,
           linkItem: merchantLink,
         }),
-        targetIds: adminGroupIds,
+        targetIds: effectiveDefaultRole === "admin" ? [] : adminGroupIds,
       });
       if (adminGroupEntry) results.push(adminGroupEntry);
+
+      const disabledGroupEntry = await syncSpecificQqPanel(client, existing, {
+        scope: "group",
+        tier: "group_disabled",
+        remark: PRISM_QQ_PANEL_REMARKS.group_disabled,
+        items: buildPrismQqPanelItems({
+          audience: "disabled",
+          commandAliases: options.commandAliases,
+          linkItem: shopLink,
+        }),
+        targetIds: effectiveDefaultRole === "disabled" ? [] : disabledGroupIds,
+      });
+      if (disabledGroupEntry) results.push(disabledGroupEntry);
+
+      const activeCustomRemarks = new Set<string>();
+      for (const spec of customPanelSpecs) {
+        activeCustomRemarks.add(spec.remark);
+        const customEntry = await syncSpecificQqPanel(client, existing, {
+          scope: "group",
+          tier: spec.role === "admin" ? "group_admin" : "group_player",
+          remark: spec.remark,
+          items: buildPrismQqPanelItems({
+            audience: spec.role,
+            includeBind: true,
+            playerCommands: spec.playerCommands,
+            disabledCommands: new Set(spec.disabledCommands),
+            powerOffStaffOnly: options.powerOffStaffOnly,
+            commandAccess: spec.commandAccess,
+            commandAliases: options.commandAliases,
+            linkItem: spec.role === "admin" ? merchantLink : shopLink,
+          }),
+          targetIds: spec.groupOpenIds,
+        });
+        if (customEntry) results.push(customEntry);
+      }
+
+      for (const record of existing) {
+        if (record.target_type !== "specific" || !record.panel_id) continue;
+        const remark = record.panel?.remark;
+        if (!remark?.startsWith(PRISM_QQ_CUSTOM_GROUP_PANEL_PREFIX)) continue;
+        if (activeCustomRemarks.has(remark)) continue;
+        await client.deleteCommandPanel(record.panel_id);
+        results.push({
+          scope: "group",
+          targetType: "specific",
+          tier: "group_player",
+          panelId: record.panel_id,
+          action: "deleted",
+          targetCount: 0,
+        });
+      }
       continue;
     }
 
@@ -464,6 +680,7 @@ export async function syncQqBotCommandPanels(
           includeBind: false,
           playerCommands: options.playerCommands,
           powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAccess: options.defaultGroupCommandAccess,
           commandAliases: options.commandAliases,
           linkItem: merchantLink,
         }),
@@ -518,14 +735,13 @@ export async function syncQqBotPanelsForShop(
   client: QqBotOpenApiClient,
   options: {
     scopes?: readonly QqPanelScope[];
-    knownGroupsOverride?: readonly Pick<QqMergedKnownGroup, "groupOpenId" | "name" | "showAdminCommands">[];
     appOriginOverride?: string;
   } = {},
 ): Promise<QqPanelSyncEntry[]> {
   const scopes = options.scopes ?? (["c2c", "group"] as const);
   const needsC2c = scopes.includes("c2c");
   const needsGroup = scopes.includes("group");
-  const [view, boundPlayers, shopRow, observedGroups] = await Promise.all([
+  const [view, boundPlayers, shopRow, observedGroups, chatDirectory] = await Promise.all([
     needsC2c ? botConfigView(env.DB, loaded.shopId, loaded.bot) : Promise.resolve(null),
     needsC2c
       ? env.DB.prepare(
@@ -537,9 +753,12 @@ export async function syncQqBotPanelsForShop(
     env.DB.prepare("SELECT public_id FROM shops WHERE id=?")
       .bind(loaded.shopId)
       .first<{ public_id: string }>(),
-    needsGroup && !options.knownGroupsOverride
+    needsGroup
       ? readQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id)
       : Promise.resolve([]),
+    needsGroup
+      ? listShopBotChats(env.DB, loaded.shopId, { botId: loaded.bot.id }).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const c2cStaffOpenIds = view
@@ -550,10 +769,14 @@ export async function syncQqBotPanelsForShop(
     .map((row) => row.subject)
     .filter((subject) => !staffSet.has(subject));
 
-  const groups = options.knownGroupsOverride ?? mergeQqKnownGroups(loaded.qqOfficial.knownGroups, observedGroups);
-  const namedGroups = groups.filter((g) => !!g.name?.trim());
-  const adminGroupOpenIds = namedGroups.filter((g) => g.showAdminCommands).map((g) => g.groupOpenId);
-  const playerGroupOpenIds = namedGroups.filter((g) => !g.showAdminCommands).map((g) => g.groupOpenId);
+  const directoryQqIds = (chatDirectory?.chats ?? [])
+    .filter((chat) => chat.provider === QQ_BOT_PROVIDER && chat.kind === "group")
+    .map((chat) => chat.targetId);
+  const allQqGroupOpenIds = uniqueOpenIds([
+    ...observedGroups.map((g) => g.groupOpenId),
+    ...directoryQqIds,
+  ]);
+  const routing = resolveQqGroupPanelRouting(loaded.bot.config, allQqGroupOpenIds);
 
   const origin = (options.appOriginOverride ?? env.APP_ORIGIN ?? "").trim().replace(/\/+$/, "");
   const shopWebUrl = shopRow?.public_id && isHttpsUrl(origin)
@@ -563,14 +786,73 @@ export async function syncQqBotPanelsForShop(
     ? `${origin}/merchant/${encodeURIComponent(shopRow.public_id)}/players`
     : null;
 
+  const defaultPolicy = resolveBotV2ChatPolicy(loaded.bot.config, undefined);
+  const defaultPlayerCommands = defaultPolicy.playerCommands;
+  const defaultGroupDisabledCommands = defaultPolicy.disabledCommands.size
+    ? defaultPolicy.disabledCommands
+    : undefined;
+  const defaultGroupCommandAccess = defaultPolicy.commandAccess;
+
+  const staffEnabled = loaded.bot.config.access.staffCommands !== false;
+  const customMap = new Map<
+    string,
+    {
+      key: string;
+      role: "player" | "admin";
+      playerCommands: "all" | "readonly";
+      disabledCommands: BotCommandId[];
+      commandAccess: Record<BotCommandId, BotCommandAccess>;
+      groupOpenIds: string[];
+    }
+  >();
+  const customGroupOpenIdSet = new Set<string>();
+  const prefix = `${QQ_BOT_PROVIDER}:`;
+  const accessEqualsDefault = (policyAccess: Record<BotCommandId, BotCommandAccess>) =>
+    BOT_COMMAND_CATALOG.every((entry) => policyAccess[entry.id] === defaultGroupCommandAccess[entry.id]);
+
+  for (const channel of Object.keys(loaded.bot.config.access.chats)) {
+    if (!channel.startsWith(prefix) || channel.startsWith(`${prefix}private:`)) continue;
+    const groupOpenId = channel.slice(prefix.length).trim();
+    if (!groupOpenId) continue;
+    const policy = resolveBotV2ChatPolicy(loaded.bot.config, channel, QQ_BOT_PROVIDER);
+    if (policy.role === "disabled") continue;
+    if (accessEqualsDefault(policy.commandAccess)) continue;
+
+    const effectiveRole: "player" | "admin" = policy.role === "admin" && staffEnabled ? "admin" : "player";
+    const ruleCmdMode = policy.playerCommands;
+    const ruleDisabled = [...policy.disabledCommands].sort() as BotCommandId[];
+
+    customGroupOpenIdSet.add(groupOpenId);
+    const key = customPanelSignatureKey(effectiveRole, ruleCmdMode, ruleDisabled, policy.commandAccess);
+    const existingEntry = customMap.get(key);
+    if (existingEntry) {
+      existingEntry.groupOpenIds.push(groupOpenId);
+    } else {
+      customMap.set(key, {
+        key,
+        role: effectiveRole,
+        playerCommands: ruleCmdMode,
+        disabledCommands: ruleDisabled,
+        commandAccess: policy.commandAccess,
+        groupOpenIds: [groupOpenId],
+      });
+    }
+  }
+
   return syncQqBotCommandPanels(client, {
     scopes,
-    playerCommands: loaded.bot.config.playerCommands,
-    staffCommands: loaded.bot.config.staffCommands,
-    powerOffStaffOnly: loaded.bot.config.powerOffStaffOnly,
-    commandAliases: loaded.bot.config.commandAliases,
-    playerGroupOpenIds,
-    adminGroupOpenIds,
+    playerCommands: defaultPlayerCommands,
+    defaultGroupPlayerCommands: defaultPlayerCommands,
+    defaultGroupDisabledCommands,
+    defaultGroupCommandAccess,
+    staffCommands: loaded.bot.config.access.staffCommands,
+    powerOffStaffOnly: defaultGroupCommandAccess.off === "staff",
+    commandAliases: loaded.bot.config.commands.aliases,
+    defaultGroupRole: routing.defaultRole,
+    playerGroupOpenIds: routing.playerGroupOpenIds.filter((id) => !customGroupOpenIdSet.has(id)),
+    adminGroupOpenIds: routing.adminGroupOpenIds.filter((id) => !customGroupOpenIdSet.has(id)),
+    disabledGroupOpenIds: routing.disabledGroupOpenIds,
+    customGroupPanels: [...customMap.values()],
     c2cPlayerOpenIds,
     c2cStaffOpenIds,
     shopWebUrl,

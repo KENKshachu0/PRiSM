@@ -2,7 +2,13 @@
  * Proactive announcement, idle reminder, and maintenance notice delivery for QQ Official Bots.
  * Shares privacy checks (`isPrivacyActiveForAnnouncement`) and template rendering with `ShopHub`.
  */
-import { announcementDeliveries, maskBotMessagePlayers, type BotMessage, type BotSceneButtonConfig } from "@prism/core";
+import {
+  maskBotMessagePlayers,
+  resolveBotV2AnnouncementDeliveries,
+  resolveBotV2ChatPolicy,
+  type BotMessage,
+  type BotSceneButtonConfig,
+} from "@prism/core";
 import type { Env } from "../../bindings.js";
 import type { MaintenanceNotice } from "../../deployment-gate.js";
 import { logger } from "../../log.js";
@@ -18,6 +24,7 @@ import {
   type IdleNotice,
 } from "../shop-events.js";
 import { QQ_BOT_PROVIDER, QqBotOpenApiClient, parseQqDestination, type QqFetchFn } from "./client.js";
+import { resolveQqGroupPanelRouting } from "./panels.js";
 import {
   applyQqSceneButtonConfig,
   buildQqQuickActionsKeyboard,
@@ -56,24 +63,25 @@ async function deliverMessageToDestinations(options: {
   for (const destination of destinations) {
     const parsedDest = parseQqDestination(destination);
     if (!parsedDest) continue;
-    const renderOpts = {
-      nameDisplayMode: loaded.qqOfficial.nameDisplayMode,
-      groupOpenId: parsedDest.kind === "group" ? parsedDest.openId : undefined,
-    };
-    const content = renderQqBotMessage(message, renderOpts).trim();
-    if (!content) continue;
-    const mdContent = renderQqBotMessage(message, { ...renderOpts, markdown: true }).trim() || content;
     const isPrivate = parsedDest.kind === "private";
     const isStaffDest = isPrivate && Boolean(staffOpenIds?.has(parsedDest.openId));
     const isAdminGroup = parsedDest.kind === "group" && adminGroupIds.has(parsedDest.openId);
     const isStaffChannel = isStaffDest || isAdminGroup;
+    const renderOpts = {
+      nameDisplayMode: loaded.qqOfficial.nameDisplayMode,
+      groupOpenId: parsedDest.kind === "group" ? parsedDest.openId : undefined,
+      includePlayerId: isStaffChannel,
+    };
+    const content = renderQqBotMessage(message, renderOpts).trim();
+    if (!content) continue;
+    const mdContent = renderQqBotMessage(message, { ...renderOpts, markdown: true }).trim() || content;
     const activeStaffPlayer = isStaffChannel ? staffPlayer : undefined;
 
     const prefixRows = useRich && activeStaffPlayer && shopCode
       ? buildQqStaffPlayerRows(activeStaffPlayer, {
           shopCode,
           appOrigin: env.APP_ORIGIN,
-          commandAliases: loaded.bot.config.commandAliases,
+          commandAliases: loaded.bot.config.commands.aliases,
           mode: "broadcast",
           announcementKey,
         })
@@ -83,16 +91,16 @@ async function deliverMessageToDestinations(options: {
       ? buildQqQuickActionsKeyboard({
           quickActions: attachQuickActions ? loaded.qqOfficial.quickActions : [],
           isPrivate,
-          playerCommands: loaded.bot.config.playerCommands,
+          playerCommands: resolveBotV2ChatPolicy(loaded.bot.config, destination, QQ_BOT_PROVIDER).playerCommands,
           isStaff: isStaffDest,
           isAdminGroup,
-          commandAliases: loaded.bot.config.commandAliases,
+          commandAliases: loaded.bot.config.commands.aliases,
           ...(prefixRows && prefixRows.length > 0 ? { prefixRows } : {}),
         })
       : undefined;
 
     const keyboard = useRich
-      ? applyQqSceneButtonConfig(baseKeyboard, buttonConfig, buttonContext)
+      ? applyQqSceneButtonConfig(baseKeyboard, buttonConfig, buttonContext, loaded.bot.config.commands.aliases)
       : undefined;
 
     const markdown = customMarkdown
@@ -105,10 +113,10 @@ async function deliverMessageToDestinations(options: {
             shopCode,
             appOrigin: env.APP_ORIGIN,
             isPrivate,
-            commandAliases: loaded.bot.config.commandAliases,
+            commandAliases: loaded.bot.config.commands.aliases,
             ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
           })
-        : formatQqMarkdownReply(mdContent, { title: title ? (shopName ? `${title} · ${shopName}` : title) : undefined });
+        : formatQqMarkdownReply(mdContent, { title });
 
     try {
       if (useRich) {
@@ -139,9 +147,7 @@ async function botDeliveryContext(env: Env, shopId: string, loaded: LoadedQqOffi
     observed.filter((g) => g.rejectProactive).map((g) => g.groupOpenId),
   );
   const adminGroupIds = new Set(
-    (loaded.qqOfficial.knownGroups ?? [])
-      .filter((g) => g.showAdminCommands)
-      .map((g) => g.groupOpenId),
+    resolveQqGroupPanelRouting(loaded.bot.config, observed.map((g) => g.groupOpenId)).adminGroupOpenIds,
   );
   const useRich = loaded.qqOfficial.richMessages !== false;
   let staffOpenIds: Set<string> | null = null;
@@ -208,7 +214,7 @@ export async function deliverQqOfficialAnnouncements(
     if (sameBot && !announcement.botChannel) continue;
     const skip = sameBot ? announcement.botChannel : undefined;
 
-    const deliveries = announcementDeliveries(loaded.bot.config.announceGroups, {
+    const deliveries = resolveBotV2AnnouncementDeliveries(loaded.bot.config, {
       key: announcement.key,
       via: announcement.via ?? null,
     });
@@ -285,7 +291,7 @@ export async function deliverQqOfficialIdleReminders(
   if (!bots.length) return;
 
   for (const loaded of bots) {
-    const deliveries = announcementDeliveries(loaded.bot.config.announceGroups, {
+    const deliveries = resolveBotV2AnnouncementDeliveries(loaded.bot.config, {
       key: "idle.reminder",
       via: "system",
     });
@@ -341,7 +347,7 @@ export async function deliverQqOfficialMaintenance(
   if (!bots.length) return;
 
   for (const loaded of bots) {
-    const deliveries = announcementDeliveries(loaded.bot.config.announceGroups, {
+    const deliveries = resolveBotV2AnnouncementDeliveries(loaded.bot.config, {
       key: "platform.maintenance",
       via: "system",
     });

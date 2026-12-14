@@ -2,10 +2,12 @@
  * QQ Official Bot group & C2C lifecycle handlers (join/leave/reject/receive + welcome replies).
  * Observed runtime group state is stored in `device_state` (`bot/qq_groups`), never mutating config.
  */
+import { resolveBotV2ChatPolicy } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import { logger } from "../../log.js";
 import { readTenantShop } from "../../middleware/tenant.js";
-import type { QqBotOpenApiClient } from "./client.js";
+import { QQ_BOT_PROVIDER, type QqBotOpenApiClient } from "./client.js";
+import { recordObservedBotChat } from "../bot-chats.js";
 import { buildQqWelcomeReply } from "./render.js";
 import {
   claimQqWebhookEvent,
@@ -15,6 +17,7 @@ import {
 } from "./store.js";
 
 const log = logger("qq-bot");
+const infoBackfillAttempted = new Set<string>();
 
 export const QQ_GROUP_LIFECYCLE_EVENTS = new Set([
   "GROUP_ADD_ROBOT",
@@ -47,8 +50,12 @@ async function sendWelcomeReply(options: {
     shopCode: shopRow?.public_id,
     appOrigin: env.APP_ORIGIN,
     isPrivate,
-    playerCommands: loaded.bot.config.playerCommands,
-    commandAliases: loaded.bot.config.commandAliases,
+    playerCommands: resolveBotV2ChatPolicy(
+      loaded.bot.config,
+      isPrivate ? undefined : `${QQ_BOT_PROVIDER}:${targetOpenId}`,
+      QQ_BOT_PROVIDER,
+    ).playerCommands,
+    commandAliases: loaded.bot.config.commands.aliases,
     quickActions: loaded.qqOfficial.quickActions,
   });
   let seq = 1;
@@ -112,6 +119,11 @@ export async function handleQqGroupLifecycle(options: {
     }).catch((error) =>
       log.warn("failed to record known QQ group", { event: "qq_bot_known_group_failed", groupOpenId, error }),
     );
+    await recordObservedBotChat(env.DB, loaded.shopId, loaded.bot.id, {
+      channel: `qqbot:${groupOpenId}`,
+      ...(fetchedName ? { fetchedName } : {}),
+      rejectProactive: false,
+    });
     await sendWelcomeReply({ env, loaded, client, isPrivate: false, targetOpenId: groupOpenId, eventId });
     return;
   }
@@ -129,6 +141,10 @@ export async function handleQqGroupLifecycle(options: {
     if (exists) return groups.map((g) => (g.groupOpenId === groupOpenId ? { ...g, rejectProactive } : g));
     return [{ groupOpenId, joinedAt: nowIso, rejectProactive }, ...groups];
   }).catch(() => {});
+  await recordObservedBotChat(env.DB, loaded.shopId, loaded.bot.id, {
+    channel: `qqbot:${groupOpenId}`,
+    rejectProactive,
+  });
 }
 
 export async function handleQqC2cLifecycle(options: {
@@ -161,7 +177,7 @@ export async function handleQqC2cLifecycle(options: {
   }
 }
 
-/** Opportunistically record a group in `device_state` (`bot/qq_groups`) if unseen before. */
+/** Opportunistically record a group in `device_state` (`bot/qq_groups` + `bot/observed_chats`) if unseen or unnamed. */
 export async function recordObservedGroupIfMissing(
   env: Env,
   loaded: LoadedQqOfficialBot,
@@ -169,19 +185,41 @@ export async function recordObservedGroupIfMissing(
   groupOpenId: string,
 ): Promise<void> {
   const existing = await readQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id);
-  if (existing.some((g) => g.groupOpenId === groupOpenId)) return;
+  const existingGroup = existing.find((g) => g.groupOpenId === groupOpenId);
+  const attemptKey = `${loaded.bot.id}:${groupOpenId}`;
+  if (existingGroup && (existingGroup.fetchedName || infoBackfillAttempted.has(attemptKey))) {
+    await recordObservedBotChat(env.DB, loaded.shopId, loaded.bot.id, {
+      channel: `qqbot:${groupOpenId}`,
+      ...(existingGroup.fetchedName ? { fetchedName: existingGroup.fetchedName } : {}),
+      ...(existingGroup.rejectProactive !== undefined ? { rejectProactive: existingGroup.rejectProactive } : {}),
+    });
+    return;
+  }
+  if (infoBackfillAttempted.size > 2000) infoBackfillAttempted.clear();
+  infoBackfillAttempted.add(attemptKey);
   const groupInfo = await client.getGroupInfo(groupOpenId);
   const fetchedName = groupInfo?.group_name?.trim() || undefined;
-  await updateQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id, (groups) => {
-    if (groups.some((g) => g.groupOpenId === groupOpenId)) return groups;
-    return [
-      {
-        groupOpenId,
-        ...(fetchedName ? { fetchedName } : {}),
-        joinedAt: new Date().toISOString(),
-        rejectProactive: false,
-      },
-      ...groups,
-    ];
+  if (!existingGroup || fetchedName) {
+    await updateQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id, (groups) => {
+      const current = groups.find((g) => g.groupOpenId === groupOpenId);
+      if (current) {
+        if (!fetchedName || current.fetchedName) return groups;
+        return groups.map((g) => (g.groupOpenId === groupOpenId ? { ...g, fetchedName } : g));
+      }
+      return [
+        {
+          groupOpenId,
+          ...(fetchedName ? { fetchedName } : {}),
+          joinedAt: new Date().toISOString(),
+          rejectProactive: false,
+        },
+        ...groups,
+      ];
+    });
+  }
+  await recordObservedBotChat(env.DB, loaded.shopId, loaded.bot.id, {
+    channel: `qqbot:${groupOpenId}`,
+    ...(fetchedName ? { fetchedName } : {}),
+    ...(existingGroup?.rejectProactive !== undefined ? { rejectProactive: existingGroup.rejectProactive } : {}),
   });
 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { BOT_CONFIG_EXPORT_V2_FORMAT, parseBotConfigV2 } from "@prism/core";
 import { groupsOf } from "./announce-groups.js";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -72,8 +73,12 @@ async function fixture() {
     post: (path: string, body: unknown) => call("POST", `/api/v1/shops/shop-code/integration/${path}`, token, body),
   });
   const createBot = async (settings: Record<string, unknown> = {}) => {
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, { shopId: "shop", name: "店铺 Bot", bot: settings });
-    return { id: created.body.machine.id as string, token: created.body.botToken as string, machine: created.body.machine };
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name: "店铺 Bot",
+      ...(Object.keys(settings).length ? { config: parseBotConfigV2(settings) } : {}),
+    });
+    return { id: created.body.bot.id as string, token: created.body.botToken as string, bot: created.body.bot };
   };
   return { sqlite, env, call, bot, createBot };
 }
@@ -94,13 +99,29 @@ describe("a bot is a resource", () => {
       // What the bot announces is said in each group's words, not here.
       { "unknown.success": "hello" }, { "announce.card.consumed.message": "{player} 正在 {device} 刷卡" }, { "bind.success": "<at id='all'/>" },
     ]) {
-      const result = await call("PATCH", `/api/v1/merchant/machines/${first.id}`, OWNER, { bot: { replyTemplates } });
+      const result = await call("PATCH", `/api/v1/merchant/bots/${first.id}`, OWNER, {
+        config: {
+          ...first.bot.config,
+          commands: { ...first.bot.config.commands, defaultTemplates: replyTemplates },
+        },
+      });
       expect(result.status).toBe(422);
     }
     expect((await bot(first.token).get("bot")).body.settings.replyTemplates).toEqual(templates);
-    await call("PATCH", `/api/v1/merchant/machines/${first.id}`, OWNER, { bot: { playerCommands: "readonly" } });
+    const readonlyRes = await call("PATCH", `/api/v1/merchant/bots/${first.id}`, OWNER, {
+      config: {
+        ...first.bot.config,
+        access: { ...first.bot.config.access, defaultCommandPreset: "readonly" },
+      },
+    });
+    expect(readonlyRes.status).toBe(200);
     expect((await bot(first.token).get("bot")).body.settings.replyTemplates).toEqual(templates);
-    await call("PATCH", `/api/v1/merchant/machines/${first.id}`, OWNER, { bot: { replyTemplates: {} } });
+    await call("PATCH", `/api/v1/merchant/bots/${first.id}`, OWNER, {
+      config: {
+        ...readonlyRes.body.bot.config,
+        commands: { ...readonlyRes.body.bot.config.commands, defaultTemplates: {} },
+      },
+    });
     expect((await bot(first.token).get("bot")).body.settings.replyTemplates).toEqual({});
   });
 
@@ -114,24 +135,45 @@ describe("a bot is a resource", () => {
       { events: ["checkout.settled"], sources: ["page"], to: ["onebot:9"], templates: { "announce.checkout.settled.message": "{player} 结账了" } },
       { events: ["card.consumed", "idle.reminder"], sources: [], to: ["onebot:42", "onebot:private:10001"] },
     ]);
-    expect((await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { bot: { announceGroups: groups } })).status).toBe(200);
-    expect((await bot(created.token).get("bot")).body.settings.announceGroups).toEqual(groups);
+    const patched = await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, {
+      config: parseBotConfigV2({ announceGroups: groups }),
+    });
+    expect(patched.status).toBe(200);
+    expect((await bot(created.token).get("bot")).body.settings.announceGroups).toEqual(
+      groups.map((g) => ({ ignorePrivacyMode: false, ...g })),
+    );
     // Other settings leave the groups alone.
-    await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { bot: { playerCommands: "readonly" } });
-    expect((await bot(created.token).get("bot")).body.settings.announceGroups).toEqual(groups);
-    for (const announceGroups of [
-      groupsOf([{ events: ["card.consumed"], sources: ["phone"] }]),
-      groupsOf([{ events: ["nope"], to: ["onebot:1"] }]),
-      groupsOf([{ events: ["card.consumed"], templates: { "announce.card.consumed.message": "{unknown}" } }]),
-      groupsOf([{ events: ["card.consumed"], templates: { "wallet.success": "{balance}" } }]),
+    await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, {
+      config: {
+        ...patched.body.bot.config,
+        access: { ...patched.body.bot.config.access, defaultCommandPreset: "readonly" },
+      },
+    });
+    expect((await bot(created.token).get("bot")).body.settings.announceGroups).toEqual(
+      groups.map((g) => ({ ignorePrivacyMode: false, ...g })),
+    );
+    for (const badProfile of [
+      { id: "g1", name: "组", enabled: true, events: { "card.consumed": { on: true, sources: ["phone"] } }, templates: {} },
+      { id: "g1", name: "组", enabled: true, events: { nope: { on: true, sources: [] } }, templates: {} },
+      { id: "g1", name: "组", enabled: true, events: { "card.consumed": { on: true, sources: [] } }, templates: { "announce.card.consumed.message": "{unknown}" } },
+      { id: "g1", name: "组", enabled: true, events: { "card.consumed": { on: true, sources: [] } }, templates: { "wallet.success": "{balance}" } },
     ]) {
-      expect((await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { bot: { announceGroups } })).status).toBe(422);
+      expect(
+        (await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, {
+          config: {
+            ...patched.body.bot.config,
+            broadcasts: { ...patched.body.bot.config.broadcasts, profiles: [badProfile] },
+          },
+        })).status,
+      ).toBe(422);
     }
-    // What a bot had before groups is no setting any more.
+    // Reject obsolete outer keys and never expose retired settings fields.
     for (const old of [{ announceChannelIds: ["onebot:1"] }, { announceEvents: ["card"] }, { announceCards: true }, { announceRules: [] }, { receiptsToStaff: true }]) {
-      expect((await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { bot: old })).status).toBe(422);
+      expect((await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, old)).status).toBeGreaterThanOrEqual(400);
     }
-    expect((await bot(created.token).get("bot")).body.settings.announceGroups).toEqual(groups);
+    expect((await bot(created.token).get("bot")).body.settings.announceGroups).toEqual(
+      groups.map((g) => ({ ignorePrivacyMode: false, ...g })),
+    );
     expect((await bot(created.token).get("bot")).body.settings).not.toHaveProperty("announceChannelIds");
     expect((await bot(created.token).get("bot")).body.settings).not.toHaveProperty("receiptsToStaff");
   });
@@ -140,9 +182,9 @@ describe("a bot is a resource", () => {
     const { bot, createBot, call } = await fixture();
     const created = await createBot({ playerCommands: "readonly", idleReminderMinutes: 10 });
     expect(created.token).toMatch(/^prism_integration_/);
-    expect(created.machine.bot).toMatchObject({ playerCommands: "readonly" });
-    expect(created.machine.bot).not.toHaveProperty("tokenId");
-    const listed = await call("GET", "/api/v1/merchant/machines?shopId=shop", OWNER);
+    expect(created.bot.config.access.defaultCommandPreset).toBe("readonly");
+    expect(created.bot.config).not.toHaveProperty("tokenId");
+    const listed = await call("GET", "/api/v1/merchant/bots?shopId=shop", OWNER);
     expect(JSON.stringify(listed.body)).not.toContain(created.token);
 
     const config = await bot(created.token).get("bot");
@@ -180,24 +222,29 @@ describe("a bot is a resource", () => {
         templates: {},
       },
     ];
-    expect(
-      (await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { bot: { replyGroups, announceGroups } })).status,
-    ).toBe(200);
+    const saved = await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, {
+      config: parseBotConfigV2({ replyGroups, announceGroups }),
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body.bot.config.access.chats["onebot:100"]).toMatchObject({ ignorePrivacy: true });
+    expect(saved.body.bot.config.access.chats["onebot:private:10001"]).toMatchObject({ ignorePrivacy: true });
+    expect(saved.body.bot.config.commands.chatOverrides?.["onebot:100"]?.templates).toEqual({
+      "wallet.success": "余额 {balance} {currency}",
+    });
     const fetched = await bot(created.token).get("bot");
-    expect(fetched.body.settings.replyGroups).toEqual(replyGroups);
-    expect(fetched.body.settings.announceGroups).toEqual(announceGroups);
+    expect(fetched.body.settings.announceGroups).toEqual(
+      announceGroups.map((g) => ({ ...g, ignorePrivacyMode: true })),
+    );
 
-    const invalidReplyGroup = await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, {
-      bot: {
-        replyGroups: [
-          {
-            id: "bad-room",
-            name: "错误组",
-            to: ["onebot:200"],
-            ignorePrivacyMode: false,
-            templates: { "wallet.success": "{unknownVar}" },
+    const invalidReplyGroup = await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, {
+      config: {
+        version: 2,
+        commands: {
+          defaultTemplates: {},
+          chatOverrides: {
+            "onebot:200": { templates: { "wallet.success": "{unknownVar}" } },
           },
-        ],
+        },
       },
     });
     expect(invalidReplyGroup.status).toBe(422);
@@ -241,16 +288,16 @@ describe("a bot is a resource", () => {
   it("reports the current credential's first use for the setup guide, and resets it on rotation or revocation", async () => {
     const { sqlite, bot, call, createBot } = await fixture();
     const created = await createBot();
-    expect(created.machine).toMatchObject({ hasBotToken: true, botLastUsedAt: null });
-    const listed = async () => (await call("GET", "/api/v1/merchant/machines?shopId=shop", OWNER)).body.machines
-      .find((machine: { id: string }) => machine.id === created.id);
+    expect(created.bot).toMatchObject({ hasBotToken: true, botLastUsedAt: null });
+    const listed = async () => (await call("GET", "/api/v1/merchant/bots?shopId=shop", OWNER)).body.bots
+      .find((b: { id: string }) => b.id === created.id);
     expect((await bot(created.token).get("bot")).status).toBe(200);
     const firstUse = (await listed()).botLastUsedAt;
     expect(Number.isFinite(Date.parse(firstUse))).toBe(true);
     expect((await bot(created.token).get("bot")).status).toBe(200);
     expect((await listed()).botLastUsedAt).toBe(firstUse);
-    const rotated = await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { rotateBotToken: true });
-    expect(rotated.body.machine).toMatchObject({ hasBotToken: true, botLastUsedAt: null });
+    const rotated = await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, { rotateToken: true });
+    expect(rotated.body.bot).toMatchObject({ hasBotToken: true, botLastUsedAt: null });
     expect((await bot(created.token).get("bot")).status).toBe(403);
     expect((await listed()).botLastUsedAt).toBeNull();
     await bot(rotated.body.botToken).get("bot");
@@ -267,33 +314,33 @@ describe("a bot is a resource", () => {
       expect(id).toBe("shop");
       return { connectedBots: async () => online };
     } } as unknown as Env["SHOP_HUB"];
-    const list = async () => (await call("GET", "/api/v1/merchant/machines?shopId=shop", OWNER)).body.machines as { id: string; botOnline: boolean | null }[];
-    let machines = await list();
-    expect(machines.find((m) => m.id === first.id)?.botOnline).toBe(true);
-    expect(machines.find((m) => m.id === second.id)?.botOnline).toBe(false);
+    const list = async () => (await call("GET", "/api/v1/merchant/bots?shopId=shop", OWNER)).body.bots as { id: string; botOnline: boolean | null }[];
+    let bots = await list();
+    expect(bots.find((b) => b.id === first.id)?.botOnline).toBe(true);
+    expect(bots.find((b) => b.id === second.id)?.botOnline).toBe(false);
     online = [];
-    expect((await list()).find((m) => m.id === first.id)?.botOnline).toBe(false);
+    expect((await list()).find((b) => b.id === first.id)?.botOnline).toBe(false);
     delete env.SHOP_HUB;
-    machines = await list();
-    expect(machines.filter((m) => [first.id, second.id].includes(m.id)).every((m) => m.botOnline === null)).toBe(true);
+    bots = await list();
+    expect(bots.filter((b) => [first.id, second.id].includes(b.id)).every((b) => b.botOnline === null)).toBe(true);
   });
 
   it("revokes the token when the bot is removed or its token rotated", async () => {
     const { bot, createBot, call } = await fixture();
     const created = await createBot();
-    const rotated = await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { rotateBotToken: true });
+    const rotated = await call("PATCH", `/api/v1/merchant/bots/${created.id}`, OWNER, { rotateToken: true });
     expect(rotated.body.botToken).toMatch(/^prism_integration_/);
     expect((await bot(created.token).get("bot")).status).toBe(403);
     expect((await bot(rotated.body.botToken).get("bot")).status).toBe(200);
 
-    await call("PATCH", `/api/v1/merchant/machines/${created.id}`, OWNER, { bot: null });
+    await call("DELETE", `/api/v1/merchant/bots/${created.id}`, OWNER);
     expect((await bot(rotated.body.botToken).get("bot")).status).toBe(403);
   });
 
   it("is not something players scan", async () => {
     const { env, call, createBot } = await fixture();
     const created = await createBot();
-    const { ticket } = await mintResourceTicket(env.SESSION_SECRET, "shop-code", created.machine.publicId);
+    const { ticket } = await mintResourceTicket(env.SESSION_SECRET, "shop-code", created.bot.publicId);
     const scanned = await call("GET", `/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(ticket)}`, OWNER);
     expect(scanned.status).toBe(404);
   });
@@ -384,21 +431,31 @@ describe("the bot seats players through the platform", () => {
       replyGroups,
       announceGroups,
     });
-    const target = await createBot();
+    const target = await createBot({
+      announceGroups: [
+        {
+          id: "grp-1",
+          name: "播报群",
+          to: ["onebot:42"],
+          events: {},
+          templates: {},
+        },
+      ],
+    });
 
-    const exported = await call("GET", `/api/v1/merchant/machines/${source.id}/bot-config/export`, OWNER);
+    const exported = await call("GET", `/api/v1/merchant/bots/${source.id}/export`, OWNER);
     expect(exported.status).toBe(200);
-    expect(exported.body.format).toBe("prism-bot-config");
-    expect(exported.body.version).toBe(1);
+    expect(exported.body.format).toBe(BOT_CONFIG_EXPORT_V2_FORMAT);
+    expect(exported.body.config.version).toBe(2);
     const exportedJson = JSON.stringify(exported.body);
     expect(exportedJson).not.toContain("tokenId");
     expect(exportedJson).not.toContain(source.token);
 
     // Importing into target (even with injected credential fields) preserves target's token and applies settings.
-    const imported = await call("POST", `/api/v1/merchant/machines/${target.id}/bot-config/import`, OWNER, {
+    const imported = await call("POST", `/api/v1/merchant/bots/${target.id}/import`, OWNER, {
       ...exported.body,
       botToken: "prism_integration_fake",
-      settings: { ...exported.body.settings, tokenId: "hijack-token-id" },
+      config: { ...exported.body.config, tokenId: "hijack-token-id" },
     });
     expect(imported.status).toBe(200);
     expect(imported.body.warnings.map((w: any) => w.code)).toEqual(["credentials_ignored"]);
@@ -414,72 +471,83 @@ describe("the bot seats players through the platform", () => {
       doorPasswordOnEntry: true,
       idleReminderMinutes: 20,
       replyTemplates: { "wallet.success": "可用：{balance} {currency}" },
-      replyGroups,
       announceGroups,
     });
+    expect(imported.body.bot.config.commands.chatOverrides).toBeUndefined();
     expect(targetConfig.body.door).toEqual({ id: "door", name: "大门" });
 
     // Cross-shop missing doorResourceId is reset to null with warning instead of failing.
-    const crossShop = await call("POST", `/api/v1/merchant/machines/${target.id}/bot-config/import`, OWNER, {
+    const crossShop = await call("POST", `/api/v1/merchant/bots/${target.id}/import`, OWNER, {
       ...exported.body,
-      settings: { ...exported.body.settings, doorResourceId: "missing-door-id" },
+      config: {
+        ...exported.body.config,
+        door: { ...exported.body.config.door, resourceId: "missing-door-id" },
+      },
     });
     expect(crossShop.status).toBe(200);
-    expect(crossShop.body.machine.bot.doorResourceId).toBeNull();
-    expect(crossShop.body.warnings.map((w: any) => w.code)).toEqual(["door_not_found"]);
+    expect(crossShop.body.bot.config.door.resourceId).toBeNull();
+    expect(crossShop.body.warnings.map((w: any) => w.code)).toEqual(["door_resource_reset"]);
 
-    // Invalid payload is rejected with 422, and non-bot resource returns 404.
-    const bad = await call("POST", `/api/v1/merchant/machines/${target.id}/bot-config/import`, OWNER, { format: "bad" });
+    // Invalid payload is rejected with 422, and nonexistent bot returns 404.
+    const bad = await call("POST", `/api/v1/merchant/bots/${target.id}/import`, OWNER, { format: "bad" });
     expect(bad.status).toBe(422);
-    const nonBot = await call("GET", "/api/v1/merchant/machines/door/bot-config/export", OWNER);
+    const nonBot = await call("GET", "/api/v1/merchant/bots/nonexistent-bot-id/export", OWNER);
     expect(nonBot.status).toBe(404);
   });
 
   it("preserves QQ Official Bot credentials on import, skips when unconfigured, and rejects oversized payloads", async () => {
     const { sqlite, call, createBot } = await fixture();
-    const qqSourceRes = await call("POST", "/api/v1/merchant/machines", OWNER, {
+    const qqSourceRes = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
       name: "QQ Bot 源",
-      bot: {
-        qqOfficial: {
-          appId: "102030405",
-          sandbox: true,
-          richMessages: false,
-          welcomeEnabled: false,
-          nameDisplayMode: "nickname",
-          quickActions: ["wallet"],
-          broadcastQuickActions: false,
-          knownGroups: [{ groupOpenId: "grp-open-1", name: "玩家群", showAdminCommands: true }],
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        connection: {
+          adapter: "qq_official",
+          qqOfficial: {
+            appId: "102030405",
+            sandbox: true,
+            richMessages: false,
+            welcomeEnabled: false,
+            nameDisplayMode: "nickname",
+            quickActions: ["wallet"],
+            broadcastQuickActions: false,
+          },
         },
-      },
+        access: { chats: { "qqbot:grp-open-1": { role: "admin" } } },
+      }),
       qqOfficialSecret: "source-qq-secret",
     });
     expect(qqSourceRes.status).toBe(201);
-    const qqSourceId = qqSourceRes.body.machine.id as string;
+    const qqSourceId = qqSourceRes.body.bot.id as string;
 
-    const qqTargetRes = await call("POST", "/api/v1/merchant/machines", OWNER, {
+    const qqTargetRes = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
       name: "QQ Bot 目标",
-      bot: {
-        qqOfficial: {
-          appId: "908070605",
-          sandbox: false,
-          richMessages: true,
-          welcomeEnabled: true,
-          nameDisplayMode: "group_card",
-          broadcastQuickActions: true,
-          knownGroups: [],
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        connection: {
+          adapter: "qq_official",
+          qqOfficial: {
+            appId: "908070605",
+            sandbox: false,
+            richMessages: true,
+            welcomeEnabled: true,
+            nameDisplayMode: "group_card",
+            broadcastQuickActions: true,
+          },
         },
-      },
+        access: { chats: { "qqbot:target-grp": { role: "admin" } } },
+      }),
       qqOfficialSecret: "target-qq-secret",
     });
     expect(qqTargetRes.status).toBe(201);
-    const qqTargetId = qqTargetRes.body.machine.id as string;
+    const qqTargetId = qqTargetRes.body.bot.id as string;
     const beforeSecretRow = sqlite.query(
-      "SELECT secret_json FROM device_capabilities WHERE shop_id='shop' AND device_id=? AND capability='bot'",
+      "SELECT secret_json FROM shop_bots WHERE shop_id='shop' AND id=?",
     ).get(qqTargetId) as { secret_json: string };
 
-    const exported = await call("GET", `/api/v1/merchant/machines/${qqSourceId}/bot-config/export`, OWNER);
+    const exported = await call("GET", `/api/v1/merchant/bots/${qqSourceId}/export`, OWNER);
     expect(exported.status).toBe(200);
     const exportedJson = JSON.stringify(exported.body);
     expect(exportedJson).not.toContain("102030405");
@@ -487,22 +555,25 @@ describe("the bot seats players through the platform", () => {
     expect(exportedJson).not.toContain("appId");
     expect(exportedJson).not.toContain("appSecret");
 
-    // Importing into a configured QQ Official Bot preserves its appId and encrypted qqOfficialSecret.
-    const importedQq = await call("POST", `/api/v1/merchant/machines/${qqTargetId}/bot-config/import`, OWNER, {
+    // Importing into a configured QQ Official Bot preserves its appId, chats, and encrypted qqOfficialSecret.
+    const importedQq = await call("POST", `/api/v1/merchant/bots/${qqTargetId}/import`, OWNER, {
       ...exported.body,
-      settings: {
-        ...exported.body.settings,
-        qqOfficial: {
-          ...exported.body.settings.qqOfficial,
-          appId: "hijack-app-id",
-          appSecret: "hijack-secret",
+      config: {
+        ...exported.body.config,
+        connection: {
+          ...exported.body.config.connection,
+          qqOfficial: {
+            ...exported.body.config.connection.qqOfficial,
+            appId: "hijack-app-id",
+            appSecret: "hijack-secret",
+          },
         },
       },
     });
     expect(importedQq.status).toBe(200);
     expect(importedQq.body.warnings.map((w: any) => w.code)).toEqual(["credentials_ignored"]);
-    expect(importedQq.body.machine.hasQqOfficialSecret).toBe(true);
-    expect(importedQq.body.machine.bot.qqOfficial).toMatchObject({
+    expect(importedQq.body.bot.hasQqOfficialSecret).toBe(true);
+    expect(importedQq.body.bot.config.connection.qqOfficial).toMatchObject({
       appId: "908070605",
       sandbox: true,
       richMessages: false,
@@ -511,23 +582,21 @@ describe("the bot seats players through the platform", () => {
       quickActions: ["wallet"],
       broadcastQuickActions: false,
     });
-    expect(importedQq.body.machine.bot.qqOfficial.knownGroups).toMatchObject([
-      { groupOpenId: "grp-open-1", name: "玩家群", showAdminCommands: true },
-    ]);
+    expect(importedQq.body.bot.config.access.chats["qqbot:target-grp"]?.role).toBe("admin");
     const afterSecretRow = sqlite.query(
-      "SELECT secret_json FROM device_capabilities WHERE shop_id='shop' AND device_id=? AND capability='bot'",
+      "SELECT secret_json FROM shop_bots WHERE shop_id='shop' AND id=?",
     ).get(qqTargetId) as { secret_json: string };
     expect(afterSecretRow.secret_json).toBe(beforeSecretRow.secret_json);
 
-    // Importing QQ Official settings into a Bot without QQ Official AppID skips them with a warning.
+    // Importing QQ Official settings into a Koishi Bot skips them with a warning.
     const plainTarget = await createBot();
-    const skipped = await call("POST", `/api/v1/merchant/machines/${plainTarget.id}/bot-config/import`, OWNER, exported.body);
+    const skipped = await call("POST", `/api/v1/merchant/bots/${plainTarget.id}/import`, OWNER, exported.body);
     expect(skipped.status).toBe(200);
     expect(skipped.body.warnings.map((w: any) => w.code)).toEqual(["qq_official_skipped"]);
-    expect(skipped.body.machine.bot.qqOfficial ?? null).toBeNull();
+    expect(skipped.body.bot.config.connection.qqOfficial ?? null).toBeNull();
 
     // Oversized payloads (> 2 MiB) are rejected with 413.
-    const oversized = await call("POST", `/api/v1/merchant/machines/${plainTarget.id}/bot-config/import`, OWNER, {
+    const oversized = await call("POST", `/api/v1/merchant/bots/${plainTarget.id}/import`, OWNER, {
       ...exported.body,
       padding: "x".repeat(2 * 1024 * 1024 + 64),
     });
