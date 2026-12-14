@@ -176,18 +176,17 @@ async function handleLogin(c:C,routePublicId?:string) {
     "INSERT INTO player_operations (shop_id,user_id,id,kind,status,created_at,device_id) VALUES (?,?,?,'aime.scan','pending',?,?)",
   ).bind(shop.id,user.id,operationId,now,machine.id).run();
   const bus=createRuntimeBus({...runtime,via:{channel:"page",resourceId:null}});
-  const actor=playerId?{type:"player" as const,playerId}:{type:"staff" as const,staffId:`user:${user.id}`};
   // Swiping a card through a shop's page binds it to the player there, so the
   // shop's readers know whose card it is. A shop without billing knows the
   // player only once they have one here.
   const cardPlayerId=playerId??await accountPlayerId(c.env.DB,shop.id,user.id);
+  const actor=cardPlayerId?{type:"player" as const,playerId:cardPlayerId}:{type:"system" as const};
   // The card number reaches the machine only; the log keeps the card id. A
   // direct-connect machine reports when the game took the card, which this
   // waits for; through a relay all we learn is that it was sent.
   const scan=await bus.perform({
     device,action:"aime.scan",actor,operationId,wait:true,
     payload:{cardId:card.id},transient:{accessCode:card.access_code},
-    ...(!playerId&&cardPlayerId?{forPlayerId:cardPlayerId}:{}),
   });
   if(scan.operation.status==="succeeded"&&cardPlayerId&&c.env.URL_ENCRYPTION_KEY) {
     // The shop learning whose card this is, not the player adding one: recorded, not announced.

@@ -24,7 +24,7 @@ import {
 import type { Env } from "../bindings.js";
 import { shopRepositories } from "../events/shop-repositories.js";
 import { logger } from "../log.js";
-import { mergeQqKnownGroups, readQqBotGroupsState } from "./qq-bot/store.js";
+import { listShopBotChats } from "./bot-chats.js";
 
 const log = logger("player-names");
 
@@ -273,7 +273,7 @@ export async function listShopIdentityNameSources(
     }
   };
 
-  const [identityRows, botRows] = await Promise.all([
+  const [identityRows, qqBotRow] = await Promise.all([
     db
       .prepare(
         `SELECT provider, names_json FROM player_identities
@@ -282,38 +282,25 @@ export async function listShopIdentityNameSources(
       .bind(shopId)
       .all<{ provider: string; names_json: string | null }>(),
     db
-      .prepare(
-        `SELECT device_id, config_json FROM device_capabilities
-         WHERE shop_id = ? AND capability = 'bot'`,
-      )
+      .prepare("SELECT 1 FROM shop_bots WHERE shop_id = ? AND adapter = 'qq_official' LIMIT 1")
       .bind(shopId)
-      .all<{ device_id: string; config_json: string | null }>(),
+      .first()
+      .catch(() => null),
   ]);
 
-  // 1. QQ Official Bot known & observed groups (with merchant remarks / fetched group names).
-  for (const row of botRows.results) {
-    let rawConfig: Record<string, unknown> = {};
-    try {
-      rawConfig = JSON.parse(row.config_json || "{}") as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    const qqRaw = rawConfig.qqOfficial;
-    if (!qqRaw || typeof qqRaw !== "object" || Array.isArray(qqRaw)) continue;
+  if (qqBotRow) {
     add("qqbot", DEFAULT_IDENTITY_NAME_SCOPE);
-    const configured = Array.isArray((qqRaw as { knownGroups?: unknown }).knownGroups)
-      ? ((qqRaw as { knownGroups: Array<{ groupOpenId?: string; name?: string; showAdminCommands?: boolean }> }).knownGroups
-          .filter((g) => typeof g?.groupOpenId === "string" && g.groupOpenId.trim())
-          .map((g) => ({
-            groupOpenId: g.groupOpenId!.trim(),
-            ...(typeof g.name === "string" && g.name.trim() ? { name: g.name.trim() } : {}),
-            showAdminCommands: Boolean(g.showAdminCommands),
-          })))
-      : [];
-    const observed = await readQqBotGroupsState(db, shopId, row.device_id).catch(() => []);
-    for (const group of mergeQqKnownGroups(configured, observed)) {
-      add("qqbot", groupIdentityNameScope(group.groupOpenId), group.name);
-    }
+  }
+
+  // Also include shop-wide Bot chat directory entries across all adapters (e.g. OneBot / QQ Official).
+  const directory = await listShopBotChats(db, shopId).catch(() => null);
+  for (const chat of directory?.chats ?? []) {
+    if (chat.kind !== "group") continue;
+    add(
+      chat.provider,
+      groupIdentityNameScope(chat.targetId),
+      chat.displayName !== chat.channel ? chat.displayName : undefined,
+    );
   }
 
   // 2. All providers and scopes observed on this shop's bound platform identities.
