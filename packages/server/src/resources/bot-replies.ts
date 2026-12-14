@@ -778,7 +778,7 @@ export function entryMessage(result: { created: boolean; planName: string | null
 type Table = { name: string; aliases?: string[]; capacity: number; seats: Array<{ playing: boolean; mine?: boolean }> };
 
 export function tableListMessage(tables: Table[]): BotMessage {
-  if (!tables.length) return botMessage("当前没有配置任何桌游桌。");
+  if (!tables.length) return botMessage("当前没有可用的桌游桌。");
   return botMessage([`🎲 桌游桌列表（${tables.length} 桌）`, ...tables.map((table) => {
     const playing = table.seats.filter((seat) => seat.playing).length;
     const waiting = table.seats.length - playing;
@@ -815,7 +815,7 @@ const ENTRY_DOOR_FAILED = "🔑 门锁临时密码没有生成，可以在入场
  * how the shop configured it or what went wrong inside the platform.
  */
 const DEVICE_REASONS: Array<[RegExp, string]> = [
-  [/设备不存在|没有找到这个资源/, "没有这个设备"],
+  [/设备不存在|没有找到这个资源|没有找到对应设备/, "没有这个设备"],
   [/机台未在线|没有在线客户端|设备未连接|直连中继尚未配置/, "设备未连接"],
   [/设备已关机/, "设备已关机"],
   [/设备未响应|机台未响应/, "设备没有响应"],
@@ -880,7 +880,7 @@ const ERRORS: Record<string, string> = {
   ACTIVE_SESSION_NOT_FOUND: "您当前没有进行中的计费场次。",
   DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION: "操作失败，玩家未入场",
   PLAYER_IDENTITY_NOT_FOUND: "未找到您的玩家身份，请先注册或绑定账号。",
-  INSUFFICIENT_BALANCE: "余额不足，暂时不能结账。请先充值，或由店员在后台改价后再结账。",
+  INSUFFICIENT_BALANCE: "余额不足，暂时不能结账。请先充值或联系店员。",
 };
 
 /** Why a device action was refused, after its command's 「…失败，」. */

@@ -1,3 +1,8 @@
+/**
+ * 面向玩家（Player-facing）的页面区块文案翻译表。
+ * 供服务端拼装 `@prism/page-protocol` 玩家页面（网页端与 App Clip 共用），
+ * 仅存放面向玩家的文案，不包含商家后台文案。
+ */
 import type { Locale } from "../notices.js";
 
 const EN: Record<string, string> = {

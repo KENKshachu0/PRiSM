@@ -64,7 +64,7 @@ export function createPlayerCommandService(dependencies: PlayerCommandServiceDep
       pricingConfigIds = ["default"];
     }
     if (pinnedConfigs?.length && pricingConfigIds.some(id => id !== "default" && !pinnedConfigs.some(config => config.id === id && config.kind !== "time.cap"))) {
-      throw new PrismDomainError("当前入场版本不包含此计费方案，请先结账后重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
+      throw new PrismDomainError("店铺计费规则已更新，请先结账后再重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
     }
 
     if (input.label) {

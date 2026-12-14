@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { clientNotices, errorNotice, notice, noticeCodes, requestLocale } from "../src/notices.js";
+import { clientNotices, errorNotice, notice, noticeAudience, noticeCodes, noticeCodesByAudience, requestLocale } from "../src/notices.js";
 import { wrapApiResponse } from "../src/middleware/response-time.js";
 
 describe("player notices", () => {
@@ -8,6 +8,9 @@ describe("player notices", () => {
     expect(missing).toMatchObject({ display: "dialog", title: "请重新上传凭证", level: "info" });
     expect(missing.body).toContain("完整订单号");
     expect(missing.body).toContain("支付日期和时间");
+    expect(missing.body).toContain("收款方");
+    expect(missing.body).not.toContain("配置");
+    expect(missing.body).not.toContain("校验");
     expect(missing.body).not.toContain("staff");
     expect(missing.body).not.toContain("状态栏");
     expect(notice("INVALID_PAYMENT_PROOF", "zh").body).toContain("staff");
@@ -119,5 +122,28 @@ describe("player notices", () => {
     expect(body.error.message).toBe(body.error.notice.body);
     expect(body.error.notice.title).toBe("余额不足");
     expect(body.error.reason).toBe("Insufficient currency holdings for this operation.");
+  });
+
+  it("groups every notice by audience and keeps backend jargon out of player notices", () => {
+    const forbidden = ["配置", "校验", "后台", "入场版本", "请求编号", "布尔值", "资源", "店家"];
+    for (const code of noticeCodes()) {
+      const audience = noticeAudience(code);
+      expect(audience).toBeDefined();
+      expect(["player", "merchant", "shared"]).toContain(audience!);
+    }
+    const playerCodes = noticeCodesByAudience("player");
+    expect(playerCodes.length).toBeGreaterThan(0);
+    for (const code of playerCodes) {
+      const item = notice(code, "zh");
+      for (const word of forbidden) {
+        expect(item.body).not.toContain(word);
+        expect(item.title ?? "").not.toContain(word);
+      }
+    }
+    expect(noticeAudience("PAYMENT_PROOF_INCOMPLETE")).toBe("player");
+    expect(noticeAudience("BINDING_PROVIDER_NOT_ALLOWED")).toBe("player");
+    expect(noticeAudience("BINDING_PROVIDER_ALREADY_BOUND")).toBe("player");
+    expect(noticeAudience("OAUTH_WRITE_ROLE_REQUIRED")).toBe("merchant");
+    expect(noticeAudience("OPERATION_CONFLICT")).toBe("shared");
   });
 });

@@ -239,7 +239,7 @@ async function updatePlayerOptionsHandler(c: Context<AppBindings>) {
   for (const [key, value] of entries) {
     assertPlayerOptionAccess(shop, key, "write");
     if (typeof value !== "boolean") {
-      jsonError(400, "选项值必须是布尔值", "VALIDATION_FAILED");
+      jsonError(400, "选项参数无效", "VALIDATION_FAILED");
     }
   }
   const body = raw as Record<string, boolean>;

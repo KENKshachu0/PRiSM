@@ -35,7 +35,7 @@ export async function runPlayerOperation(
         result_json: string | null;
       }>();
     if (existing?.kind !== kind || existing.request_hash !== requestHash)
-      jsonError(409, "请求编号已用于其他操作", "OPERATION_CONFLICT");
+      jsonError(409, "操作已失效，请刷新页面后重试", "OPERATION_CONFLICT");
     if (existing.result_json) {
       const result = JSON.parse(existing.result_json) as {
         status: number;

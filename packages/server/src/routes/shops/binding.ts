@@ -147,7 +147,7 @@ export async function confirmBinding(
               let player = membership ? await repos.players.findById(membership.player_id) : existing;
               if (!player) {
                 if (channel !== "staff" && !shop.auto_register) {
-                  jsonError(403, "店铺仅允许绑定已有玩家档案", "PLAYER_IDENTITY_NOT_FOUND");
+                  jsonError(403, "未找到你的店内记录，请联系店员登记后再绑定", "PLAYER_IDENTITY_NOT_FOUND");
                 }
                 player = await deps.integrationCommands.resolveOrRegisterPlayerByIdentity({
                   identity: { provider: body.provider, subject: body.subject },

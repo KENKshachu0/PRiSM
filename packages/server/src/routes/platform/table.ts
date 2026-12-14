@@ -248,7 +248,7 @@ export async function moveTable(
       const at = new Date();
       const gamePlan = config.pricingConfigIds[0] ?? null;
       const waitingPlan = await deps.resourceBilling.planOf(machine.id);
-      if (joining && waitingPlan && !gamePlan) jsonError(409, "请店家配置桌游计费规则", "DEVICE_CONFIGURATION_REQUIRED");
+      if (joining && waitingPlan && !gamePlan) jsonError(409, "桌游计费暂未开放，请联系店员", "DEVICE_CONFIGURATION_REQUIRED");
       const expectedRevision = confirmedBillingRevision(body.expectedRevision, seatRevision(here, old, gamePlan, waitingPlan, config.capacity));
       const playing = joining && startsPlaying(here, old, gamePlan, config.capacity, config.startWhen);
       const running = joining && waitingPlan ? await deps.resourceBilling.activeSession({ resourceId: machine.id, playerId: player.id }) : null;
@@ -317,7 +317,7 @@ export async function moveTable(
     });
   }).catch(error => {
     if (String(error).includes("PRICING_CONFIG_NOT_IN_RELEASE") || (error as { code?: unknown } | null)?.code === "PRICING_CONFIG_NOT_IN_RELEASE")
-      jsonError(409, "当前入场版本不包含此计费方案，请先结账后重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
+      jsonError(409, "店铺计费规则已更新，请先结账后再重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
     if (error && typeof error === "object" && "code" in error && error.code === "OPERATION_IN_PROGRESS")
       jsonError(409, "其他操作正在进行，请重试", "OPERATION_IN_PROGRESS");
     throw error;
