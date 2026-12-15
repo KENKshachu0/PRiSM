@@ -50,35 +50,42 @@ SELECT
   m.name,
   m.enabled,
   COALESCE(
-    NULLIF(TRIM(json_extract(c.config_json, '$.adapter')), ''),
     CASE
-      WHEN json_extract(c.config_json, '$.qqOfficial.appId') IS NOT NULL
-        AND TRIM(json_extract(c.config_json, '$.qqOfficial.appId')) <> ''
+      WHEN json_valid(c.config_json)
+        THEN NULLIF(TRIM(CAST(json_extract(c.config_json, '$.adapter') AS TEXT)), '')
+    END,
+    CASE
+      WHEN json_valid(c.config_json)
+        AND json_extract(c.config_json, '$.qqOfficial.appId') IS NOT NULL
+        AND TRIM(CAST(json_extract(c.config_json, '$.qqOfficial.appId') AS TEXT)) <> ''
         THEN 'qq_official'
       ELSE 'koishi'
     END
   ),
-  NULLIF(TRIM(json_extract(c.config_json, '$.tokenId')), ''),
+  CASE
+    WHEN json_valid(c.config_json)
+      THEN NULLIF(TRIM(CAST(json_extract(c.config_json, '$.tokenId') AS TEXT)), '')
+  END,
   CASE
     WHEN m.pricing_config_override_id IS NOT NULL AND TRIM(m.pricing_config_override_id) <> ''
       THEN json_set(
-        COALESCE(NULLIF(c.config_json, ''), '{}'),
+        CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
         '$._legacyEntryPricing',
         json_object('mode', 'plan', 'targetId', m.pricing_config_override_id)
       )
     WHEN m.resource_group_id IS NOT NULL AND TRIM(m.resource_group_id) <> ''
       THEN json_set(
-        COALESCE(NULLIF(c.config_json, ''), '{}'),
+        CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
         '$._legacyEntryPricing',
         json_object('mode', 'resource_group', 'targetId', m.resource_group_id)
       )
     ELSE json_set(
-      COALESCE(NULLIF(c.config_json, ''), '{}'),
+      CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
       '$._legacyEntryPricing',
       json_object('mode', 'resource_group', 'targetId', NULL)
     )
   END,
-  COALESCE(NULLIF(c.secret_json, ''), '{}'),
+  CASE WHEN json_valid(c.secret_json) AND json_type(c.secret_json) = 'object' THEN c.secret_json ELSE '{}' END,
   c.created_at,
   c.updated_at
 FROM machines m
@@ -109,6 +116,11 @@ WHERE device_id IN (
   SELECT m.id FROM machines m
   WHERE EXISTS (SELECT 1 FROM shop_bots b WHERE b.shop_id = m.shop_id AND b.id = m.id)
     AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = m.shop_id AND c.device_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM device_operations o WHERE o.shop_id = m.shop_id AND o.device_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM table_seats s WHERE s.shop_id = m.shop_id AND s.machine_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_occupancies ro WHERE ro.shop_id = m.shop_id AND ro.resource_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_shop_stock rs WHERE rs.shop_id = m.shop_id AND rs.resource_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_shop_receipts rr WHERE rr.shop_id = m.shop_id AND rr.resource_id = m.id)
 );
 
 UPDATE shop_events
@@ -126,6 +138,11 @@ WHERE device_id IN (
   SELECT m.id FROM machines m
   WHERE EXISTS (SELECT 1 FROM shop_bots b WHERE b.shop_id = m.shop_id AND b.id = m.id)
     AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = m.shop_id AND c.device_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM device_operations o WHERE o.shop_id = m.shop_id AND o.device_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM table_seats s WHERE s.shop_id = m.shop_id AND s.machine_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_occupancies ro WHERE ro.shop_id = m.shop_id AND ro.resource_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_shop_stock rs WHERE rs.shop_id = m.shop_id AND rs.resource_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_shop_receipts rr WHERE rr.shop_id = m.shop_id AND rr.resource_id = m.id)
 );
 
 DELETE FROM machine_tickets
@@ -133,6 +150,11 @@ WHERE machine_id IN (
   SELECT m.id FROM machines m
   WHERE EXISTS (SELECT 1 FROM shop_bots b WHERE b.shop_id = m.shop_id AND b.id = m.id)
     AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = m.shop_id AND c.device_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM device_operations o WHERE o.shop_id = m.shop_id AND o.device_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM table_seats s WHERE s.shop_id = m.shop_id AND s.machine_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_occupancies ro WHERE ro.shop_id = m.shop_id AND ro.resource_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_shop_stock rs WHERE rs.shop_id = m.shop_id AND rs.resource_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM resource_shop_receipts rr WHERE rr.shop_id = m.shop_id AND rr.resource_id = m.id)
 );
 
 DELETE FROM machines

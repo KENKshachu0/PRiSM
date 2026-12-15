@@ -45,6 +45,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
   machines: {
     writers: [`${WRITERS}config-writes.ts`],
     except: {
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
       "server/src/resources/billed-sql.ts": "restoring a backup of a shop that did not bill",
       "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
@@ -61,6 +62,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
   shop_bots: {
     writers: [`${WRITERS}config-writes.ts`],
     except: {
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
       "server/src/routes/platform/shops.ts": "creating a shop lays down its default bot, which is not an event yet; deleting a shop takes its rows with it",
     },
   },
