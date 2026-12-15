@@ -679,6 +679,15 @@ async function applyChange(
     return status;
   };
   // A malformed stored schedule must fail once, not break every later admission.
+  const invalid = (error: unknown) => {
+    const code = error instanceof PrismDomainError ? error.code : "PRICING_CHANGE_INVALID";
+    log.warn("scheduled change could not apply", { shopId, changeId: row.id, code, error });
+    return end("failed", [scheduleEffect(row.id, name, {
+      action: "failed", effectiveAt: row.effective_at!, code,
+      notes: JSON.stringify([{ kind: "error", message: (error as Error).message }]),
+      ...(made ? { created: { ...made.origin, target: row.target_json! } } : {}),
+    })]);
+  };
   let resolved: ReturnType<typeof reconcilePricingTarget>;
   try {
     resolved = reconcilePricingTarget({
@@ -687,18 +696,18 @@ async function applyChange(
       seatedTables: new Set(seated.results.map(seat => seat.id)),
     });
     validatePricingSnapshot(resolved.snapshot);
-    await assertPricingIdentityGroups(db, shopId, resolved.snapshot.configs);
   } catch (error) {
-    const code = error instanceof PrismDomainError ? error.code : "PRICING_CHANGE_INVALID";
-    log.warn("scheduled change could not apply", { shopId, changeId: row.id, code, error });
-    return end("failed", [scheduleEffect(row.id, name, {
-      action: "failed", effectiveAt: row.effective_at!, code,
-      notes: JSON.stringify([{ kind: "error", message: (error as Error).message }]),
-      ...(made ? { created: { ...made.origin, target: row.target_json! } } : {}),
-    })]);
+    return invalid(error);
   }
 
   const { snapshot, notes } = resolved;
+  try {
+    await assertPricingIdentityGroups(db, shopId, snapshot.configs);
+  } catch (error) {
+    // Only a confirmed missing group invalidates the schedule. A failed read must leave it pending.
+    if (error instanceof PrismDomainError && error.code === "IDENTITY_GROUP_NOT_FOUND") return invalid(error);
+    throw error;
+  }
   const changes = await priceListEffects(shop, current, snapshot, now);
   const status = await end("applied", [
     ...changes,

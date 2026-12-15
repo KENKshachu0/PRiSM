@@ -145,6 +145,59 @@ describe("price list history", () => {
     } finally { sqlite.close(); }
   });
 
+  it.each(["entry", "sweep"] as const)("retries a due tier change after an identity group read times out during %s", async (trigger) => {
+    const { sqlite, env, call, enter, activePlan, editable, timePasses, told } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      const { body } = await call("POST", `${BASE}/changes`, {
+        effectiveAt: inAnHour(), plans: [withMonthlyTier(await editable("base"), 6)],
+      });
+      expect(body.status).toBe("pending");
+      told();
+      timePasses();
+      const prepare = env.DB.prepare.bind(env.DB);
+      const outage = spyOn(env.DB, "prepare").mockImplementation((sql) => {
+        const statement = prepare(sql);
+        if (!sql.includes("FROM identity_groups")) return statement;
+        return { bind: (...values) => ({
+          ...statement.bind(...values),
+          async all() { throw new Error("D1_ERROR: query timed out"); },
+        }) };
+      });
+      try {
+        if (trigger === "entry") expect((await enter()).status).toBe(500);
+        else await applyAllDuePricingChanges(env);
+      } finally { outage.mockRestore(); }
+
+      const status = () => sqlite.query("SELECT status, error_code FROM pricing_changes WHERE id=?").get(body.id);
+      expect(status()).toEqual({ status: "pending", error_code: null });
+      expect(activePlan()).toBeNull();
+      expect((await editable("base")).provider.identityTiers).toBeUndefined();
+      expect(told()).toEqual([]);
+
+      if (trigger === "entry") await applyAllDuePricingChanges(env);
+      expect((await enter()).status).toBe(200);
+      expect(status()).toEqual({ status: "applied", error_code: null });
+      expect((await editable("base")).provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(6);
+      expect(told().map(event => event.name)).toEqual(["pricing_change.applied"]);
+    } finally { sqlite.close(); }
+  });
+
+  it("fails a due change once when its identity group is confirmed missing", async () => {
+    const { sqlite, call, enter, editable, timePasses } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      const { body } = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [withMonthlyTier(await editable("base"), 6)] });
+      // Simulate an inconsistent stored reference. Normal group deletion is guarded.
+      sqlite.run("UPDATE identity_groups SET id='retired' WHERE id='monthly'");
+      timePasses();
+      expect((await enter()).status).toBe(200);
+      expect(sqlite.query("SELECT status, error_code FROM pricing_changes WHERE id=?").get(body.id))
+        .toEqual({ status: "failed", error_code: "IDENTITY_GROUP_NOT_FOUND" });
+      expect((await editable("base")).provider.identityTiers).toBeUndefined();
+    } finally { sqlite.close(); }
+  });
+
   it("marks an unreadable scheduled tier as failed and still lets players enter", async () => {
     const { sqlite, call, enter, editable, timePasses } = await fixture();
     try {
