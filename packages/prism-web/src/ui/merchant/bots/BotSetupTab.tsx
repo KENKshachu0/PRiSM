@@ -8,6 +8,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Wifi,
 } from "lucide-react";
 import {
   BOT_QUICK_ACTION_CATALOG,
@@ -33,14 +34,17 @@ export type BotSetupTabProps = {
   pricingPlans: readonly PricingConfig[];
   canWrite: boolean;
   syncingPanels: boolean;
+  testingQqConnection: boolean;
   rotatingToken: boolean;
   syncResult: string;
+  qqTestResult: string;
   onChangeName: (name: string) => void;
   onChangeEnabled: (enabled: boolean) => void;
   onChangeConfig: (config: BotConfigV2) => void;
   onChangeQqSecret: (secret: string) => void;
   onToggleClearQqSecret: (clear: boolean) => void;
   onRotateToken: () => void;
+  onTestQqConnection: () => void;
   onSyncPanels: () => void;
   onDeleteBot: () => void;
 };
@@ -57,14 +61,17 @@ export function BotSetupTab({
   pricingPlans,
   canWrite,
   syncingPanels,
+  testingQqConnection,
   rotatingToken,
   syncResult,
+  qqTestResult,
   onChangeName,
   onChangeEnabled,
   onChangeConfig,
   onChangeQqSecret,
   onToggleClearQqSecret,
   onRotateToken,
+  onTestQqConnection,
   onSyncPanels,
   onDeleteBot,
 }: BotSetupTabProps) {
@@ -453,17 +460,31 @@ export function BotSetupTab({
                     : t("尚未收到过 QQ 平台回调")}
                 </div>
                 {canWrite && (
-                  <button
-                    type="button"
-                    disabled={syncingPanels || !qq.appId || !bot.hasQqOfficialSecret}
-                    onClick={onSyncPanels}
-                    className={`${primary} !min-h-8 !text-xs`}
-                  >
-                    <Send size={13} />
-                    {syncingPanels ? t("同步中…") : t("同步 QQ 指令面板")}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={testingQqConnection || !qq.appId || !bot.hasQqOfficialSecret}
+                      onClick={onTestQqConnection}
+                      className={`${button} !min-h-8 !text-xs`}
+                    >
+                      <Wifi size={13} />
+                      {testingQqConnection ? t("测试中…") : t("测试连接")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncingPanels || !qq.appId || !bot.hasQqOfficialSecret}
+                      onClick={onSyncPanels}
+                      className={`${primary} !min-h-8 !text-xs`}
+                    >
+                      <Send size={13} />
+                      {syncingPanels ? t("同步中…") : t("同步 QQ 指令面板")}
+                    </button>
+                  </div>
                 )}
               </div>
+              {qqTestResult && (
+                <p className="text-xs text-emerald-700 dark:text-emerald-300">{qqTestResult}</p>
+              )}
               {syncResult && (
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">{syncResult}</p>
               )}

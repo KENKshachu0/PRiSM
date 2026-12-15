@@ -92,6 +92,8 @@ export function BotsPage() {
   const [saving, setSaving] = useState(false);
   const [syncingPanels, setSyncingPanels] = useState(false);
   const [syncResult, setSyncResult] = useState("");
+  const [testingQqConnection, setTestingQqConnection] = useState(false);
+  const [qqTestResult, setQqTestResult] = useState("");
   const [rotatingToken, setRotatingToken] = useState(false);
   const [issuedTokenBanner, setIssuedTokenBanner] = useState<{ botName: string; token: string } | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -117,6 +119,7 @@ export function BotsPage() {
     setQqSecretDraft("");
     setClearQqSecret(false);
     setSyncResult("");
+    setQqTestResult("");
   }, []);
 
   const loadShopData = useCallback(async () => {
@@ -318,6 +321,21 @@ export function BotsPage() {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSyncingPanels(false);
+    }
+  };
+
+  const handleTestQqConnection = async () => {
+    if (!activeBot || !canWrite) return;
+    setTestingQqConnection(true);
+    setQqTestResult("");
+    setError("");
+    try {
+      const res = await Api.testBotQqConnection(activeBot.id);
+      setQqTestResult(`${t("连通性正常")}（AppID ${res.appId}，${res.latencyMs} ms）`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTestingQqConnection(false);
     }
   };
 
@@ -658,14 +676,17 @@ export function BotsPage() {
                 pricingPlans={pricingPlans}
                 canWrite={canWrite}
                 syncingPanels={syncingPanels}
+                testingQqConnection={testingQqConnection}
                 rotatingToken={rotatingToken}
                 syncResult={syncResult}
+                qqTestResult={qqTestResult}
                 onChangeName={setNameDraft}
                 onChangeEnabled={setEnabledDraft}
                 onChangeConfig={setConfigDraft}
                 onChangeQqSecret={setQqSecretDraft}
                 onToggleClearQqSecret={setClearQqSecret}
                 onRotateToken={handleRotateToken}
+                onTestQqConnection={handleTestQqConnection}
                 onSyncPanels={handleSyncPanels}
                 onDeleteBot={handleDeleteBot}
               />

@@ -4988,5 +4988,6 @@
   "玩家查询命令": "Player Queries",
   "玩家写操作与设备控制": "Player Write & Device Controls",
   "店员管理命令": "Staff Commands",
-  "所有人": "Everyone"
+  "所有人": "Everyone",
+  "连通性正常": "Connection OK"
 }

@@ -441,10 +441,11 @@ export async function executeQqCommandAndReply(input: {
     ...(authorGroupCard ? { groupCard: authorGroupCard } : {}),
   };
   const channel = isPrivate ? `${QQ_BOT_PROVIDER}:private:${userOpenId}` : `${QQ_BOT_PROVIDER}:${groupOpenId}`;
+  const chatPolicy = resolveBotV2ChatPolicy(loaded.bot.config, channel, QQ_BOT_PROVIDER);
 
   let seq = 1;
   const nextSeq = () => seq++;
-  if (isPrivate && input.sendTypingIndicator && msgId) {
+  if (chatPolicy.allowed && isPrivate && input.sendTypingIndicator && msgId) {
     void client.sendPrivateInputNotify(userOpenId, { msgId, msgSeq: nextSeq(), inputSecond: 15 }).catch(() => {});
   }
 
@@ -465,6 +466,9 @@ export async function executeQqCommandAndReply(input: {
     },
     {
       beforeExecute: async ({ shop, view, isStaff, defer }) => {
+        if (!chatPolicy.allowed) {
+          return { says: [], outcome: { status: "refused", code: "BOT_CHANNEL_FILTERED" } };
+        }
         if (isPrivate && !isStaff && !QQ_C2C_QUERY_ONLY_COMMANDS.has(parsed.name)) {
           const isBind = parsed.name === "bind" || parsed.name === "prism.bind";
           const webUrl = shopPlayerWebDeepLink(env.APP_ORIGIN, shop.public_id);

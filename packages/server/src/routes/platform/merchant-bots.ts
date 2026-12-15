@@ -124,6 +124,13 @@ async function presentBots(c: C, shopId: string, bots: readonly BotResource[]) {
 }
 
 function scheduleQqPanelSync(c: C, botPublicId: string) {
+  let ctx: { waitUntil(promise: Promise<unknown>): void } | null = null;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    return;
+  }
+  const appOriginOverride = webhookOrigin(c);
   const work = (async () => {
     try {
       const key = c.env.URL_ENCRYPTION_KEY;
@@ -136,7 +143,7 @@ function scheduleQqPanelSync(c: C, botPublicId: string) {
         sandbox: loaded.qqOfficial.sandbox,
       });
       await syncQqBotPanelsForShop(c.env, loaded, client, {
-        appOriginOverride: webhookOrigin(c),
+        appOriginOverride,
       });
     } catch (error) {
       log.warn("best-effort QQ panel sync after bot save failed", {
@@ -146,11 +153,7 @@ function scheduleQqPanelSync(c: C, botPublicId: string) {
       });
     }
   })();
-  try {
-    c.executionCtx.waitUntil(work);
-  } catch {
-    // Non-Worker test runtimes can trigger explicit sync-commands.
-  }
+  ctx.waitUntil(work);
 }
 
 const createBotInput = z.object({
@@ -415,8 +418,51 @@ merchantBotRouter.delete("/bots/:id", async (c) => {
     ],
   });
 
+  await c.env.DB.prepare("DELETE FROM bot_webhook_dedup WHERE bot_id = ?").bind(botId).run().catch(() => {});
+  await c.env.DB.prepare("DELETE FROM shop_bot_state WHERE shop_id = ? AND bot_id = ?").bind(shopId, botId).run().catch(() => {});
+
   notifyBotsChangedAfter(c, shopId);
   return c.json({ ok: true });
+});
+
+// Test QQ Official Bot OpenAPI credentials / connectivity
+merchantBotRouter.post("/bots/:id/qq-bot/test", async (c) => {
+  const user = requireUser(c);
+  const botId = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT shop_id, public_id FROM shop_bots WHERE id = ?")
+    .bind(botId)
+    .first<{ shop_id: string; public_id: string }>();
+  if (!row) jsonError(404, "没有找到这个机器人", "BOT_NOT_FOUND");
+  await assertResourceShop(c, user, row.shop_id);
+  if (!(await canConfigureResource(c, user, row.shop_id))) {
+    jsonError(403, "需要店铺管理员权限才能测试机器人连接", "FORBIDDEN");
+  }
+
+  const loaded = await loadQqOfficialBotByPublicId(c.env.DB, row.public_id, encryptionKey(c));
+  if (!loaded) {
+    jsonError(400, "请先保存 QQ 官方机器人的 AppID 和 AppSecret，并确保接入方式为 QQ 官方机器人", "QQ_BOT_NOT_CONFIGURED");
+  }
+  const client = new QqBotOpenApiClient({
+    appId: loaded.qqOfficial.appId,
+    clientSecret: loaded.clientSecret,
+    sandbox: loaded.qqOfficial.sandbox,
+  });
+  const started = Date.now();
+  try {
+    await client.getAccessToken({ forceRefresh: true });
+    const latencyMs = Math.max(0, Date.now() - started);
+    return c.json({
+      ok: true,
+      appId: loaded.qqOfficial.appId,
+      sandbox: Boolean(loaded.qqOfficial.sandbox),
+      latencyMs,
+    });
+  } catch (error) {
+    if (error instanceof QqBotApiError) {
+      jsonError(502, `QQ 官方机器人连接测试失败：${error.message}`, "QQ_BOT_API_ERROR");
+    }
+    throw error;
+  }
 });
 
 // Sync QQ Official Bot `/` command panels

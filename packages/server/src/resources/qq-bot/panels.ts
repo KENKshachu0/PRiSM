@@ -14,11 +14,13 @@ import {
   type BotReplyGroupRole,
 } from "@prism/core";
 import type { Env } from "../../bindings.js";
+import { logger } from "../../log.js";
 import { botConfigView } from "../bot.js";
 import { listShopBotChats } from "../bot-chats.js";
 import {
   QQ_BOT_PROVIDER,
-  type QqBotOpenApiClient,
+  QqBotOpenApiClient,
+  type QqFetchFn,
   type QqPanelConfig,
   type QqPanelItem,
   type QqPanelRecord,
@@ -26,9 +28,12 @@ import {
 } from "./client.js";
 import { isHttpsUrl } from "./render.js";
 import {
+  listShopQqOfficialBots,
   readQqBotGroupsState,
   type LoadedQqOfficialBot,
 } from "./store.js";
+
+const log = logger("qq-bot");
 
 export type QqPanelTier =
   | "group_uninitialized"
@@ -96,6 +101,7 @@ const C2C_PLAYER_QUERY_PANEL_COMMAND_IDS = new Set([
   "list",
   "show",
   "table.list",
+  "shop.stock",
 ]);
 const ADMIN_PANEL_PRIORITY_ORDER: readonly string[] = [
   "add",
@@ -103,6 +109,9 @@ const ADMIN_PANEL_PRIORITY_ORDER: readonly string[] = [
   "del",
   "overwrite",
   "events",
+  "shop.restock",
+  "shop.stock",
+  "group.name",
   "login",
   "logout",
   "billing",
@@ -240,9 +249,17 @@ export function buildPrismQqPanelItems(
   } else if (audience === "group_init") {
     entries = entries.filter((entry) => entry.id === "group.name");
   } else if (audience === "unbound") {
-    entries = entries.filter((entry) => C2C_UNBOUND_PANEL_COMMAND_IDS.has(entry.id));
+    entries = entries.filter((entry) => {
+      if (!C2C_UNBOUND_PANEL_COMMAND_IDS.has(entry.id)) return false;
+      if (accessMap) return accessMap[entry.id] !== "disabled";
+      return !disabledSet?.has(entry.id);
+    });
   } else if (audience === "c2c_player") {
-    entries = entries.filter((entry) => C2C_PLAYER_QUERY_PANEL_COMMAND_IDS.has(entry.id));
+    entries = entries.filter((entry) => {
+      if (!C2C_PLAYER_QUERY_PANEL_COMMAND_IDS.has(entry.id)) return false;
+      if (accessMap) return accessMap[entry.id] === "all";
+      return !disabledSet?.has(entry.id);
+    });
   } else if (audience === "player") {
     entries = entries.filter((entry) => {
       if (!entry.playerMenu) return false;
@@ -614,7 +631,9 @@ export async function syncQqBotCommandPanels(
           audience: "unbound",
           includeBind: false,
           playerCommands: options.playerCommands,
+          disabledCommands: options.defaultGroupDisabledCommands,
           powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAccess: options.defaultGroupCommandAccess,
           commandAliases: options.commandAliases,
           linkItem: shopLink,
         }),
@@ -663,7 +682,9 @@ export async function syncQqBotCommandPanels(
           audience: "c2c_player",
           includeBind: false,
           playerCommands: options.playerCommands,
+          disabledCommands: options.defaultGroupDisabledCommands,
           powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAccess: options.defaultGroupCommandAccess,
           commandAliases: options.commandAliases,
           linkItem: shopLink,
         }),
@@ -858,4 +879,75 @@ export async function syncQqBotPanelsForShop(
     shopWebUrl,
     merchantWebUrl,
   });
+}
+
+/** Best-effort `/v2/panels` sync across all enabled QQ Official Bots of a shop. */
+export async function syncShopQqBotPanels(
+  env: Env,
+  shopId: string,
+  options: {
+    scopes?: readonly QqPanelScope[];
+    appOriginOverride?: string;
+    fetch?: QqFetchFn;
+  } = {},
+): Promise<void> {
+  if (!env.DB || !env.URL_ENCRYPTION_KEY) return;
+  const bots = await listShopQqOfficialBots(env.DB, shopId, env.URL_ENCRYPTION_KEY);
+  for (const loaded of bots) {
+    if (!loaded.bot.enabled) continue;
+    const client = new QqBotOpenApiClient({
+      appId: loaded.qqOfficial.appId,
+      clientSecret: loaded.clientSecret,
+      sandbox: loaded.qqOfficial.sandbox,
+      fetch: options.fetch,
+    });
+    try {
+      await syncQqBotPanelsForShop(env, loaded, client, {
+        ...(options.scopes ? { scopes: options.scopes } : {}),
+        ...(options.appOriginOverride ? { appOriginOverride: options.appOriginOverride } : {}),
+      });
+    } catch (error) {
+      log.warn("best-effort QQ panel sync failed", {
+        event: "qq_bot_panel_autosync_failed",
+        shopId,
+        botId: loaded.bot.id,
+        error,
+      });
+    }
+  }
+}
+
+/** Schedule best-effort `/v2/panels` sync via `executionCtx.waitUntil` when running inside Workers. */
+export function scheduleShopQqPanelSync(
+  c: {
+    env: Env;
+    executionCtx: { waitUntil(promise: Promise<unknown>): void };
+    req?: { url: string };
+  },
+  shopId: string,
+  options: {
+    scopes?: readonly QqPanelScope[];
+    appOriginOverride?: string;
+  } = {},
+): void {
+  let ctx: { waitUntil(promise: Promise<unknown>): void } | null = null;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    return;
+  }
+  let appOriginOverride = options.appOriginOverride ?? c.env.APP_ORIGIN?.trim();
+  if (!appOriginOverride && c.req) {
+    try {
+      appOriginOverride = new URL(c.req.url).origin;
+    } catch {
+      // Ignore synthetic request URLs without an origin.
+    }
+  }
+  ctx.waitUntil(
+    syncShopQqBotPanels(c.env, shopId, {
+      ...options,
+      ...(appOriginOverride ? { appOriginOverride } : {}),
+    }),
+  );
 }

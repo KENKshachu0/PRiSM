@@ -505,9 +505,10 @@ export const botAnnouncementTemplates: BotReplyTemplate[] = announcementCatalog.
 
 /**
  * Rejects HTML/Koishi chat element tags (e.g. `<at id='all'/>`, `<img ...>`), while
- * allowing Markdown syntax (`#`, `**`, `> ` blockquotes) and safe QQ inline command tags (`<qqbot-cmd-input ... />`).
+ * allowing Markdown syntax (`#`, `**`, `> ` blockquotes) and safe QQ inline command tags
+ * (`<qqbot-cmd-input ... />` and `<qqbot-cmd-enter ... />`).
  */
-const DISALLOWED_TAG_RE = /<(?!\/?qqbot-cmd-input\b)[/!?A-Za-z][^>]*>/;
+const DISALLOWED_TAG_RE = /<(?!\/?qqbot-cmd-(?:input|enter)\b)[/!?A-Za-z][^>]*>/;
 
 /** Only named placeholders; no executable expressions or disallowed chat element markup. */
 export function botReplyTemplateError(key: string, text: string): string | null {

@@ -8,10 +8,12 @@ import { logger } from "../../log.js";
 import { readTenantShop } from "../../middleware/tenant.js";
 import { QQ_BOT_PROVIDER, type QqBotOpenApiClient } from "./client.js";
 import { recordObservedBotChat } from "../bot-chats.js";
+import { syncQqBotPanelsForShop } from "./panels.js";
 import { buildQqWelcomeReply } from "./render.js";
 import {
   claimQqWebhookEvent,
   readQqBotGroupsState,
+  updateQqBotC2cState,
   updateQqBotGroupsState,
   type LoadedQqOfficialBot,
 } from "./store.js";
@@ -93,12 +95,27 @@ export async function handleQqGroupLifecycle(options: {
   eventType: string;
   eventId?: string;
   data: Record<string, unknown>;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<void> {
-  const { env, loaded, client, eventType, eventId, data } = options;
+  const { env, loaded, client, eventType, eventId, data, waitUntil } = options;
   const groupOpenId = typeof data.group_openid === "string" ? data.group_openid.trim() : "";
   if (!groupOpenId) return;
   const eventKey = `lifecycle:${eventId || `${eventType}:${groupOpenId}:${String(data.timestamp ?? "")}`}`;
   if (!(await claimQqWebhookEvent(env.DB, loaded.bot.id, eventKey))) return;
+
+  const scheduleGroupPanelSync = () => {
+    const work = syncQqBotPanelsForShop(env, loaded, client, { scopes: ["group"] }).catch((error) =>
+      log.warn("failed to auto-sync group panels after group lifecycle", {
+        event: "qq_bot_group_panel_autosync_failed",
+        groupOpenId,
+        eventType,
+        error,
+      }),
+    );
+    if (waitUntil) waitUntil(work);
+    else return work;
+    return Promise.resolve();
+  };
 
   const nowIso = new Date().toISOString();
   if (eventType === "GROUP_ADD_ROBOT") {
@@ -125,6 +142,7 @@ export async function handleQqGroupLifecycle(options: {
       rejectProactive: false,
     });
     await sendWelcomeReply({ env, loaded, client, isPrivate: false, targetOpenId: groupOpenId, eventId });
+    await scheduleGroupPanelSync();
     return;
   }
 
@@ -132,6 +150,7 @@ export async function handleQqGroupLifecycle(options: {
     await updateQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id, (groups) =>
       groups.filter((g) => g.groupOpenId !== groupOpenId),
     ).catch(() => {});
+    await scheduleGroupPanelSync();
     return;
   }
 
@@ -171,6 +190,19 @@ export async function handleQqC2cLifecycle(options: {
     botId: loaded.bot.id,
     eventType,
   });
+
+  const rejectProactive = eventType === "C2C_MSG_REJECT" || eventType === "FRIEND_DEL";
+  const nowIso = new Date().toISOString();
+  await updateQqBotC2cState(env.DB, loaded.shopId, loaded.bot.id, (users) => {
+    const rest = users.filter((u) => u.userOpenId !== userOpenId);
+    return rejectProactive ? [{ userOpenId, rejectProactive: true, updatedAt: nowIso }, ...rest] : rest;
+  }).catch((error) =>
+    log.warn("failed to update QQ C2C proactive state", {
+      event: "qq_bot_c2c_state_failed",
+      botId: loaded.bot.id,
+      error,
+    }),
+  );
 
   if (eventType === "FRIEND_ADD") {
     await sendWelcomeReply({ env, loaded, client, isPrivate: true, targetOpenId: userOpenId, eventId });

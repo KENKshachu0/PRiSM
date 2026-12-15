@@ -1166,6 +1166,15 @@ export const Api = {
     }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/qq-bot/sync-commands`, {
       method: "POST",
     }),
+  testBotQqConnection: (botId: string) =>
+    api<{
+      ok: true;
+      appId: string;
+      sandbox: boolean;
+      latencyMs: number;
+    }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/qq-bot/test`, {
+      method: "POST",
+    }),
   exportBot: (botId: string, includeChats = false) =>
     api<import("@prism/core").BotConfigTransferV2>(
       `/api/v1/merchant/bots/${encodeURIComponent(botId)}/export${includeChats ? "?includeChats=1" : ""}`,

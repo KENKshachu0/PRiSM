@@ -3,6 +3,7 @@
  * Routes callback button interactions, lifecycle events (`lifecycle.ts`), and chat commands (`commands.ts`)
  * directly inside the Worker without invoking `ShopHub` Durable Object.
  */
+import { resolveBotV2ChatPolicy } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import { logger } from "../../log.js";
 import { readTenantShop } from "../../middleware/tenant.js";
@@ -98,6 +99,12 @@ async function handleInteractionEvent(options: {
     return;
   }
 
+  if (!isPrivate && groupOpenId) {
+    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch(() => {});
+    if (waitUntil) waitUntil(recordGroup);
+    else await recordGroup;
+  }
+
   await Promise.all([
     ackPromise,
     executeQqCommandAndReply({ env, loaded, client, parsed, isPrivate, userOpenId, groupOpenId, eventId: payload.id, waitUntil }),
@@ -130,6 +137,8 @@ async function handleMessageCommandEvent(options: {
   const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commands.aliases);
   if (!parsed) {
     if (isPrivate && content.trim()) {
+      const c2cPolicy = resolveBotV2ChatPolicy(loaded.bot.config, `${QQ_BOT_PROVIDER}:private:${userOpenId}`, QQ_BOT_PROVIDER);
+      if (!c2cPolicy.allowed) return;
       const shopRow = await readTenantShop(env.DB, loaded.shopId).catch(() => null);
       const reply = buildQqC2cAutoReply({
         shopName: shopRow?.name || loaded.bot.name || "PRiSM",
@@ -210,7 +219,7 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
     return handleInteractionEvent({ env, loaded, client, payload, data, waitUntil: options.waitUntil });
   }
   if (QQ_GROUP_LIFECYCLE_EVENTS.has(eventType)) {
-    return handleQqGroupLifecycle({ env, loaded, client, eventType, eventId: payload.id, data });
+    return handleQqGroupLifecycle({ env, loaded, client, eventType, eventId: payload.id, data, waitUntil: options.waitUntil });
   }
   if (QQ_C2C_LIFECYCLE_EVENTS.has(eventType)) {
     return handleQqC2cLifecycle({ env, loaded, client, eventType, eventId: payload.id, data });

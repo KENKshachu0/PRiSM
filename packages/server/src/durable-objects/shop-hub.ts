@@ -11,7 +11,7 @@ import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyA
 import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
-import { botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, parseBotChatChannel, resolveBotCommand, resolveBotV2AnnouncementDeliveries, resolveBotV2ChatPolicy, resolveBotV2ScheduledRules, type BotCommandAliasMap, type BotMessage } from "@prism/core";
+import { botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, parseBotChatChannel, parseBotConfigV2, resolveBotCommand, resolveBotV2AnnouncementDeliveries, resolveBotV2ChatPolicy, resolveBotV2ScheduledRules, type BotCommandAliasMap, type BotMessage } from "@prism/core";
 import {
   applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake,
   parseIdleSettings, setIdleEmpty, settleIdleOff,
@@ -743,6 +743,9 @@ export class ShopHub extends BaseDurableObject<Env> {
       } catch {
         // A bot that left is reaped by the runtime.
       }
+    }
+    if (shopId && (await this.ctx.storage.get("idle"))) {
+      await this.touch(shopId);
     }
   }
 
@@ -1652,7 +1655,7 @@ export class ShopHub extends BaseDurableObject<Env> {
    * for the next step.
    */
   private async idleSettle(shopId: string, timers: IdleTimers, settings: IdleSettings, now: number): Promise<void> {
-    const lead = await this.reminderLead();
+    const lead = await this.reminderLead(shopId);
     const due = dueIdle(timers, settings, now, lead);
     timers.wakeAt = nextIdleWake(timers, settings, now, lead);
     // Kept before anything is said or switched: a second run must not warn again.
@@ -1728,10 +1731,49 @@ export class ShopHub extends BaseDurableObject<Env> {
     for (const to of channels) ws.send(JSON.stringify(sayFrame(message, { to })));
   }
 
-  private async reminderLead(): Promise<number | null> {
+  private async qqOfficialReminderLead(shopId: string): Promise<number | null> {
+    if (!this.env.DB) return null;
+    try {
+      const rows = (
+        await this.env.DB.prepare(
+          "SELECT config_json, secret_json FROM shop_bots WHERE shop_id = ? AND enabled = 1 AND adapter = 'qq_official'",
+        )
+          .bind(shopId)
+          .all<{ config_json: string; secret_json: string }>()
+      ).results;
+      const leads: number[] = [];
+      for (const row of rows) {
+        let rawConfig: unknown;
+        let rawSecrets: Record<string, unknown>;
+        try {
+          rawConfig = JSON.parse(row.config_json || "{}");
+          rawSecrets = JSON.parse(row.secret_json || "{}") as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const config = parseBotConfigV2(rawConfig);
+        if (!config.connection.qqOfficial?.appId?.trim()) continue;
+        const secret = typeof rawSecrets.qqOfficialSecret === "string" ? rawSecrets.qqOfficialSecret.trim() : "";
+        if (!secret) continue;
+        if (config.broadcasts.idleReminderMinutes <= 0) continue;
+        if (resolveBotV2AnnouncementDeliveries(config, { key: "idle.reminder", via: "system" }).length === 0) continue;
+        leads.push(config.broadcasts.idleReminderMinutes * 60_000);
+      }
+      return leads.length ? Math.max(...leads) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async reminderLead(shopId?: string): Promise<number | null> {
     const leads = this.bots()
       .map((ws) => (ws.deserializeAttachment() as BotAttachment | null)?.reminderLeadMs)
       .filter((lead): lead is number => typeof lead === "number");
+    const resolvedShopId = shopId ?? (await this.shopId()) ?? "";
+    if (resolvedShopId && this.env.DB) {
+      const qqLead = await this.qqOfficialReminderLead(resolvedShopId);
+      if (typeof qqLead === "number") leads.push(qqLead);
+    }
     return leads.length ? Math.max(...leads) : null;
   }
 

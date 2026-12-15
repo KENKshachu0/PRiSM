@@ -29,11 +29,17 @@ import {
   applyQqSceneButtonConfig,
   buildQqQuickActionsKeyboard,
   buildQqStaffPlayerRows,
+  extractQqBotImages,
   formatQqAnnouncementMarkdown,
   formatQqMarkdownReply,
   renderQqBotMessage,
 } from "./render.js";
-import { listShopQqOfficialBots, readQqBotGroupsState, type LoadedQqOfficialBot } from "./store.js";
+import {
+  listShopQqOfficialBots,
+  readQqBotC2cState,
+  readQqBotGroupsState,
+  type LoadedQqOfficialBot,
+} from "./store.js";
 
 const log = logger("qq-bot");
 
@@ -73,78 +79,117 @@ async function deliverMessageToDestinations(options: {
       includePlayerId: isStaffChannel,
     };
     const content = renderQqBotMessage(message, renderOpts).trim();
-    if (!content) continue;
-    const mdContent = renderQqBotMessage(message, { ...renderOpts, markdown: true }).trim() || content;
-    const activeStaffPlayer = isStaffChannel ? staffPlayer : undefined;
+    const images = extractQqBotImages(message);
+    if (!content && images.length === 0) continue;
 
-    const prefixRows = useRich && activeStaffPlayer && shopCode
-      ? buildQqStaffPlayerRows(activeStaffPlayer, {
-          shopCode,
-          appOrigin: env.APP_ORIGIN,
-          commandAliases: loaded.bot.config.commands.aliases,
-          mode: "broadcast",
-          announcementKey,
-        })
-      : undefined;
+    if (content) {
+      const mdContent = renderQqBotMessage(message, { ...renderOpts, markdown: true }).trim() || content;
+      const activeStaffPlayer = isStaffChannel ? staffPlayer : undefined;
 
-    const baseKeyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
-      ? buildQqQuickActionsKeyboard({
-          quickActions: attachQuickActions ? loaded.qqOfficial.quickActions : [],
-          isPrivate,
-          playerCommands: resolveBotV2ChatPolicy(loaded.bot.config, destination, QQ_BOT_PROVIDER).playerCommands,
-          isStaff: isStaffDest,
-          isAdminGroup,
-          commandAliases: loaded.bot.config.commands.aliases,
-          ...(prefixRows && prefixRows.length > 0 ? { prefixRows } : {}),
-        })
-      : undefined;
-
-    const keyboard = useRich
-      ? applyQqSceneButtonConfig(baseKeyboard, buttonConfig, buttonContext, loaded.bot.config.commands.aliases)
-      : undefined;
-
-    const markdown = customMarkdown
-      ? mdContent
-      : announcementKey
-        ? formatQqAnnouncementMarkdown({
-            content: mdContent,
-            announcementKey,
-            shopName,
+      const prefixRows = useRich && activeStaffPlayer && shopCode
+        ? buildQqStaffPlayerRows(activeStaffPlayer, {
             shopCode,
             appOrigin: env.APP_ORIGIN,
-            isPrivate,
             commandAliases: loaded.bot.config.commands.aliases,
-            ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
+            mode: "broadcast",
+            announcementKey,
           })
-        : formatQqMarkdownReply(mdContent, { title });
+        : undefined;
 
-    try {
-      if (useRich) {
-        await client.sendRichToDestination(destination, {
-          text: content,
-          markdown,
-          ...(keyboard ? { keyboard } : {}),
+      const baseKeyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
+        ? buildQqQuickActionsKeyboard({
+            quickActions: attachQuickActions ? loaded.qqOfficial.quickActions : [],
+            isPrivate,
+            playerCommands: resolveBotV2ChatPolicy(loaded.bot.config, destination, QQ_BOT_PROVIDER).playerCommands,
+            isStaff: isStaffDest,
+            isAdminGroup,
+            commandAliases: loaded.bot.config.commands.aliases,
+            ...(prefixRows && prefixRows.length > 0 ? { prefixRows } : {}),
+          })
+        : undefined;
+
+      const keyboard = useRich
+        ? applyQqSceneButtonConfig(baseKeyboard, buttonConfig, buttonContext, loaded.bot.config.commands.aliases)
+        : undefined;
+
+      const markdown = customMarkdown
+        ? mdContent
+        : announcementKey
+          ? formatQqAnnouncementMarkdown({
+              content: mdContent,
+              announcementKey,
+              shopName,
+              shopCode,
+              appOrigin: env.APP_ORIGIN,
+              isPrivate,
+              commandAliases: loaded.bot.config.commands.aliases,
+              ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
+            })
+          : formatQqMarkdownReply(mdContent, { title });
+
+      try {
+        if (useRich) {
+          await client.sendRichToDestination(destination, {
+            text: content,
+            markdown,
+            ...(keyboard ? { keyboard } : {}),
+          });
+        } else {
+          await client.sendToDestination(destination, { content });
+        }
+      } catch (error) {
+        log.error("failed to deliver QQ Bot announcement", {
+          event: "qq_bot_announcement_failed",
+          shopId: options.shopId,
+          botId: loaded.bot.id,
+          destination,
+          key: logKey,
+          error,
         });
-      } else {
-        await client.sendToDestination(destination, { content });
       }
-    } catch (error) {
-      log.error("failed to deliver QQ Bot announcement", {
-        event: "qq_bot_announcement_failed",
-        shopId: options.shopId,
-        botId: loaded.bot.id,
-        destination,
-        key: logKey,
-        error,
-      });
+    }
+
+    for (const img of images) {
+      try {
+        const uploadInput = { fileType: 1 as const, url: img.url, fileData: img.fileData, srvSendMsg: false };
+        const uploaded = isPrivate
+          ? await client.uploadPrivateFile(parsedDest.openId, uploadInput)
+          : await client.uploadGroupFile(parsedDest.openId, uploadInput);
+        if (isPrivate) {
+          await client.sendPrivateMessage(parsedDest.openId, {
+            msgType: 7,
+            media: { file_info: uploaded.file_info },
+          });
+        } else {
+          await client.sendGroupMessage(parsedDest.openId, {
+            msgType: 7,
+            media: { file_info: uploaded.file_info },
+          });
+        }
+      } catch (error) {
+        log.error("failed to deliver QQ Bot announcement image", {
+          event: "qq_bot_announcement_media_failed",
+          shopId: options.shopId,
+          botId: loaded.bot.id,
+          destination,
+          key: logKey,
+          error,
+        });
+      }
     }
   }
 }
 
 async function botDeliveryContext(env: Env, shopId: string, loaded: LoadedQqOfficialBot) {
-  const observed = await readQqBotGroupsState(env.DB, shopId, loaded.bot.id);
+  const [observed, c2cUsers] = await Promise.all([
+    readQqBotGroupsState(env.DB, shopId, loaded.bot.id),
+    readQqBotC2cState(env.DB, shopId, loaded.bot.id),
+  ]);
   const rejectedGroupIds = new Set(
     observed.filter((g) => g.rejectProactive).map((g) => g.groupOpenId),
+  );
+  const rejectedPrivateIds = new Set(
+    c2cUsers.filter((u) => u.rejectProactive).map((u) => u.userOpenId),
   );
   const adminGroupIds = new Set(
     resolveQqGroupPanelRouting(loaded.bot.config, observed.map((g) => g.groupOpenId)).adminGroupOpenIds,
@@ -159,12 +204,13 @@ async function botDeliveryContext(env: Env, shopId: string, loaded: LoadedQqOffi
         .map((s) => s.subject),
     );
   }
-  return { rejectedGroupIds, adminGroupIds, staffOpenIds };
+  return { rejectedGroupIds, rejectedPrivateIds, adminGroupIds, staffOpenIds };
 }
 
 function filterQqDestinations(
   to: readonly string[],
   rejectedGroupIds: ReadonlySet<string>,
+  rejectedPrivateIds: ReadonlySet<string>,
   skip?: string,
 ): string[] {
   return to.filter((dest) => {
@@ -172,6 +218,7 @@ function filterQqDestinations(
     const parsed = parseQqDestination(dest);
     if (!parsed) return false;
     if (parsed.kind === "group" && rejectedGroupIds.has(parsed.openId)) return false;
+    if (parsed.kind === "private" && rejectedPrivateIds.has(parsed.openId)) return false;
     return true;
   });
 }
@@ -220,7 +267,7 @@ export async function deliverQqOfficialAnnouncements(
     });
     if (!deliveries.length) continue;
 
-    const { rejectedGroupIds, adminGroupIds, staffOpenIds } = await botDeliveryContext(env, shopId, loaded);
+    const { rejectedGroupIds, rejectedPrivateIds, adminGroupIds, staffOpenIds } = await botDeliveryContext(env, shopId, loaded);
     const client = new QqBotOpenApiClient({
       appId: loaded.qqOfficial.appId,
       clientSecret: loaded.clientSecret,
@@ -229,7 +276,7 @@ export async function deliverQqOfficialAnnouncements(
     });
 
     for (const { to, templates, buttons, ignorePrivacyMode } of deliveries) {
-      const destinations = filterQqDestinations(to, rejectedGroupIds, skip);
+      const destinations = filterQqDestinations(to, rejectedGroupIds, rejectedPrivateIds, skip);
       if (!destinations.length) continue;
 
       const rawMessage = announcementMessage(announcement, templates);
@@ -289,6 +336,7 @@ export async function deliverQqOfficialIdleReminders(
   if (!notices.length || !env.DB || !env.URL_ENCRYPTION_KEY) return;
   const bots = await listShopQqOfficialBots(env.DB, shopId, env.URL_ENCRYPTION_KEY);
   if (!bots.length) return;
+  const shopRow = await readTenantShop(env.DB, shopId).catch(() => null);
 
   for (const loaded of bots) {
     const deliveries = resolveBotV2AnnouncementDeliveries(loaded.bot.config, {
@@ -297,28 +345,32 @@ export async function deliverQqOfficialIdleReminders(
     });
     if (!deliveries.length) continue;
 
-    const { rejectedGroupIds, adminGroupIds, staffOpenIds } = await botDeliveryContext(env, shopId, loaded);
+    const { rejectedGroupIds, rejectedPrivateIds, adminGroupIds, staffOpenIds } = await botDeliveryContext(env, shopId, loaded);
     const client = new QqBotOpenApiClient({
       appId: loaded.qqOfficial.appId,
       clientSecret: loaded.clientSecret,
       sandbox: loaded.qqOfficial.sandbox,
       fetch: fetchImpl,
     });
+    const shopName = shopRow?.name || loaded.bot.name;
+    const shopCode = shopRow?.public_id;
 
     for (const notice of notices) {
       for (const { to, templates, buttons } of deliveries) {
-        const destinations = filterQqDestinations(to, rejectedGroupIds);
+        const destinations = filterQqDestinations(to, rejectedGroupIds, rejectedPrivateIds);
         if (!destinations.length) continue;
         const variantKey = `announce.idle.reminder.${notice.reason}`;
         const hasCustomTemplate = typeof templates[variantKey] === "string" && templates[variantKey]!.trim().length > 0;
         const buttonContext: Record<string, string> = {
-          shop: loaded.bot.name,
+          shop: shopName,
           devices: notice.devices.map((d) => d.name).join("、"),
           minutes: String(Math.max(1, Math.round((notice.at - Date.now()) / 60_000))),
         };
         await deliverMessageToDestinations({
           env,
           shopId,
+          shopName,
+          ...(shopCode ? { shopCode } : {}),
           loaded,
           client,
           destinations,
@@ -345,6 +397,7 @@ export async function deliverQqOfficialMaintenance(
   if (!env.DB || !env.URL_ENCRYPTION_KEY) return;
   const bots = await listShopQqOfficialBots(env.DB, shopId, env.URL_ENCRYPTION_KEY);
   if (!bots.length) return;
+  const shopRow = await readTenantShop(env.DB, shopId).catch(() => null);
 
   for (const loaded of bots) {
     const deliveries = resolveBotV2AnnouncementDeliveries(loaded.bot.config, {
@@ -353,21 +406,23 @@ export async function deliverQqOfficialMaintenance(
     });
     if (!deliveries.length) continue;
 
-    const { rejectedGroupIds, adminGroupIds, staffOpenIds } = await botDeliveryContext(env, shopId, loaded);
+    const { rejectedGroupIds, rejectedPrivateIds, adminGroupIds, staffOpenIds } = await botDeliveryContext(env, shopId, loaded);
     const client = new QqBotOpenApiClient({
       appId: loaded.qqOfficial.appId,
       clientSecret: loaded.clientSecret,
       sandbox: loaded.qqOfficial.sandbox,
       fetch: fetchImpl,
     });
+    const shopName = shopRow?.name || loaded.bot.name;
+    const shopCode = shopRow?.public_id;
 
     for (const { to, templates, buttons } of deliveries) {
-      const destinations = filterQqDestinations(to, rejectedGroupIds);
+      const destinations = filterQqDestinations(to, rejectedGroupIds, rejectedPrivateIds);
       if (!destinations.length) continue;
       const variantKey = `announce.platform.maintenance.${notice.stage}`;
       const hasCustomTemplate = typeof templates[variantKey] === "string" && templates[variantKey]!.trim().length > 0;
       const buttonContext: Record<string, string> = {
-        shop: loaded.bot.name,
+        shop: shopName,
         ...(notice.stage === "ahead"
           ? { minutes: String(notice.minutes), expected: String(notice.expectedMinutes) }
           : {}),
@@ -375,6 +430,8 @@ export async function deliverQqOfficialMaintenance(
       await deliverMessageToDestinations({
         env,
         shopId,
+        shopName,
+        ...(shopCode ? { shopCode } : {}),
         loaded,
         client,
         destinations,

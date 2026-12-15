@@ -25,19 +25,23 @@ import {
   deliverQqOfficialMaintenance,
   deriveQqEd25519Seed,
   formatQqStaffEnrichedMarkdown,
+  isQqWebhookTimestampFresh,
   packQqButtonsIntoRows,
   parseQqCommandText,
   parseQqDestination,
   qqButtonDedupKey,
+  readQqBotC2cState,
   renderQqBotMessage,
   resolveQqGroupPanelRouting,
   shortQqOpenIdLabel,
   signQqValidation,
+  stripQqPlainTextUrls,
   syncQqBotCommandPanels,
   urlButton,
   verifyQqWebhookSignature,
 } from "../src/resources/qq-bot/index.js";
 import { applyQqSceneButtonConfig } from "../src/resources/qq-bot/render.js";
+import { purgeExpiredPlatformState } from "../src/tasks/cron-handlers.js";
 
 const NOW = new Date().toISOString();
 const OWNER = "owner-token";
@@ -53,6 +57,8 @@ function signTestWebhook(secret: string, timestamp: string, rawBody: string): st
   });
   return cryptoSign(null, Buffer.from(`${timestamp}${rawBody}`, "utf8"), privateKey).toString("hex");
 }
+
+const freshTs = () => String(Math.floor(Date.now() / 1000));
 
 function plan(sqlite: Database, id: string) {
   sqlite.run(
@@ -269,7 +275,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         headers: {
           "content-type": "application/json",
           "x-bot-appid": appId,
-          "x-signature-timestamp": "1725442341",
+          "x-signature-timestamp": freshTs(),
           "x-signature-ed25519": "00".repeat(64),
         },
         body: JSON.stringify({ op: 0, t: "GROUP_AT_MESSAGE_CREATE", d: {} }),
@@ -309,7 +315,7 @@ describe("QQ Official Bot Webhook adapter", () => {
 
     const sendSigned = async (payload: Record<string, unknown>) => {
       const raw = JSON.stringify(payload);
-      const ts = "1725442341";
+      const ts = freshTs();
       const sig = signTestWebhook(clientSecret, ts, raw);
       return app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
@@ -673,6 +679,7 @@ describe("QQ Official Bot Webhook adapter", () => {
       "/list",
       "/show",
       "/table.list",
+      "/shop.stock",
     ]);
 
     const adminItems = buildPrismQqPanelItems({
@@ -687,6 +694,9 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(adminItems.some((i) => i.name === "/del")).toBe(true);
     expect(adminItems.some((i) => i.name === "/overwrite")).toBe(true);
     expect(adminItems.some((i) => i.name === "/events")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/shop.restock")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/shop.stock")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/group.name")).toBe(true);
     expect(adminItems.some((i) => i.name === "/bind")).toBe(false);
     expect(adminItems.at(-1)).toMatchObject({ type: "link", name: "打开商家后台" });
 
@@ -1098,7 +1108,7 @@ describe("QQ Official Bot Webhook adapter", () => {
 
     const sendSigned = async (payload: Record<string, unknown>) => {
       const raw = JSON.stringify(payload);
-      const ts = "1725442341";
+      const ts = freshTs();
       const sig = signTestWebhook(clientSecret, ts, raw);
       return app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
@@ -1311,7 +1321,7 @@ describe("QQ Official Bot Webhook adapter", () => {
 
     const sendSigned = async (payload: Record<string, unknown>) => {
       const raw = JSON.stringify(payload);
-      const ts = "1725442341";
+      const ts = freshTs();
       const sig = signTestWebhook(clientSecret, ts, raw);
       return app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
@@ -1502,7 +1512,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     const { sqlite, env, app, call } = await fixture();
     const appId = "66666666";
     const clientSecret = "secret-bind-policy-test-key";
-    const webhookSecretTs = "1725442341";
+    const webhookSecretTs = freshTs();
 
     const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
@@ -1734,7 +1744,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
       },
     });
-    const ts = "1725442399";
+    const ts = freshTs();
     const sig = signTestWebhook(secret, ts, payload);
     const whRes = await app.fetch(
       new Request(`https://prism.test${webhookPath}`, {
@@ -2027,7 +2037,7 @@ describe("QQ Official Bot Webhook adapter", () => {
           author: { id: "OPENID_SW", member_openid: "OPENID_SW" },
         },
       });
-      const ts = "1725442500";
+      const ts = freshTs();
       return app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
           method: "POST",
@@ -2144,7 +2154,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         t: "GROUP_AT_MESSAGE_CREATE",
         d: { id: msgId, group_openid: "GRP_CLEAN", content, author: { id: "OPENID_CLEAN", member_openid: "OPENID_CLEAN" } },
       });
-      const ts = "1725442600";
+      const ts = freshTs();
       const res = await app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
           method: "POST",
@@ -2343,7 +2353,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         t: "GROUP_AT_MESSAGE_CREATE",
         d: { id: msgId, group_openid: groupOpenId, content, author: { id: subject, member_openid: subject } },
       });
-      const ts = "1725442700";
+      const ts = freshTs();
       const res = await app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
           method: "POST",
@@ -2428,5 +2438,388 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(roPanelCmds).toContain("/wallet");
     expect(roPanelCmds).not.toContain("/billing");
     expect(roPanelCmds).not.toContain("/login");
+  });
+
+  it("enforces timestamp freshness window, token 401 refresh retry, smart fallback without extra seq, proactive images, C2C reject persistence, panel auto-sync triggers, dedup cleanup, and connectivity test", async () => {
+    // A. Timestamp freshness window unit checks
+    const nowMs = 1_750_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    expect(isQqWebhookTimestampFresh(String(nowSec), nowMs, 300)).toBe(true);
+    expect(isQqWebhookTimestampFresh(String(nowSec - 300), nowMs, 300)).toBe(true);
+    expect(isQqWebhookTimestampFresh(String(nowSec + 300), nowMs, 300)).toBe(true);
+    expect(isQqWebhookTimestampFresh(String(nowSec - 301), nowMs, 300)).toBe(false);
+    expect(isQqWebhookTimestampFresh(String(nowSec + 301), nowMs, 300)).toBe(false);
+    expect(isQqWebhookTimestampFresh("not-a-timestamp", nowMs, 300)).toBe(false);
+
+    const vecSecret = "naOC0ocQE3shWLAfffVLB1rhYPG7";
+    const staleTs = String(nowSec - 301);
+    const sampleBody = '{"op":0,"t":"GROUP_AT_MESSAGE_CREATE","d":{}}';
+    const staleSig = signTestWebhook(vecSecret, staleTs, sampleBody);
+    expect(verifyQqWebhookSignature(vecSecret, staleTs, sampleBody, staleSig, { nowMs, maxSkewSeconds: 300 })).toBe(false);
+
+    // B. Access token 401 refresh retry for both postMessage and requestJson
+    clearQqTokenCache();
+    let tokenIssueCount = 0;
+    let apiAttempt = 0;
+    const retryCalls: Array<{ path: string; auth: string | null }> = [];
+    const retryClient = new QqBotOpenApiClient({
+      appId: "retry-app-1",
+      clientSecret: "retry-secret-1",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.toString() === "https://api.bot.qq.com/app/getAppAccessToken") {
+          tokenIssueCount += 1;
+          return new Response(JSON.stringify({ access_token: `tok-r-${tokenIssueCount}`, expires_in: 7200 }), { status: 200 });
+        }
+        apiAttempt += 1;
+        retryCalls.push({ path: url.pathname, auth: new Headers(init?.headers).get("authorization") });
+        if (apiAttempt === 1 || apiAttempt === 3) {
+          return new Response(JSON.stringify({ code: 11244, message: "token expired" }), { status: 401 });
+        }
+        return new Response(JSON.stringify({ id: "ok-after-refresh", panel_id: "p1", scope: "group", target_type: "all", panel: { items: [] } }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    const postRes = await retryClient.sendGroupMessage("GRP_RETRY", { content: "hi" });
+    expect(postRes.id).toBe("ok-after-refresh");
+    const panelRes = await retryClient.getCommandPanel("p1");
+    expect(panelRes.panel_id).toBe("p1");
+    expect(tokenIssueCount).toBe(3);
+    expect(retryCalls).toEqual([
+      { path: "/v2/groups/GRP_RETRY/messages", auth: "QQBot tok-r-1" },
+      { path: "/v2/groups/GRP_RETRY/messages", auth: "QQBot tok-r-2" },
+      { path: "/v2/panels/p1", auth: "QQBot tok-r-2" },
+      { path: "/v2/panels/p1", auth: "QQBot tok-r-3" },
+    ]);
+
+    // C. Smart fallback: skips redundant unstripped Markdown, strips plain-text URLs, and respects msg_seq <= 5
+    expect(stripQqPlainTextUrls("请前往网页充值：https://prism.test/t/s1")).toBe("请前往网页充值");
+    const fallbackCalls: Array<{ msgType: number; msgSeq?: number; markdown?: string; content?: string; hasKeyboard: boolean }> = [];
+    const seqCapClient = new QqBotOpenApiClient({
+      appId: "fb-seq-app",
+      clientSecret: "fb-seq-secret",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+          return new Response(JSON.stringify({ access_token: "fb-seq-tok", expires_in: 7200 }), { status: 200 });
+        }
+        const body = JSON.parse(String(init?.body));
+        fallbackCalls.push({
+          msgType: body.msg_type,
+          msgSeq: body.msg_seq,
+          markdown: body.markdown?.content,
+          content: body.content,
+          hasKeyboard: Boolean(body.keyboard),
+        });
+        if (body.msg_type === 2) {
+          return new Response(JSON.stringify({ code: 40034011, message: "markdown rejected" }), { status: 400 });
+        }
+        if (body.msg_type === 0 && typeof body.content === "string" && body.content.includes("https://")) {
+          return new Response(JSON.stringify({ code: 304082, message: "url not allowed" }), { status: 400 });
+        }
+        return new Response(JSON.stringify({ id: "plain-ok" }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    let c2cSeq = 2;
+    const seqCapRes = await seqCapClient.sendRichPrivateMessage("USR_SEQ", {
+      text: "请前往网页：https://prism.test/t/shop",
+      markdown: "### 提示\n[打开店铺网页](https://prism.test/t/shop)",
+      keyboard: {
+        content: {
+          rows: [{
+            buttons: [
+              { id: "b1", render_data: { label: "打开", visited_label: "打开", style: 1 }, action: { type: 0, permission: { type: 2 }, data: "https://prism.test/t/shop" } },
+              { id: "b2", render_data: { label: "查账", visited_label: "查账", style: 0 }, action: { type: 1, permission: { type: 2 }, data: "cmd:/billing" } },
+            ],
+          }],
+        },
+      },
+      msgId: "MSG_SEQ_CAP",
+      nextSeq: () => c2cSeq++,
+    });
+    expect(seqCapRes.id).toBe("plain-ok");
+    expect(fallbackCalls.map((c) => c.msgSeq)).toEqual([2, 3, 4, 5]);
+    expect(fallbackCalls[2]!.markdown).not.toContain("https://");
+    expect(fallbackCalls[3]!).toMatchObject({ msgType: 0, msgSeq: 5, content: "请前往网页" });
+
+    // D. Full HTTP integration checks on freshly created bot
+    const { sqlite, env, app, call } = await fixture();
+    const appId = "88990011";
+    const clientSecret = "edge-gap-secret-key-01";
+    const calls: Array<{ method: string; url: string; body: any }> = [];
+    let getAccessTokenFail = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        if (getAccessTokenFail) {
+          return new Response(JSON.stringify({ code: 100007, message: "invalid secret" }), { status: 400 });
+        }
+        return new Response(JSON.stringify({ access_token: "edge-tok", expires_in: 7200 }), { status: 200 });
+      }
+      calls.push({ method, url, body });
+      if (method === "GET" && url.includes("/v2/groups/GRP_NEW_INTER/info")) {
+        return new Response(JSON.stringify({ group_openid: "GRP_NEW_INTER", group_name: "按钮新群" }), { status: 200 });
+      }
+      if (method === "GET" && url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      if (url.includes("/v2/panels")) {
+        if (method === "GET") return new Response(JSON.stringify({ records: [], is_end: true }), { status: 200 });
+        if (method === "POST" && url.endsWith("/v2/panels")) return new Response(JSON.stringify({ panel_id: `p_${calls.length}` }), { status: 200 });
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (url.endsWith("/files")) {
+        return new Response(JSON.stringify({ file_info: `FILE_${calls.length}`, ttl: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: `m_${calls.length}`, timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name: "Edge Gap Bot",
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
+        qqOfficial: { appId, sandbox: false },
+        chatRules: [
+          {
+            channel: "qqbot:GRP_PROOF",
+            role: "player",
+            announcements: { events: { "gift.purchased": { on: true, sources: [] } } },
+          },
+          {
+            channel: "qqbot:private:USER_C2C_OK",
+            role: "player",
+            announcements: {
+              events: {
+                "gift.purchased": { on: true, sources: [] },
+                "idle.reminder": { on: true, sources: ["system"] },
+                "platform.maintenance": { on: true, sources: ["system"] },
+              },
+              buttons: {
+                "idle.reminder": {
+                  mode: "replace",
+                  buttons: [{ id: "idle_btn", label: "{shop}", actionType: "callback", data: "/show" }],
+                },
+                "platform.maintenance": {
+                  mode: "replace",
+                  buttons: [{ id: "maint_btn", label: "{shop}", actionType: "callback", data: "/show" }],
+                },
+              },
+            },
+          },
+          {
+            channel: "qqbot:private:USER_C2C_MUTED",
+            role: "disabled",
+          },
+        ],
+      }),
+      qqOfficialSecret: clientSecret,
+    });
+    expect(created.status).toBe(201);
+    const botId = created.body.bot.id as string;
+    const webhookPath = `/integration/qq-bot/${created.body.bot.publicId}`;
+
+    // D1. Connectivity test route succeeds & handles invalid credentials (502 QQ_BOT_API_ERROR)
+    const testOk = await call("POST", `/api/v1/merchant/bots/${botId}/qq-bot/test`, OWNER, {});
+    expect(testOk.status).toBe(200);
+    expect(testOk.body).toMatchObject({ ok: true, appId, sandbox: false });
+    expect(typeof testOk.body.latencyMs).toBe("number");
+
+    getAccessTokenFail = true;
+    const testFail = await call("POST", `/api/v1/merchant/bots/${botId}/qq-bot/test`, OWNER, {});
+    expect(testFail.status).toBe(502);
+    expect(testFail.body.error.code).toBe("QQ_BOT_API_ERROR");
+    getAccessTokenFail = false;
+
+    const postWebhook = async (payload: Record<string, unknown>, tsOverride?: string, waitUntil?: (p: Promise<unknown>) => void) => {
+      const raw = JSON.stringify(payload);
+      const ts = tsOverride ?? freshTs();
+      const req = new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(clientSecret, ts, raw),
+        },
+        body: raw,
+      });
+      return waitUntil
+        ? app.fetch(req, env, { waitUntil, passThroughOnException: () => {} } as unknown as ExecutionContext)
+        : app.fetch(req, env);
+    };
+
+    // D2. Validly signed webhook older than 5m is rejected with HTTP 401
+    const expiredRes = await postWebhook(
+      { op: 0, id: "evt-stale-1", t: "GROUP_AT_MESSAGE_CREATE", d: { id: "M_STALE", group_openid: "GRP_PROOF", content: "/show", author: { id: "U1", member_openid: "U1" } } },
+      String(Math.floor(Date.now() / 1000) - 301),
+    );
+    expect(expiredRes.status).toBe(401);
+
+    // D3. Proactive announcement with proof image uploads & sends msg_type=7 to both group & C2C
+    const proofBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const beforeImg = calls.length;
+    await deliverQqOfficialAnnouncements(env, "shop", {
+      key: "gift.purchased",
+      resourceId: "order-1",
+      resourceName: "充值礼",
+      player: null,
+      via: "page",
+      values: {
+        bill: [
+          { text: "充值购买（已发放）\n项目：100币" },
+          { image: `data:image/png;base64,${proofBase64}` },
+        ],
+      },
+    });
+    const imgCalls = calls.slice(beforeImg);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/groups/GRP_PROOF/files") && c.body?.file_type === 1 && c.body?.file_data === proofBase64)).toBe(true);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/groups/GRP_PROOF/messages") && c.body?.msg_type === 7 && c.body?.media?.file_info)).toBe(true);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/users/USER_C2C_OK/files") && c.body?.file_type === 1)).toBe(true);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/users/USER_C2C_OK/messages") && c.body?.msg_type === 7)).toBe(true);
+
+    // D4. idle.reminder & platform.maintenance resolve tenant shop name ("Arcade") instead of bot name
+    const beforeSysCtx = calls.length;
+    await deliverQqOfficialIdleReminders(env, "shop", [{ reason: "device_idle", at: Date.now() + 5 * 60_000, devices: [{ name: "舞萌" }] }]);
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "ahead", minutes: 5, expectedMinutes: 10 });
+    const sysCtxMsgs = calls.slice(beforeSysCtx).filter((c) => c.url.includes("/v2/users/USER_C2C_OK/messages"));
+    expect(sysCtxMsgs).toHaveLength(2);
+    for (const msg of sysCtxMsgs) {
+      const btnLabels = (msg.body?.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons).map((b: any) => b.render_data.label);
+      expect(btnLabels).toContain("Arcade");
+    }
+
+    // D5. C2C_MSG_REJECT persists state and suppresses proactive delivery; C2C_MSG_RECEIVE re-enables it
+    await postWebhook({ op: 0, id: "evt-c2c-rej", t: "C2C_MSG_REJECT", d: { user_openid: "USER_C2C_OK" } });
+    expect(await readQqBotC2cState(env.DB, "shop", botId)).toEqual([
+      expect.objectContaining({ userOpenId: "USER_C2C_OK", rejectProactive: true }),
+    ]);
+    const beforeRejDeliver = calls.length;
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "done" });
+    expect(calls.slice(beforeRejDeliver).some((c) => c.url.includes("USER_C2C_OK"))).toBe(false);
+
+    await postWebhook({ op: 0, id: "evt-c2c-recv", t: "C2C_MSG_RECEIVE", d: { openid: "USER_C2C_OK" } });
+    expect(await readQqBotC2cState(env.DB, "shop", botId)).toEqual([]);
+    const beforeRecvDeliver = calls.length;
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "done" });
+    expect(calls.slice(beforeRecvDeliver).some((c) => c.url.includes("USER_C2C_OK"))).toBe(true);
+
+    // D6. FRIEND_DEL also blocks proactive C2C delivery
+    await postWebhook({ op: 0, id: "evt-c2c-fdel", t: "FRIEND_DEL", d: { user_openid: "USER_C2C_OK" } });
+    const beforeFdelDeliver = calls.length;
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "done" });
+    expect(calls.slice(beforeFdelDeliver).some((c) => c.url.includes("USER_C2C_OK"))).toBe(false);
+
+    // D7. Disabled C2C chat silently drops both non-query command (no input_notify, no refusal) and non-command chat
+    const beforeMutedC2c = calls.length;
+    await postWebhook({
+      op: 0,
+      id: "evt-c2c-muted-cmd",
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "M_MUTED_CMD", content: "/bind 123456", author: { id: "USER_C2C_MUTED", user_openid: "USER_C2C_MUTED" } },
+    });
+    await postWebhook({
+      op: 0,
+      id: "evt-c2c-muted-chat",
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "M_MUTED_CHAT", content: "老板在吗", author: { id: "USER_C2C_MUTED", user_openid: "USER_C2C_MUTED" } },
+    });
+    expect(calls.slice(beforeMutedC2c)).toHaveLength(0);
+
+    // D8. INTERACTION_CREATE in unseen group records the group (including getGroupInfo)
+    const beforeInter = calls.length;
+    await postWebhook({
+      op: 0,
+      id: "evt-inter-newgrp",
+      t: "INTERACTION_CREATE",
+      d: {
+        id: "INTER_NEW_GRP",
+        chat_type: 1,
+        group_openid: "GRP_NEW_INTER",
+        group_member_openid: "OPENID_INTER_1",
+        data: { resolved: { button_data: "cmd:/list" } },
+      },
+    });
+    const interCalls = calls.slice(beforeInter);
+    expect(interCalls.some((c) => c.method === "GET" && c.url.includes("/v2/groups/GRP_NEW_INTER/info"))).toBe(true);
+    const interChats = await call("GET", "/api/v1/merchant/bot-chats?shopId=shop", OWNER);
+    expect((interChats.body.chats as Array<{ channel: string; fetchedName?: string }>).find((c) => c.channel === "qqbot:GRP_NEW_INTER")?.fetchedName).toBe("按钮新群");
+
+    // D9. GROUP_ADD_ROBOT & GROUP_DEL_ROBOT trigger group panel sync automatically
+    const beforeJoinPanel = calls.length;
+    await postWebhook({ op: 0, id: "GROUP_ADD_ROBOT:evt-join-panel", t: "GROUP_ADD_ROBOT", d: { group_openid: "GRP_JOIN_SYNC" } });
+    expect(calls.slice(beforeJoinPanel).some((c) => c.url.includes("/v2/panels?scope=group"))).toBe(true);
+
+    const beforeLeavePanel = calls.length;
+    await postWebhook({ op: 0, id: "GROUP_DEL_ROBOT:evt-leave-panel", t: "GROUP_DEL_ROBOT", d: { group_openid: "GRP_JOIN_SYNC" } });
+    expect(calls.slice(beforeLeavePanel).some((c) => c.url.includes("/v2/panels?scope=group"))).toBe(true);
+
+    // D10. Staff member permission updates, web/staff qqbot binding, and staff player identity CRUD schedule c2c panel sync via executionCtx
+    sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('u_staff2','user',?,?), ('u_player2','user',?,?)", [NOW, NOW, NOW, NOW]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-staff2','active',0,?), ('shop','p-pl2','active',0,?)", [NOW, NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff2','web-account','u_staff2',?), ('shop','p-staff2','qqbot','OPENID_STAFF2',?)", [NOW, NOW]);
+    const waitPromises: Promise<unknown>[] = [];
+    const callWithCtx = async (method: string, path: string, body?: unknown) => {
+      const waitUntil = (p: Promise<unknown>) => { waitPromises.push(p); };
+      const res = await app.fetch(
+        new Request(`https://prism.test${path}`, {
+          method,
+          headers: { authorization: `Bearer ${OWNER}`, "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        env,
+        { waitUntil, passThroughOnException: () => {} } as unknown as ExecutionContext,
+      );
+      await Promise.allSettled(waitPromises.splice(0));
+      return { status: res.status, body: ((await res.json()) as any)?.data };
+    };
+
+    const beforeMemberSync = calls.length;
+    expect((await callWithCtx("POST", "/api/v1/merchant/shop-members", { shopId: "shop", user: "u_staff2", role: "staff", permissions: ["players.read"] })).status).toBe(200);
+    expect(calls.slice(beforeMemberSync).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    const beforeStaffBind = calls.length;
+    const staffBindRes = await callWithCtx("POST", `/api/v1/shops/shop-code/staff/players/p-pl2/identities`, { provider: "qqbot", subject: "OPENID_PL2" });
+    expect(staffBindRes.status).toBe(201);
+    expect(calls.slice(beforeStaffBind).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    const beforeStaffDelId = calls.length;
+    expect((await callWithCtx("DELETE", `/api/v1/shops/shop-code/staff/players/p-pl2/identities/qqbot/OPENID_PL2`)).status).toBe(200);
+    expect(calls.slice(beforeStaffDelId).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    const codeForPlayer = await call("POST", "/api/v1/shops/shop-code/platform-binding", OWNER);
+    expect(codeForPlayer.status).toBe(200);
+    const beforeConfirmSync = calls.length;
+    const confirmRes = await callWithCtx("POST", "/api/v1/shops/shop-code/staff/platform-binding/confirm", {
+      code: codeForPlayer.body.code,
+      provider: "qqbot",
+      subject: "OPENID_OWNER_BOUND",
+    });
+    expect(confirmRes.status).toBe(200);
+    expect(calls.slice(beforeConfirmSync).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    expect((await callWithCtx("POST", `/api/v1/shops/shop-code/staff/players/p-pl2/identities`, { provider: "qqbot", subject: "OPENID_PL2_DEL" })).status).toBe(201);
+    const beforeDelPlayer = calls.length;
+    expect((await callWithCtx("DELETE", `/api/v1/shops/shop-code/staff/players/p-pl2`, {})).status).toBe(200);
+    expect(calls.slice(beforeDelPlayer).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    // D11. bot_webhook_dedup cron purge & single-bot delete cleanup
+    const futureIso = new Date(Date.now() + 300_000).toISOString();
+    const pastIso = new Date(Date.now() - 10_000).toISOString();
+    sqlite.run("INSERT INTO bot_webhook_dedup(bot_id,event_key,expires_at) VALUES (?, 'expired-evt', ?), (?, 'live-evt', ?)", [botId, pastIso, botId, futureIso]);
+    await purgeExpiredPlatformState(env, new Date());
+    const remainingDedupKeys = sqlite
+      .query<{ event_key: string }, [string]>("SELECT event_key FROM bot_webhook_dedup WHERE bot_id=?")
+      .all(botId)
+      .map((r) => r.event_key);
+    expect(remainingDedupKeys).not.toContain("expired-evt");
+    expect(remainingDedupKeys).toContain("live-evt");
+
+    sqlite.run("INSERT OR REPLACE INTO shop_bot_state(shop_id,bot_id,key,value_json,updated_at) VALUES ('shop',?,'qq_status','{}',?)", [botId, NOW]);
+    expect((await call("DELETE", `/api/v1/merchant/bots/${botId}`, OWNER, {})).status).toBe(200);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM bot_webhook_dedup WHERE bot_id=?").get(botId)).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_bot_state WHERE bot_id=?").get(botId)).toEqual({ n: 0 });
   });
 });

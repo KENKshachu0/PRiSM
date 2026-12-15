@@ -33,6 +33,13 @@ export type QqBotWebhookStatus = {
   lastWebhookAt: string;
 };
 
+/** Runtime-observed C2C proactive opt-out state kept in `shop_bot_state` (`qq_c2c`). */
+export type QqObservedC2cUser = {
+  userOpenId: string;
+  rejectProactive: boolean;
+  updatedAt: string;
+};
+
 type ShopBotDbRow = {
   shop_id: string;
   id: string;
@@ -184,6 +191,27 @@ function parseWebhookStatus(valueJson: string | null | undefined): QqBotWebhookS
   }
 }
 
+const C2C_STATE_MAX_ENTRIES = 500;
+
+function parseObservedC2cUsers(valueJson: string | null | undefined): QqObservedC2cUser[] {
+  if (!valueJson) return [];
+  try {
+    const parsed = JSON.parse(valueJson) as { users?: unknown };
+    if (!Array.isArray(parsed?.users)) return [];
+    return parsed.users
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+      .map((item) => ({
+        userOpenId: typeof item.userOpenId === "string" ? item.userOpenId.trim() : "",
+        rejectProactive: Boolean(item.rejectProactive),
+        updatedAt: typeof item.updatedAt === "string" && item.updatedAt ? item.updatedAt : new Date().toISOString(),
+      }))
+      .filter((u) => u.userOpenId.length > 0)
+      .slice(0, C2C_STATE_MAX_ENTRIES);
+  } catch {
+    return [];
+  }
+}
+
 /** Read one QQ Official Bot's observed groups from `shop_bot_state` (`qq_groups`). */
 export async function readQqBotGroupsState(
   db: D1DatabaseLike,
@@ -241,6 +269,29 @@ export async function updateQqBotGroupsState(
   const existing = await readQqBotGroupsState(db, shopId, botId);
   const next = mutate(existing).slice(0, 100);
   await writeShopBotState(db, shopId, botId, "qq_groups", { groups: next });
+  return next;
+}
+
+/** Read C2C proactive opt-out entries from `shop_bot_state` (`qq_c2c`). */
+export async function readQqBotC2cState(
+  db: D1DatabaseLike,
+  shopId: string,
+  botId: string,
+): Promise<QqObservedC2cUser[]> {
+  const raw = await readShopBotState(db, shopId, botId, "qq_c2c");
+  return parseObservedC2cUsers(raw);
+}
+
+/** Update C2C proactive opt-out entries in `shop_bot_state` (`qq_c2c`). */
+export async function updateQqBotC2cState(
+  db: D1DatabaseLike,
+  shopId: string,
+  botId: string,
+  mutate: (users: QqObservedC2cUser[]) => QqObservedC2cUser[],
+): Promise<QqObservedC2cUser[]> {
+  const existing = await readQqBotC2cState(db, shopId, botId);
+  const next = mutate(existing).slice(0, C2C_STATE_MAX_ENTRIES);
+  await writeShopBotState(db, shopId, botId, "qq_c2c", { users: next });
   return next;
 }
 

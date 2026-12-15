@@ -68,8 +68,10 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
 
     // Disallowed chat element tags are still rejected.
     expect(botReplyTemplateError("bind.success", "<at id='all'/>")).not.toBeNull();
-    // Safe QQ inline command tag is allowed.
+    expect(botReplyTemplateError("bind.success", "<script>alert(1)</script>")).not.toBeNull();
+    // Safe QQ inline command tags are allowed.
     expect(botReplyTemplateError("bind.success", '已绑定 <qqbot-cmd-input text="/list" show="查看名单" />')).toBeNull();
+    expect(botReplyTemplateError("bind.success", '已绑定 <qqbot-cmd-enter text="/list" />')).toBeNull();
 
     // Every reply and announcement Markdown default avoids gray `> ` blockquotes and `***` dividers.
     expect(botReplyTemplates.every((t) => {

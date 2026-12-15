@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
+import { encryptSecret } from "../src/crypto.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { newHaConnection, writeHaConnection } from "../src/resources/capabilities/ha-connections.js";
 import { IDLE_SETTINGS_KEY, RETRY_OFF_MS, type IdleSignal, type IdleTimers } from "../src/resources/capabilities/idle-power.js";
@@ -428,6 +429,75 @@ describe("idle timers in the shop hub", () => {
       release();
       await Promise.all([off, coin]);
       expect(Object.keys(timersOf(state).entries).some((key) => key.includes("switch.m2"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it("schedules and delivers idle.reminder for a pure QQ Official Bot shop without any WebSocket bot and reschedules on botsChanged()", async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const { hub, sqlite, tell, fireAlarm, offs, alarm } = await fixture(deviceRule(), { onForMinutes: 0 });
+    const buildConfig = (idleReminderMinutes: number) =>
+      JSON.stringify(
+        parseBotConfigV2({
+          version: 2,
+          connection: { adapter: "qq_official", qqOfficial: { appId: "11223344", sandbox: false } },
+          access: { chats: { "qqbot:GRP_IDLE": { broadcastProfileIds: ["g_qq"] } } },
+          broadcasts: {
+            idleReminderMinutes,
+            profiles: [
+              { id: "g_qq", name: "QQ Idle", enabled: true, events: { "idle.reminder": { on: true, sources: [] } }, templates: {} },
+            ],
+          },
+        }),
+      );
+    const encrypted = await encryptSecret("qq-idle-sec", KEY);
+    sqlite.run(
+      `INSERT INTO shop_bots(id,shop_id,public_id,name,enabled,adapter,config_json,secret_json,created_at,updated_at)
+       VALUES ('bot-qq','shop','pub-qq','QQ通知',1,'qq_official',?,?,?,?)`,
+      [buildConfig(3), JSON.stringify({ qqOfficialSecret: encrypted }), new Date(start).toISOString(), new Date(start).toISOString()],
+    );
+
+    const qqSent: Array<{ url: string; body: any }> = [];
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return Response.json({ access_token: "qq-idle-tok", expires_in: 7200 });
+      }
+      if (url.startsWith("https://api.bot.qq.com/")) {
+        qqSent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        return Response.json({ id: "qq-msg-1" });
+      }
+      const path = new URL(url).pathname;
+      if (path === "/api/services/switch/turn_off" || path === "/api/services/climate/turn_off") return new Response("[]", { status: 200 });
+      if (path === "/api/states/switch.m1") return Response.json({ state: "off" });
+      return new Response("", { status: 404 });
+    }) as typeof fetch);
+
+    try {
+      await tell({ kind: "on", deviceId: "m1" });
+      expect(alarm()).toBe(start + 7 * MIN);
+
+      // Updating lead time to 5 min and notifying botsChanged reschedules the active timer cleanly.
+      sqlite.run("UPDATE shop_bots SET config_json=? WHERE id='bot-qq'", [buildConfig(5)]);
+      now = start + 2 * MIN;
+      await hub.botsChanged();
+      expect(alarm()).toBe(start + 5 * MIN);
+
+      now = start + 5 * MIN;
+      await fireAlarm();
+      expect(qqSent).toHaveLength(1);
+      expect(qqSent[0]!.url).toBe("https://api.bot.qq.com/v2/groups/GRP_IDLE/messages");
+      expect(qqSent[0]!.body.markdown.content).toContain("舞萌");
+      expect(offs()).toEqual([]);
+      expect(alarm()).toBe(start + 10 * MIN);
+
+      now = start + 10 * MIN;
+      await fireAlarm();
+      expect(offs()).toEqual([{ action: "power.off", player_id: null, staff_id: null }]);
     } finally {
       spy.mockRestore();
       clock.mockRestore();

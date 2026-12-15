@@ -9,6 +9,7 @@ import { Hono } from "hono";
 import type { AppBindings } from "../../bindings.js";
 import { logger } from "../../log.js";
 import {
+  QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS,
   handleQqWebhookDispatch,
   loadQqOfficialBotByPublicId,
   signQqValidation,
@@ -47,7 +48,11 @@ qqBotWebhookRouter.post("/:botPublicId", async (c) => {
   if (payload.op === 13) {
     // If signature headers are present on op=13, verify them as well.
     if (sigHeader || tsHeader) {
-      if (!verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader)) {
+      if (
+        !verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader, {
+          maxSkewSeconds: QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS,
+        })
+      ) {
         log.warn("QQ Bot op=13 validation signature failed", {
           event: "qq_bot_validation_sig_failed",
           botPublicId,
@@ -68,7 +73,11 @@ qqBotWebhookRouter.post("/:botPublicId", async (c) => {
   }
 
   // All non-validation webhook requests MUST pass Ed25519 signature verification.
-  if (!verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader)) {
+  if (
+    !verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader, {
+      maxSkewSeconds: QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS,
+    })
+  ) {
     log.warn("QQ Bot webhook signature verification failed", {
       event: "qq_bot_sig_failed",
       botPublicId,
