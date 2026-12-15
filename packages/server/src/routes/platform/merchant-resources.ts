@@ -792,6 +792,7 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.fs.write"
     | "host.fs.mkdir"
     | "host.fs.rename"
+    | "host.fs.copy"
     | "host.fs.delete"
     | "host.powershell"
     | "host.download.inspect"
@@ -833,6 +834,9 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
       payload = { path: cmd.path, recursive: cmd.recursive };
       break;
     case "fs.rename":
+      payload = { from: cmd.from, to: cmd.to, overwrite: cmd.overwrite };
+      break;
+    case "fs.copy":
       payload = { from: cmd.from, to: cmd.to, overwrite: cmd.overwrite };
       break;
     case "fs.delete":

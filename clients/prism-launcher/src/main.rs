@@ -285,6 +285,17 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
                 .allowed_roots();
             host_ops::fs_rename(&from, &to, overwrite, &local_roots, &remote_roots)
         }
+        HostAction::FsCopy {
+            from,
+            to,
+            overwrite,
+        } => {
+            let (local_roots, remote_roots) = state
+                .lock()
+                .map_err(|_| "内部状态锁定失败".to_string())?
+                .allowed_roots();
+            host_ops::fs_copy(&from, &to, overwrite, &local_roots, &remote_roots)
+        }
         HostAction::FsDelete { path, recursive } => {
             let (local_roots, remote_roots) = state
                 .lock()

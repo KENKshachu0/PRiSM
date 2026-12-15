@@ -240,6 +240,12 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
     overwrite: z.boolean().default(false),
   }),
   z.object({
+    action: z.literal("fs.copy"),
+    from: z.string().min(1).max(1024),
+    to: z.string().min(1).max(1024),
+    overwrite: z.boolean().default(false),
+  }),
+  z.object({
     action: z.literal("fs.delete"),
     path: z.string().min(1).max(1024),
     recursive: z.boolean().default(false),

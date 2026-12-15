@@ -8,9 +8,19 @@ import {
   useState,
   type FormEvent,
   type InputHTMLAttributes,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { X } from "lucide-react";
+import { Maximize2, Minimize2, X } from "lucide-react";
+import {
+  clampModalSize,
+  computeCenteredResize,
+  readStoredModalSize,
+  writeStoredModalSize,
+  type ModalSize,
+  type ResizeBounds,
+  type ResizeDirection,
+} from "./modal-resize";
 import { api, playerOperation } from "../../api";
 import { useI18n } from "../../i18n";
 import { shopApi } from "../BillingPages";
@@ -183,6 +193,33 @@ export function State({
     </p>
   );
 }
+const RESIZE_HANDLES: Array<{
+  dir: ResizeDirection;
+  cursor: string;
+  className: string;
+}> = [
+  { dir: "n", cursor: "ns-resize", className: "inset-x-5 top-0 h-1.5 cursor-ns-resize" },
+  { dir: "s", cursor: "ns-resize", className: "inset-x-5 bottom-0 h-1.5 cursor-ns-resize" },
+  { dir: "e", cursor: "ew-resize", className: "inset-y-5 right-0 w-1.5 cursor-ew-resize" },
+  { dir: "w", cursor: "ew-resize", className: "inset-y-5 left-0 w-1.5 cursor-ew-resize" },
+  { dir: "nw", cursor: "nwse-resize", className: "top-0 left-0 size-4 cursor-nwse-resize" },
+  { dir: "ne", cursor: "nesw-resize", className: "top-0 right-0 size-4 cursor-nesw-resize" },
+  { dir: "sw", cursor: "nesw-resize", className: "bottom-0 left-0 size-4 cursor-nesw-resize" },
+  { dir: "se", cursor: "nwse-resize", className: "bottom-0 right-0 size-5 cursor-nwse-resize" },
+];
+
+function viewportResizeBounds(minWidth: number, minHeight: number): ResizeBounds {
+  if (typeof window === "undefined") {
+    return { minWidth, minHeight, maxWidth: 1600, maxHeight: 1000 };
+  }
+  return {
+    minWidth,
+    minHeight,
+    maxWidth: Math.max(240, window.innerWidth - 24),
+    maxHeight: Math.max(200, window.innerHeight - 24),
+  };
+}
+
 export function Modal({
   title,
   children,
@@ -191,6 +228,11 @@ export function Modal({
   wide = false,
   lg = false,
   xl = false,
+  resizable = false,
+  flush = false,
+  resizeStorageKey,
+  minWidth = 440,
+  minHeight = 320,
 }: {
   title: string;
   children: ReactNode;
@@ -202,36 +244,265 @@ export function Modal({
   lg?: boolean;
   /** A wide multi-column workbench dialog (e.g. Bot broadcasts/replies or records). */
   xl?: boolean;
+  /** Enables dragging edges/corners and toggling maximize on desktop viewports. */
+  resizable?: boolean;
+  /** Removes default body padding so split workbenches can manage their own scroll panes. */
+  flush?: boolean;
+  /** Optional key for persisting user-resized dimensions in localStorage. */
+  resizeStorageKey?: string;
+  minWidth?: number;
+  minHeight?: number;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const { t } = useI18n();
   useRegisterTourModal();
+
+  const [customSize, setCustomSize] = useState<ModalSize | null>(() => {
+    if (!resizable) return null;
+    const stored = readStoredModalSize(resizeStorageKey);
+    return stored ? clampModalSize(stored, viewportResizeBounds(minWidth, minHeight)) : null;
+  });
+  const [resizing, setResizing] = useState(false);
+  const [preMaxSize, setPreMaxSize] = useState<{ saved: boolean; size: ModalSize | null }>({
+    saved: false,
+    size: null,
+  });
+
+  const resizeSessionRef = useRef<{
+    pointerId: number;
+    dir: ResizeDirection;
+    startX: number;
+    startY: number;
+    startSize: ModalSize;
+    latestSize: ModalSize;
+  } | null>(null);
+
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
   }, []);
+
+  useEffect(() => {
+    if (!resizable) {
+      setCustomSize(null);
+      setPreMaxSize({ saved: false, size: null });
+      return;
+    }
+    const stored = readStoredModalSize(resizeStorageKey);
+    setCustomSize(stored ? clampModalSize(stored, viewportResizeBounds(minWidth, minHeight)) : null);
+    setPreMaxSize({ saved: false, size: null });
+  }, [resizable, resizeStorageKey, minWidth, minHeight]);
+
+  useEffect(() => {
+    if (!resizable) return;
+    const onWindowResize = () => {
+      setCustomSize((prev) => (prev ? clampModalSize(prev, viewportResizeBounds(minWidth, minHeight)) : null));
+    };
+    window.addEventListener("resize", onWindowResize);
+    return () => window.removeEventListener("resize", onWindowResize);
+  }, [resizable, minWidth, minHeight]);
+
+  useEffect(() => {
+    return () => {
+      if (resizeSessionRef.current) {
+        resizeSessionRef.current = null;
+        document.body.style.cursor = "";
+      }
+    };
+  }, []);
+
+  const currentBounds = viewportResizeBounds(minWidth, minHeight);
+  const isMaximized =
+    resizable &&
+    customSize !== null &&
+    customSize.width >= currentBounds.maxWidth - 16 &&
+    customSize.height >= currentBounds.maxHeight - 16;
+
+  function toggleMaximize() {
+    if (!resizable) return;
+    const bounds = viewportResizeBounds(minWidth, minHeight);
+    if (isMaximized) {
+      const restored =
+        preMaxSize.saved && preMaxSize.size ? clampModalSize(preMaxSize.size, bounds) : null;
+      setCustomSize(restored);
+      setPreMaxSize({ saved: false, size: null });
+      writeStoredModalSize(resizeStorageKey, restored);
+      return;
+    }
+    setPreMaxSize({ saved: true, size: customSize });
+    const maximizedSize = { width: bounds.maxWidth, height: bounds.maxHeight };
+    setCustomSize(maximizedSize);
+    writeStoredModalSize(resizeStorageKey, maximizedSize);
+  }
+
+  function resetSize() {
+    if (!resizable) return;
+    setCustomSize(null);
+    setPreMaxSize({ saved: false, size: null });
+    writeStoredModalSize(resizeStorageKey, null);
+  }
+
+  function handlePointerDown(
+    event: ReactPointerEvent<HTMLDivElement>,
+    dir: ResizeDirection,
+    cursor: string,
+  ) {
+    if (!resizable || event.button !== 0) return;
+    const dialog = ref.current;
+    if (!dialog) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = dialog.getBoundingClientRect();
+    const startSize = { width: Math.round(rect.width), height: Math.round(rect.height) };
+    resizeSessionRef.current = {
+      pointerId: event.pointerId,
+      dir,
+      startX: event.clientX,
+      startY: event.clientY,
+      startSize,
+      latestSize: startSize,
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore capture failure in synthetic environments.
+    }
+    setResizing(true);
+    setPreMaxSize({ saved: false, size: null });
+    document.body.style.cursor = cursor;
+  }
+
+  function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const session = resizeSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    const bounds = viewportResizeBounds(minWidth, minHeight);
+    const next = computeCenteredResize(
+      session.startSize,
+      event.clientX - session.startX,
+      event.clientY - session.startY,
+      session.dir,
+      bounds,
+    );
+    session.latestSize = next;
+    setCustomSize(next);
+  }
+
+  function finishPointerResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const session = resizeSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    resizeSessionRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore release errors.
+    }
+    document.body.style.cursor = "";
+    setResizing(false);
+    setCustomSize(session.latestSize);
+    writeStoredModalSize(resizeStorageKey, session.latestSize);
+  }
+
+  const sizeClass = xl ? "max-w-7xl" : lg ? "max-w-4xl" : wide ? "max-w-2xl" : "max-w-xl";
+
   return (
     <dialog
       ref={ref}
       onCancel={event => { if (dismissDisabled) event.preventDefault(); else close(); }}
-      className={`admin-modal m-auto max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto p-0 text-ink transition-[max-width] duration-150 ${xl ? "max-w-7xl" : lg ? "max-w-4xl" : wide ? "max-w-2xl" : "max-w-xl"}`}
+      data-resized={resizable && customSize ? "true" : undefined}
+      style={
+        resizable && customSize
+          ? {
+              width: `${customSize.width}px`,
+              height: `${customSize.height}px`,
+              maxWidth: "calc(100vw - 1.5rem)",
+              maxHeight: "calc(100dvh - 1.5rem)",
+            }
+          : undefined
+      }
+      className={
+        resizable
+          ? `admin-modal admin-modal-resizable m-auto max-h-[90dvh] p-0 text-ink ${
+              resizing || customSize ? "" : "transition-[max-width] duration-150"
+            } ${customSize ? "" : `w-[calc(100%-2rem)] ${sizeClass}`}`
+          : `admin-modal m-auto max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto p-0 text-ink transition-[max-width] duration-150 ${sizeClass}`
+      }
       aria-label={t(title)}
     >
-      <header className="admin-modal-header sticky top-0 z-10 flex items-center justify-between gap-4 px-6 py-4">
-        <h2 className="text-[17px] font-medium tracking-[-0.01em]">{t(title)}</h2>
-        <button
-          type="button"
-          className="admin-icon-btn -mr-2"
-          onClick={close}
-          disabled={dismissDisabled}
-          aria-label={t("关闭")}
-        >
-          <X size={18} />
-        </button>
+      <header className="admin-modal-header sticky top-0 z-10 flex shrink-0 items-center justify-between gap-4 px-6 py-4">
+        <h2 className="min-w-0 truncate text-[17px] font-medium tracking-[-0.01em]">{t(title)}</h2>
+        <div className="flex shrink-0 items-center gap-1">
+          {resizable && (
+            <button
+              type="button"
+              className="admin-icon-btn hidden sm:inline-flex"
+              onClick={toggleMaximize}
+              title={t(isMaximized ? "还原窗口大小" : "最大化窗口")}
+              aria-label={t(isMaximized ? "还原窗口大小" : "最大化窗口")}
+            >
+              {isMaximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+          )}
+          <button
+            type="button"
+            className="admin-icon-btn -mr-2"
+            onClick={close}
+            disabled={dismissDisabled}
+            aria-label={t("关闭")}
+          >
+            <X size={18} />
+          </button>
+        </div>
       </header>
-      <TourModalBanner />
-      <div className="p-6">{children}</div>
+      <div className="shrink-0">
+        <TourModalBanner />
+      </div>
+      <div
+        className={
+          resizable
+            ? `admin-modal-body min-h-0 flex-1 ${
+                flush ? "flex flex-col overflow-hidden p-0" : "overflow-y-auto p-6"
+              }`
+            : "p-6"
+        }
+      >
+        {children}
+      </div>
+      {resizable &&
+        RESIZE_HANDLES.map((handle) => (
+          <div
+            key={handle.dir}
+            role="presentation"
+            aria-hidden="true"
+            title={t("拖拽调整窗口大小（双击还原）")}
+            className={`admin-modal-resize-handle group absolute z-20 hidden touch-none select-none sm:block ${handle.className}`}
+            onPointerDown={(e) => handlePointerDown(e, handle.dir, handle.cursor)}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishPointerResize}
+            onPointerCancel={finishPointerResize}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              resetSize();
+            }}
+          >
+            {handle.dir === "se" && (
+              <svg
+                viewBox="0 0 12 12"
+                className="pointer-events-none absolute right-2 bottom-2 size-3 text-ink/30 transition-colors group-hover:text-ink/55"
+                aria-hidden="true"
+              >
+                <path
+                  d="M10 3L3 10M10 7L7 10"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            )}
+          </div>
+        ))}
     </dialog>
   );
 }

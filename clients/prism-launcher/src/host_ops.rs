@@ -592,7 +592,7 @@ fn move_path_with_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     if from.is_dir() {
-        copy_dir_recursive_for_move(from, to)?;
+        copy_dir_recursive(from, to)?;
         fs::remove_dir_all(from)?;
     } else {
         fs::copy(from, to)?;
@@ -601,7 +601,15 @@ fn move_path_with_fallback(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn copy_dir_recursive_for_move(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn copy_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        copy_dir_recursive(from, to)
+    } else {
+        fs::copy(from, to).map(|_| ())
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -611,12 +619,100 @@ fn copy_dir_recursive_for_move(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
         let target = dst.join(entry.file_name());
         if ft.is_dir() {
-            copy_dir_recursive_for_move(&entry.path(), &target)?;
+            copy_dir_recursive(&entry.path(), &target)?;
         } else if ft.is_file() {
             fs::copy(entry.path(), &target)?;
         }
     }
     Ok(())
+}
+
+fn remove_path_best_effort(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+            let _ = fs::remove_dir_all(path);
+        } else if meta.file_type().is_symlink() && path.is_dir() {
+            let _ = fs::remove_dir(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub fn fs_copy(
+    raw_from: &str,
+    raw_to: &str,
+    overwrite: bool,
+    local_roots: &[String],
+    remote_roots: &[String],
+) -> Result<Value, String> {
+    let roots = EffectiveRoots::resolve(local_roots, remote_roots);
+    let from = validate_existing_path(raw_from, &roots, false)?;
+    if is_root_path(&from, &roots) {
+        return Err("不允许复制根目录".to_string());
+    }
+    let to = validate_target_path(raw_to, &roots, false)?;
+    if is_root_path(&to, &roots) {
+        return Err("不允许覆盖根目录".to_string());
+    }
+    if paths_equal(&from, &to) {
+        return Err("源路径与目标路径相同".to_string());
+    }
+    if from.is_dir() && path_is_within(&to, &from) {
+        return Err("不能将目录复制到自身内部".to_string());
+    }
+
+    let to_exists = fs::symlink_metadata(&to).is_ok();
+    if to_exists {
+        if !overwrite {
+            return Err("目标路径已存在".to_string());
+        }
+        if from.is_dir() != to.is_dir() {
+            return Err("源路径与目标路径类型不一致，无法覆盖".to_string());
+        }
+    }
+
+    let parent = to
+        .parent()
+        .ok_or_else(|| "目标路径缺少父目录".to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = parent.join(format!(".prism-cp-tmp-{}-{nanos}", std::process::id()));
+
+    if let Err(err) = copy_path(&from, &tmp) {
+        remove_path_best_effort(&tmp);
+        return Err(format!("复制失败: {err}"));
+    }
+
+    if to_exists {
+        let bak = parent.join(format!(".prism-cp-bak-{}-{nanos}", std::process::id()));
+        if let Err(err) = fs::rename(&to, &bak) {
+            remove_path_best_effort(&tmp);
+            return Err(format!("无法覆盖目标路径（可能正在被占用）: {err}"));
+        }
+        if let Err(err) = fs::rename(&tmp, &to) {
+            let _ = fs::rename(&bak, &to);
+            remove_path_best_effort(&tmp);
+            return Err(format!("复制失败: {err}"));
+        }
+        remove_path_best_effort(&bak);
+    } else {
+        if fs::symlink_metadata(&to).is_ok() {
+            remove_path_best_effort(&tmp);
+            return Err("目标路径已存在".to_string());
+        }
+        if let Err(err) = fs::rename(&tmp, &to) {
+            remove_path_best_effort(&tmp);
+            return Err(format!("复制失败: {err}"));
+        }
+    }
+
+    Ok(json!({
+        "from": from.to_string_lossy(),
+        "to": to.to_string_lossy(),
+    }))
 }
 
 pub fn fs_delete(
@@ -1298,6 +1394,179 @@ mod tests {
         assert!(!sub.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fs_copy_copies_files_and_dirs_with_overwrite_and_safety_guards() {
+        let base = temp_dir("copy");
+        let allowed = base.join("allowed");
+        let outside = base.join("outside");
+        fs::create_dir_all(&allowed).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let local = vec![allowed.to_string_lossy().into_owned()];
+
+        let src_file = allowed.join("config.ini");
+        fs::write(&src_file, "key=1").unwrap();
+        let dst_file = allowed.join("config_copy.ini");
+
+        // Single-file copy preserves source.
+        fs_copy(
+            &src_file.to_string_lossy(),
+            &dst_file.to_string_lossy(),
+            false,
+            &local,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&src_file).unwrap(), "key=1");
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "key=1");
+
+        // Overwrite guard when overwrite=false, succeeds when overwrite=true.
+        fs::write(&src_file, "key=2").unwrap();
+        assert!(
+            fs_copy(
+                &src_file.to_string_lossy(),
+                &dst_file.to_string_lossy(),
+                false,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+        fs_copy(
+            &src_file.to_string_lossy(),
+            &dst_file.to_string_lossy(),
+            true,
+            &local,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "key=2");
+
+        // Recursive directory copy preserves source and copies nested tree.
+        let src_dir = allowed.join("pack");
+        let nested_dir = src_dir.join("nested");
+        fs::create_dir_all(&nested_dir).unwrap();
+        fs::write(src_dir.join("a.txt"), "aaa").unwrap();
+        fs::write(nested_dir.join("b.txt"), "bbb").unwrap();
+        let dst_dir = allowed.join("pack_copy");
+
+        fs_copy(
+            &src_dir.to_string_lossy(),
+            &dst_dir.to_string_lossy(),
+            false,
+            &local,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(src_dir.join("a.txt")).unwrap(), "aaa");
+        assert_eq!(fs::read_to_string(dst_dir.join("a.txt")).unwrap(), "aaa");
+        assert_eq!(
+            fs::read_to_string(dst_dir.join("nested").join("b.txt")).unwrap(),
+            "bbb"
+        );
+
+        // Directory overwrite replaces existing target directory.
+        fs::write(src_dir.join("a.txt"), "aaa-v2").unwrap();
+        fs::write(dst_dir.join("stale.txt"), "old").unwrap();
+        assert!(
+            fs_copy(
+                &src_dir.to_string_lossy(),
+                &dst_dir.to_string_lossy(),
+                false,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+        fs_copy(
+            &src_dir.to_string_lossy(),
+            &dst_dir.to_string_lossy(),
+            true,
+            &local,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(dst_dir.join("a.txt")).unwrap(), "aaa-v2");
+        assert!(!dst_dir.join("stale.txt").exists());
+
+        // Type mismatch rejected even with overwrite=true.
+        assert!(
+            fs_copy(
+                &src_file.to_string_lossy(),
+                &dst_dir.to_string_lossy(),
+                true,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            fs_copy(
+                &src_dir.to_string_lossy(),
+                &dst_file.to_string_lossy(),
+                true,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+
+        // Rejects same path, copying directory into itself, root copy, and outside allowed_roots.
+        assert!(
+            fs_copy(
+                &src_file.to_string_lossy(),
+                &src_file.to_string_lossy(),
+                true,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            fs_copy(
+                &src_dir.to_string_lossy(),
+                &src_dir.join("inner").to_string_lossy(),
+                false,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            fs_copy(
+                &allowed.to_string_lossy(),
+                &allowed.join("root_copy").to_string_lossy(),
+                false,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            fs_copy(
+                &src_file.to_string_lossy(),
+                &outside.join("escaped.ini").to_string_lossy(),
+                false,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+        let outside_file = outside.join("secret.ini");
+        fs::write(&outside_file, "secret").unwrap();
+        assert!(
+            fs_copy(
+                &outside_file.to_string_lossy(),
+                &allowed.join("stolen.ini").to_string_lossy(),
+                false,
+                &local,
+                &[],
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

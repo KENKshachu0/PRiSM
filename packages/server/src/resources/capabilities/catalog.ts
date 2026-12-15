@@ -139,6 +139,7 @@ export type ActionName =
   | "host.fs.write"
   | "host.fs.mkdir"
   | "host.fs.rename"
+  | "host.fs.copy"
   | "host.fs.delete"
   | "host.powershell"
   | "host.download.inspect"
@@ -565,6 +566,7 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.fs.write": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.fs.mkdir": { countsAsPlay: false, staffOnly: true },
     "host.fs.rename": { countsAsPlay: false, staffOnly: true },
+    "host.fs.copy": { countsAsPlay: false, staffOnly: true },
     "host.fs.delete": { countsAsPlay: false, staffOnly: true },
     "host.powershell": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.download.inspect": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },

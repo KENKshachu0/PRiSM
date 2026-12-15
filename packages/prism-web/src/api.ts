@@ -571,6 +571,7 @@ export type HostCommandInput =
   | { action: "fs.write"; path: string; content: string; encoding?: "utf8" | "base64"; createDirs?: boolean }
   | { action: "fs.mkdir"; path: string; recursive?: boolean }
   | { action: "fs.rename"; from: string; to: string; overwrite?: boolean }
+  | { action: "fs.copy"; from: string; to: string; overwrite?: boolean }
   | { action: "fs.delete"; path: string; recursive?: boolean }
   | { action: "powershell"; script: string; cwd?: string; timeoutMs?: number; shell?: "powershell" | "pwsh" }
   | { action: "download.inspect"; source: string; destDir: string }

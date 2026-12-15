@@ -29,6 +29,7 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
     - 原子写入：`{"action":"fs.write","path":"D:\\Games\\cfg.ini","content":"...","encoding":"utf8","createDirs":false}`
     - 创建目录：`{"action":"fs.mkdir","path":"D:\\Games\\logs","recursive":true}`
     - 重命名/移动：`{"action":"fs.rename","from":"D:\\Games\\a.txt","to":"D:\\Games\\b.txt","overwrite":false}`
+    - 复制文件/目录：`{"action":"fs.copy","from":"D:\\Games\\a.txt","to":"D:\\Games\\b.txt","overwrite":false}`（先复制至临时路径再原子/备份替换，保留源文件与目录，跳过符号链接并严格校验 `allowed_roots`）
     - 删除文件/目录：`{"action":"fs.delete","path":"D:\\Games\\old.txt","recursive":false}`
   - 执行 PowerShell：`{"action":"powershell","script":"Get-Date","cwd":"D:\\Games","timeoutMs":15000,"shell":"powershell"}`（`timeoutMs` 支持 `1000..120000`，`shell` 支持 `"powershell"` / `"pwsh"`，返回 `{ stdout, stderr, exitCode, timedOut, durationMs }`；省略 `cwd` 时同样经安全路径校验器解析，超时自动终止整个 Windows Job Object 进程树）
   - 远程下载（支持 QQ 闪传分享链接/文案与普通 HTTPS 直链；目标目录受 `allowed_roots` 严格约束，流式落盘 + SHA-1 校验 + 原子替换）：

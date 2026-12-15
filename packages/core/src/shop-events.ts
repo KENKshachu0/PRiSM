@@ -1246,6 +1246,7 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "host.fs.write": { label: "写入文件" },
   "host.fs.mkdir": { label: "创建目录" },
   "host.fs.rename": { label: "重命名路径" },
+  "host.fs.copy": { label: "复制路径" },
   "host.fs.delete": { label: "删除路径" },
   "host.powershell": { label: "执行 PowerShell" },
   "host.download.inspect": { label: "解析远程下载" },
