@@ -148,6 +148,7 @@ export function HostControls({
   const allowedRoots = status?.config?.allowedRoots ?? [];
   const defaultRoot = allowedRoots[0] ?? "C:\\";
   const [fsPath, setFsPath] = useState("");
+  const [filesMounted, setFilesMounted] = useState(false);
   const [fileIndicator, setFileIndicator] = useState({ dirty: false, arcActive: false, arcAwaitingConfirm: false });
   const [pendingExtractPath, setPendingExtractPath] = useState<string | null>(null);
 
@@ -220,6 +221,10 @@ export function HostControls({
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  useEffect(() => {
+    if (tab === "files") setFilesMounted(true);
+  }, [tab]);
 
   const programs = status?.config?.programs ?? device.host?.programs ?? [];
   const runningName = status?.program ? programs.find((prog) => prog.name === status.program)?.title || status.program : null;
@@ -332,6 +337,7 @@ export function HostControls({
 
   function openArchiveExtract(filePath: string) {
     setPendingExtractPath(filePath);
+    setFilesMounted(true);
     setTab("files");
   }
 
@@ -550,7 +556,13 @@ export function HostControls({
   const bodyPad = embedded ? "p-5 pt-3.5" : "p-4 pt-3.5";
 
   return (
-    <div className={embedded ? "flex min-w-0 flex-col" : "flex min-w-0 flex-col rounded-xl border border-ink/10 bg-panel"}>
+    <div
+      className={
+        embedded
+          ? "flex min-h-0 min-w-0 flex-1 flex-col"
+          : "flex min-w-0 flex-col rounded-xl border border-ink/10 bg-panel"
+      }
+    >
       {/* Persistent top status + utility bar */}
       <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.08] py-3 ${padX}`}>
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
@@ -1087,11 +1099,17 @@ export function HostControls({
         </div>
       )}
 
-      {/* Tab 2: File Management (MT-Manager-style dual-pane) */}
-      {tab === "files" && (
-        <div className={bodyPad}>
+      {/* Tab 2: File Management (MT-Manager-style dual-pane; kept mounted across tab switches) */}
+      {filesMounted && (
+        <div
+          className={tab === "files" ? `${bodyPad} flex min-h-0 flex-1 flex-col` : "hidden"}
+          aria-hidden={tab !== "files"}
+        >
           <HostFileManager
+            key={device.id}
             deviceId={device.id}
+            visible={tab === "files"}
+            statusLoaded={status !== null}
             disabled={disabled}
             offline={offline}
             busy={busy}

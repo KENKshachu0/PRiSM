@@ -56,7 +56,7 @@ deactivate({ playerId, pricingConfigId, expectedRevision?, at? })
 - 规划是纯函数（`packages/core/src/session-transition.ts`、`pricing-relations.ts`）。写入前先检查结束后的活跃集合满足关系，不满足就不写。
 - 一次转换的全部变化使用同一时间点：被结束的 `endedAt = T`，新开始的 `startedAt = T`，被保留的方案不受影响。结束只改 `status` 与 `endedAt`，`paymentStatus` 保持 `unpaid`。
 - 重复开始已在计费的方案返回原 Session，`changed: false`，不写数据库。
-- `preview*` 不写任何数据。`expectedRevision` 是活跃集合的指纹，与提交时不一致返回 `409 PRICING_STATE_REVISION_MISMATCH`。
+- `preview*` 不写任何数据。确认时用 `expectedRevision` 核对活跃场次，开场还会核对新开方案的版本、身份档位和适用的跨方案封顶版本。若报价已变，服务端返回 `409 PRICING_STATE_REVISION_MISMATCH`，扫码页通过玩家提示的 `refresh` 动作展示最新报价，供玩家重新确认。
 - 目标已在计费、但活跃集合违反关系（例如计费途中新增了互斥）时，普通重复开始返回 `PRICING_STATE_INCONSISTENT`；带着预览的 `expectedRevision` 确认才会执行修复。
 - 计划外的时段（方案规则此刻不计费）返回 `PLAYER_SESSION_OUTSIDE_BILLABLE_TIME`。
 

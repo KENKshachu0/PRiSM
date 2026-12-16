@@ -138,7 +138,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 
 ### 3.3 同步命令与回复（平台 ↔ 节点）
 
-平台下发带唯一 `id` 和毫秒时间戳 `expires_at`（常规命令默认 30s TTL / 35s DO 超时；文件读写 40s TTL / 45s DO 超时；PowerShell 按请求 `timeoutMs + 10s` 动态缩放 TTL 与 DO 超时，上限 150s；单帧严格限制在 1 MB 以内）的 JSON-RPC 请求；节点校验防重放与未过期后执行并回复：
+平台下发带唯一 `id` 和毫秒时间戳 `expires_at`（常规命令默认 30s TTL / 35s DO 超时；文件读写 40s TTL / 45s DO 超时；文件/目录复制 `host.fs.copy` 60s TTL / 65s DO 超时；PowerShell 按请求 `timeoutMs + 10s` 动态缩放 TTL 与 DO 超时，上限 150s；单帧严格限制在 1 MB 以内）的 JSON-RPC 请求；节点校验防重放与未过期后执行并回复：
 
 | 节点类型 | `method` | `params` | `result` |
 | --- | --- | --- | --- |
@@ -152,6 +152,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.fs.write` | `{ "path": "...", "content": "...", "encoding": "utf8" \| "base64", "createDirs": false, "expires_at": ... }` | `{ "path": "...", "bytesWritten": 123 }` |
 | Launcher | `host.fs.mkdir` | `{ "path": "...", "recursive": true, "expires_at": ... }` | `{ "path": "...", "created": true }` |
 | Launcher | `host.fs.rename` | `{ "from": "...", "to": "...", "overwrite": false, "expires_at": ... }` | `{ "from": "...", "to": "..." }` |
+| Launcher | `host.fs.copy` | `{ "from": "...", "to": "...", "overwrite": false, "expires_at": ... }` | `{ "from": "...", "to": "..." }` |
 | Launcher | `host.fs.delete` | `{ "path": "...", "recursive": false, "expires_at": ... }` | `{ "path": "...", "deleted": true }` |
 | Launcher | `host.powershell` | `{ "script": "...", "cwd"?: "...", "timeoutMs": 15000, "shell": "powershell" \| "pwsh", "expires_at": ... }` | `{ "stdout": "...", "stderr": "...", "exitCode": 0, "timedOut": false, "durationMs": 42 }` |
 | Launcher | `host.download.inspect` | `{ "source": "...", "destDir": "D:\\Games", "expires_at": ... }` | `{ "kind": "qq_flash" \| "https", "title": "...", "destDir": "...", "files": [...] }` |

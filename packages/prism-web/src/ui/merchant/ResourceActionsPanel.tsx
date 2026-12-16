@@ -196,12 +196,16 @@ export function ResourceActionsModal({
 }) {
   const { t } = useI18n();
   const layout = resolveResourceActionsLayout(device);
+  const flush = layout.mode === "split-host" || layout.mode === "host-only";
   return (
     <Modal
       title={`${device.name} · ${t("操作")}`}
       close={close}
       xl={layout.modalSize === "xl"}
       lg={layout.modalSize === "lg"}
+      resizable
+      flush={flush}
+      resizeStorageKey={`resource-actions:${layout.mode}`}
     >
       <ResourceActions
         key={device.id}
@@ -670,36 +674,42 @@ export function ResourceActions({
 
   if (layout.mode === "split-host") {
     return (
-      <div className="-m-5 grid divide-y divide-ink/10 lg:grid-cols-[minmax(20rem,23.5rem)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
-        <section
-          aria-label={t("机台控制")}
-          className="flex min-w-0 flex-col bg-ink/[0.02] lg:max-h-[calc(90dvh-4.75rem)] lg:overflow-y-auto lg:overscroll-contain"
+      <div className="resource-actions-wrap flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div
+          className={`resource-actions-split flex min-h-0 flex-1 flex-col divide-y divide-ink/10 ${
+            canManageResources ? "resource-actions-split-two" : ""
+          }`}
         >
-          <div className="flex items-center justify-between gap-2 border-b border-ink/[0.08] px-4 py-3">
-            <span className="text-sm font-semibold">{t("机台控制")}</span>
-            <span className="text-xs tabular-nums text-ink/50">
-              {t("{count} 项", { count: layout.deviceSections.length })}
-            </span>
-          </div>
-          <div className="grid content-start gap-3 p-4">
-            {disabledBanner}
-            {layout.deviceSections.map(renderDeviceCard)}
-            {feedbackBanners}
-          </div>
-        </section>
-        {canManageResources && (
-        <section
-          aria-label={t("PRiSM Launcher")}
-          className="flex min-w-0 flex-col lg:max-h-[calc(90dvh-4.75rem)] lg:overflow-y-auto lg:overscroll-contain"
-        >
-          <HostControls
-            device={device}
-            disabled={!device.enabled}
-            onChanged={onChanged}
-            embedded
-          />
-        </section>
-        )}
+          <section
+            aria-label={t("机台控制")}
+            className="resource-actions-pane flex min-w-0 flex-col bg-ink/[0.02]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-ink/[0.08] px-4 py-3">
+              <span className="text-sm font-semibold">{t("机台控制")}</span>
+              <span className="text-xs tabular-nums text-ink/50">
+                {t("{count} 项", { count: layout.deviceSections.length })}
+              </span>
+            </div>
+            <div className="grid content-start gap-3 p-4">
+              {disabledBanner}
+              {layout.deviceSections.map(renderDeviceCard)}
+              {feedbackBanners}
+            </div>
+          </section>
+          {canManageResources && (
+            <section
+              aria-label={t("PRiSM Launcher")}
+              className="resource-actions-pane flex min-w-0 flex-col"
+            >
+              <HostControls
+                device={device}
+                disabled={!device.enabled}
+                onChanged={onChanged}
+                embedded
+              />
+            </section>
+          )}
+        </div>
       </div>
     );
   }
@@ -707,7 +717,7 @@ export function ResourceActions({
   if (layout.mode === "host-only") {
     if (!canManageResources) return null;
     return (
-      <div className="-m-5 flex min-w-0 flex-col lg:max-h-[calc(90dvh-4.75rem)] lg:overflow-y-auto lg:overscroll-contain">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
         {disabledBanner && <div className="mx-5 mt-4">{disabledBanner}</div>}
         <HostControls
           device={device}

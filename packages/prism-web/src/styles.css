@@ -881,6 +881,23 @@ a.admin-kpi:hover {
   border-bottom: 1px solid var(--admin-outline-soft);
   background: var(--admin-card);
 }
+.admin-modal-resizable[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.admin-modal-resizable > :not(.admin-modal-body):not(.admin-modal-resize-handle) {
+  flex-shrink: 0;
+}
+.admin-modal-resize-handle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transition: background-color 0.12s ease;
+}
+.admin-modal-resize-handle:hover::after {
+  background: rgb(var(--color-mint) / 0.16);
+}
 
 /* Subtle Gemini-sweep utilization bar */
 .admin-track {
@@ -2932,6 +2949,100 @@ button.credential-row:not(:disabled):active {
 .host-task-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: start; }
 @container launcher-tasks (min-width: 680px) {
   .host-task-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.resource-actions-wrap {
+  container-type: inline-size;
+  container-name: resource-actions;
+}
+@container resource-actions (min-width: 960px) {
+  .resource-actions-wrap {
+    overflow-y: hidden;
+  }
+  .resource-actions-split.resource-actions-split-two {
+    display: grid;
+    grid-template-columns: minmax(19rem, 22.5rem) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .resource-actions-split.resource-actions-split-two > .resource-actions-pane + .resource-actions-pane {
+    border-top-width: 0;
+    border-left: 1px solid rgb(var(--color-ink) / 0.1);
+  }
+  .resource-actions-pane {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+.host-file-manager {
+  container-type: inline-size;
+  container-name: host-files;
+}
+.host-file-pane[data-active="false"] {
+  display: none;
+}
+.host-file-pane[data-active="true"] {
+  display: flex;
+}
+.host-file-pane-list {
+  height: 18rem;
+}
+.host-file-manager[data-has-panel="true"] .host-file-pane-list {
+  height: 12.5rem;
+}
+.host-file-companion {
+  overflow-y: auto;
+}
+@container host-files (min-width: 600px) {
+  .host-file-mobile-switcher {
+    display: none;
+  }
+  .host-file-pane[data-active="false"],
+  .host-file-pane[data-active="true"] {
+    display: flex;
+  }
+  .host-file-panes-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .host-file-pane-list {
+    height: 22rem;
+  }
+  .host-file-manager[data-has-panel="true"] .host-file-pane-list {
+    height: 13.5rem;
+  }
+  .admin-modal-resizable[data-resized="true"] .host-file-manager:not([data-has-panel="true"]) .host-file-pane-list {
+    height: auto;
+    min-height: 14rem;
+    flex: 1 1 14rem;
+  }
+  .admin-modal-resizable[data-resized="true"] .host-file-manager[data-has-panel="true"] .host-file-workspace {
+    grid-template-rows: minmax(13rem, 0.9fr) minmax(14rem, 1.1fr);
+  }
+  .admin-modal-resizable[data-resized="true"] .host-file-manager[data-has-panel="true"] .host-file-pane-list {
+    height: auto;
+    min-height: 9.5rem;
+    flex: 1 1 9.5rem;
+  }
+}
+@container host-files (min-width: 1080px) {
+  .host-file-workspace[data-has-panel="true"] {
+    grid-template-columns: minmax(0, 1.15fr) minmax(22rem, 0.85fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .host-file-manager[data-has-panel="true"] .host-file-pane-list {
+    height: 24rem;
+  }
+  .admin-modal-resizable[data-resized="true"] .host-file-manager[data-has-panel="true"] .host-file-workspace {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .admin-modal-resizable[data-resized="true"] .host-file-manager[data-has-panel="true"] .host-file-pane-list {
+    height: auto;
+    min-height: 14rem;
+    flex: 1 1 14rem;
+  }
 }
 
 .page-qr { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; }

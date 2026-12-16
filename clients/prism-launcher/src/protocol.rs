@@ -166,6 +166,11 @@ pub enum HostAction {
         to: String,
         overwrite: bool,
     },
+    FsCopy {
+        from: String,
+        to: String,
+        overwrite: bool,
+    },
     FsDelete { path: String, recursive: bool },
     PowerShell {
         script: String,
@@ -385,6 +390,14 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
                 .unwrap_or(true),
         },
         "host.fs.rename" => HostAction::FsRename {
+            from: required_str(params, "from", "缺少源路径")?.to_string(),
+            to: required_str(params, "to", "缺少目标路径")?.to_string(),
+            overwrite: params
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
+        "host.fs.copy" => HostAction::FsCopy {
             from: required_str(params, "from", "缺少源路径")?.to_string(),
             to: required_str(params, "to", "缺少目标路径")?.to_string(),
             overwrite: params
@@ -813,6 +826,14 @@ mod tests {
         assert_eq!(
             parse_host_action("host.fs.rename", &serde_json::json!({"from": "D:\\a", "to": "D:\\b", "overwrite": true, "expires_at": 5})).unwrap().1,
             HostAction::FsRename { from: "D:\\a".into(), to: "D:\\b".into(), overwrite: true }
+        );
+        assert_eq!(
+            parse_host_action("host.fs.copy", &serde_json::json!({"from": "D:\\a", "to": "D:\\b", "overwrite": true, "expires_at": 5})).unwrap().1,
+            HostAction::FsCopy { from: "D:\\a".into(), to: "D:\\b".into(), overwrite: true }
+        );
+        assert_eq!(
+            parse_host_action("host.fs.copy", &serde_json::json!({"from": "D:\\a", "to": "D:\\b", "expires_at": 5})).unwrap().1,
+            HostAction::FsCopy { from: "D:\\a".into(), to: "D:\\b".into(), overwrite: false }
         );
         assert_eq!(
             parse_host_action("host.fs.delete", &serde_json::json!({"path": "D:\\a", "recursive": true, "expires_at": 5})).unwrap().1,

@@ -1630,7 +1630,7 @@ export const botCommands: Record<string, BotCommand> = {
   lock: {
     effect: true,
     async run(ctx) {
-      if (!ctx.view.door) return notice(ctx, "🔑 本店还没有设置 Bot 开的门");
+      if (!ctx.view.door) return notice(ctx, "🔑 本店暂不支持通过机器人开门");
       return [await doorCodeSay(ctx, false)];
     },
   },

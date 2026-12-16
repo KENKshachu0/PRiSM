@@ -483,6 +483,8 @@ export function ResourcesPage() {
             dismissDisabled={editorLocked}
             xl={isWide}
             lg={!isWide}
+            resizable
+            resizeStorageKey="resource-editor"
           >
             <ResourceEditor
               key={"id" in editing ? editing.id : `new:${editing.groupId}`}

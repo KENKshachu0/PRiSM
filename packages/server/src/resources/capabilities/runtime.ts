@@ -270,6 +270,7 @@ type HostRpcMethod =
   | "host.fs.write"
   | "host.fs.mkdir"
   | "host.fs.rename"
+  | "host.fs.copy"
   | "host.fs.delete"
   | "host.powershell"
   | "host.download.inspect"
@@ -504,6 +505,15 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
       typeof p.from === "string" && p.from && typeof p.to === "string" && p.to
         ? { from: p.from, to: p.to, overwrite: p.overwrite === true }
         : null),
+    "host.fs.copy": hostRunner(
+      runtime,
+      "host.fs.copy",
+      (p) =>
+        typeof p.from === "string" && p.from && typeof p.to === "string" && p.to
+          ? { from: p.from, to: p.to, overwrite: p.overwrite === true }
+          : null,
+      () => 60_000,
+    ),
     "host.fs.delete": hostRunner(runtime, "host.fs.delete", (p) =>
       typeof p.path === "string" && p.path
         ? { path: p.path, recursive: p.recursive === true }
