@@ -15,12 +15,11 @@ import {
   announcementCatalog,
   announcementLabel,
   announcementSamplesOf,
+  botAnnouncementTemplates,
   botMessageText,
-  botReplyTemplates,
   botV2UsesMarkdownDefaults,
   createBroadcastProfileFromPreset,
   defaultBotTemplateText,
-  getBotAdapterCapabilities,
   listBotV2ProfileSubscribers,
   shopAnnouncementSources,
   substituteBotTemplateText,
@@ -31,8 +30,9 @@ import {
 } from "@prism/core";
 import type { ShopBotChat } from "../../../api";
 import { useI18n } from "../../../i18n";
-import { BotButtonEditor } from "../BotButtonEditor";
+import { BotButtonEditor } from "./BotButtonEditor";
 import { button, buttonDanger, buttonQuiet, input } from "../shared";
+import { buildChatLabelMap, effectiveBotAdapterCapabilities } from "./bot-studio-shared";
 
 const EVENT_CATEGORIES: ReadonlyArray<{
   id: string;
@@ -127,23 +127,15 @@ export function BotBroadcastsTab({
   );
 
   const adapterCaps = useMemo(
-    () => getBotAdapterCapabilities(config.connection.adapter),
-    [config.connection.adapter],
+    () => effectiveBotAdapterCapabilities(config),
+    [config],
   );
   const useMarkdown = botV2UsesMarkdownDefaults(config);
 
-  const allChatChannels = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const chat of chats) {
-      map.set(chat.channel, chat.fetchedName?.trim() || remarks[chat.channel]?.trim() || chat.channel);
-    }
-    for (const ch of Object.keys(config.access.chats)) {
-      if (!map.has(ch)) {
-        map.set(ch, remarks[ch]?.trim() || ch);
-      }
-    }
-    return [...map.entries()].map(([channel, label]) => ({ channel, label }));
-  }, [chats, config.access.chats, remarks]);
+  const allChatChannels = useMemo(
+    () => buildChatLabelMap(chats, remarks, Object.keys(config.access.chats)),
+    [chats, config.access.chats, remarks],
+  );
 
   const updateProfiles = (nextProfiles: BotBroadcastProfile[]) => {
     onChangeConfig({
@@ -492,9 +484,13 @@ export function BotBroadcastsTab({
                           const rule = activeProfile.events[item.key];
                           const on = Boolean(rule?.on);
                           const expanded = expandedEventKey === item.key;
-                          const tplDefs = botReplyTemplates.filter((tpl) =>
-                            tpl.key.startsWith(`announce.${item.key}`),
+                          const tplDefs = botAnnouncementTemplates.filter((tpl) =>
+                            tpl.key.startsWith(`announce.${item.key}.`),
                           );
+                          const eventContextVars = Object.keys(tplDefs[0]?.samples ?? {}).map((key) => ({
+                            key,
+                            label: tplDefs[0]?.paramLabels?.[key],
+                          }));
                           const hasCustom =
                             Boolean(rule?.sources.length) ||
                             tplDefs.some((d) => Boolean(activeProfile.templates[d.key]?.trim())) ||
@@ -684,12 +680,14 @@ export function BotBroadcastsTab({
                                   })}
 
                                   {/* QQ Button editor */}
-                                  {adapterCaps.buttons.supported && (
+                                  {(adapterCaps.buttons.supported || config.connection.adapter === "qq_official") && (
                                     <div className="border-t border-ink/8 pt-2.5">
                                       <BotButtonEditor
                                         adapterCaps={adapterCaps}
                                         value={activeProfile.buttons?.[item.key]}
+                                        contextVars={eventContextVars}
                                         commandAliases={config.commands.aliases ?? {}}
+                                        disabled={!canWrite}
                                         onChange={(nextBtn) =>
                                           updateActiveProfile((p) => {
                                             const nextButtons = { ...(p.buttons ?? {}) };
@@ -718,139 +716,198 @@ export function BotBroadcastsTab({
                 </div>
               </section>
 
-              {/* Embedded Schedules for this Profile */}
-              <section className="admin-card p-5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
-                      <CalendarClock size={15} className="text-ink/55" />
-                      {t("定时播报")}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-ink/50">
-                      {t("按店铺时区向所有订阅此方案的群聊定时发送固定文案（由 Koishi 插件执行）。")}
-                    </p>
+              {/* Embedded Schedules for this Profile (Koishi-only runtime) */}
+              {config.connection.adapter === "koishi" ? (
+                <section className="admin-card p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
+                        <CalendarClock size={15} className="text-ink/55" />
+                        {t("定时播报")}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-ink/50">
+                        {t("按店铺时区向所有订阅此方案的群聊定时发送固定文案（由 Koishi 插件执行）。")}
+                      </p>
+                    </div>
+                    {canWrite && (
+                      <button type="button" className={`${button} !min-h-8 !text-xs`} onClick={addSchedule}>
+                        <Plus size={13} />
+                        {t("添加定时")}
+                      </button>
+                    )}
                   </div>
-                  {canWrite && (
-                    <button type="button" className={`${button} !min-h-8 !text-xs`} onClick={addSchedule}>
-                      <Plus size={13} />
-                      {t("添加定时")}
-                    </button>
-                  )}
-                </div>
 
-                {(activeProfile.schedules?.length ?? 0) === 0 ? (
-                  <p className="mt-3 text-xs text-ink/45">{t("暂无定时播报任务。")}</p>
-                ) : (
-                  <div className="mt-3 space-y-2.5">
-                    {activeProfile.schedules!.map((sched, idx) => (
-                      <div
-                        key={sched.id}
-                        className="grid gap-2.5 rounded-xl border border-ink/10 bg-ink/[0.015] p-3"
-                      >
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <label className="inline-flex items-center gap-1.5 text-xs text-ink/75">
-                            <input
-                              type="checkbox"
+                  {(activeProfile.schedules?.length ?? 0) === 0 ? (
+                    <p className="mt-3 text-xs text-ink/45">{t("暂无定时播报任务。")}</p>
+                  ) : (
+                    <div className="mt-3 space-y-2.5">
+                      {activeProfile.schedules!.map((sched, idx) => {
+                        const emptyText = !sched.text.trim();
+                        const badTime = !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(sched.time);
+                        return (
+                          <div
+                            key={sched.id}
+                            className={`grid gap-2.5 rounded-xl border p-3 ${
+                              emptyText || badTime
+                                ? "border-amber-500/40 bg-amber-500/[0.04]"
+                                : "border-ink/10 bg-ink/[0.015]"
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <label className="inline-flex items-center gap-1.5 text-xs text-ink/75">
+                                <input
+                                  type="checkbox"
+                                  disabled={!canWrite}
+                                  checked={sched.enabled}
+                                  onChange={(e) =>
+                                    updateActiveProfile((p) => ({
+                                      ...p,
+                                      schedules: (p.schedules ?? []).map((s, i) =>
+                                        i === idx ? { ...s, enabled: e.target.checked } : s,
+                                      ),
+                                    }))
+                                  }
+                                />
+                                {t("启用")}
+                              </label>
+                              <input
+                                type="time"
+                                disabled={!canWrite}
+                                value={sched.time}
+                                onChange={(e) =>
+                                  updateActiveProfile((p) => ({
+                                    ...p,
+                                    schedules: (p.schedules ?? []).map((s, i) =>
+                                      i === idx ? { ...s, time: e.target.value } : s,
+                                    ),
+                                  }))
+                                }
+                                className={`${input} !min-h-8 !w-auto !text-xs`}
+                              />
+                              <div className="flex flex-wrap gap-1">
+                                {WEEKDAY_LABELS.map((label, day) => {
+                                  const picked = (sched.weekdays ?? []).includes(day);
+                                  return (
+                                    <button
+                                      key={day}
+                                      type="button"
+                                      disabled={!canWrite}
+                                      onClick={() =>
+                                        updateActiveProfile((p) => ({
+                                          ...p,
+                                          schedules: (p.schedules ?? []).map((s, i) => {
+                                            if (i !== idx) return s;
+                                            const cur = s.weekdays ?? [];
+                                            const nextDays = cur.includes(day)
+                                              ? cur.filter((d) => d !== day)
+                                              : [...cur, day].sort((a, b) => a - b);
+                                            const next = { ...s };
+                                            if (nextDays.length) next.weekdays = nextDays;
+                                            else delete next.weekdays;
+                                            return next;
+                                          }),
+                                        }))
+                                      }
+                                      className={`size-6 rounded-full text-[11px] font-medium ${
+                                        picked
+                                          ? "bg-ink text-white"
+                                          : "border border-ink/15 bg-panel text-ink/60"
+                                      }`}
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {canWrite && (
+                                <button
+                                  type="button"
+                                  className="ml-auto rounded-lg p-1 text-ink/45 hover:bg-rose-500/10 hover:text-rose-600"
+                                  onClick={() =>
+                                    updateActiveProfile((p) => {
+                                      const nextSchedules = (p.schedules ?? []).filter((_, i) => i !== idx);
+                                      const nextProfile = { ...p };
+                                      if (nextSchedules.length) nextProfile.schedules = nextSchedules;
+                                      else delete nextProfile.schedules;
+                                      return nextProfile;
+                                    })
+                                  }
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                            <textarea
+                              rows={2}
                               disabled={!canWrite}
-                              checked={sched.enabled}
+                              value={sched.text}
+                              placeholder={t("输入定时播报内容…")}
                               onChange={(e) =>
                                 updateActiveProfile((p) => ({
                                   ...p,
                                   schedules: (p.schedules ?? []).map((s, i) =>
-                                    i === idx ? { ...s, enabled: e.target.checked } : s,
+                                    i === idx ? { ...s, text: e.target.value } : s,
                                   ),
                                 }))
                               }
+                              className={`${input} !min-h-[54px] !text-xs`}
                             />
-                            {t("启用")}
-                          </label>
-                          <input
-                            type="time"
-                            disabled={!canWrite}
-                            value={sched.time}
-                            onChange={(e) =>
-                              updateActiveProfile((p) => ({
-                                ...p,
-                                schedules: (p.schedules ?? []).map((s, i) =>
-                                  i === idx ? { ...s, time: e.target.value } : s,
-                                ),
-                              }))
-                            }
-                            className={`${input} !min-h-8 !w-auto !text-xs`}
-                          />
-                          <div className="flex flex-wrap gap-1">
-                            {WEEKDAY_LABELS.map((label, day) => {
-                              const picked = (sched.weekdays ?? []).includes(day);
-                              return (
-                                <button
-                                  key={day}
-                                  type="button"
-                                  disabled={!canWrite}
-                                  onClick={() =>
-                                    updateActiveProfile((p) => ({
-                                      ...p,
-                                      schedules: (p.schedules ?? []).map((s, i) => {
-                                        if (i !== idx) return s;
-                                        const cur = s.weekdays ?? [];
-                                        const nextDays = cur.includes(day)
-                                          ? cur.filter((d) => d !== day)
-                                          : [...cur, day].sort((a, b) => a - b);
-                                        const next = { ...s };
-                                        if (nextDays.length) next.weekdays = nextDays;
-                                        else delete next.weekdays;
-                                        return next;
-                                      }),
-                                    }))
-                                  }
-                                  className={`size-6 rounded-full text-[11px] font-medium ${
-                                    picked
-                                      ? "bg-ink text-white"
-                                      : "border border-ink/15 bg-panel text-ink/60"
-                                  }`}
-                                >
-                                  {label}
-                                </button>
-                              );
-                            })}
+                            {(emptyText || badTime) && (
+                              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                {emptyText ? t("请填写定时播报内容，否则保存时会被拒绝") : t("请选择有效时间")}
+                              </p>
+                            )}
                           </div>
-                          {canWrite && (
-                            <button
-                              type="button"
-                              className="ml-auto rounded-lg p-1 text-ink/45 hover:bg-rose-500/10 hover:text-rose-600"
-                              onClick={() =>
-                                updateActiveProfile((p) => {
-                                  const nextSchedules = (p.schedules ?? []).filter((_, i) => i !== idx);
-                                  const nextProfile = { ...p };
-                                  if (nextSchedules.length) nextProfile.schedules = nextSchedules;
-                                  else delete nextProfile.schedules;
-                                  return nextProfile;
-                                })
-                              }
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </div>
-                        <textarea
-                          rows={2}
-                          disabled={!canWrite}
-                          value={sched.text}
-                          placeholder={t("输入定时播报内容…")}
-                          onChange={(e) =>
-                            updateActiveProfile((p) => ({
-                              ...p,
-                              schedules: (p.schedules ?? []).map((s, i) =>
-                                i === idx ? { ...s, text: e.target.value } : s,
-                              ),
-                            }))
-                          }
-                          className={`${input} !min-h-[54px] !text-xs`}
-                        />
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              ) : (activeProfile.schedules?.length ?? 0) > 0 ? (
+                <section className="admin-card space-y-2.5 p-5">
+                  <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
+                    <CalendarClock size={15} className="text-ink/55" />
+                    {t("定时播报（仅 Koishi 插件支持）")}
+                  </div>
+                  <p className="text-xs text-amber-700 dark:text-amber-300">
+                    {t("QQ 官方机器人暂不执行定时播报；以下从 Koishi 保留的任务不会在当前适配器触发，可直接移除。")}
+                  </p>
+                  <div className="space-y-1.5">
+                    {activeProfile.schedules!.map((sched, idx) => (
+                      <div
+                        key={sched.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-ink/10 bg-ink/[0.015] px-3 py-2 text-xs"
+                      >
+                        <span className="truncate text-ink/75">
+                          <code className="mr-2 font-mono">{sched.time}</code>
+                          {sched.text || t("（空内容）")}
+                        </span>
+                        {canWrite && (
+                          <button
+                            type="button"
+                            className="shrink-0 rounded-lg p-1 text-ink/45 hover:bg-rose-500/10 hover:text-rose-600"
+                            onClick={() =>
+                              updateActiveProfile((p) => {
+                                const nextSchedules = (p.schedules ?? []).filter((_, i) => i !== idx);
+                                const nextProfile = { ...p };
+                                if (nextSchedules.length) nextProfile.schedules = nextSchedules;
+                                else delete nextProfile.schedules;
+                                return nextProfile;
+                              })
+                            }
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
-                )}
-              </section>
+                </section>
+              ) : (
+                <p className="px-1 text-xs text-ink/45">
+                  {t("提示：定时播报仅由 Koishi / OneBot 插件执行，QQ 官方机器人暂不触发。")}
+                </p>
+              )}
             </div>
           )}
         </div>

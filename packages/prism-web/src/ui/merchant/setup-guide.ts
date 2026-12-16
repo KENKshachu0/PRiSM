@@ -1,4 +1,3 @@
-import { countActiveBotBroadcastChannels } from "@prism/core";
 import type { MerchantBot, Resource } from "../../api";
 import type { Settings } from "../BillingPages";
 import { hasResourceLink, resourceCapabilities, isUnconfigured } from "./resource-capabilities";
@@ -148,12 +147,6 @@ export function setupStatus(signals: SetupSignals): SetupStatus {
     (machine) => isUnconfigured(machine) && !resourceBilled(machine, groups),
   ).length;
   const doorDevices = caps.filter((c) => c.door).length;
-  const activeLegacyBots = machines.filter(
-    (machine) =>
-      machine.enabled &&
-      machine.bot &&
-      (machine.hasBotToken || (!!machine.bot.qqOfficial && !!machine.hasQqOfficialSecret)),
-  );
   const activeStandaloneBots = (signals.bots ?? []).filter(
     (bot) =>
       bot.enabled &&
@@ -161,32 +154,20 @@ export function setupStatus(signals: SetupSignals): SetupStatus {
         ? Boolean(bot.config.connection.qqOfficial?.appId && bot.hasQqOfficialSecret)
         : bot.hasBotToken),
   );
-  const botIssued = activeStandaloneBots.length > 0 || activeLegacyBots.length > 0;
-  const botConnected =
-    activeStandaloneBots.some(
-      (bot) =>
-        bot.botOnline === true ||
-        Boolean(bot.botLastUsedAt) ||
-        (bot.adapter === "qq_official" && Boolean(bot.config.connection.qqOfficial?.appId && bot.hasQqOfficialSecret)),
-    ) ||
-    activeLegacyBots.some(
-      (machine) =>
-        machine.botOnline === true ||
-        !!machine.botLastUsedAt ||
-        (!!machine.bot?.qqOfficial && !!machine.hasQqOfficialSecret),
-    );
-  const botAnnounceGroups =
-    activeStandaloneBots.reduce((sum, bot) => {
-      const enabledIds = new Set(bot.config.broadcasts.profiles.filter((p) => p.enabled).map((p) => p.id));
-      const channels = Object.values(bot.config.access.chats).filter((c) =>
-        (c.broadcastProfileIds ?? []).some((id) => enabledIds.has(id)),
-      ).length;
-      return sum + channels;
-    }, 0) +
-    activeLegacyBots.reduce(
-      (sum, machine) => sum + (machine.bot ? countActiveBotBroadcastChannels(machine.bot) : 0),
-      0,
-    );
+  const botIssued = activeStandaloneBots.length > 0;
+  const botConnected = activeStandaloneBots.some(
+    (bot) =>
+      bot.botOnline === true ||
+      Boolean(bot.botLastUsedAt) ||
+      (bot.adapter === "qq_official" && Boolean(bot.config.connection.qqOfficial?.appId && bot.hasQqOfficialSecret)),
+  );
+  const botAnnounceGroups = activeStandaloneBots.reduce((sum, bot) => {
+    const enabledIds = new Set(bot.config.broadcasts.profiles.filter((p) => p.enabled).map((p) => p.id));
+    const channels = Object.values(bot.config.access.chats).filter((c) =>
+      (c.broadcastProfileIds ?? []).some((id) => enabledIds.has(id)),
+    ).length;
+    return sum + channels;
+  }, 0);
   const enabledShop = shopResources.filter((machine) => !!machine.enabled);
   const ioMissingToken = enabledShop.filter(
     (machine) =>

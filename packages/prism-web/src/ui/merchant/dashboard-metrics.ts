@@ -162,21 +162,6 @@ export function summarizeDashboardDevices(
 
   enabled.forEach((device, order) => {
     const caps = resourceCapabilities(device);
-    if (caps.bot) {
-      botTotal += 1;
-      if (device.botOnline === true || (!!device.bot?.qqOfficial && !!device.hasQqOfficialSecret)) {
-        botOnline += 1;
-      }
-    }
-    const isBotOnly =
-      caps.bot &&
-      !caps.power &&
-      !caps.climate &&
-      !caps.hinata_io &&
-      !caps.coin &&
-      !caps.door &&
-      !caps.table;
-    if (isBotOnly) return;
 
     const view = tileView(
       device,
@@ -191,7 +176,6 @@ export function summarizeDashboardDevices(
     const alert =
       view.tone === "bad" ||
       (directIo && device.relayOnline === false && view.power?.tone === "on") ||
-      (caps.bot && !device.bot?.qqOfficial && !!device.hasBotToken && device.botOnline === false) ||
       !!view.door?.lowBattery;
     const isRunning = view.power?.tone === "on" || view.climate?.tone === "on";
 

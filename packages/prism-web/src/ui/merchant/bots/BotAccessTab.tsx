@@ -26,12 +26,12 @@ import {
   type BotCommandPermissionsMap,
   type BotCommandPreset,
   type BotConfigV2,
-  type BotEntryPricingRef,
   type PricingConfig,
 } from "@prism/core";
 import type { ResourceGroup, ShopBotChat } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { Field, button, buttonDanger, buttonQuiet, input, primary } from "../shared";
+import { EntryPricingSelector } from "./bot-studio-shared";
 
 const ROLE_OPTIONS: ReadonlyArray<{
   value: BotChatRole;
@@ -365,7 +365,8 @@ export function BotAccessTab({
       return;
     }
     setAddError("");
-    if (addRemark.trim()) {
+    const existingChat = chats.find((c) => c.channel === parsed.channel);
+    if (addRemark.trim() && !existingChat?.fetchedName?.trim()) {
       onChangeRemark(parsed.channel, addRemark.trim());
     }
     if (!config.access.chats[parsed.channel]) {
@@ -994,88 +995,22 @@ export function BotAccessTab({
                 <p className="text-xs text-ink/55">
                   {t("默认跟随机器人全局入场方案；如需让某个特定群（如包场群、活动群）使用单独计费方案，可在此覆盖。")}
                 </p>
-                <select
+                <EntryPricingSelector
+                  allowInherit
+                  selectClassName={`${input} !min-h-9 !text-xs`}
+                  value={drawerBinding.entryPricingOverride}
+                  resourceGroups={resourceGroups}
+                  startablePlans={startablePlans}
                   disabled={!canWrite}
-                  className={`${input} !min-h-9 !text-xs`}
-                  value={drawerBinding.entryPricingOverride?.mode ?? "inherit"}
-                  onChange={(e) => {
-                    const mode = e.target.value as BotEntryPricingRef["mode"] | "inherit";
+                  onChange={(nextRef) =>
                     updateChatBinding(drawerChannel, (prev) => {
                       const next = { ...prev };
-                      if (mode === "inherit") {
-                        delete next.entryPricingOverride;
-                      } else if (mode === "none") {
-                        next.entryPricingOverride = { mode: "none", targetId: null };
-                      } else if (mode === "resource_group") {
-                        next.entryPricingOverride = { mode: "resource_group", targetId: null };
-                      } else {
-                        next.entryPricingOverride = {
-                          mode: "plan",
-                          targetId: startablePlans[0]?.id ?? null,
-                        };
-                      }
+                      if (nextRef) next.entryPricingOverride = nextRef;
+                      else delete next.entryPricingOverride;
                       return next;
-                    });
-                  }}
-                >
-                  <option value="inherit">{t("跟随机器人默认")}</option>
-                  <option value="none">{t("不计费（/login 提示无需入场）")}</option>
-                  <option value="resource_group">{t("按资源组默认方案")}</option>
-                  <option value="plan">{t("指定计费方案")}</option>
-                </select>
-
-                {drawerBinding.entryPricingOverride?.mode === "resource_group" && (
-                  <Field label={t("选择资源组")}>
-                    <select
-                      disabled={!canWrite}
-                      className={`${input} !min-h-9 !text-xs`}
-                      value={drawerBinding.entryPricingOverride.targetId ?? ""}
-                      onChange={(e) =>
-                        updateChatBinding(drawerChannel, (prev) => ({
-                          ...prev,
-                          entryPricingOverride: {
-                            mode: "resource_group",
-                            targetId: e.target.value || null,
-                          },
-                        }))
-                      }
-                    >
-                      <option value="">{t("默认资源组")}</option>
-                      {resourceGroups
-                        .filter((g) => !g.isDefault)
-                        .map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.name}
-                          </option>
-                        ))}
-                    </select>
-                  </Field>
-                )}
-
-                {drawerBinding.entryPricingOverride?.mode === "plan" && (
-                  <Field label={t("选择计费方案")}>
-                    <select
-                      disabled={!canWrite}
-                      className={`${input} !min-h-9 !text-xs`}
-                      value={drawerBinding.entryPricingOverride.targetId ?? ""}
-                      onChange={(e) =>
-                        updateChatBinding(drawerChannel, (prev) => ({
-                          ...prev,
-                          entryPricingOverride: {
-                            mode: "plan",
-                            targetId: e.target.value || null,
-                          },
-                        }))
-                      }
-                    >
-                      {startablePlans.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                )}
+                    })
+                  }
+                />
               </div>
 
               {/* Copy from another chat */}

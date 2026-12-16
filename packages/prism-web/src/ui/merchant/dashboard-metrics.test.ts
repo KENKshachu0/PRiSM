@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Resource, ResourceOccupancyView } from "../../api";
+import { createDefaultBotConfigV2 } from "@prism/core";
+import type { MerchantBot, Resource, ResourceOccupancyView } from "../../api";
 import {
   deltaIndicator,
   diffLocalDays,
@@ -9,6 +10,25 @@ import {
   peakHourSummary,
   summarizeDashboardDevices,
 } from "./dashboard-metrics";
+
+const merchantBot = (over: Partial<MerchantBot> = {}): MerchantBot => ({
+  id: "bot-1",
+  publicId: "b1",
+  shopId: "s1",
+  name: "店铺 Bot",
+  enabled: true,
+  adapter: "koishi",
+  config: createDefaultBotConfigV2("koishi"),
+  hasBotToken: true,
+  botLastUsedAt: "2026-10-20T00:00:00Z",
+  botOnline: true,
+  hasQqOfficialSecret: false,
+  qqOfficialWebhookUrl: "https://example.com/integration/qq-bot/b1",
+  qqOfficialLastWebhookAt: null,
+  createdAt: "2026-10-20T00:00:00Z",
+  updatedAt: "2026-10-20T00:00:00Z",
+  ...over,
+});
 
 const machine = (over: Partial<Resource> = {}): Resource => ({
   id: "m1",
@@ -66,39 +86,11 @@ describe("dashboard metrics", () => {
         name: "空调",
         climate: { url: "https://ha", entityId: "climate.hall", hasSwitch: false, allowModeControl: true, allowFanControl: true, tempMin: 16, tempMax: 30, tempStep: 1 },
       }),
-      machine({
-        id: "bot_on",
-        name: "在线 Bot",
-        hasBotToken: true,
-        botOnline: true,
-        bot: {
-          playerCommands: "all",
-          readOnlyNotice: "",
-          staffCommands: true,
-          powerOffStaffOnly: false,
-          doorResourceId: null,
-          doorPasswordOnEntry: false,
-          announceGroups: [],
-          idleReminderMinutes: 5,
-        },
-      }),
-      machine({
-        id: "bot_off",
-        name: "离线 Bot",
-        hasBotToken: true,
-        botOnline: false,
-        bot: {
-          playerCommands: "all",
-          readOnlyNotice: "",
-          staffCommands: true,
-          powerOffStaffOnly: false,
-          doorResourceId: null,
-          doorPasswordOnEntry: false,
-          announceGroups: [],
-          idleReminderMinutes: 5,
-        },
-      }),
       machine({ id: "disabled", name: "停用设备", enabled: false }),
+    ];
+    const bots: MerchantBot[] = [
+      merchantBot({ id: "bot_on", name: "在线 Bot", hasBotToken: true, botOnline: true }),
+      merchantBot({ id: "bot_off", name: "离线 Bot", hasBotToken: true, botOnline: false }),
     ];
 
     const states = {
@@ -132,9 +124,10 @@ describe("dashboard metrics", () => {
       occupancy,
       { idle: "2026-11-22T12:00:00Z" },
       false,
+      bots,
     );
 
-    // Bot-only resources are counted in botOnline/botTotal, not physical device total/running/items.
+    // Standalone bots are counted in botOnline/botTotal, not physical device total/running/items.
     expect(summary.total).toBe(4);
     expect(summary.disabledCount).toBe(1);
     // Only powered-on hardware (`occ`) and active climate (`ac_on`) count as running; IO-only `fault` does not.
@@ -230,25 +223,30 @@ describe("dashboard metrics", () => {
   });
 
   it("counts configured stateless QQ Official Bots as online without raising offline alerts", () => {
-    const qqBot = machine({
+    const qqBot = merchantBot({
       id: "qq-bot",
       name: "QQ 官方机器人",
+      adapter: "qq_official",
       hasBotToken: false,
       hasQqOfficialSecret: true,
       botOnline: null,
-      bot: {
-        playerCommands: "all",
-        readOnlyNotice: "",
-        staffCommands: true,
-        powerOffStaffOnly: false,
-        doorResourceId: null,
-        doorPasswordOnEntry: false,
-        announceGroups: [],
-        idleReminderMinutes: 5,
-        qqOfficial: { appId: "11111111", sandbox: false },
+      config: {
+        ...createDefaultBotConfigV2("qq_official"),
+        connection: {
+          adapter: "qq_official",
+          qqOfficial: {
+            appId: "11111111",
+            sandbox: false,
+            richMessages: true,
+            welcomeEnabled: true,
+            nameDisplayMode: "group_card",
+            quickActions: [],
+            broadcastQuickActions: true,
+          },
+        },
       },
     });
-    const summary = summarizeDashboardDevices([qqBot], null, {}, {}, false);
+    const summary = summarizeDashboardDevices([], null, {}, {}, false, [qqBot]);
     expect(summary.botTotal).toBe(1);
     expect(summary.botOnline).toBe(1);
     expect(summary.alertCount).toBe(0);

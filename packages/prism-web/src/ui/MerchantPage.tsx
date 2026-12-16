@@ -512,7 +512,7 @@ function ShopWizard({ done }: { done: (shop: Shop) => Promise<void> }) {
       <div className="grid gap-5">
         <h3 className="font-semibold">{t("连接 Bot")}</h3>
         <p className="text-sm text-ink/60">
-          {t("把下面两项填进店铺 Bot 的 PRiSM 插件配置。凭据自己指明店铺，只显示这一次；其余权限、播报和回复设置都在「资源」页的 Bot 里修改。")}
+          {t("把下面两项填进店铺 Bot 的 PRiSM 插件配置。凭据自己指明店铺，只显示这一次；其余权限、播报和回复设置都在「机器人」页里修改。")}
         </p>
         <CopyValue label="接入凭据" value={created.token} />
         <CopyValue label="API 地址" value={window.location.origin} />

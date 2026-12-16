@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Languages, Plus, RotateCcw, Search, X } from "lucide-react";
 import {
   BOT_COMMAND_CATALOG,
@@ -6,7 +6,6 @@ import {
   botReplyTemplates,
   botV2UsesMarkdownDefaults,
   defaultBotTemplateText,
-  getBotAdapterCapabilities,
   type BotCommandAliasRule,
   type BotCommandCatalogEntry,
   type BotCommandId,
@@ -15,8 +14,9 @@ import {
 } from "@prism/core";
 import type { ShopBotChat } from "../../../api";
 import { useI18n } from "../../../i18n";
-import { BotButtonEditor } from "../BotButtonEditor";
+import { BotButtonEditor } from "./BotButtonEditor";
 import { Field, button, buttonQuiet, input } from "../shared";
+import { buildChatLabelMap, effectiveBotAdapterCapabilities } from "./bot-studio-shared";
 
 const COMMAND_GROUPS: ReadonlyArray<{
   id: string;
@@ -59,28 +59,43 @@ export function BotCommandsTab({
   const [search, setSearch] = useState("");
   const [selectedCmdId, setSelectedCmdId] = useState<BotCommandId>(BOT_COMMAND_CATALOG[0]!.id);
   const [scope, setScope] = useState<string>("__default__");
+  const [pendingScope, setPendingScope] = useState<string | null>(null);
   const [addingScope, setAddingScope] = useState(false);
 
   const aliases = config.commands.aliases ?? {};
+  const serializedSelectedAliases = (aliases[selectedCmdId]?.aliases ?? []).join(", ");
+  const [aliasesInput, setAliasesInput] = useState<string>(serializedSelectedAliases);
+  const prevCmdIdRef = useRef<BotCommandId>(selectedCmdId);
+  useEffect(() => {
+    if (prevCmdIdRef.current !== selectedCmdId) {
+      prevCmdIdRef.current = selectedCmdId;
+      setAliasesInput(serializedSelectedAliases);
+      return;
+    }
+    setAliasesInput((prev) => {
+      const normalizedPrev = prev
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join(", ");
+      return normalizedPrev === serializedSelectedAliases ? prev : serializedSelectedAliases;
+    });
+  }, [selectedCmdId, serializedSelectedAliases]);
+
   const adapterCaps = useMemo(
-    () => getBotAdapterCapabilities(config.connection.adapter),
-    [config.connection.adapter],
+    () => effectiveBotAdapterCapabilities(config),
+    [config],
   );
   const useMarkdown = botV2UsesMarkdownDefaults(config);
 
-  const chatList = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const c of chats) {
-      map.set(c.channel, c.fetchedName?.trim() || remarks[c.channel]?.trim() || c.channel);
-    }
-    for (const ch of Object.keys(config.access.chats)) {
-      if (!map.has(ch)) map.set(ch, remarks[ch]?.trim() || ch);
-    }
-    for (const ch of Object.keys(config.commands.chatOverrides ?? {})) {
-      if (!map.has(ch)) map.set(ch, remarks[ch]?.trim() || ch);
-    }
-    return [...map.entries()].map(([channel, label]) => ({ channel, label }));
-  }, [chats, config.access.chats, config.commands.chatOverrides, remarks]);
+  const chatList = useMemo(
+    () =>
+      buildChatLabelMap(chats, remarks, [
+        ...Object.keys(config.access.chats),
+        ...Object.keys(config.commands.chatOverrides ?? {}),
+      ]),
+    [chats, config.access.chats, config.commands.chatOverrides, remarks],
+  );
 
   const chatLabel = (channel: string) =>
     chatList.find((c) => c.channel === channel)?.label ?? channel;
@@ -114,7 +129,10 @@ export function BotCommandsTab({
   }, [config.commands.chatOverrides, scenesForSelected]);
 
   const activeScope =
-    scope === "__default__" || customizedChannelsForSelected.includes(scope) || Boolean(config.commands.chatOverrides?.[scope])
+    scope === "__default__" ||
+    scope === pendingScope ||
+    customizedChannelsForSelected.includes(scope) ||
+    Boolean(config.commands.chatOverrides?.[scope])
       ? scope
       : "__default__";
 
@@ -239,6 +257,7 @@ export function BotCommandsTab({
     if (Object.keys(nextOverrides).length) nextCmds.chatOverrides = nextOverrides;
     else delete nextCmds.chatOverrides;
     onChangeConfig({ ...config, commands: nextCmds });
+    if (pendingScope === channel) setPendingScope(null);
     if (scope === channel) setScope("__default__");
   };
 
@@ -373,6 +392,7 @@ export function BotCommandsTab({
                         type="button"
                         onClick={() => {
                           setSelectedCmdId(cmd.id);
+                          setPendingScope(null);
                           setScope("__default__");
                           setAddingScope(false);
                         }}
@@ -453,10 +473,12 @@ export function BotCommandsTab({
                 <input
                   type="text"
                   disabled={!canWrite}
-                  value={(currentRule?.aliases ?? []).join(", ")}
+                  value={aliasesInput}
                   placeholder={selectedCmd.zhDefaultAlias}
                   onChange={(e) => {
-                    const list = e.target.value
+                    const raw = e.target.value;
+                    setAliasesInput(raw);
+                    const list = raw
                       .split(/[,，\s]+/)
                       .map((s) => s.trim())
                       .filter(Boolean);
@@ -465,6 +487,7 @@ export function BotCommandsTab({
                       aliases: list,
                     });
                   }}
+                  onBlur={() => setAliasesInput((currentRule?.aliases ?? []).join(", "))}
                   className={`${input} !min-h-9 !text-xs`}
                 />
                 <p className="mt-1 text-[11px] text-ink/50">{t("输入任一别名都可触发此命令")}</p>
@@ -487,7 +510,10 @@ export function BotCommandsTab({
             <div className="mt-3 flex flex-wrap items-center gap-1.5 border-b border-ink/8 pb-3">
               <button
                 type="button"
-                onClick={() => setScope("__default__")}
+                onClick={() => {
+                  setPendingScope(null);
+                  setScope("__default__");
+                }}
                 className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                   activeScope === "__default__"
                     ? "border-ink bg-ink text-white"
@@ -497,7 +523,13 @@ export function BotCommandsTab({
                 {t("默认文案")}
               </button>
 
-              {[...new Set([...customizedChannelsForSelected, ...(activeScope !== "__default__" ? [activeScope] : [])])].map(
+              {[
+                ...new Set([
+                  ...customizedChannelsForSelected,
+                  ...(pendingScope ? [pendingScope] : []),
+                  ...(activeScope !== "__default__" ? [activeScope] : []),
+                ]),
+              ].map(
                 (ch) => {
                   const isCurrent = activeScope === ch;
                   return (
@@ -544,6 +576,7 @@ export function BotCommandsTab({
                           key={c.channel}
                           type="button"
                           onClick={() => {
+                            setPendingScope(c.channel);
                             setScope(c.channel);
                             setAddingScope(false);
                           }}
@@ -613,21 +646,27 @@ export function BotCommandsTab({
                           </button>
                         ))}
                       </div>
-                      {!scene.isSubTemplate && adapterCaps.buttons.supported && (
-                        <div className="border-t border-ink/8 pt-2.5">
-                          <BotButtonEditor
-                            adapterCaps={adapterCaps}
-                            value={currentButtons[scene.key]}
-                            commandAliases={aliases}
-                            inheritedFromBot={
-                              activeScope !== "__default__" &&
-                              !currentButtons[scene.key] &&
-                              Boolean(config.commands.defaultButtons?.[scene.key])
-                            }
-                            onChange={(nextBtn) => setSceneButton(scene.key, nextBtn)}
-                          />
-                        </div>
-                      )}
+                      {!scene.isSubTemplate &&
+                        (adapterCaps.buttons.supported || config.connection.adapter === "qq_official") && (
+                          <div className="border-t border-ink/8 pt-2.5">
+                            <BotButtonEditor
+                              adapterCaps={adapterCaps}
+                              value={currentButtons[scene.key]}
+                              contextVars={Object.keys(scene.samples).map((key) => ({
+                                key,
+                                label: scene.paramLabels?.[key],
+                              }))}
+                              commandAliases={aliases}
+                              disabled={!canWrite}
+                              inheritedFromBot={
+                                activeScope !== "__default__" &&
+                                !currentButtons[scene.key] &&
+                                Boolean(config.commands.defaultButtons?.[scene.key])
+                              }
+                              onChange={(nextBtn) => setSceneButton(scene.key, nextBtn)}
+                            />
+                          </div>
+                        )}
                     </div>
                   );
                 })}

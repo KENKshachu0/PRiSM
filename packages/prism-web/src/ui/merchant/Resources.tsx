@@ -5,7 +5,6 @@ import {
   AirVent,
   Battery,
   BatteryWarning,
-  Bot,
   Coins,
   Cpu,
   CreditCard,
@@ -80,7 +79,6 @@ const capabilityLabels: Record<CapabilityId, string> = {
   iot: "IoT 控制器",
   door: "门锁",
   table: "桌游",
-  bot: "Bot",
   shop: "小卖铺",
 };
 
@@ -110,7 +108,6 @@ export function ResourcesPage() {
   const [history, setHistory] = useState<Resource | null>(null);
   const [globalHistory, setGlobalHistory] = useState(false);
   const [editorLocked, setEditorLocked] = useState(false);
-  const [editorWide, setEditorWide] = useState<boolean | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const resourceGroups = useResourceGroups(shopId);
   const [params, setParams] = useSearchParams();
@@ -197,7 +194,7 @@ export function ResourcesPage() {
     load().catch((e) => setError(e.message));
   }, [load]);
   const hasConnections = (devices ?? []).some(
-    (device) => device.bot || isDirectConnect(device) || device.host || device.iot,
+    (device) => isDirectConnect(device) || device.host || device.iot,
   );
   useEffect(() => {
     if (!hasConnections) return;
@@ -471,37 +468,28 @@ export function ResourcesPage() {
           <ShopOperationHistory shopId={shopId} shopCode={shopCode} devices={devices ?? []} />
         </Modal>
       )}
-      {editing && (() => {
-        const isWide = editorWide ?? ("id" in editing && !!editing.bot);
-        return (
-          <Modal
-            title={"id" in editing ? "编辑资源" : "添加资源"}
-            close={() => {
+      {editing && (
+        <Modal
+          title={"id" in editing ? "编辑资源" : "添加资源"}
+          close={() => setEditing(null)}
+          dismissDisabled={editorLocked}
+          lg
+          resizable
+          resizeStorageKey="resource-editor"
+        >
+          <ResourceEditor
+            key={"id" in editing ? editing.id : `new:${editing.groupId}`}
+            value={"id" in editing ? editing : undefined}
+            groupId={"id" in editing ? undefined : editing.groupId}
+            onLockChange={setEditorLocked}
+            onStockChanged={reloadAll}
+            done={() => {
               setEditing(null);
-              setEditorWide(null);
+              reloadAll();
             }}
-            dismissDisabled={editorLocked}
-            xl={isWide}
-            lg={!isWide}
-            resizable
-            resizeStorageKey="resource-editor"
-          >
-            <ResourceEditor
-              key={"id" in editing ? editing.id : `new:${editing.groupId}`}
-              value={"id" in editing ? editing : undefined}
-              groupId={"id" in editing ? undefined : editing.groupId}
-              onLockChange={setEditorLocked}
-              onWideChange={setEditorWide}
-              onStockChanged={reloadAll}
-              done={() => {
-                setEditing(null);
-                setEditorWide(null);
-                reloadAll();
-              }}
-            />
-          </Modal>
-        );
-      })()}
+          />
+        </Modal>
+      )}
       {groupEditing && (
         <Modal
           title={groupEditing === "new" ? "添加资源组" : t(groupEditing.name)}
@@ -707,25 +695,23 @@ function ResourceCard({
   // Seating a player is a table operation even though the catalog lists no device action for it.
   const hasControls = deviceActions(device).length > 0 || !!caps.table || (!!caps.host && canManage);
   const view = tileView(device, state, occupancy, powerOffAt, stateFailed);
-  const TypeIcon = caps.bot
-    ? Bot
-    : caps.table
-      ? LayoutGrid
-      : caps.hinata_io
-        ? Gamepad2
-        : caps.host
-          ? Monitor
-          : caps.iot
-            ? Cpu
-            : caps.door
-              ? Lock
-              : caps.power
-                ? Power
-                : caps.climate
-                  ? AirVent
-                  : caps.keys
-                    ? Keyboard
-                    : QrCode;
+  const TypeIcon = caps.table
+    ? LayoutGrid
+    : caps.hinata_io
+      ? Gamepad2
+      : caps.host
+        ? Monitor
+        : caps.iot
+          ? Cpu
+          : caps.door
+            ? Lock
+            : caps.power
+              ? Power
+              : caps.climate
+                ? AirVent
+                : caps.keys
+                  ? Keyboard
+                  : QrCode;
   const open = canOperate && hasControls && enabled ? onAct : onHistory;
   const first = view.seats?.occupants[0];
   const stay = first ? stayLength(first.startedAt, now) : null;

@@ -415,7 +415,7 @@ function ConceptGallery({
   const dailyChips: [string, string][] =
     mode === "devices"
       ? [
-          ["资源", "控设备 · 管 Bot · 二维码"],
+          ["资源", "控设备 · 二维码"],
           ["设置", "位置校验 · 门锁 · 备份"],
         ]
       : [
@@ -495,7 +495,7 @@ function ConceptGallery({
             </div>
             <div className="grid gap-2">
               <p className="text-xs font-medium text-ink/75">
-                {t("2. 每个资源按需插上 10 种硬件 / Bot 能力")}
+                {t("2. 每个资源按需插上 10 种硬件与业务能力")}
               </p>
               <GuideDiagram id="resource-abilities" mode={mode} wide />
             </div>
@@ -504,13 +504,13 @@ function ConceptGallery({
           <div className="grid gap-3 lg:grid-cols-2">
             <div className="grid gap-2">
               <p className="text-xs font-medium text-ink/70">
-                {t("1. 默认资源组统一管理设备（Bot 独立无二维码）")}
+                {t("1. 默认资源组统一管理设备（按需启用计费与设备能力）")}
               </p>
               <GuideDiagram id="store-hierarchy" mode={mode} />
             </div>
             <div className="grid gap-2">
               <p className="text-xs font-medium text-ink/70">
-                {t("2. 单个资源按需叠加 10 种硬件/Bot 能力")}
+                {t("2. 单个资源按需叠加 10 种硬件与业务能力")}
               </p>
               <GuideDiagram id="resource-abilities" mode={mode} />
             </div>

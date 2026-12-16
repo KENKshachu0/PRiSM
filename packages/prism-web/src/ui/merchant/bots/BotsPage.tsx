@@ -106,6 +106,7 @@ export function BotsPage() {
   const [creating, setCreating] = useState(false);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const hydratedBotIdRef = useRef<string | null>(null);
 
   const activeBot = useMemo(
     () => (bots ?? []).find((b) => b.id === selectedBotId) ?? bots?.[0] ?? null,
@@ -170,7 +171,12 @@ export function BotsPage() {
   }, [loadShopData]);
 
   useEffect(() => {
-    if (activeBot) {
+    if (!activeBot) {
+      hydratedBotIdRef.current = null;
+      return;
+    }
+    if (hydratedBotIdRef.current !== activeBot.id) {
+      hydratedBotIdRef.current = activeBot.id;
       hydrateDraftFromBot(activeBot);
       void loadChatsForBot(activeBot.id);
     }
@@ -211,6 +217,11 @@ export function BotsPage() {
         ...(qqSecretDraft.trim() ? { qqOfficialSecret: qqSecretDraft.trim() } : {}),
         ...(clearQqSecret ? { clearQqOfficialSecret: true } : {}),
       });
+      setBots((prev) =>
+        (prev ?? []).map((b) => (b.id === res.bot.id ? res.bot : b)),
+      );
+      hydratedBotIdRef.current = res.bot.id;
+      hydrateDraftFromBot(res.bot);
       if (remarksDirty) {
         const merged = new Map<string, string>();
         for (const item of allShopChatRemarks) {
@@ -234,10 +245,6 @@ export function BotsPage() {
         setBaseRemarks(map);
         setRemarksDraft(map);
       }
-      setBots((prev) =>
-        (prev ?? []).map((b) => (b.id === res.bot.id ? res.bot : b)),
-      );
-      hydrateDraftFromBot(res.bot);
       if (res.botToken) {
         setIssuedTokenBanner({ botName: res.bot.name, token: res.botToken });
       }
@@ -378,11 +385,16 @@ export function BotsPage() {
       const text = await file.text();
       const res = await Api.importBot(activeBot.id, text);
       setBots((prev) => (prev ?? []).map((b) => (b.id === res.bot.id ? res.bot : b)));
+      hydratedBotIdRef.current = res.bot.id;
       hydrateDraftFromBot(res.bot);
+      void loadChatsForBot(res.bot.id);
+      const warningText = res.warnings.length
+        ? `（${res.warnings.map((w) => w.message).join("；")}）`
+        : "";
       setNotice(
-        `${t("导入成功")}：${res.summary.profiles} ${t("个播报方案")} · ${res.summary.aliases} ${t("条指令别名")}`,
+        `${t("导入成功")}：${res.summary.profiles} ${t("个播报方案")} · ${res.summary.aliases} ${t("条指令别名")}${warningText}`,
       );
-      setTimeout(() => setNotice(""), 3500);
+      setTimeout(() => setNotice(""), 5000);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -411,7 +423,7 @@ export function BotsPage() {
   ];
 
   return (
-    <div className="mx-auto grid w-full max-w-6xl gap-5">
+    <div className="mx-auto grid w-full max-w-6xl gap-5" data-tour="bots-page">
       {/* One-time Koishi Token Banner */}
       {issuedTokenBanner && (
         <div className="admin-card flex flex-wrap items-center justify-between gap-3 border-emerald-500/35 bg-emerald-500/[0.06] px-5 py-3.5">
@@ -468,14 +480,23 @@ export function BotsPage() {
               <button
                 key={b.id}
                 type="button"
-                onClick={() => setSelectedBotId(b.id)}
+                onClick={() => {
+                  if (b.id === activeBot?.id) return;
+                  if (
+                    isDirty &&
+                    !window.confirm(t("当前机器人有未保存的修改，切换将放弃这些修改，是否继续？"))
+                  ) {
+                    return;
+                  }
+                  setSelectedBotId(b.id);
+                }}
                 className={`focus-ring inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[13px] font-medium transition-all ${
                   active
                     ? "border-ink bg-ink text-white shadow-sm"
                     : "border-ink/12 bg-panel text-ink/75 hover:border-ink/30 hover:text-ink"
                 }`}
               >
-                <span className={`size-2 rounded-full ${active ? "bg-emerald-400" : status.dot}`} />
+                <span className={`size-2 rounded-full ${status.dot}`} />
                 <span>{b.name}</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 text-[10.5px] ${
@@ -491,7 +512,11 @@ export function BotsPage() {
           {canWrite && (
             <button
               type="button"
-              onClick={() => setCreateOpen(true)}
+              data-tour="bots-create-btn"
+              onClick={() => {
+                setError("");
+                setCreateOpen(true);
+              }}
               className={`${button} !min-h-8 !px-3 !text-xs`}
             >
               <Plus size={14} />
@@ -526,7 +551,15 @@ export function BotsPage() {
                 <button
                   type="button"
                   className={`${buttonQuiet} !min-h-8 !text-xs`}
-                  onClick={() => importInputRef.current?.click()}
+                  onClick={() => {
+                    if (
+                      isDirty &&
+                      !window.confirm(t("导入将覆盖当前机器人配置并放弃未保存的修改，是否继续？"))
+                    ) {
+                      return;
+                    }
+                    importInputRef.current?.click();
+                  }}
                 >
                   <Upload size={13} />
                   {t("导入")}
@@ -574,7 +607,11 @@ export function BotsPage() {
           {canWrite && (
             <button
               type="button"
-              onClick={() => setCreateOpen(true)}
+              data-tour="bots-create-btn"
+              onClick={() => {
+                setError("");
+                setCreateOpen(true);
+              }}
               className={`${primary} mt-5`}
             >
               <Plus size={15} />
@@ -633,6 +670,7 @@ export function BotsPage() {
           <div>
             {activeTab === "access" && (
               <BotAccessTab
+                key={activeBot.id}
                 config={configDraft}
                 chats={chats}
                 remarks={remarksDraft}
@@ -647,6 +685,7 @@ export function BotsPage() {
             )}
             {activeTab === "broadcasts" && (
               <BotBroadcastsTab
+                key={activeBot.id}
                 config={configDraft}
                 chats={chats}
                 remarks={remarksDraft}
@@ -656,6 +695,7 @@ export function BotsPage() {
             )}
             {activeTab === "commands" && (
               <BotCommandsTab
+                key={activeBot.id}
                 config={configDraft}
                 chats={chats}
                 remarks={remarksDraft}
@@ -665,7 +705,9 @@ export function BotsPage() {
             )}
             {activeTab === "setup" && (
               <BotSetupTab
+                key={activeBot.id}
                 bot={activeBot}
+                isDirty={isDirty}
                 name={nameDraft}
                 enabled={enabledDraft}
                 config={configDraft}

@@ -12,18 +12,20 @@ import {
 } from "lucide-react";
 import {
   BOT_QUICK_ACTION_CATALOG,
+  DEFAULT_BOT_QUICK_ACTIONS,
   type BotAdapterId,
   type BotConfigV2,
-  type BotEntryPricingRef,
   type BotQuickActionId,
   type PricingConfig,
 } from "@prism/core";
 import type { MerchantBot, Resource, ResourceGroup } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { Field, button, buttonDanger, input, primary } from "../shared";
+import { EntryPricingSelector } from "./bot-studio-shared";
 
 export type BotSetupTabProps = {
   bot: MerchantBot;
+  isDirty?: boolean;
   name: string;
   enabled: boolean;
   config: BotConfigV2;
@@ -51,6 +53,7 @@ export type BotSetupTabProps = {
 
 export function BotSetupTab({
   bot,
+  isDirty = false,
   name,
   enabled,
   config,
@@ -121,14 +124,25 @@ export function BotSetupTab({
   };
 
   const activeQuickActions: BotQuickActionId[] =
-    qq.quickActions ?? BOT_QUICK_ACTION_CATALOG.map((item) => item.id);
+    qq.quickActions ?? [...DEFAULT_BOT_QUICK_ACTIONS];
 
   const toggleQuickAction = (id: BotQuickActionId) => {
-    const next = activeQuickActions.includes(id)
-      ? activeQuickActions.filter((x) => x !== id)
-      : [...activeQuickActions, id];
-    updateQq({ quickActions: next });
+    if (activeQuickActions.includes(id)) {
+      updateQq({ quickActions: activeQuickActions.filter((x) => x !== id) });
+      return;
+    }
+    if (activeQuickActions.length >= 10) return;
+    updateQq({ quickActions: [...activeQuickActions, id] });
   };
+
+  const savedQq = bot.config.connection.qqOfficial;
+  const credentialsDirty =
+    qq.appId.trim() !== (savedQq?.appId ?? "") ||
+    Boolean(qq.sandbox) !== Boolean(savedQq?.sandbox) ||
+    qqSecretDraft.trim().length > 0 ||
+    clearQqSecret;
+  const canTestConnection = Boolean(savedQq?.appId && bot.hasQqOfficialSecret && !credentialsDirty);
+  const canSyncPanels = Boolean(savedQq?.appId && bot.hasQqOfficialSecret && !isDirty);
 
   const copyWebhook = async () => {
     try {
@@ -177,77 +191,16 @@ export function BotSetupTab({
               {t("指定玩家通过机器人发送 /login 时启动的计费方案。机器人已独立于物理资源组，可自由选择。")}
             </p>
           </div>
-          <Field label={t("默认计费方式")}>
-            <select
-              disabled={!canWrite}
-              className={input}
-              value={config.entryPricing.mode}
-              onChange={(e) => {
-                const mode = e.target.value as BotEntryPricingRef["mode"];
-                const nextRef: BotEntryPricingRef =
-                  mode === "none"
-                    ? { mode: "none", targetId: null }
-                    : mode === "resource_group"
-                      ? { mode: "resource_group", targetId: null }
-                      : { mode: "plan", targetId: startablePlans[0]?.id ?? null };
-                onChangeConfig({ ...config, entryPricing: nextRef });
-              }}
-            >
-              <option value="none">{t("不计费（/login 提示无需入场）")}</option>
-              <option value="resource_group">{t("按资源组默认方案")}</option>
-              <option value="plan">{t("直接指定计费方案")}</option>
-            </select>
-          </Field>
-
-          {config.entryPricing.mode === "resource_group" && (
-            <Field label={t("选择资源组")}>
-              <select
-                disabled={!canWrite}
-                className={input}
-                value={config.entryPricing.targetId ?? ""}
-                onChange={(e) =>
-                  onChangeConfig({
-                    ...config,
-                    entryPricing: { mode: "resource_group", targetId: e.target.value || null },
-                  })
-                }
-              >
-                <option value="">{t("默认资源组")}</option>
-                {resourceGroups
-                  .filter((g) => !g.isDefault)
-                  .map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-          )}
-
-          {config.entryPricing.mode === "plan" && (
-            <Field label={t("选择计费方案")}>
-              <select
-                disabled={!canWrite}
-                className={input}
-                value={config.entryPricing.targetId ?? ""}
-                onChange={(e) =>
-                  onChangeConfig({
-                    ...config,
-                    entryPricing: { mode: "plan", targetId: e.target.value || null },
-                  })
-                }
-              >
-                {startablePlans.length === 0 && (
-                  <option value="">{t("暂无可用的计费方案")}</option>
-                )}
-                {startablePlans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          )}
+          <EntryPricingSelector
+            label={t("默认计费方式")}
+            value={config.entryPricing}
+            resourceGroups={resourceGroups}
+            startablePlans={startablePlans}
+            disabled={!canWrite}
+            onChange={(nextRef) => {
+              if (nextRef) onChangeConfig({ ...config, entryPricing: nextRef });
+            }}
+          />
         </section>
 
         {/* Door Lock Integration */}
@@ -463,7 +416,7 @@ export function BotSetupTab({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={testingQqConnection || !qq.appId || !bot.hasQqOfficialSecret}
+                      disabled={testingQqConnection || !canTestConnection}
                       onClick={onTestQqConnection}
                       className={`${button} !min-h-8 !text-xs`}
                     >
@@ -472,7 +425,7 @@ export function BotSetupTab({
                     </button>
                     <button
                       type="button"
-                      disabled={syncingPanels || !qq.appId || !bot.hasQqOfficialSecret}
+                      disabled={syncingPanels || !canSyncPanels}
                       onClick={onSyncPanels}
                       className={`${primary} !min-h-8 !text-xs`}
                     >
@@ -482,6 +435,11 @@ export function BotSetupTab({
                   </div>
                 )}
               </div>
+              {isDirty && Boolean(savedQq?.appId && bot.hasQqOfficialSecret) && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {t("请先保存修改后再测试连接或同步面板")}
+                </p>
+              )}
               {qqTestResult && (
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">{qqTestResult}</p>
               )}
@@ -578,20 +536,26 @@ export function BotSetupTab({
             </Field>
 
             <div>
-              <div className="text-xs font-medium text-ink/70">{t("底部快捷按钮栏")}</div>
+              <div className="flex items-center justify-between text-xs font-medium text-ink/70">
+                <span>{t("底部快捷按钮栏")}</span>
+                <span className="font-mono text-[11px] text-ink/45">{activeQuickActions.length}/10</span>
+              </div>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {BOT_QUICK_ACTION_CATALOG.map((item) => {
                   const picked = activeQuickActions.includes(item.id);
+                  const cappedOut = !picked && activeQuickActions.length >= 10;
                   return (
                     <button
                       key={item.id}
                       type="button"
-                      disabled={!canWrite}
+                      disabled={!canWrite || cappedOut}
                       onClick={() => toggleQuickAction(item.id)}
                       className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors ${
                         picked
                           ? "border-ink bg-ink text-white"
-                          : "border-ink/15 bg-panel text-ink/60 hover:border-ink/35"
+                          : cappedOut
+                            ? "cursor-not-allowed border-ink/10 bg-panel text-ink/30"
+                            : "border-ink/15 bg-panel text-ink/60 hover:border-ink/35"
                       }`}
                     >
                       {picked && <Check size={11} />}

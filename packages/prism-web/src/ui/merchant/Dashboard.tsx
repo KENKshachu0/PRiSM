@@ -637,19 +637,17 @@ function CompactDeviceTile({
 }) {
   const { t } = useI18n();
   const { device, caps, view, hasControls, alert } = item;
-  const TypeIcon = caps.bot
-    ? Bot
-    : caps.table
-      ? LayoutGrid
-      : caps.hinata_io
-        ? Gamepad2
-        : caps.door
-          ? Lock
-          : caps.power
-            ? Power
-            : caps.climate
-              ? AirVent
-              : QrCode;
+  const TypeIcon = caps.table
+    ? LayoutGrid
+    : caps.hinata_io
+      ? Gamepad2
+      : caps.door
+        ? Lock
+        : caps.power
+          ? Power
+          : caps.climate
+            ? AirVent
+            : QrCode;
   const ClimateIcon = (view.climate?.mode && climateModeIcon(view.climate.mode)) || AirVent;
   const interactive = canWrite && hasControls;
   const statusPieces: string[] = [];
@@ -670,9 +668,6 @@ function CompactDeviceTile({
   }
   if (view.io) {
     statusPieces.push(t(ioStatusLabel(view.io)));
-  }
-  if (caps.bot) {
-    statusPieces.push(t(device.botOnline ? "Bot 在线" : "Bot 离线"));
   }
   if (view.door && view.door.battery !== null) {
     statusPieces.push(

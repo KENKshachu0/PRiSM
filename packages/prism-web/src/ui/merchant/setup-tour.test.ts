@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Resource } from "../../api";
+import { createDefaultBotConfigV2 } from "@prism/core";
+import type { MerchantBot, Resource } from "../../api";
 import english from "../../locales/en.json";
 import type { Settings } from "../BillingPages";
 import { setupStatus, type SetupSignals } from "./setup-guide";
@@ -59,23 +60,24 @@ const signals = (over: Partial<SetupSignals> = {}): SetupSignals => ({
   ...over,
 });
 
-const bot = (over: Partial<Resource> = {}) =>
-  machine({
-    id: "bot",
-    hasBotToken: true,
-    botLastUsedAt: "2026-10-20T00:00:00Z",
-    bot: {
-      playerCommands: "all",
-      readOnlyNotice: "",
-      staffCommands: true,
-      powerOffStaffOnly: false,
-      doorResourceId: null,
-      doorPasswordOnEntry: false,
-      announceGroups: [],
-      idleReminderMinutes: 5,
-    },
-    ...over,
-  });
+const merchantBot = (over: Partial<MerchantBot> = {}): MerchantBot => ({
+  id: "bot-1",
+  publicId: "b1",
+  shopId: "s1",
+  name: "店铺 Bot",
+  enabled: true,
+  adapter: "koishi",
+  config: createDefaultBotConfigV2("koishi"),
+  hasBotToken: true,
+  botLastUsedAt: "2026-10-20T00:00:00Z",
+  botOnline: null,
+  hasQqOfficialSecret: false,
+  qqOfficialWebhookUrl: "https://example.com/integration/qq-bot/b1",
+  qqOfficialLastWebhookAt: null,
+  createdAt: "2026-10-20T00:00:00Z",
+  updatedAt: "2026-10-20T00:00:00Z",
+  ...over,
+});
 
 describe("setup tour", () => {
   it("builds a concise device-only tour and skips billing/prepaid steps", () => {
@@ -152,7 +154,7 @@ describe("setup tour", () => {
 
   it("includes TTLock step only when door devices exist", () => {
     const withDoor = setupStatus(
-      signals({ machines: [machine({ ttlockLockId: 12 }), bot()] }),
+      signals({ machines: [machine({ ttlockLockId: 12 })], bots: [merchantBot()] }),
     );
     const ids = buildTourSteps(withDoor).map((s) => s.id);
     expect(ids).toContain("door-ttlock");

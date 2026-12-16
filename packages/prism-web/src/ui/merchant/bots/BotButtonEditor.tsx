@@ -12,8 +12,8 @@ import {
   type BotSceneButtonConfig,
   type BotSceneButtonMode,
 } from "@prism/core";
-import { useI18n } from "../../i18n";
-import { Field, button, input } from "./shared";
+import { useI18n } from "../../../i18n";
+import { Field, button, input } from "../shared";
 
 const ACTION_TYPE_LABELS: Record<BotButtonActionType, string> = {
   callback: "交互回调指令",
@@ -54,6 +54,7 @@ export function BotButtonEditor({
   contextVars = [],
   commandAliases = {},
   inheritedFromBot = false,
+  disabled = false,
 }: {
   adapterCaps: BotAdapterCapabilities;
   value?: BotSceneButtonConfig;
@@ -61,6 +62,7 @@ export function BotButtonEditor({
   contextVars?: ReadonlyArray<{ key: string; label?: string }>;
   commandAliases?: BotCommandAliasMap;
   inheritedFromBot?: boolean;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
   const caps = adapterCaps.buttons;
@@ -89,6 +91,7 @@ export function BotButtonEditor({
   }
 
   const update = (next: BotSceneButtonConfig) => {
+    if (disabled) return;
     if (next.mode === "default" && (!next.buttons || next.buttons.length === 0)) {
       onChange(undefined);
     } else {
@@ -97,6 +100,7 @@ export function BotButtonEditor({
   };
 
   const setMode = (nextMode: BotSceneButtonMode) => {
+    if (disabled) return;
     if (nextMode === "default") {
       onChange(undefined);
       return;
@@ -112,7 +116,7 @@ export function BotButtonEditor({
   };
 
   const addBlankButton = () => {
-    if (buttons.length >= caps.maxButtonsTotal) return;
+    if (disabled || buttons.length >= caps.maxButtonsTotal) return;
     const defaultActionType = caps.actionTypes[0] ?? "callback";
     setButtons([
       ...buttons,
@@ -128,7 +132,7 @@ export function BotButtonEditor({
   };
 
   const addPresetButton = (presetId: (typeof BOT_QUICK_ACTION_CATALOG)[number]["id"]) => {
-    if (buttons.length >= caps.maxButtonsTotal) return;
+    if (disabled || buttons.length >= caps.maxButtonsTotal) return;
     const preset = BOT_QUICK_ACTION_CATALOG.find((item) => item.id === presetId);
     if (!preset) return;
     const cmdText = `/${botCommandDisplayLabel(preset.commandId, commandAliases)}`;
@@ -166,6 +170,7 @@ export function BotButtonEditor({
               key={id}
               type="button"
               role="tab"
+              disabled={disabled}
               aria-selected={mode === id}
               onClick={() => setMode(id)}
               className="focus-ring admin-seg-btn !px-2.5 !py-1 !text-xs"
@@ -193,29 +198,31 @@ export function BotButtonEditor({
 
       {showCustomList && (
         <div className="grid gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              className={compactBtn}
-              disabled={buttons.length >= caps.maxButtonsTotal}
-              onClick={addBlankButton}
-            >
-              <Plus size={13} aria-hidden="true" />
-              {t("新增按钮")}
-            </button>
-            <span className="text-xs text-ink/50">{t("快捷预设：")}</span>
-            {BOT_QUICK_ACTION_CATALOG.slice(0, 6).map((preset) => (
+          {!disabled && (
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
-                key={preset.id}
                 type="button"
-                className="focus-ring rounded-lg border border-ink/15 bg-panel px-2 py-1 text-xs text-ink/75 transition-colors hover:border-mint/50 hover:bg-mint/10"
-                disabled={buttons.length >= caps.maxButtonsTotal}
-                onClick={() => addPresetButton(preset.id)}
+                className={compactBtn}
+                disabled={disabled || buttons.length >= caps.maxButtonsTotal}
+                onClick={addBlankButton}
               >
-                + {t(preset.label)}
+                <Plus size={13} aria-hidden="true" />
+                {t("新增按钮")}
               </button>
-            ))}
-          </div>
+              <span className="text-xs text-ink/50">{t("快捷预设：")}</span>
+              {BOT_QUICK_ACTION_CATALOG.slice(0, 6).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="focus-ring rounded-lg border border-ink/15 bg-panel px-2 py-1 text-xs text-ink/75 transition-colors hover:border-mint/50 hover:bg-mint/10"
+                  disabled={disabled || buttons.length >= caps.maxButtonsTotal}
+                  onClick={() => addPresetButton(preset.id)}
+                >
+                  + {t(preset.label)}
+                </button>
+              ))}
+            </div>
+          )}
 
           {buttons.length === 0 ? (
             <p className="rounded-xl border border-dashed border-ink/15 px-3 py-2.5 text-xs text-ink/55">
@@ -229,20 +236,23 @@ export function BotButtonEditor({
                     <span className="text-xs font-semibold text-ink/75">
                       {t("按钮 #{index}", { index: idx + 1 })}
                     </span>
-                    <button
-                      type="button"
-                      className="focus-ring inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-coral hover:bg-coral/10"
-                      onClick={() => removeButton(idx)}
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                      {t("删除")}
-                    </button>
+                    {!disabled && (
+                      <button
+                        type="button"
+                        className="focus-ring inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-coral hover:bg-coral/10"
+                        onClick={() => removeButton(idx)}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                        {t("删除")}
+                      </button>
+                    )}
                   </div>
 
                   <div className="grid gap-2 sm:grid-cols-3">
                     <Field label="按钮文案">
                       <input
                         className={input}
+                        disabled={disabled}
                         maxLength={20}
                         value={btn.label}
                         placeholder={t("最多 10 字（支持变量）")}
@@ -252,6 +262,7 @@ export function BotButtonEditor({
                     <Field label="动作类型">
                       <select
                         className={input}
+                        disabled={disabled}
                         value={btn.actionType}
                         onChange={(e) => {
                           const nextType = e.target.value as BotButtonActionType;
@@ -269,6 +280,7 @@ export function BotButtonEditor({
                     <Field label="按钮样式">
                       <select
                         className={input}
+                        disabled={disabled}
                         value={btn.style ?? "gray"}
                         onChange={(e) => updateButton(idx, { style: e.target.value as BotButtonStyle })}
                       >
@@ -282,6 +294,7 @@ export function BotButtonEditor({
                   <Field label={btn.actionType === "link" ? "跳转链接（HTTPS）" : "触发指令或输入内容"}>
                     <input
                       className={`${input} font-mono`}
+                      disabled={disabled}
                       maxLength={200}
                       value={btn.data}
                       placeholder={btn.actionType === "link" ? "https://..." : "/billing {playerId}"}
@@ -289,7 +302,7 @@ export function BotButtonEditor({
                     />
                   </Field>
 
-                  {caps.supportsContextVariables && contextVars.length > 0 && (
+                  {!disabled && caps.supportsContextVariables && contextVars.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1">
                       <span className="text-[11px] text-ink/50">{t("插入上下文变量到指令：")}</span>
                       {contextVars.map((v) => (
@@ -320,6 +333,7 @@ export function BotButtonEditor({
                           <Field label="点击后文案（可选）">
                             <input
                               className={input}
+                              disabled={disabled}
                               maxLength={20}
                               value={btn.visitedLabel ?? ""}
                               placeholder={t("留空同按钮文案")}
@@ -330,6 +344,7 @@ export function BotButtonEditor({
                         <Field label="点击权限">
                           <select
                             className={input}
+                            disabled={disabled}
                             value={btn.permission ?? "everyone"}
                             onChange={(e) => updateButton(idx, { permission: e.target.value as BotButtonPermission })}
                           >
@@ -341,6 +356,7 @@ export function BotButtonEditor({
                         <Field label="所在行">
                           <select
                             className={input}
+                            disabled={disabled}
                             value={btn.row === undefined ? "" : String(btn.row)}
                             onChange={(e) =>
                               updateButton(idx, { row: e.target.value === "" ? undefined : Number(e.target.value) })
@@ -358,6 +374,7 @@ export function BotButtonEditor({
                           <Field label="弹窗提示语">
                             <input
                               className={input}
+                              disabled={disabled}
                               maxLength={60}
                               value={btn.confirm?.content ?? ""}
                               placeholder={t("留空不弹窗")}
@@ -377,7 +394,7 @@ export function BotButtonEditor({
                               maxLength={4}
                               value={btn.confirm?.confirmText ?? ""}
                               placeholder={t("确认")}
-                              disabled={!btn.confirm}
+                              disabled={disabled || !btn.confirm}
                               onChange={(e) =>
                                 btn.confirm && updateButton(idx, { confirm: { ...btn.confirm, confirmText: e.target.value || undefined } })
                               }
@@ -389,7 +406,7 @@ export function BotButtonEditor({
                               maxLength={4}
                               value={btn.confirm?.cancelText ?? ""}
                               placeholder={t("取消")}
-                              disabled={!btn.confirm}
+                              disabled={disabled || !btn.confirm}
                               onChange={(e) =>
                                 btn.confirm && updateButton(idx, { confirm: { ...btn.confirm, cancelText: e.target.value || undefined } })
                               }
