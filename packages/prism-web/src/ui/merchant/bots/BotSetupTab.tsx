@@ -78,7 +78,8 @@ export function BotSetupTab({
   onSyncPanels,
   onDeleteBot,
 }: BotSetupTabProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const localeTag = locale === "zh" ? "zh-CN" : "en-US";
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -353,7 +354,7 @@ export function BotSetupTab({
                 </p>
               </Field>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid items-start gap-3 sm:grid-cols-2">
                 <Field label="AppID">
                   <input
                     type="text"
@@ -409,7 +410,7 @@ export function BotSetupTab({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink/10 bg-ink/[0.02] px-3.5 py-2.5">
                 <div className="text-xs text-ink/60">
                   {bot.qqOfficialLastWebhookAt
-                    ? `${t("最近回调")}：${new Date(bot.qqOfficialLastWebhookAt).toLocaleString()}`
+                    ? `${t("最近回调")}：${new Date(bot.qqOfficialLastWebhookAt).toLocaleString(localeTag, { hour12: false })}`
                     : t("尚未收到过 QQ 平台回调")}
                 </div>
                 {canWrite && (
@@ -460,7 +461,7 @@ export function BotSetupTab({
                       ? bot.botOnline
                         ? t("凭据已签发 · 插件当前在线")
                         : bot.botLastUsedAt
-                          ? `${t("凭据已签发 · 最近连接")}：${new Date(bot.botLastUsedAt).toLocaleString()}`
+                          ? `${t("凭据已签发 · 最近连接")}：${new Date(bot.botLastUsedAt).toLocaleString(localeTag, { hour12: false })}`
                           : t("凭据已签发 · 等待 Koishi 插件连接")
                       : t("尚未签发接入凭据，点击右侧按钮立即签发")}
                   </div>

@@ -501,7 +501,7 @@ export function BotCommandsTab({
               <div>
                 <h3 className="text-[14px] font-semibold text-ink">{t("回复文案与按钮")}</h3>
                 <p className="mt-0.5 text-xs text-ink/50">
-                  {t("默认所有群聊使用「默认文案」；如需让个别群聊使用专属回复，点击右侧切换作用域单独定制。")}
+                  {t("默认所有群聊使用「默认文案」；如需让个别群聊使用专属回复，点击下方切换作用域单独定制。")}
                 </p>
               </div>
             </div>

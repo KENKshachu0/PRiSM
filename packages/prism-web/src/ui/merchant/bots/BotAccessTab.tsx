@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   EyeOff,
   Plus,
@@ -516,12 +518,13 @@ export function BotAccessTab({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                className="text-xs font-medium text-ink/70 hover:text-ink"
+                className="-ml-2 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-ink/70 transition-colors hover:bg-ink/[0.04] hover:text-ink"
                 onClick={() => setShowDefaultMatrix((v) => !v)}
               >
-                {showDefaultMatrix ? t("收起默认单条命令权限") : t("展开自定义单条命令权限")}
+                {showDefaultMatrix ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                <span>{showDefaultMatrix ? t("收起默认单条命令权限") : t("展开自定义单条命令权限")}</span>
                 {defaultOverrideCount > 0 && (
-                  <span className="ml-1.5 rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                  <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
                     {defaultOverrideCount} {t("项覆写")}
                   </span>
                 )}
@@ -891,14 +894,22 @@ export function BotAccessTab({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-ink/10 px-5 py-4">
-              <div className="min-w-0">
-                <h3 className="truncate text-[15px] font-semibold text-ink">
-                  {t("群聊微调")} · {drawerChat?.fetchedName?.trim() || remarks[drawerChannel]?.trim() || drawerChannel}
-                </h3>
-                <code className="mt-0.5 block truncate font-mono text-[11px] text-ink/50">
-                  {drawerChannel}
-                </code>
-              </div>
+              {(() => {
+                const drawerLabel =
+                  drawerChat?.fetchedName?.trim() || remarks[drawerChannel]?.trim() || "";
+                return (
+                  <div className="min-w-0">
+                    <h3 className="truncate text-[15px] font-semibold text-ink">
+                      {t("群聊微调")} · {drawerLabel || drawerChannel}
+                    </h3>
+                    {drawerLabel && (
+                      <code className="mt-0.5 block truncate font-mono text-[11px] text-ink/50">
+                        {drawerChannel}
+                      </code>
+                    )}
+                  </div>
+                );
+              })()}
               <button
                 type="button"
                 className="rounded-full p-1.5 text-ink/55 hover:bg-ink/8 hover:text-ink"

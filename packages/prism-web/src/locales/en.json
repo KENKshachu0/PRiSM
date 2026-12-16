@@ -4887,7 +4887,7 @@
   "按群停用此命令": "Disable in Specific Chats",
   "（与「群聊与权限」实时同步，标红表示该群已停用）": "(Synced live with Chats & Access — highlighted red means disabled)",
   "回复文案与按钮": "Reply Templates & Buttons",
-  "默认所有群聊使用「默认文案」；如需让个别群聊使用专属回复，点击右侧切换作用域单独定制。": "All chats use Default wording unless a per-chat override is added on the scope bar.",
+  "默认所有群聊使用「默认文案」；如需让个别群聊使用专属回复，点击下方切换作用域单独定制。": "All chats use Default wording unless a per-chat override is added on the scope bar below.",
   "默认文案": "Default",
   "清除此群定制，恢复跟随默认": "Clear override and inherit default",
   "为指定群定制文案": "Add chat override",
