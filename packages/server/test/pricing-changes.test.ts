@@ -110,6 +110,17 @@ const withMonthlyTier = (config: any, price: number) => ({
 function seedMonthlyGroup(sqlite: Database) {
   sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','monthly','Monthly','[]',?,?)", [NOW, NOW]);
 }
+function failIdentityGroupReads(env: Env) {
+  const prepare = env.DB.prepare.bind(env.DB);
+  return spyOn(env.DB, "prepare").mockImplementation((sql) => {
+    const statement = prepare(sql);
+    if (!sql.includes("FROM identity_groups")) return statement;
+    return { bind: (...values) => ({
+      ...statement.bind(...values),
+      async all() { throw new Error("D1_ERROR: query timed out"); },
+    }) };
+  });
+}
 const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString();
 
 describe("price list history", () => {
@@ -155,15 +166,7 @@ describe("price list history", () => {
       expect(body.status).toBe("pending");
       told();
       timePasses();
-      const prepare = env.DB.prepare.bind(env.DB);
-      const outage = spyOn(env.DB, "prepare").mockImplementation((sql) => {
-        const statement = prepare(sql);
-        if (!sql.includes("FROM identity_groups")) return statement;
-        return { bind: (...values) => ({
-          ...statement.bind(...values),
-          async all() { throw new Error("D1_ERROR: query timed out"); },
-        }) };
-      });
+      const outage = failIdentityGroupReads(env);
       try {
         if (trigger === "entry") expect((await enter()).status).toBe(500);
         else await applyAllDuePricingChanges(env);
@@ -526,6 +529,32 @@ describe("scheduled price changes", () => {
       const archived = { ...(await editable("base")), status: "archived" };
       const result = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [archived] });
       expect(result.body.error.code).toBe("RESOURCE_PRICING_INVALID");
+    } finally { sqlite.close(); }
+  });
+
+  it("keeps a resource group on its new plan when identity group reads time out during a direct edit", async () => {
+    const { sqlite, env, call, enter, activePlan, editable, timePasses } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      expect((await call("PATCH", `${BASE}/base`, withMonthlyTier(await editable("base"), 6))).status).toBe(200);
+      const scheduled = await call("POST", `${BASE}/changes`, {
+        effectiveAt: inAnHour(), plans: [withPrice(await editable("night"), 10)],
+      });
+      expect(scheduled.body.status).toBe("pending");
+
+      const outage = failIdentityGroupReads(env);
+      try {
+        const edit = await call("PATCH", "/api/v1/merchant/resource-groups/music", { shopId: "shop", defaultPricingConfigId: "night" });
+        expect(edit.status).toBe(200);
+        expect(edit.body.resourceGroup.defaultPricingConfigId).toBe("night");
+      } finally { outage.mockRestore(); }
+
+      const future = await call("GET", `${BASE}/changes/${scheduled.body.id}`);
+      expect(future.body.snapshot.bindings.groups.music).toBe("night");
+      timePasses();
+      expect((await enter()).status).toBe(200);
+      expect(activePlan()).toBe("night");
+      expect((await editable("night")).provider.rules[0].pricing.unitPrice).toBe(10);
     } finally { sqlite.close(); }
   });
 

@@ -369,11 +369,12 @@ export async function syncDirectEdit(
     }
     const next = { configs: [...synced.configs.values()], bindings: synced.bindings };
     let kept = next;
+    // Both snapshots are already stored. The pending-plan trigger checks group
+    // references again on write, so a separate read cannot veto a binding edit.
     try {
-      const projected = overlayPricingSnapshot(base, next);
-      validatePricingSnapshot(projected);
-      await assertPricingIdentityGroups(db, shopId, projected.configs);
-    } catch {
+      validatePricingSnapshot(overlayPricingSnapshot(base, next));
+    } catch (error) {
+      if (!(error instanceof PrismDomainError)) throw error;
       kept = target;
       conflict.plans = [...new Set([...conflict.plans, ...changedPlans.filter((config) => plans.has(config.id)).map((config) => config.name)])];
     }
