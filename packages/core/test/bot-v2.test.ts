@@ -14,6 +14,7 @@ import {
   resolveBotV2ChatPolicy,
   resolveBotV2ScheduledRules,
   upgradeLegacyBotConfigToV2,
+  validateBotConfigV2Input,
 } from "../src/index.js";
 
 describe("BotConfigV2 domain model", () => {
@@ -315,6 +316,7 @@ describe("BotConfigV2 domain model", () => {
     const exported = exportBotV2Config(source, { botName: "原 Bot" });
     expect(exported.format).toBe(BOT_CONFIG_EXPORT_V2_FORMAT);
     expect("appId" in (exported.config.connection.qqOfficial ?? {})).toBe(false);
+    expect("sandbox" in (exported.config.connection.qqOfficial ?? {})).toBe(false);
     expect(Object.keys(exported.config.access.chats)).toHaveLength(0);
     expect(exported.config.broadcasts.profiles).toHaveLength(1);
     expect(exported.config.access.defaultCommandPermissions).toEqual({ off: "staff", on: "all" });
@@ -330,5 +332,120 @@ describe("BotConfigV2 domain model", () => {
     expect(merged.broadcasts.profiles).toHaveLength(1);
     expect(merged.access.chats["onebot:999"]?.broadcastProfileIds).toEqual(["p_ops"]);
     expect(summary).toEqual({ profiles: 1, aliases: 1, templates: 1, chats: 1 });
+  });
+
+  it("imports legacy v1 prism-bot-config settings, preserves qqOfficial.sandbox, and validates schedules/aliases", () => {
+    const target = parseBotConfigV2({
+      version: 2,
+      connection: {
+        adapter: "qq_official",
+        qqOfficial: { appId: "PROD_APP_ID", sandbox: false, richMessages: true },
+      },
+    });
+    const v1Payload = {
+      format: "prism-bot-config",
+      version: 1,
+      exportedAt: "2026-12-01T00:00:00.000Z",
+      settings: {
+        playerCommands: "readonly",
+        readOnlyNotice: "请扫码使用",
+        staffCommands: true,
+        powerOffStaffOnly: true,
+        doorResourceId: null,
+        doorPasswordOnEntry: false,
+        idleReminderMinutes: 15,
+        replyTemplates: { "wallet.success": "余额 {balance}" },
+        replyGroups: [],
+        chatRules: [
+          {
+            channel: "qqbot:OLD_GRP",
+            role: "admin",
+            commandMode: "all",
+          },
+        ],
+        commandAliases: { list: { label: "在店" } },
+        announceGroups: [],
+        qqOfficial: {
+          sandbox: true,
+          richMessages: false,
+          welcomeEnabled: false,
+          nameDisplayMode: "nickname",
+          broadcastQuickActions: false,
+          knownGroups: [],
+        },
+      },
+    };
+
+    const { config: imported } = mergeImportedBotV2Config(target, v1Payload);
+    expect(imported.connection.adapter).toBe("qq_official");
+    expect(imported.connection.qqOfficial?.appId).toBe("PROD_APP_ID");
+    expect(imported.connection.qqOfficial?.sandbox).toBe(false);
+    expect(imported.connection.qqOfficial?.richMessages).toBe(false);
+    expect(imported.connection.qqOfficial?.nameDisplayMode).toBe("nickname");
+    expect(imported.access.defaultCommandPreset).toBe("readonly");
+    expect(imported.access.defaultCommandPermissions?.off).toBe("staff");
+    expect(imported.commands.readOnlyNotice).toBe("请扫码使用");
+    expect(imported.commands.aliases?.list?.label).toBe("在店");
+    expect(imported.access.chats["qqbot:OLD_GRP"]?.role).toBe("admin");
+
+    const badTime = parseBotConfigV2({
+      version: 2,
+      broadcasts: {
+        idleReminderMinutes: 5,
+        profiles: [
+          {
+            id: "p1",
+            name: "测试",
+            enabled: true,
+            events: {},
+            templates: {},
+            schedules: [{ id: "s1", enabled: true, time: "25:99", text: "你好" }],
+          },
+        ],
+      },
+    });
+    expect(validateBotConfigV2Input(badTime)).toContain("HH:MM");
+
+    const missingTimeRaw = {
+      version: 2,
+      broadcasts: {
+        idleReminderMinutes: 5,
+        profiles: [
+          {
+            id: "p1",
+            name: "测试",
+            enabled: true,
+            events: {},
+            templates: {},
+            schedules: [{ id: "s1", enabled: true, time: "", text: "你好" }],
+          },
+        ],
+      },
+    };
+    expect(validateBotConfigV2Input(parseBotConfigV2(missingTimeRaw), missingTimeRaw)).toContain("HH:MM");
+
+    const mixedDateWeekdays = parseBotConfigV2({
+      version: 2,
+      broadcasts: {
+        idleReminderMinutes: 5,
+        profiles: [
+          {
+            id: "p1",
+            name: "测试",
+            enabled: true,
+            events: {},
+            templates: {},
+            schedules: [{ id: "s1", enabled: true, time: "10:00", date: "2026-12-20", weekdays: [1], text: "你好" }],
+          },
+        ],
+      },
+    });
+    expect(validateBotConfigV2Input(mixedDateWeekdays)).toContain("同时设置");
+
+    const longNotice = parseBotConfigV2({
+      version: 2,
+      commands: { readOnlyNotice: "a".repeat(301), defaultTemplates: {} },
+    });
+    expect(validateBotConfigV2Input(longNotice)).toContain("300");
   });
 });

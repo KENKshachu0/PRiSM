@@ -37,8 +37,7 @@ export type BotCommandId =
   | "addx"
   | "del"
   | "overwrite"
-  | "events"
-  | "group.name";
+  | "events";
 
 export type BotCommandAliasRule = {
   /** Custom default alias (e.g. "绑定", "上机"), displayed everywhere including command menus. */
@@ -402,18 +401,6 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "仅限店员使用。列出店铺最近发生的入场、离店结账、入离场被拒/异常、余额变动与账号/卡片关联动态，支持按分类筛选（离店/异常/入场/账务）并附带快捷操作入口。",
     args: { zh: "[筛选/条数]", en: "[filter/limit]" },
     builtinAliases: ["动态", "近期动态", "最近动态", "事件"],
-    playerMenu: false,
-    staffOnly: true,
-  },
-  {
-    id: "group.name",
-    runtimeKey: "group.name",
-    defaultLabel: "group.name",
-    zhDefaultAlias: "群名",
-    shortDesc: "设置当前群备注名",
-    fullDesc: "仅限店员在群聊内使用。群聊支持自动获取名称时无需手动设置；使用此命令可为当前群自定义备注名并同步到全店群聊目录。",
-    args: { zh: "[群备注名]", en: "[group_name]" },
-    builtinAliases: ["群名", "设置群名", "群备注"],
     playerMenu: false,
     staffOnly: true,
   },

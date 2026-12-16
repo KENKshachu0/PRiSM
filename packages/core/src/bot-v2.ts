@@ -1250,7 +1250,7 @@ export function exportBotV2Config(
   const includeChats = Boolean(options?.includeChatBindings);
   const qqStyle = config.connection.qqOfficial
     ? (() => {
-        const { appId: _stripAppId, ...rest } = config.connection.qqOfficial;
+        const { appId: _stripAppId, sandbox: _stripSandbox, ...rest } = config.connection.qqOfficial;
         return rest;
       })()
     : undefined;
@@ -1328,8 +1328,118 @@ function validateReplyButtonsMap(
   return null;
 }
 
-/** Strict write-time validation for templates, event keys, sources, and custom buttons on `BotConfigV2`. */
+const TIME_HH_MM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATE_YYYY_MM_DD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function isValidIsoDate(value: string): boolean {
+  const m = DATE_YYYY_MM_DD_RE.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+function validateScheduleRule(rawRule: Record<string, unknown>, profileLabel: string): string | null {
+  const time = typeof rawRule.time === "string" ? rawRule.time.trim() : "";
+  if (!TIME_HH_MM_RE.test(time)) {
+    return `${profileLabel}的定时播报发送时间格式无效（需为 HH:MM）`;
+  }
+  const seenTimes = new Set<string>([time]);
+  if (rawRule.additionalTimes !== undefined) {
+    if (!Array.isArray(rawRule.additionalTimes)) {
+      return `${profileLabel}的定时播报附加时间列表格式无效`;
+    }
+    if (rawRule.additionalTimes.length > 50) {
+      return `${profileLabel}单条定时播报最多 50 个附加时间`;
+    }
+    for (const extra of rawRule.additionalTimes) {
+      const cleaned = typeof extra === "string" ? extra.trim() : "";
+      if (!TIME_HH_MM_RE.test(cleaned)) {
+        return `${profileLabel}的定时播报附加时间「${String(extra ?? "")}」格式无效（需为 HH:MM）`;
+      }
+      if (seenTimes.has(cleaned)) {
+        return `${profileLabel}的定时播报发送时间「${cleaned}」重复`;
+      }
+      seenTimes.add(cleaned);
+    }
+  }
+  const date = typeof rawRule.date === "string" ? rawRule.date.trim() : "";
+  if (date && !isValidIsoDate(date)) {
+    return `${profileLabel}的定时播报日期「${date}」无效（需为 YYYY-MM-DD）`;
+  }
+  const hasWeekdays = Array.isArray(rawRule.weekdays) && rawRule.weekdays.length > 0;
+  if (rawRule.weekdays !== undefined) {
+    if (!Array.isArray(rawRule.weekdays) || rawRule.weekdays.some((d) => typeof d !== "number" || !Number.isInteger(d) || d < 0 || d > 6)) {
+      return `${profileLabel}的定时播报星期配置无效`;
+    }
+  }
+  if (date && hasWeekdays) {
+    return `${profileLabel}的单次日期与每周重复不能同时设置`;
+  }
+  const text = typeof rawRule.text === "string" ? rawRule.text.trim() : "";
+  if (!text) {
+    return `${profileLabel}的定时播报内容不能为空`;
+  }
+  if (text.length > 1000) {
+    return `${profileLabel}的定时播报内容最多 1000 个字符`;
+  }
+  return null;
+}
+
+function validateSchedulesList(rawSchedules: unknown, profileLabel: string): string | null {
+  if (rawSchedules === undefined) return null;
+  if (!Array.isArray(rawSchedules)) {
+    return `${profileLabel}的定时播报配置格式无效`;
+  }
+  if (rawSchedules.length > 30) {
+    return `${profileLabel}最多只能配置 30 条定时播报`;
+  }
+  const ids = new Set<string>();
+  for (const item of rawSchedules) {
+    if (!isRecord(item)) {
+      return `${profileLabel}包含无效的定时播报条目`;
+    }
+    if (typeof item.id === "string" && item.id.trim()) {
+      const id = item.id.trim();
+      if (ids.has(id)) {
+        return `${profileLabel}存在重复的定时播报 ID「${id}」`;
+      }
+      ids.add(id);
+    }
+    const err = validateScheduleRule(item, profileLabel);
+    if (err) return err;
+  }
+  return null;
+}
+
+/** Strict write-time validation for templates, event keys, sources, schedules, aliases, and custom buttons on `BotConfigV2`. */
 export function validateBotConfigV2Input(config: BotConfigV2, rawInput?: unknown): string | null {
+  if ((config.commands.readOnlyNotice?.length ?? 0) > 300) {
+    return "只读拒绝提示最多 300 个字符";
+  }
+  if ((config.connection.qqOfficial?.appId.length ?? 0) > 64) {
+    return "QQ Bot AppID 最多 64 个字符";
+  }
+  if (config.commands.aliases) {
+    const entries = Object.entries(config.commands.aliases);
+    if (entries.length > 30) {
+      return "命令别名配置最多 30 项";
+    }
+    for (const [cmdId, rule] of entries) {
+      if (rule.label && rule.label.length > 24) {
+        return `命令「${cmdId}」主名称最多 24 个字符`;
+      }
+      if (rule.aliases && rule.aliases.length > 10) {
+        return `命令「${cmdId}」附加别名最多 10 个`;
+      }
+      if (rule.aliases?.some((a) => a.length > 24)) {
+        return `命令「${cmdId}」附加别名每项最多 24 个字符`;
+      }
+    }
+  }
+
   if (isRecord(rawInput)) {
     const rawProfiles = isRecord(rawInput.broadcasts) && Array.isArray(rawInput.broadcasts.profiles)
       ? rawInput.broadcasts.profiles
@@ -1339,10 +1449,11 @@ export function validateBotConfigV2Input(config: BotConfigV2, rawInput?: unknown
     for (const rawProfile of rawProfiles) {
       if (!isRecord(rawProfile)) continue;
       const profileName = typeof rawProfile.name === "string" && rawProfile.name.trim() ? rawProfile.name.trim() : "未命名方案";
+      const profileLabel = `播报组「${profileName}」`;
       if (isRecord(rawProfile.events)) {
         for (const eventKey of Object.keys(rawProfile.events)) {
           if (!isAnnouncementKey(eventKey)) {
-            return `播报组「${profileName}」包含未知的播报事件「${eventKey}」`;
+            return `${profileLabel}包含未知的播报事件「${eventKey}」`;
           }
         }
       }
@@ -1351,9 +1462,11 @@ export function validateBotConfigV2Input(config: BotConfigV2, rawInput?: unknown
           if (typeof value !== "string" || !value.trim()) continue;
           if (!key.startsWith("announce.")) return "播报组只能保存播报文案";
           const err = botReplyTemplateError(key, value);
-          if (err) return `播报组「${profileName}」模板「${key}」无效：${err}`;
+          if (err) return `${profileLabel}模板「${key}」无效：${err}`;
         }
       }
+      const rawSchedErr = validateSchedulesList(rawProfile.schedules, profileLabel);
+      if (rawSchedErr) return rawSchedErr;
     }
   }
 
@@ -1370,13 +1483,14 @@ export function validateBotConfigV2Input(config: BotConfigV2, rawInput?: unknown
   }
 
   for (const profile of config.broadcasts.profiles) {
+    const profileLabel = `播报组「${profile.name}」`;
     for (const [eventKey, rule] of Object.entries(profile.events)) {
       if (!isAnnouncementKey(eventKey)) {
-        return `播报组「${profile.name}」包含未知的播报事件「${eventKey}」`;
+        return `${profileLabel}包含未知的播报事件「${eventKey}」`;
       }
       for (const src of rule.sources) {
         if (!isShopAnnouncementSource(src)) {
-          return `播报组「${profile.name}」包含未知的事件来源「${src}」`;
+          return `${profileLabel}包含未知的事件来源「${src}」`;
         }
       }
     }
@@ -1386,15 +1500,17 @@ export function validateBotConfigV2Input(config: BotConfigV2, rawInput?: unknown
       }
       if (!value.trim()) continue;
       const err = botReplyTemplateError(key, value);
-      if (err) return `播报组「${profile.name}」模板「${key}」无效：${err}`;
+      if (err) return `${profileLabel}模板「${key}」无效：${err}`;
     }
     for (const [eventKey, cfg] of Object.entries(profile.buttons ?? {})) {
       if (!isAnnouncementKey(eventKey)) {
-        return `播报组「${profile.name}」按钮包含未知的播报事件「${eventKey}」`;
+        return `${profileLabel}按钮包含未知的播报事件「${eventKey}」`;
       }
       const err = botSceneButtonConfigError(cfg);
-      if (err) return `播报组「${profile.name}」按钮「${eventKey}」无效：${err}`;
+      if (err) return `${profileLabel}按钮「${eventKey}」无效：${err}`;
     }
+    const schedErr = validateSchedulesList(profile.schedules, profileLabel);
+    if (schedErr) return schedErr;
   }
 
   return null;
@@ -1418,12 +1534,22 @@ const RECOGNIZED_BOT_CONFIG_KEYS = new Set([
   "profiles",
   "replyGroups",
   "replyTemplates",
+  "replyButtons",
   "aliases",
+  "commandAliases",
   "presets",
   "commandAccess",
   "announceGroups",
   "adapter",
   "qqOfficial",
+  "playerCommands",
+  "chatRules",
+  "readOnlyNotice",
+  "staffCommands",
+  "powerOffStaffOnly",
+  "idleReminderMinutes",
+  "doorPasswordOnEntry",
+  "doorResourceId",
 ]);
 
 const CREDENTIAL_FIELD_NAMES = new Set([
@@ -1474,12 +1600,17 @@ export function mergeImportedBotV2Config(
     if (typeof payload.format !== "string" || !ALLOWED_BOT_IMPORT_FORMATS.has(payload.format)) {
       throw new Error("不支持的导入格式，请使用从店铺导出的 Bot 配置文件");
     }
-    if (!isRecord(payload.config)) {
+    if (isRecord(payload.config)) {
+      rawConfig = payload.config;
+    } else if (isRecord(payload.settings)) {
+      rawConfig = payload.settings;
+    } else {
       throw new Error("导入文件缺少 config 配置对象");
     }
-    rawConfig = payload.config;
   } else if (isRecord(payload.config)) {
     rawConfig = payload.config;
+  } else if (isRecord(payload.settings)) {
+    rawConfig = payload.settings;
   }
 
   if (
@@ -1523,11 +1654,19 @@ export function mergeImportedBotV2Config(
 
   const mergedQqStyle =
     existing.connection.adapter === "qq_official"
-      ? {
-          ...(existing.connection.qqOfficial ?? { appId: "" }),
-          ...(imported.connection.qqOfficial ?? {}),
-          appId: existing.connection.qqOfficial?.appId ?? "",
-        }
+      ? (() => {
+          const nextQq: BotQqOfficialConnectionV2 = {
+            ...(existing.connection.qqOfficial ?? { appId: "" }),
+            ...(imported.connection.qqOfficial ?? {}),
+            appId: existing.connection.qqOfficial?.appId ?? "",
+          };
+          if (existing.connection.qqOfficial?.sandbox !== undefined) {
+            nextQq.sandbox = existing.connection.qqOfficial.sandbox;
+          } else {
+            delete nextQq.sandbox;
+          }
+          return nextQq;
+        })()
       : undefined;
 
   const merged: BotConfigV2 = {

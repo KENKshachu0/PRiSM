@@ -394,10 +394,6 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     paramLabels: { time: "发生时间", title: "事件标题", summary: "事件摘要" },
   }),
 
-  block("group.name.success", "群备注设置", "result", "已将当前群备注设为「玩家群」", {
-    markdownText: "### ✅ 群备注已更新\n{result}",
-  }),
-
   reply(
     "库存.success",
     "库存列表",
