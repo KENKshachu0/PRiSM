@@ -10,21 +10,29 @@
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import {
+  PLAYER_DISPLAY_NAME_RULE_KEY,
   appSettingName,
   listBotV2ReferencedChannels,
   mergeShopBotChats,
+  normalizePlayerDisplayNameRule,
   normalizeShopBotChatsSettings,
   parseBotChatChannel,
+  parseIdentityNames,
+  resolvePlayerDefaultName,
   type BotAdapterId,
   type ObservedBotChat,
+  type PlayerDisplayNameRule,
   type ShopBotChatConfig,
   type ShopBotChatSummary,
   type ShopBotChatsSettings,
+  type ShopBotPrivateCandidate,
 } from "@prism/core";
 import type { Env } from "../bindings.js";
 import { commitConfig, settingEffect, type ConfigEditor } from "../events/config-events.js";
 import { logger } from "../log.js";
-import { listShopBots, readShopBotState, writeShopBotState } from "./bot.js";
+import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
+import { listShopBots, readShopBotState, writeShopBotState, type BotResource } from "./bot.js";
+import { platformIdentitySql } from "./platform-identities.js";
 
 const log = logger("bot-chats");
 
@@ -44,6 +52,7 @@ export type ShopBotChatDirectory = {
   settings: ShopBotChatsSettings;
   chats: ShopBotChatSummary[];
   bots: ShopBotDirectoryBotInfo[];
+  privateCandidates: ShopBotPrivateCandidate[];
 };
 
 function parseObservedList(rawJson: string | null | undefined, botId?: string): ObservedBotChat[] {
@@ -123,6 +132,142 @@ function parseLegacyQqGroupsState(rawJson: string | null | undefined, botId: str
   } catch {
     return [];
   }
+}
+
+const MAX_PRIVATE_CANDIDATES = 300;
+
+function parseC2cRejectedChannels(rawJson: string | null | undefined): string[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson) as { users?: unknown } | unknown[];
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object" && Array.isArray((parsed as { users?: unknown }).users)
+        ? (parsed as { users: unknown[] }).users
+        : [];
+    const out: string[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const openId = typeof (item as { userOpenId?: unknown }).userOpenId === "string"
+        ? (item as { userOpenId: string }).userOpenId.trim()
+        : "";
+      const rejectProactive = Boolean((item as { rejectProactive?: unknown }).rejectProactive);
+      if (openId && rejectProactive) {
+        out.push(`qqbot:private:${openId}`);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+type PrivateIdentityInfo = {
+  playerId: string;
+  isStaff: boolean;
+  fetchedName?: string;
+};
+
+async function loadShopPrivateDirectoryData(
+  db: D1DatabaseLike,
+  shopId: string,
+  targetBot?: BotResource,
+): Promise<{
+  identityLookup: Map<string, PrivateIdentityInfo>;
+  privateCandidates: ShopBotPrivateCandidate[];
+}> {
+  const [ruleRow, identityRows, staffPlayerRows] = await Promise.all([
+    db
+      .prepare("SELECT value_json FROM app_settings WHERE shop_id = ? AND key = ? LIMIT 1")
+      .bind(shopId, PLAYER_DISPLAY_NAME_RULE_KEY)
+      .first<{ value_json: string }>()
+      .catch(() => null),
+    db
+      .prepare(
+        `SELECT pi.player_id, pi.provider, pi.subject, pi.names_json
+         FROM player_identities pi
+         WHERE pi.shop_id = ? AND ${platformIdentitySql("pi")}
+         ORDER BY pi.created_at ASC`,
+      )
+      .bind(shopId)
+      .all<{ player_id: string; provider: string; subject: string; names_json: string | null }>()
+      .catch(() => ({ results: [] as Array<{ player_id: string; provider: string; subject: string; names_json: string | null }> })),
+    db
+      .prepare(
+        `SELECT DISTINCT pa.player_id
+         FROM ${ACCOUNT_PROFILES_SQL} pa
+         WHERE pa.shop_id = ? AND pa.user_id IN (
+           SELECT user_id FROM shop_members
+           WHERE shop_id = ? AND (role = 'owner' OR (permissions_json IS NOT NULL AND permissions_json <> '[]'))
+         )`,
+      )
+      .bind(shopId, shopId)
+      .all<{ player_id: string }>()
+      .catch(() => ({ results: [] as Array<{ player_id: string }> })),
+  ]);
+
+  let rule: PlayerDisplayNameRule;
+  try {
+    rule = normalizePlayerDisplayNameRule(ruleRow?.value_json ? JSON.parse(ruleRow.value_json) : null);
+  } catch {
+    rule = normalizePlayerDisplayNameRule(null);
+  }
+
+  const staffIds = new Set(staffPlayerRows.results.map((r) => r.player_id));
+  const identitiesByPlayer = new Map<
+    string,
+    Array<{ provider: string; subject: string; names: Record<string, string> }>
+  >();
+
+  for (const row of identityRows.results) {
+    const provider = row.provider.trim().toLowerCase();
+    const subject = row.subject.trim();
+    if (!provider || !subject) continue;
+    const list = identitiesByPlayer.get(row.player_id) ?? [];
+    list.push({ provider, subject, names: parseIdentityNames(row.names_json) });
+    identitiesByPlayer.set(row.player_id, list);
+  }
+
+  const identityLookup = new Map<string, PrivateIdentityInfo>();
+  const candidatesByChannel = new Map<string, ShopBotPrivateCandidate>();
+
+  for (const [playerId, playerIdentities] of identitiesByPlayer) {
+    const resolved = resolvePlayerDefaultName({ playerId, identities: playerIdentities }, rule);
+    const hasHumanName = resolved.trim().length > 0 && resolved !== playerId;
+    const isStaff = staffIds.has(playerId);
+
+    for (const id of playerIdentities) {
+      const channel = `${id.provider}:private:${id.subject}`;
+      if (!identityLookup.has(channel)) {
+        identityLookup.set(channel, {
+          playerId,
+          isStaff,
+          ...(hasHumanName ? { fetchedName: resolved } : {}),
+        });
+      }
+      if (targetBot?.adapter === "qq_official" && id.provider !== "qqbot") continue;
+      if (targetBot?.adapter === "koishi" && id.provider === "qqbot") continue;
+      if (!candidatesByChannel.has(channel)) {
+        candidatesByChannel.set(channel, {
+          channel,
+          provider: id.provider,
+          targetId: id.subject,
+          displayName: hasHumanName ? resolved : playerId,
+          playerId,
+          isStaff,
+        });
+      }
+    }
+  }
+
+  const privateCandidates = [...candidatesByChannel.values()]
+    .sort((a, b) => {
+      if (a.isStaff !== b.isStaff) return a.isStaff ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName, "zh-Hans-CN");
+    })
+    .slice(0, MAX_PRIVATE_CANDIDATES);
+
+  return { identityLookup, privateCandidates };
 }
 
 /** Read shop-level `bot.chats` remark lookup config from `app_settings`. */
@@ -276,7 +421,7 @@ export async function listShopBotChats(
     readShopBotChatsConfig(db, shopId),
     db
       .prepare(
-        "SELECT bot_id, key, value_json FROM shop_bot_state WHERE shop_id = ? AND key IN ('observed_chats', 'qq_groups')",
+        "SELECT bot_id, key, value_json FROM shop_bot_state WHERE shop_id = ? AND key IN ('observed_chats', 'qq_groups', 'qq_c2c')",
       )
       .bind(shopId)
       .all<{ bot_id: string; key: string; value_json: string }>()
@@ -287,9 +432,22 @@ export async function listShopBotChats(
 
   const filterBotId = options?.botId?.trim() || undefined;
   const targetBot = filterBotId ? shopBots.find((b) => b.id === filterBotId) : undefined;
+  const { identityLookup, privateCandidates } = await loadShopPrivateDirectoryData(
+    db,
+    shopId,
+    targetBot,
+  );
 
   const observed: ObservedBotChat[] = [];
+  const rejectedPrivateChannels = new Set<string>();
   for (const row of stateRows) {
+    if (row.key === "qq_c2c") {
+      if (filterBotId && row.bot_id !== filterBotId) continue;
+      for (const ch of parseC2cRejectedChannels(row.value_json)) {
+        rejectedPrivateChannels.add(ch);
+      }
+      continue;
+    }
     const parsedItems =
       row.key === "observed_chats"
         ? parseObservedList(row.value_json, row.bot_id)
@@ -358,14 +516,32 @@ export async function listShopBotChats(
       }
     : settings;
 
+  const mergedChats = mergeShopBotChats({
+    configured: scopedConfigured,
+    observed,
+    legacyKnownGroups: [],
+    referencedTargets,
+  });
+
+  const chats = mergedChats.map((chat) => {
+    if (chat.kind !== "private") return chat;
+    const lookup = identityLookup.get(chat.channel);
+    const rejectProactive = chat.rejectProactive || rejectedPrivateChannels.has(chat.channel);
+    const fetchedName = chat.fetchedName || lookup?.fetchedName;
+    const displayName = fetchedName || chat.remark || chat.channel;
+    return {
+      ...chat,
+      ...(lookup ? { playerId: lookup.playerId, isStaff: lookup.isStaff } : {}),
+      ...(fetchedName ? { fetchedName } : {}),
+      displayName,
+      rejectProactive,
+    };
+  });
+
   return {
     settings,
-    chats: mergeShopBotChats({
-      configured: scopedConfigured,
-      observed,
-      legacyKnownGroups: [],
-      referencedTargets,
-    }),
+    chats,
     bots,
+    privateCandidates,
   };
 }

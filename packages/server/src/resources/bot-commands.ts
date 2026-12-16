@@ -131,6 +131,8 @@ export type BotCommandContext = {
   /** Someone else was named: only staff come this far. */
   onBehalf: boolean;
   channel: string;
+  /** Explicit direct-message (private chat) flag from the adapter. */
+  isDirect?: boolean;
   /** Resolved per-group (or bot-level) reply templates for this channel. */
   replyTemplates?: Record<string, string>;
   /** Resolved per-group (or bot-level) per-scene custom button configs for this channel. */
@@ -1297,7 +1299,7 @@ export const botCommands: Record<string, BotCommand> = {
     async run(ctx, args) {
       const name = args.join(" ").trim();
       const staff = isStaff(ctx.view, ctx.from);
-      const isPrivateChat = ctx.channel.startsWith("private:") || ctx.channel.includes(":private:");
+      const isPrivateChat = ctx.isDirect === true || (ctx.isDirect === undefined && (ctx.channel.startsWith("private:") || ctx.channel.includes(":private:")));
       const hidePrivate = !!ctx.shop.privacy_mode_enabled && !ctx.ignorePrivacyMode && !(staff && isPrivateChat);
       const roster = name ? await ctx.deps.roster.only(name) : await ctx.deps.roster.list();
       if (name && !roster) jsonError(404, `找不到「${name}」`, "ROSTER_TARGET_NOT_FOUND");
@@ -1869,6 +1871,7 @@ export function extractCommandChatNames(
   channel: string,
   from: ChatIdentity,
   target?: ChatIdentity | null,
+  isDirect?: boolean,
 ): ChatName[] {
   const out: ChatName[] = [];
   const collect = (identity: ChatIdentity | null | undefined) => {
@@ -1879,7 +1882,7 @@ export function extractCommandChatNames(
     const defaultNick = explicitNick ?? (legacyName && legacyName !== identity.subject ? legacyName : null);
     if (defaultNick) names[DEFAULT_IDENTITY_NAME_SCOPE] = defaultNick;
     const card = chatName(identity.groupCard);
-    const groupId = card ? extractChannelGroupId(channel, identity.provider) : null;
+    const groupId = card && isDirect !== true ? extractChannelGroupId(channel, identity.provider) : null;
     if (card && groupId) names[groupIdentityNameScope(groupId)] = card;
     if (Object.keys(names).length) {
       out.push({ provider: identity.provider, subject: identity.subject, names });
@@ -1898,8 +1901,9 @@ export async function recordCommandChatNames(
   from: ChatIdentity,
   target?: ChatIdentity | null,
   waitUntil?: (promise: Promise<unknown>) => void,
+  isDirect?: boolean,
 ): Promise<void> {
-  const entries = extractCommandChatNames(channel, from, target);
+  const entries = extractCommandChatNames(channel, from, target, isDirect);
   if (!entries.length) return;
   const work = recordChatNames(env, shopId, entries).catch((error) => {
     log.warn("failed to persist observed bot command chat names", {
@@ -2094,7 +2098,7 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
       outcome: refusal.status >= 500 ? { status: "failed", code: refusal.code } : { status: "refused", code: refusal.code },
     };
   } finally {
-    await recordCommandChatNames(input.env, input.shop.id, input.channel, input.from, input.target, input.waitUntil);
+    await recordCommandChatNames(input.env, input.shop.id, input.channel, input.from, input.target, input.waitUntil, input.isDirect);
   }
 }
 

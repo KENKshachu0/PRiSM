@@ -13,7 +13,7 @@ import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { sha256 } from "../src/crypto.js";
 import type { Env } from "../src/bindings.js";
 import { recordObservedBotChat } from "../src/resources/bot-chats.js";
-import { findBotById, botConfigView } from "../src/resources/bot.js";
+import { findBotById, botConfigView, writeShopBotState } from "../src/resources/bot.js";
 import { judgeBotCommand } from "../src/resources/bot-commands.js";
 import { buildPrismQqPanelItems } from "../src/resources/qq-bot/panels.js";
 
@@ -349,6 +349,162 @@ describe("standalone shop_bots API & isolation", () => {
       expect(adminItems.some((i) => i.name === "/logout")).toBe(true);
       expect(adminItems.some((i) => i.name === "/billing")).toBe(false);
       expect(adminItems.some((i) => i.name === "/coin")).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("enriches configured private chats, returns staff-first adapter-filtered privateCandidates, and never auto-collects qq_c2c DMs", async () => {
+    const { sqlite, db, reqJson } = await createMerchantFixture();
+    try {
+      const now = "2026-01-01T00:00:00.000Z";
+      // Bind a staff user (`u_staff` -> `p_staff`) with both qqbot and onebot identities,
+      // plus a regular player (`p_player`) with both qqbot and onebot identities.
+      sqlite.run("INSERT INTO users (id, role, created_at, updated_at) VALUES ('u_staff', 'user', ?, ?)", [now, now]);
+      sqlite.run("INSERT INTO shop_members (id, shop_id, user_id, role, permissions_json) VALUES ('m_staff', 's1', 'u_staff', 'staff', '[\"shop.manage\"]')");
+      sqlite.run("INSERT INTO players (shop_id, id, status, created_at) VALUES ('s1', 'p_staff', 'active', ?)", [now]);
+      sqlite.run(
+        "INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at) VALUES ('s1', 'p_staff', 'web-account', 'u_staff', ?)",
+        [now],
+      );
+      sqlite.run(
+        "INSERT INTO player_identities (shop_id, player_id, provider, subject, names_json, created_at) VALUES ('s1', 'p_staff', 'qqbot', 'QQ_STAFF_1', ?, ?)",
+        [JSON.stringify({ default: "店员小张" }), now],
+      );
+      sqlite.run(
+        "INSERT INTO player_identities (shop_id, player_id, provider, subject, names_json, created_at) VALUES ('s1', 'p_staff', 'onebot', '10001', ?, ?)",
+        [JSON.stringify({ default: "店员QQ号" }), now],
+      );
+
+      sqlite.run("INSERT INTO players (shop_id, id, status, created_at) VALUES ('s1', 'p_player', 'active', ?)", [now]);
+      sqlite.run(
+        "INSERT INTO player_identities (shop_id, player_id, provider, subject, names_json, created_at) VALUES ('s1', 'p_player', 'qqbot', 'QQ_PLAYER_1', ?, ?)",
+        [JSON.stringify({ default: "热心玩家" }), now],
+      );
+      sqlite.run(
+        "INSERT INTO player_identities (shop_id, player_id, provider, subject, names_json, created_at) VALUES ('s1', 'p_player', 'onebot', '20002', ?, ?)",
+        [JSON.stringify({ default: "群友玩家" }), now],
+      );
+
+      // 1. Create a QQ Official Bot with one configured private chat (`QQ_STAFF_1`)
+      const { status: qqStatus, data: qqRes } = await reqJson("/api/v1/merchant/bots", {
+        method: "POST",
+        body: JSON.stringify({
+          shopId: "s1",
+          name: "官方私聊测试 Bot",
+          adapter: "qq_official",
+          qqOfficialSecret: "secret-qq",
+          config: {
+            version: 2,
+            entryPricing: { mode: "none", targetId: null },
+            door: { passwordOnEntry: false, resourceId: null },
+            connection: { adapter: "qq_official", qqOfficial: { appId: "1029999", richMessages: true } },
+            access: {
+              defaultRole: "player",
+              defaultCommandPreset: "readonly",
+              staffCommands: true,
+              defaultIgnorePrivacy: false,
+              chats: {
+                "qqbot:private:QQ_STAFF_1": {
+                  role: "admin",
+                  commandPreset: "all",
+                  ignorePrivacy: true,
+                  broadcastProfileIds: [],
+                },
+              },
+            },
+          },
+        }),
+      });
+      expect(qqStatus).toBe(201);
+
+      // 2. Create a Koishi Bot with one configured private chat (`onebot:private:10001`)
+      const { status: koishiStatus, data: koishiRes } = await reqJson("/api/v1/merchant/bots", {
+        method: "POST",
+        body: JSON.stringify({
+          shopId: "s1",
+          name: "Koishi 私聊测试 Bot",
+          adapter: "koishi",
+          config: {
+            version: 2,
+            entryPricing: { mode: "none", targetId: null },
+            door: { passwordOnEntry: false, resourceId: null },
+            connection: { adapter: "koishi", qqOfficial: { appId: "", richMessages: true } },
+            access: {
+              defaultRole: "player",
+              defaultCommandPreset: "all",
+              staffCommands: true,
+              defaultIgnorePrivacy: false,
+              chats: {
+                "onebot:private:10001": {
+                  role: "admin",
+                  commandPreset: "all",
+                  ignorePrivacy: false,
+                  broadcastProfileIds: [],
+                },
+              },
+            },
+          },
+        }),
+      });
+      expect(koishiStatus).toBe(201);
+
+      // Record qq_c2c state including both the configured staff DM (opt-out) and an unconfigured stranger DM
+      await writeShopBotState(db, "s1", qqRes.bot.id, "qq_c2c", {
+        users: [
+          { userOpenId: "QQ_STAFF_1", rejectProactive: true, updatedAt: now },
+          { userOpenId: "QQ_STRANGER_DM", rejectProactive: false, updatedAt: now },
+        ],
+      });
+
+      const { status: qqChatsStatus, data: qqChats } = await reqJson(`/api/v1/merchant/bots/${qqRes.bot.id}/chats`);
+      expect(qqChatsStatus).toBe(200);
+      // Stranger C2C DM must NOT be auto-collected into `chats`
+      expect(qqChats.chats.map((c: any) => c.channel)).toEqual(["qqbot:private:QQ_STAFF_1"]);
+      expect(qqChats.chats[0]).toMatchObject({
+        channel: "qqbot:private:QQ_STAFF_1",
+        kind: "private",
+        isStaff: true,
+        playerId: "p_staff",
+        fetchedName: "店员小张",
+        rejectProactive: true,
+      });
+      // `privateCandidates` must be filtered to `qqbot` and ordered staff-first
+      expect(qqChats.privateCandidates.map((c: any) => c.channel)).toEqual([
+        "qqbot:private:QQ_STAFF_1",
+        "qqbot:private:QQ_PLAYER_1",
+      ]);
+      expect(qqChats.privateCandidates[0]).toMatchObject({
+        channel: "qqbot:private:QQ_STAFF_1",
+        provider: "qqbot",
+        targetId: "QQ_STAFF_1",
+        displayName: "店员小张",
+        playerId: "p_staff",
+        isStaff: true,
+      });
+      expect(qqChats.privateCandidates[1]).toMatchObject({
+        channel: "qqbot:private:QQ_PLAYER_1",
+        provider: "qqbot",
+        targetId: "QQ_PLAYER_1",
+        displayName: "热心玩家",
+        playerId: "p_player",
+        isStaff: false,
+      });
+
+      const { status: koishiChatsStatus, data: koishiChats } = await reqJson(`/api/v1/merchant/bots/${koishiRes.bot.id}/chats`);
+      expect(koishiChatsStatus).toBe(200);
+      expect(koishiChats.chats).toHaveLength(1);
+      expect(koishiChats.chats[0]).toMatchObject({
+        channel: "onebot:private:10001",
+        kind: "private",
+        isStaff: true,
+        playerId: "p_staff",
+        fetchedName: "店员小张",
+      });
+      expect(koishiChats.privateCandidates.map((c: any) => c.channel)).toEqual([
+        "onebot:private:10001",
+        "onebot:private:20002",
+      ]);
     } finally {
       sqlite.close();
     }

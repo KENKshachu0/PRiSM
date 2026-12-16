@@ -463,4 +463,62 @@ describe("what chat platforms call a shop's players", () => {
     expect(rawIdRow.names_json).toBeNull();
     sqlite.close();
   });
+
+  it("parses explicit `isDirect` flags and skips groupCard extraction on direct-message commands", async () => {
+    expect(
+      parseBotFrame(
+        JSON.stringify({
+          type: "command",
+          id: "dm-1",
+          name: "wallet",
+          args: [],
+          from: { provider: "discord", subject: "u-dm", groupCard: "不应作为群名片", nickname: "私聊昵称" },
+          channel: "discord:999888777",
+          isDirect: true,
+        }),
+      ),
+    ).toMatchObject({
+      type: "command",
+      id: "dm-1",
+      channel: "discord:999888777",
+      isDirect: true,
+    });
+
+    const directNames = extractCommandChatNames(
+      "discord:999888777",
+      { provider: "discord", subject: "u-dm", groupCard: "不应作为群名片", nickname: "私聊昵称" },
+      undefined,
+      true,
+    );
+    expect(directNames).toEqual([
+      { provider: "discord", subject: "u-dm", names: { default: "私聊昵称" } },
+    ]);
+
+    const groupNames = extractCommandChatNames(
+      "discord:999888777",
+      { provider: "discord", subject: "u-grp", groupCard: "工会群名片", nickname: "全局昵称" },
+      undefined,
+      false,
+    );
+    expect(groupNames).toEqual([
+      { provider: "discord", subject: "u-grp", names: { default: "全局昵称", "group:999888777": "工会群名片" } },
+    ]);
+
+    const { db, player, identityNames, sqlite } = fixture();
+    try {
+      player("p-dm", "私聊玩家", [["discord", "u-dm"]]);
+      await recordCommandChatNames(
+        nameEnv(db),
+        SHOP,
+        "discord:999888777",
+        { provider: "discord", subject: "u-dm", groupCard: "误传群名片", nickname: "私聊昵称" },
+        undefined,
+        undefined,
+        true,
+      );
+      expect(identityNames("discord", "u-dm")).toEqual({ default: "私聊昵称" });
+    } finally {
+      sqlite.close();
+    }
+  });
 });

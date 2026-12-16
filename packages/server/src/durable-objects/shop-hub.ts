@@ -95,7 +95,7 @@ function crossBotCommandFingerprint(
   frame: BotCommandFrame,
   commandAliases?: BotCommandAliasMap | null,
 ): string | null {
-  if (frame.sentAt === undefined) return null;
+  if (frame.sentAt === undefined || frame.isDirect === true) return null;
   const channel = normalizeBotReplyChannel(frame.channel, frame.from.provider);
   if (!channel || channel.startsWith("private:") || /^[^:]+:private:/i.test(channel)) return null;
   const target = frame.target ? `${frame.target.provider}:${frame.target.subject}` : "";
@@ -985,7 +985,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         ws.close(4004, "adapter switched");
         return;
       }
-      if (found.bot.enabled) {
+      if (found.bot.enabled && frame.isDirect !== true) {
         const parsedChannel = parseBotChatChannel(frame.channel);
         if (parsedChannel?.kind === "group") {
           const obsKey = `${found.bot.id}:${parsedChannel.channel}`;
@@ -1033,6 +1033,7 @@ export class ShopHub extends BaseDurableObject<Env> {
           from: frame.from,
           ...(frame.target ? { target: frame.target } : {}),
           channel: frame.channel,
+          ...(frame.isDirect !== undefined ? { isDirect: frame.isDirect } : {}),
           ...(frame.channelName ? { channelName: frame.channelName } : {}),
         },
         {

@@ -56,6 +56,18 @@ export type ShopBotChatSummary = {
   lastSeenAt?: string;
   rejectProactive: boolean;
   manual: boolean;
+  isStaff?: boolean;
+  playerId?: string;
+};
+
+/** Candidate private-chat target derived from bound shop staff/player platform identities. */
+export type ShopBotPrivateCandidate = {
+  channel: string;
+  provider: string;
+  targetId: string;
+  displayName: string;
+  playerId: string;
+  isStaff: boolean;
 };
 
 const PROVIDER_RE = /^[a-z][a-z0-9_.-]{0,31}$/;

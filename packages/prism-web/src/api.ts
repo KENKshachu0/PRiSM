@@ -647,6 +647,17 @@ export type ShopBotChat = {
   lastSeenAt?: string;
   rejectProactive: boolean;
   manual: boolean;
+  isStaff?: boolean;
+  playerId?: string;
+};
+
+export type ShopBotPrivateCandidate = {
+  channel: string;
+  provider: string;
+  targetId: string;
+  displayName: string;
+  playerId: string;
+  isStaff: boolean;
 };
 
 export type ShopBotChatDirectory = {
@@ -659,6 +670,7 @@ export type ShopBotChatDirectory = {
     adapter: import("@prism/core").BotAdapterId;
     enabled: boolean;
   }>;
+  privateCandidates?: ShopBotPrivateCandidate[];
 };
 
 export type BotChatRole = import("@prism/core").BotChatRole;
