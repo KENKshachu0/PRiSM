@@ -16,6 +16,8 @@
 
 ## 升级
 
+跨方案封顶的开场校验需要在部署新版服务前应用 D1 迁移 `20261216050317_session_pricing_cap_guard.sql`。本地 SQLite 启动时自动创建相同的触发器。新开的计时会话将报价中的封顶版本编号按升序写入 `metadata.pricingCapVersionIds`，没有封顶时写入 `[]`。绑定发布时，数据库比对该发布中全部启用的跨方案封顶版本。如有变化，整次开场回滚并要求重新确认。旧会话没有这个字段，仍按原发布结算。
+
 远程 D1 部署新版服务前应用 `0028_pricing_versions.sql`。本地 SQLite 启动时只为缺少发布版本绑定的未结账会话补建绑定。发布新价格后重启 SQLite，已有会话仍按原先锁定的版本与身份档位结算。迁移把现有配置保存为首版，并绑定尚未结账会话；已付款旧会话和旧账单不补造历史版本。此前从未保存的旧规则无法恢复。迁移不会重算金额或改写旧累计记录。
 
 触发器的入场校验使用 `SELECT RAISE(ABORT,'PRICING_CONFIG_NOT_IN_RELEASE') WHERE <条件>` 形式，而不是 `SELECT CASE WHEN <条件> THEN RAISE(...) END`。远程应用迁移走 D1 `/query` 接口，其服务端拆分器按 `BEGIN`/`END` 配对划分触发器体，但不识别 `CASE` 结尾的 `END`，会把触发器从中间切断并报 `incomplete input: SQLITE_ERROR [code: 7500]`。本地 sqlite3、客户端拆分器和 `d1 execute --file`（走 `/import`）都不会暴露该问题，因此只能在部署时发现。新增迁移中的触发器需继续避免 `CASE`，并保持 `BEGIN` 大写。

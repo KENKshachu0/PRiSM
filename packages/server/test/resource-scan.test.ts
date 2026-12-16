@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -27,6 +27,15 @@ function plan(sqlite: Database, id: string, relations?: { requires?: string[]; c
         pricing: { unitMinutes: 60, unitPrice: 100, roundGraceMinutes: 0, priceCap: 100000 } }],
       ...(relations ? { relations: { requires: relations.requires ?? [], conflicts: relations.conflicts ?? [] } } : {}),
     }), NOW, NOW],
+  );
+}
+
+function dailyCap(sqlite: Database, cents: number, id = "daily") {
+  sqlite.run(
+    `INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
+     VALUES ('shop',?,'time.cap','每日封顶',1,'active',?,?,?)`,
+    [id, JSON.stringify({ id, timeZone: "UTC", includedPricingConfigIds: ["base", "play"],
+      rules: [{ id: "day", label: "每日", priority: 0, timeRange: { start: "00:00", end: "00:00" }, priceCap: cents }] }), NOW, NOW],
   );
 }
 
@@ -197,6 +206,77 @@ describe("scanning a resource", () => {
     } finally { sqlite.close(); }
   });
 
+  it.each(["add", "amount", "hours", "disable", "archive", "delete"])("rejects an old quote after a shared cap change (%s)", async (change) => {
+    const { sqlite, scan, active } = await fixture();
+    try {
+      if (change !== "add") dailyCap(sqlite, 100);
+      const stale = await scan("cabinet");
+      expect(stale.state.billing.rules.caps.shared[0]?.priceCap).toBe(change === "add" ? undefined : 1);
+      switch (change) {
+        case "add": dailyCap(sqlite, 100); break;
+        case "amount": sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.rules[0].priceCap',3000) WHERE id='daily'"); break;
+        case "hours": sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.rules[0].timeRange.start','08:00') WHERE id='daily'"); break;
+        case "disable": sqlite.run("UPDATE pricing_configs SET enabled=0 WHERE id='daily'"); break;
+        case "archive": sqlite.run("UPDATE pricing_configs SET status='archived',enabled=0 WHERE id='daily'"); break;
+        case "delete": sqlite.run("DELETE FROM pricing_configs WHERE id='daily'"); break;
+      }
+      const denied = await stale.confirm({ expectedRevision: stale.state.billing.preview.revision });
+      expect(denied.status).toBe(409);
+      expect(denied.body.error.code).toBe("PRICING_STATE_REVISION_MISMATCH");
+      expect(active()).toEqual([]);
+      const fresh = await scan("cabinet");
+      if (change === "amount") expect(fresh.state.billing.rules.caps.shared[0].priceCap).toBe(30);
+      expect((await fresh.confirm({ expectedRevision: fresh.state.billing.preview.revision })).status).toBe(200);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(["add", "replace", "remove"])("rolls back the entire start if shared caps change after confirmation checks (%s)", async (change) => {
+    const { sqlite, scan, active, env } = await fixture();
+    try {
+      if (change !== "add") dailyCap(sqlite, 100);
+      const quote = await scan("cabinet");
+      // Publish between the orchestrator's last read and the atomic visit batch.
+      const prepare = env.DB.prepare.bind(env.DB);
+      let published = false;
+      const race = spyOn(env.DB, "prepare").mockImplementation(sql => {
+        if (!published && sql.startsWith("INSERT INTO sessions ")) {
+          published = true;
+          if (change === "add") dailyCap(sqlite, 100);
+          else if (change === "remove") sqlite.run("UPDATE pricing_configs SET enabled=0 WHERE id='daily'");
+          else sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.rules[0].priceCap',3000) WHERE id='daily'");
+        }
+        return prepare(sql);
+      });
+      const denied = await quote.confirm({ expectedRevision: quote.state.billing.preview.revision }).finally(() => race.mockRestore());
+      expect(published).toBe(true);
+      expect(denied.status).toBe(409);
+      expect(denied.body.error.code).toBe("PRICING_STATE_REVISION_MISMATCH");
+      expect(active()).toEqual([]);
+      expect(sqlite.query("SELECT 1 FROM session_pricing_releases").get()).toBeNull();
+      expect(sqlite.query("SELECT 1 FROM shop_events WHERE name='session.started'").get()).toBeNull();
+    } finally { sqlite.close(); }
+  });
+
+  it("ignores unrelated price changes and keeps an unsettled player's original shared caps", async () => {
+    const { sqlite, scan, call } = await fixture();
+    try {
+      dailyCap(sqlite, 100);
+      dailyCap(sqlite, 500, "second");
+      const first = await scan("front-desk");
+      sqlite.run("UPDATE pricing_configs SET name='Other' WHERE id='special'");
+      expect((await first.confirm({ expectedRevision: first.state.billing.preview.revision })).status).toBe(200);
+      const extra = await scan("cabinet");
+      sqlite.run("UPDATE pricing_configs SET enabled=0 WHERE kind='time.cap'");
+      expect((await extra.confirm({ expectedRevision: extra.state.billing.preview.revision })).status).toBe(200);
+      expect(sqlite.query("SELECT COUNT(DISTINCT release_id) AS releases FROM session_pricing_releases").get()).toEqual({ releases: 1 });
+      // Keep both charges in one cap window even if this test runs near midnight.
+      sqlite.run(`UPDATE sessions SET status='closed', started_at='2026-12-01T10:00:00.000Z',
+        ended_at='2026-12-01T10:05:00.000Z' WHERE status='active'`);
+      const quote = await call("POST", "/api/v1/shops/shop-code/staff/players/p1/checkout/preview", OWNER);
+      expect(quote.body.settlementPreview.total).toBe(1);
+    } finally { sqlite.close(); }
+  });
+
   it("previews the player's tier rules, rejects stale prices and pins each newly opened plan", async () => {
     const { sqlite, scan, active, call, env } = await fixture();
     try {
@@ -342,12 +422,7 @@ describe("scanning a resource", () => {
   it("states each cap over the plans and what was charged in its window before now", async () => {
     const { scan, sqlite } = await fixture();
     const today = new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`).toISOString();
-    sqlite.run(
-      `INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
-       VALUES ('shop','daily','time.cap','每日封顶',1,'active',?,?,?)`,
-      [JSON.stringify({ id: "daily", timeZone: "UTC", includedPricingConfigIds: ["base", "play"],
-        rules: [{ id: "day", label: "每日", priority: 0, timeRange: { start: "00:00", end: "00:00" }, priceCap: 300 }] }), NOW, NOW],
-    );
+    dailyCap(sqlite, 300);
     // An earlier visit today, already settled: 1.50 on base, 2.00 against the 3.00 daily cap.
     sqlite.run(
       `INSERT INTO pricing_history_entries(shop_id,id,player_id,pricing_config_id,provider_id,rule_id,rule_anchor_at,session_id,amount,created_at)

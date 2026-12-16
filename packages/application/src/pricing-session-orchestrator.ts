@@ -208,7 +208,15 @@ export function createPricingSessionOrchestrator(
     const prices = Array.from(starts.values(), ({ config, tierId }) => [
       config.id, config.versionId ?? config.updatedAt.toISOString(), tierId,
     ]);
-    plan.revision = JSON.stringify([plan.revision, input.pricingConfigId, prices]);
+    // A time plan shares all enabled caps in its release, including windows that open later.
+    // Sort the version UUIDs in the same order as the binding trigger, independent of catalog order.
+    const capVersionIds = [...starts.values()].some(({ config }) => config.kind === "time.priority")
+      ? state.configs
+          .filter(config => config.kind === "time.cap" && config.enabled && config.status !== "archived")
+          .map(config => config.versionId ?? JSON.stringify([config.id, config.updatedAt.toISOString()]))
+          .sort()
+      : [];
+    plan.revision = JSON.stringify([plan.revision, input.pricingConfigId, prices, ...capVersionIds]);
     assertRevision(input.expectedRevision, plan.revision);
     for (const { config, tierId } of starts.values()) {
       if (config.kind !== "time.priority" || !dependencies.canStartPlanAt) continue;
@@ -217,7 +225,7 @@ export function createPricingSessionOrchestrator(
         throw new PrismDomainError("Player cannot start a billing session outside billable business intervals.", "PLAYER_SESSION_OUTSIDE_BILLABLE_TIME");
       }
     }
-    return { plan, starts };
+    return { plan, starts, capVersionIds };
   }
 
   function describe(input: {
@@ -265,7 +273,7 @@ export function createPricingSessionOrchestrator(
 
   /** What activating would stop and start from `state`, and what to answer about it. */
   async function activation(input: PricingActivationInput, state: LoadedState, at: Date) {
-    const { plan, starts } = await planStart(input, state, at);
+    const { plan, starts, capVersionIds } = await planStart(input, state, at);
 
     // Stopping something while the target already runs means the live state
     // breaks the relations. A plain repeat must not end sessions nobody
@@ -281,8 +289,8 @@ export function createPricingSessionOrchestrator(
       return label ? { label } : {};
     };
     const close = plan.stopPlanIds.map((planId) => closeSession({ session: state.byPlan.get(planId)!, now: at }));
-    // Tier pins belong to the server, including when callers supply other metadata.
-    const { pricingTierId: _tier, pricingTierVersionId: _version, ...metadata } = input.metadata ?? {};
+    // Only the server may pin plan, tier and cap versions.
+    const { pricingTierId: _tier, pricingTierVersionId: _version, pricingCapVersionIds: _caps, ...metadata } = input.metadata ?? {};
     const create = Array.from(starts, ([planId, { config, tierId }]) =>
       startSession({
         playerId: input.playerId,
@@ -293,6 +301,8 @@ export function createPricingSessionOrchestrator(
         metadata: {
           ...metadata,
           ...(config.versionId && { pricingTierVersionId: config.versionId }),
+          // An empty list also guards against the first cap being added before the insert.
+          ...(config.versionId && config.kind === "time.priority" && { pricingCapVersionIds: capVersionIds }),
           ...(config.kind === "time.priority" && config.provider.identityTiers?.length && { pricingTierId: tierId }),
         },
       }),
