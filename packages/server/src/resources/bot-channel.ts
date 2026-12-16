@@ -89,8 +89,8 @@ export type BotChannelAdapter = {
   /** Deliver the command's replies back to the platform. */
   deliver(reply: BotChannelReply): Promise<void> | void;
   /**
-   * Optional platform-specific pre-execution hook (e.g. QQ C2C query-only guard
-   * or platform-specific `/group.name`). Return `null` to run standard `judgeBotCommand`.
+   * Optional platform-specific pre-execution hook (e.g. QQ C2C query-only guard).
+   * Return `null` to run standard `judgeBotCommand`.
    */
   beforeExecute?(ctx: BotChannelHookContext): Promise<{ says: Say[]; outcome: BotCommandOutcome } | null>;
   /** Optional hook run after `judgeBotCommand` returns (e.g. refreshing QQ panels after `/bind`). */
@@ -239,6 +239,7 @@ export async function dispatchBotCommand(
           ...(incoming.channelName ? { groupName: incoming.channelName } : {}),
         },
         outcome,
+        { aliases: view.settings.commandAliases },
       ),
     })
     .catch((error) =>

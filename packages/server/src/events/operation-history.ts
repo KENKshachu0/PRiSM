@@ -144,15 +144,22 @@ export async function presentOperationEvents(
       ...pointedAt,
     ].filter((id): id is string => !!id),
   )];
-  const names = new Map(
-    resourceIds.length
-      ? (await db
+  const [machineRows, botRows] = resourceIds.length
+    ? await Promise.all([
+        db
           .prepare("SELECT id, name FROM machines WHERE shop_id=? AND id IN (SELECT value FROM json_each(?))")
           .bind(shopId, JSON.stringify(resourceIds))
-          .all<{ id: string; name: string }>())
-          .results.map((row) => [row.id, row.name])
-      : [],
-  );
+          .all<{ id: string; name: string }>(),
+        db
+          .prepare("SELECT id, name FROM shop_bots WHERE shop_id=? AND id IN (SELECT value FROM json_each(?))")
+          .bind(shopId, JSON.stringify(resourceIds))
+          .all<{ id: string; name: string }>()
+          .catch(() => ({ results: [] as { id: string; name: string }[] })),
+      ])
+    : [{ results: [] as { id: string; name: string }[] }, { results: [] as { id: string; name: string }[] }];
+  const names = new Map<string, string>();
+  for (const row of botRows.results) names.set(row.id, row.name);
+  for (const row of machineRows.results) names.set(row.id, row.name);
   const named = (id: string | null | undefined) =>
     id && id !== currentDeviceId ? { id, name: names.get(id) ?? null } : null;
   const effectContext = await resolveEffectLabelContext(db, shopId, page, names);

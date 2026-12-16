@@ -13,6 +13,11 @@ export const QQ_BOT_TOKEN_URL = "https://api.bot.qq.com/app/getAppAccessToken";
 /** Refresh access_token when remaining TTL is at or below 60 seconds (per official QQ Bot docs). */
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
 
+/** Return true if QQ OpenAPI indicates the cached access_token was rejected or expired early. */
+function isQqAuthTokenExpiredError(status: number, errCode?: number): boolean {
+  return status === 401 || errCode === 11244 || errCode === 11242;
+}
+
 type CachedToken = { accessToken: string; expiresAt: number };
 const tokenCache = new Map<string, CachedToken>();
 
@@ -215,6 +220,16 @@ function stripQqExternalMarkdownLinks(markdown: string): string {
     .trim();
 }
 
+export function stripQqPlainTextUrls(text: string): string {
+  const cleaned = text
+    .replace(/https?:\/\/[^\s\])）】>]+/gi, "")
+    .replace(/[：:]\s*$/gm, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned || text.replace(/https?:\/\/\S+/gi, "[链接]").trim();
+}
+
 function stripQqKeyboardUrlButtons(keyboard: QqKeyboardPayload): QqKeyboardPayload | null {
   if (!("content" in keyboard)) return null;
   let removed = false;
@@ -246,9 +261,21 @@ export class QqBotOpenApiClient {
     this.now = options.now ?? (() => Date.now());
   }
 
+  private tokenCacheKey(): string {
+    return `${this.options.appId}\u0000${this.options.clientSecret}`;
+  }
+
+  /** Clear cached `access_token` for this `appId` + `clientSecret`. */
+  invalidateAccessToken(): void {
+    tokenCache.delete(this.tokenCacheKey());
+  }
+
   /** Fetch or reuse a cached `access_token` for this `appId` + `clientSecret`. */
-  async getAccessToken(): Promise<string> {
-    const cacheKey = `${this.options.appId}\u0000${this.options.clientSecret}`;
+  async getAccessToken(options?: { forceRefresh?: boolean }): Promise<string> {
+    const cacheKey = this.tokenCacheKey();
+    if (options?.forceRefresh) {
+      tokenCache.delete(cacheKey);
+    }
     const now = this.now();
     const cached = tokenCache.get(cacheKey);
     if (cached && cached.expiresAt - now > TOKEN_REFRESH_BUFFER_MS) {
@@ -285,7 +312,6 @@ export class QqBotOpenApiClient {
   }
 
   private async postMessage(path: string, input: QqSendMessageInput): Promise<QqSendMessageResult> {
-    const token = await this.getAccessToken();
     const msgType =
       input.msgType ??
       (input.inputNotify ? 6 : input.media ? 7 : input.card ? 8 : input.markdown ? 2 : 0);
@@ -319,38 +345,18 @@ export class QqBotOpenApiClient {
       body.msg_seq = input.msgSeq ?? 1;
     }
 
-    const response = await this.fetchImpl(`${this.apiOrigin}${path}`, {
-      method: "POST",
-      headers: {
-        authorization: `QQBot ${token}`,
-        "content-type": "application/json; charset=utf-8",
-      },
-      body: JSON.stringify(body),
-    });
-
-    const data = (await response.json().catch(() => null)) as
-      | { id?: string; timestamp?: string; err_code?: number; code?: number; message?: string; trace_id?: string }
-      | null;
-    const errCode = data?.err_code ?? data?.code;
-    if (!response.ok || (errCode !== undefined && errCode !== 0)) {
-      throw new QqBotApiError(
-        data?.message || `QQ Bot OpenAPI request failed (HTTP ${response.status})`,
-        response.status,
-        errCode,
-        data?.trace_id ?? response.headers.get("x-tps-trace-id") ?? undefined,
-      );
-    }
-    return { id: data?.id, timestamp: data?.timestamp };
+    return this.requestJson<QqSendMessageResult>("POST", path, body);
   }
 
   /**
    * Send a rich Markdown + optional Keyboard message with automatic graceful degradation:
-   * 1. Custom Markdown + Keyboard (if keyboard provided)
-   * 2. Custom Markdown only (if custom keyboard is rejected e.g. missing beta permission)
-   * 3. Plain text `msg_type = 0` (if Markdown is rejected)
+   * 1. Custom Markdown + Keyboard (if keyboard provided, stripping URL buttons if rejected)
+   * 2. Custom Markdown only (stripping external URLs once if not already stripped)
+   * 3. Plain text `msg_type = 0` (stripping external URLs if rejected or if `msg_seq` is at 5)
    */
   private async sendRichMessage(path: string, input: QqRichMessageInput): Promise<QqSendMessageResult> {
     const seq = () => (input.nextSeq ? input.nextSeq() : 1);
+    const hasPassiveRef = Boolean(input.msgId || input.eventId);
     const passive = input.isWakeup
       ? { isWakeup: true as const }
       : input.msgId
@@ -358,6 +364,10 @@ export class QqBotOpenApiClient {
         : input.eventId
           ? { eventId: input.eventId }
           : {};
+    const strippedMd = stripQqExternalMarkdownLinks(input.markdown);
+    const mdHasLinks = strippedMd !== input.markdown;
+    const callbackOnlyKeyboard = input.keyboard ? stripQqKeyboardUrlButtons(input.keyboard) : null;
+    let markdownAlreadyStripped = false;
 
     if (input.keyboard) {
       try {
@@ -366,19 +376,19 @@ export class QqBotOpenApiClient {
           markdown: { content: input.markdown },
           keyboard: input.keyboard,
           ...passive,
-          ...(input.msgId || input.eventId ? { msgSeq: seq() } : {}),
+          ...(hasPassiveRef ? { msgSeq: seq() } : {}),
         });
       } catch (error) {
         if (!(error instanceof QqBotApiError)) throw error;
-        const callbackOnlyKeyboard = stripQqKeyboardUrlButtons(input.keyboard);
         if (callbackOnlyKeyboard) {
+          markdownAlreadyStripped = true;
           try {
             return await this.postMessage(path, {
               msgType: 2,
-              markdown: { content: stripQqExternalMarkdownLinks(input.markdown) },
+              markdown: { content: strippedMd },
               keyboard: callbackOnlyKeyboard,
               ...passive,
-              ...(input.msgId || input.eventId ? { msgSeq: seq() } : {}),
+              ...(hasPassiveRef ? { msgSeq: seq() } : {}),
             });
           } catch (retryError) {
             if (!(retryError instanceof QqBotApiError)) throw retryError;
@@ -397,20 +407,20 @@ export class QqBotOpenApiClient {
     try {
       return await this.postMessage(path, {
         msgType: 2,
-        markdown: { content: input.markdown },
+        markdown: { content: markdownAlreadyStripped ? strippedMd : input.markdown },
         ...passive,
-        ...(input.msgId || input.eventId ? { msgSeq: seq() } : {}),
+        ...(hasPassiveRef ? { msgSeq: seq() } : {}),
       });
     } catch (error) {
       if (!(error instanceof QqBotApiError)) throw error;
-      const stripped = stripQqExternalMarkdownLinks(input.markdown);
-      if (stripped !== input.markdown) {
+      if (!markdownAlreadyStripped && mdHasLinks) {
+        markdownAlreadyStripped = true;
         try {
           return await this.postMessage(path, {
             msgType: 2,
-            markdown: { content: stripped },
+            markdown: { content: strippedMd },
             ...passive,
-            ...(input.msgId || input.eventId ? { msgSeq: seq() } : {}),
+            ...(hasPassiveRef ? { msgSeq: seq() } : {}),
           });
         } catch (retryError) {
           if (!(retryError instanceof QqBotApiError)) throw retryError;
@@ -425,12 +435,35 @@ export class QqBotOpenApiClient {
       });
     }
 
-    return this.postMessage(path, {
-      msgType: 0,
-      content: input.text,
-      ...passive,
-      ...(input.msgId || input.eventId ? { msgSeq: seq() } : {}),
-    });
+    const strippedText = stripQqPlainTextUrls(input.text);
+    const textHasLinks = strippedText !== input.text.trim();
+    const plainSeq = hasPassiveRef ? seq() : undefined;
+    if (plainSeq !== undefined && plainSeq >= 5 && textHasLinks) {
+      return this.postMessage(path, {
+        msgType: 0,
+        content: strippedText,
+        ...passive,
+        msgSeq: plainSeq,
+      });
+    }
+    try {
+      return await this.postMessage(path, {
+        msgType: 0,
+        content: input.text,
+        ...passive,
+        ...(plainSeq !== undefined ? { msgSeq: plainSeq } : {}),
+      });
+    } catch (plainError) {
+      if (!(plainError instanceof QqBotApiError) || !textHasLinks || (plainSeq !== undefined && plainSeq >= 5)) {
+        throw plainError;
+      }
+      return this.postMessage(path, {
+        msgType: 0,
+        content: strippedText,
+        ...passive,
+        ...(hasPassiveRef ? { msgSeq: seq() } : {}),
+      });
+    }
   }
 
   /** Send a group message (`POST /v2/groups/{group_openid}/messages`). */
@@ -541,28 +574,36 @@ export class QqBotOpenApiClient {
   }
 
   private async requestJson<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
-    const token = await this.getAccessToken();
-    const response = await this.fetchImpl(`${this.apiOrigin}${path}`, {
-      method,
-      headers: {
-        authorization: `QQBot ${token}`,
-        ...(body !== undefined ? { "content-type": "application/json; charset=utf-8" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    const data = (await response.json().catch(() => null)) as
-      | (Record<string, unknown> & { err_code?: number; code?: number; message?: string; trace_id?: string })
-      | null;
-    const errCode = data?.err_code ?? data?.code;
-    if (!response.ok || (errCode !== undefined && errCode !== 0)) {
-      throw new QqBotApiError(
-        data?.message || `QQ Bot OpenAPI ${method} ${path} failed (HTTP ${response.status})`,
-        response.status,
-        errCode,
-        data?.trace_id ?? response.headers.get("x-tps-trace-id") ?? undefined,
-      );
+    const serializedBody = body !== undefined ? JSON.stringify(body) : undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await this.getAccessToken({ forceRefresh: attempt > 0 });
+      const response = await this.fetchImpl(`${this.apiOrigin}${path}`, {
+        method,
+        headers: {
+          authorization: `QQBot ${token}`,
+          ...(serializedBody !== undefined ? { "content-type": "application/json; charset=utf-8" } : {}),
+        },
+        ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | (Record<string, unknown> & { err_code?: number; code?: number; message?: string; trace_id?: string })
+        | null;
+      const errCode = data?.err_code ?? data?.code;
+      if (!response.ok || (errCode !== undefined && errCode !== 0)) {
+        if (attempt === 0 && isQqAuthTokenExpiredError(response.status, errCode)) {
+          this.invalidateAccessToken();
+          continue;
+        }
+        throw new QqBotApiError(
+          data?.message || `QQ Bot OpenAPI ${method} ${path} failed (HTTP ${response.status})`,
+          response.status,
+          errCode,
+          data?.trace_id ?? response.headers.get("x-tps-trace-id") ?? undefined,
+        );
+      }
+      return (data ?? {}) as T;
     }
-    return (data ?? {}) as T;
+    throw new QqBotApiError(`QQ Bot OpenAPI ${method} ${path} failed after token refresh`, 401);
   }
 
   /** Fetch basic group info (`GET /v2/groups/{group_openid}/info`); returns `null` when not whitelisted. */
@@ -632,5 +673,44 @@ export class QqBotOpenApiClient {
   /** Delete an existing command panel (`DELETE /v2/panels/{panel_id}`). */
   async deleteCommandPanel(panelId: string): Promise<void> {
     await this.requestJson<Record<string, unknown>>("DELETE", `/v2/panels/${encodeURIComponent(panelId)}`);
+  }
+}
+
+/**
+ * Upload and deliver image attachments (`file_type = 1`) via a QQ Official Bot client.
+ * Individual image failures are forwarded to `onError` (or logged) without aborting remaining images.
+ */
+export async function sendQqBotMediaImages(
+  client: QqBotOpenApiClient,
+  target: { isPrivate: boolean; openId: string },
+  images: ReadonlyArray<{ url?: string; fileData?: string }>,
+  options?: {
+    passive?: { msgId?: string; eventId?: string; nextSeq: () => number };
+    onError?: (error: unknown) => void;
+  },
+): Promise<void> {
+  if (!target.openId) return;
+  for (const img of images) {
+    try {
+      const uploadInput = { fileType: 1 as const, url: img.url, fileData: img.fileData, srvSendMsg: false };
+      const uploaded = target.isPrivate
+        ? await client.uploadPrivateFile(target.openId, uploadInput)
+        : await client.uploadGroupFile(target.openId, uploadInput);
+      const passive = options?.passive;
+      const sendInput: QqSendMessageInput = {
+        msgType: 7,
+        media: { file_info: uploaded.file_info },
+        ...(passive?.msgId
+          ? { msgId: passive.msgId, msgSeq: passive.nextSeq() }
+          : passive?.eventId
+            ? { eventId: passive.eventId, msgSeq: passive.nextSeq() }
+            : {}),
+      };
+      if (target.isPrivate) await client.sendPrivateMessage(target.openId, sendInput);
+      else await client.sendGroupMessage(target.openId, sendInput);
+    } catch (error) {
+      if (options?.onError) options.onError(error);
+      else log.warn("failed to send QQ Bot media image", { event: "qq_bot_media_failed", error });
+    }
   }
 }

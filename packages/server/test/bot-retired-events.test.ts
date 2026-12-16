@@ -7,8 +7,7 @@ import { createApp } from "../src/app.js";
 import type { Env } from "../src/bindings.js";
 import { sha256 } from "../src/crypto.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
-import { findBotByToken, requireBotResource } from "../src/resources/bot.js";
-import { loadResource } from "../src/resources/resource.js";
+import { findBotById, findBotByToken, requireBotResource } from "../src/resources/bot.js";
 
 const NOW = "2026-11-20T06:00:00.000Z";
 
@@ -35,12 +34,17 @@ async function fixture() {
   sqlite.run("INSERT INTO shops(id, public_id, name, latitude, longitude, radius_meters, created_by, created_at, updated_at) VALUES ('shop','shop-pub','店',0,0,80,'owner',?,?)", [NOW, NOW]);
   sqlite.run("INSERT INTO shop_members(id, shop_id, user_id, role, created_at) VALUES ('m1','shop','owner','owner',?)", [NOW]);
   sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','token-1','Bot','integration','prism_integration','hash','active',?)", [NOW]);
-  const bind = (id: string, config: unknown) => {
-    sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop',?,?,'Bot','',1)", [id, `${id}-pub`]);
-    sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop',?,'bot',?,'{}',?,?)",
-      [id, JSON.stringify(config), NOW, NOW]);
+  const bind = (id: string, config: unknown, rawConfigJson?: string) => {
+    const tokenId =
+      config && typeof config === "object" && !Array.isArray(config) && typeof (config as any).tokenId === "string"
+        ? (config as any).tokenId
+        : "token-1";
+    sqlite.run(
+      "INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at) VALUES ('shop',?,?,'Bot',1,'koishi',?,?,'{}',?,?)",
+      [id, `${id}-pub`, tokenId, rawConfigJson ?? JSON.stringify(config), NOW, NOW],
+    );
   };
-  const bots = () => sqlite.query("SELECT device_id AS id FROM device_capabilities WHERE capability='bot' ORDER BY device_id").all();
+  const bots = () => sqlite.query("SELECT id FROM shop_bots ORDER BY id").all();
   const tokenStatus = () => (sqlite.query("SELECT status FROM api_tokens WHERE id='token-1'").get() as { status: string }).status;
   const request = (method: string, path: string, body?: unknown) => createApp().fetch(new Request(`https://prism.test/api/v1/merchant/${path}`, {
     method, headers: { cookie: "arcadelink_session=token", origin: "https://prism.test", "content-type": "application/json" },
@@ -53,32 +57,58 @@ test("a bot keeps its settings when events it listened to leave the catalog", as
   const { db, bind, bots, request } = await fixture();
   bind("original", SAVED_BEFORE);
 
-  const loaded = await loadResource(db, "shop", "original");
-  expect(loaded?.capabilities.get("bot")?.config).toMatchObject({
-    playerCommands: "readonly",
-    announceGroups: [{ id: "g1", to: ["onebot:42"], events: { "checkout.settled": { on: true } },
-      templates: { "announce.session.started.message": "{player} 来了" } }],
+  const loaded = await findBotById(db, "shop", "original");
+  expect(loaded?.config.access.defaultCommandPreset).toBe("readonly");
+  expect(loaded?.config.broadcasts.profiles[0]?.templates).toMatchObject({
+    "announce.session.started.message": "{player} 来了",
   });
-  expect(Object.keys((loaded!.capabilities.get("bot")!.config as any).announceGroups[0].events)).toEqual(["checkout.settled"]);
-  expect(await findBotByToken(db, "shop", "token-1")).toMatchObject({ id: "original", config: { playerCommands: "readonly" } });
+  expect(Object.keys(loaded!.config.broadcasts.profiles[0]!.events)).toEqual(["checkout.settled"]);
+  expect(await findBotByToken(db, "shop", "token-1")).toMatchObject({
+    id: "original",
+    config: { access: { defaultCommandPreset: "readonly" } },
+  });
   // The bot reconnecting finds its own resource.
   expect(await requireBotResource(db, "shop", "token-1")).toMatchObject({ id: "original" });
   expect(bots()).toEqual([{ id: "original" }]);
 
   // Saving it from the board works, and writes it as the catalog now stands.
-  const saved = await request("PATCH", "machines/original", { name: "Bot", bot: { staffCommands: false } });
+  const saved = await request("PATCH", "bots/original", {
+    name: "Bot",
+    config: {
+      ...loaded!.config,
+      access: { ...loaded!.config.access, staffCommands: false },
+    },
+  });
   expect(saved.status).toBe(200);
-  expect((await findBotByToken(db, "shop", "token-1"))!.config).toMatchObject({ playerCommands: "readonly", staffCommands: false });
+  expect((await findBotByToken(db, "shop", "token-1"))!.config).toMatchObject({
+    access: { defaultCommandPreset: "readonly", staffCommands: false },
+  });
 
   // What is sent to be saved is still held to the catalog.
-  const refused = await request("PATCH", "machines/original", { name: "Bot",
-    bot: { announceGroups: [{ id: "g1", name: "群", to: [], events: { "order.created": { on: true } } }] } });
+  const refused = await request("PATCH", "bots/original", {
+    name: "Bot",
+    config: {
+      ...loaded!.config,
+      broadcasts: {
+        ...loaded!.config.broadcasts,
+        profiles: [
+          {
+            id: "g1",
+            name: "群",
+            enabled: true,
+            events: { "order.created": { on: true, sources: [] } },
+            templates: {},
+          },
+        ],
+      },
+    },
+  });
   expect(refused.status).toBeGreaterThanOrEqual(400);
 });
 
 test("settings that cannot be read at all stop the bot with an error", async () => {
   const { db, bind, bots, tokenStatus } = await fixture();
-  bind("original", { tokenId: "token-1", playerCommands: "something-else" });
+  bind("original", null, "{not-valid-json");
   await expect(requireBotResource(db, "shop", "token-1")).rejects.toMatchObject({ status: 503 });
   expect(bots()).toEqual([{ id: "original" }]);
   expect(tokenStatus()).toBe("active");
@@ -89,10 +119,10 @@ test("removing one of two resources that hold a bot's credential leaves the othe
   bind("original", SAVED_BEFORE);
   bind("copy", { tokenId: "token-1" });
 
-  expect((await request("DELETE", "machines/original")).status).toBe(200);
+  expect((await request("DELETE", "bots/original")).status).toBe(200);
   expect(tokenStatus()).toBe("active");
   expect(await findBotByToken(db, "shop", "token-1")).toMatchObject({ id: "copy" });
   // The last one to go takes the credential with it.
-  expect((await request("DELETE", "machines/copy")).status).toBe(200);
+  expect((await request("DELETE", "bots/copy")).status).toBe(200);
   expect(tokenStatus()).toBe("revoked");
 });

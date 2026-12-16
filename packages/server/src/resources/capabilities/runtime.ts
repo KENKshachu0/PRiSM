@@ -42,6 +42,8 @@ export type DeviceRuntime = {
   hub?: HubCalls;
   subscribers?: readonly EventSubscriber<EventContext>[];
   via?: DeviceEventVia;
+  botChannel?: string | null;
+  botChannelName?: string | null;
   defer?: (work: Promise<unknown>) => void;
 };
 
@@ -669,6 +671,8 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
         shopId: runtime.shopId,
         ...(runtime.now ? { now: runtime.now } : {}),
         ...(runtime.hub ? { hub: runtime.hub } : {}),
+        ...(runtime.botChannel !== undefined ? { botChannel: runtime.botChannel } : {}),
+        ...(runtime.botChannelName !== undefined ? { botChannelName: runtime.botChannelName } : {}),
       },
       ...(runtime.defer ? { defer: runtime.defer } : {}),
     }),

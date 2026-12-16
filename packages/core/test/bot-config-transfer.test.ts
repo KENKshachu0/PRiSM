@@ -37,9 +37,17 @@ describe("bot-config-transfer", () => {
           {
             id: "staff-room",
             name: "店员群",
+            role: "admin",
             to: ["onebot:100"],
             templates: { "wallet.success": "店员查余额 {balance} {currency}" },
             ignorePrivacyMode: true,
+          },
+          {
+            id: "muted-room",
+            name: "静音群",
+            role: "disabled",
+            to: ["qqbot:G_MUTED"],
+            templates: {},
           },
         ],
         announceGroups: [
@@ -88,6 +96,7 @@ describe("bot-config-transfer", () => {
     if (!imported.ok) return;
     expect(imported.warnings).toEqual([]);
     expect(imported.settings).toEqual(exported.settings);
+    expect(imported.settings.replyGroups.map((g) => g.role)).toEqual(["admin", "disabled"]);
   });
 
   it("ignores credential fields on import and resets missing doorResourceId with warnings", () => {

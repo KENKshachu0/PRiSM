@@ -36,6 +36,7 @@ export function replaceBusinessStatements(
     "shop_events",
     "device_operations",
     "device_state",
+    "shop_bot_state",
   ])
     remove(table);
   if (full) {
@@ -56,6 +57,7 @@ export function replaceBusinessStatements(
         .bind(shopId),
     );
     remove("device_capabilities");
+    if (version >= 14) remove("shop_bots");
     remove("machines");
     remove("resource_groups");
     remove("api_tokens");

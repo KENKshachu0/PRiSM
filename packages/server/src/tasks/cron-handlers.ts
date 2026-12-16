@@ -14,8 +14,8 @@ export async function purgeExpiredPlatformState(
   const cutoff = now.toISOString();
   const sessionCutoff = new Date(+now - 24 * 3600_000).toISOString();
   const historyCutoff = new Date(+now - 30 * 24 * 3600_000).toISOString();
-  const existingMcpTables = await env.DB.prepare(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('mcp_grants','mcp_tokens','mcp_refresh_tokens','mcp_authorizations')",
+  const existingPlatformTables = await env.DB.prepare(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('mcp_grants','mcp_tokens','mcp_refresh_tokens','mcp_authorizations','bot_webhook_dedup')",
   )
     .bind()
     .all<{ name: string }>()
@@ -29,8 +29,8 @@ export async function purgeExpiredPlatformState(
     ["platform_binding_codes", cutoff],
     ["operation_locks", cutoff],
   ];
-  for (const table of ["mcp_grants", "mcp_tokens", "mcp_refresh_tokens"] as const) {
-    if (existingMcpTables.has(table)) expiryTargets.push([table, cutoff]);
+  for (const table of ["mcp_grants", "mcp_tokens", "mcp_refresh_tokens", "bot_webhook_dedup"] as const) {
+    if (existingPlatformTables.has(table)) expiryTargets.push([table, cutoff]);
   }
 
   const statements = expiryTargets.map(([table, before]) =>
@@ -38,7 +38,7 @@ export async function purgeExpiredPlatformState(
       `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE expires_at < ? ORDER BY expires_at LIMIT 500)`,
     ).bind(before),
   );
-  if (existingMcpTables.has("mcp_authorizations")) {
+  if (existingPlatformTables.has("mcp_authorizations")) {
     statements.push(
       env.DB.prepare(
         "DELETE FROM mcp_authorizations WHERE rowid IN (SELECT rowid FROM mcp_authorizations WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (revoked_at IS NULL AND expires_at < ?) ORDER BY COALESCE(revoked_at, expires_at) LIMIT 500)",

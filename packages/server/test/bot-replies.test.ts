@@ -101,5 +101,13 @@ describe("what a bot says for the rest", () => {
     expect(refused("wallet", [], "SOMETHING_INTERNAL", "stack trace")).toBe("操作失败，请稍后再试。");
     expect(refused("bind", ["X"], "BINDING_CODE_EXPIRED", "验证码已失效，请重新生成")).toBe("验证码已失效，请重新生成");
     expect(refused("login", [], "LOCATION_REQUIRED")).toBe("请在网页完成到店校验：https://prism.test/t/shop");
+    expect(refused("login", [], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("未找到您的玩家身份，请先注册或绑定账号。");
+    expect(refused("上桌", ["a"], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("未找到您的玩家身份，请先注册或绑定账号。");
+    expect(refused("lock", [], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("🔑 开门失败，账号尚未绑定，请先前往店铺网页绑定");
+    expect(refused("on", ["m"], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("启动失败，账号尚未绑定，请先前往店铺网页绑定");
   });
 });

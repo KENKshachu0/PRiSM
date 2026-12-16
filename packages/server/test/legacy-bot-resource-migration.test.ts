@@ -51,7 +51,14 @@ describe("migration 0043: legacy Bot resources", () => {
       run(db, migration);
       expect(bots()).toEqual(before);
       for (const name of names.filter((name) => name > migration)) run(db, name);
-      expect(bots()).toEqual(before);
+      expect(bots()).toEqual([]);
+      const migrated = db
+        .query<{ shop: string; id: string; token: string | null; name: string; public_id: string }, []>(
+          `SELECT shop_id AS shop, id, token_id AS token, name, public_id
+           FROM shop_bots ORDER BY shop_id, id`,
+        )
+        .all();
+      expect(migrated).toEqual(before);
     } finally { db.close(); }
   });
 

@@ -26,6 +26,7 @@ import {
 import {
   Api,
   api,
+  type MerchantBot,
   type Resource,
   type ResourceOccupancyView,
 } from "../../api";
@@ -89,6 +90,7 @@ export function DashboardPage() {
 
   // Live device inventory, HA states, occupancy, and idle shutdown schedules.
   const [devices, setDevices] = useState<Resource[] | null>(null);
+  const [bots, setBots] = useState<MerchantBot[]>([]);
   const [devicesError, setDevicesError] = useState("");
   const [states, setStates] = useState<BoardStates | null>(null);
   const [watchers, setWatchers] = useState<BoardWatchers | null>(null);
@@ -111,8 +113,12 @@ export function DashboardPage() {
 
   const loadDevices = useCallback(async () => {
     try {
-      const r = await Api.machines(shopId);
+      const [r, botsRes] = await Promise.all([
+        Api.machines(shopId),
+        Api.bots(shopId).catch(() => ({ bots: [] as MerchantBot[] })),
+      ]);
       setDevices(r.machines ?? []);
+      setBots(botsRes.bots ?? []);
       setDevicesError("");
     } catch (e) {
       setDevicesError(e instanceof Error ? e.message : "读取失败");
@@ -218,8 +224,9 @@ export function DashboardPage() {
         occupancy,
         powerOffAt,
         statesFailed && states === null,
+        bots,
       ),
-    [devices, states, occupancy, powerOffAt, statesFailed],
+    [devices, states, occupancy, powerOffAt, statesFailed, bots],
   );
 
   const filteredDevices = useMemo(() => {
@@ -630,19 +637,17 @@ function CompactDeviceTile({
 }) {
   const { t } = useI18n();
   const { device, caps, view, hasControls, alert } = item;
-  const TypeIcon = caps.bot
-    ? Bot
-    : caps.table
-      ? LayoutGrid
-      : caps.hinata_io
-        ? Gamepad2
-        : caps.door
-          ? Lock
-          : caps.power
-            ? Power
-            : caps.climate
-              ? AirVent
-              : QrCode;
+  const TypeIcon = caps.table
+    ? LayoutGrid
+    : caps.hinata_io
+      ? Gamepad2
+      : caps.door
+        ? Lock
+        : caps.power
+          ? Power
+          : caps.climate
+            ? AirVent
+            : QrCode;
   const ClimateIcon = (view.climate?.mode && climateModeIcon(view.climate.mode)) || AirVent;
   const interactive = canWrite && hasControls;
   const statusPieces: string[] = [];
@@ -663,9 +668,6 @@ function CompactDeviceTile({
   }
   if (view.io) {
     statusPieces.push(t(ioStatusLabel(view.io)));
-  }
-  if (caps.bot) {
-    statusPieces.push(t(device.botOnline ? "Bot 在线" : "Bot 离线"));
   }
   if (view.door && view.door.battery !== null) {
     statusPieces.push(

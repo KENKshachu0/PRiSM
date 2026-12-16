@@ -250,6 +250,13 @@ export function createDeviceBus(deps: DeviceBusDependencies) {
       const settledAt = deps.now();
       const persisted =
         outcome.outcome === "ok" && !action.sensitiveResult ? (outcome.result ?? {}) : {};
+      // Copy action-declared non-sensitive parameters strictly from `input.payload` (never `transient`).
+      const carried: Record<string, unknown> = {};
+      for (const key of action.carryToResult ?? []) {
+        if (input.payload && Object.hasOwn(input.payload, key) && input.payload[key] !== undefined) {
+          carried[key] = input.payload[key];
+        }
+      }
       await record({
         events: [
           event({
@@ -261,6 +268,7 @@ export function createDeviceBus(deps: DeviceBusDependencies) {
             parentOperationId: input.parentOperationId ?? null,
             origin: "platform",
             payload: {
+              ...carried,
               outcome: outcome.outcome,
               ...(failure ? { message: failure } : {}),
               ...(httpStatus ? { httpStatus } : {}),

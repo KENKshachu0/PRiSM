@@ -216,16 +216,16 @@ export function buildTourSteps(status: SetupStatus): TourStep[] {
         id: "identity-bot-add",
         setupStep: "identity",
         chapter: "连接 Bot",
-        title: "添加「店铺 Bot」签发凭据",
-        concept: "开启绑定后需接入 Koishi Bot，只需复制地址与凭据两行配置。",
-        action: "点「添加资源」→「添加能力」选「店铺 Bot」并签发凭据。",
+        title: "在「机器人」页接入店铺 Bot",
+        concept: "支持接入 QQ 官方机器人（Webhook 直连）或 Koishi 插件，可按群单独设置命令权限与播报方案。",
+        action: "点高亮的「新建机器人」，创建 QQ 官方或 Koishi Bot 并完成凭据配置。",
         diagram: "identity-bot",
-        route: "resources",
-        target: "resources-add-btn",
-        fallbackTarget: "resources-default-group",
+        route: "bots",
+        target: "bots-create-btn",
+        fallbackTarget: "bots-page",
         modalHint: {
           title: "快速接入店铺 Bot",
-          body: "取名后点左侧「添加能力 → 店铺 Bot」，签发凭据填进 Koishi 插件即可。",
+          body: "选择 QQ 官方机器人填写 AppID/AppSecret，或创建 Koishi Bot 并签发接入 Token。",
         },
       });
     }

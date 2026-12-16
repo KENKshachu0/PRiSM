@@ -18,7 +18,7 @@ const DECLARATIONS = "core/src/effects/";
 const OWNED: Record<string, { writers: string[]; except?: Record<string, string> }> = {
   asset_holdings: { writers: [`${WRITERS}asset-holding-statements.ts`] },
   present_claims: { writers: [DECLARATIONS] },
-  players: { writers: [DECLARATIONS] },
+  players: { writers: [DECLARATIONS, `${WRITERS}effect-writes/players.ts`] },
   player_identities: {
     writers: [`${WRITERS}effect-writes/players.ts`],
     except: {
@@ -33,9 +33,9 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
       "server/src/resources/cards.ts": "when a card was last used is read off its swipes; revoking an account card takes it from every shop with it, all or nothing",
     },
   },
-  cashier_profiles: { writers: [DECLARATIONS] },
+  cashier_profiles: { writers: [DECLARATIONS, `${WRITERS}effect-writes/players.ts`] },
   resource_occupancies: {
-    writers: [`${WRITERS}effect-writes/resources.ts`],
+    writers: [`${WRITERS}effect-writes/resources.ts`, `${WRITERS}effect-writes/players.ts`],
     except: {
       "server/src/resources/occupancy/service.ts": "keeping a stay alive is read off the signals that see the player",
       "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
@@ -45,6 +45,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
   machines: {
     writers: [`${WRITERS}config-writes.ts`],
     except: {
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
       "server/src/resources/billed-sql.ts": "restoring a backup of a shop that did not bill",
       "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
@@ -55,8 +56,14 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     except: {
       "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
       "server/src/resources/capabilities/ha-connections.ts": "brings bindings kept in an older shape onto shop connections",
-      "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
+    },
+  },
+  shop_bots: {
+    writers: [`${WRITERS}config-writes.ts`],
+    except: {
+      "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
+      "server/src/routes/platform/shops.ts": "creating a shop lays down its default bot, which is not an event yet; deleting a shop takes its rows with it",
     },
   },
   resource_groups: {
@@ -210,7 +217,7 @@ const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true 
   .flatMap((entry) => (entry.isDirectory() ? files(resolve(dir, entry.name)) : entry.name.endsWith(".ts") ? [resolve(dir, entry.name)] : []));
 const sources = ["core", "application", "storage-sql", "adapter-d1", "adapter-sqlite", "server"]
   .flatMap((name) => files(resolve(packages, name, "src")))
-  .map((file) => ({ path: relative(packages, file), text: readFileSync(file, "utf8") }));
+  .map((file) => ({ path: relative(packages, file).replaceAll("\\", "/"), text: readFileSync(file, "utf8") }));
 
 /**
  * Whether this source writes the table: an `INSERT INTO`, `UPDATE … SET` or `DELETE FROM` naming it. The config writer

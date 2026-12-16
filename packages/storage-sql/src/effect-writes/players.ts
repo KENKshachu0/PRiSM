@@ -1,6 +1,6 @@
 import type { CustomWrites } from "./types";
 
-export const playerWrites: CustomWrites<"player_card" | "player_identity" | "identity_conversion"> = {
+export const playerWrites: CustomWrites<"player_card" | "player_identity" | "identity_conversion" | "player_delete"> = {
   player_card: {
     statements: (effect, { shop, event, playerId }) => {
       // Someone binding the same card meanwhile breaks its uniqueness here, and with it the whole commit.
@@ -51,5 +51,24 @@ export const playerWrites: CustomWrites<"player_card" | "player_identity" | "ide
       },
       { sql: `UPDATE player_identities SET provider = ? WHERE shop_id = ${shop} AND provider = ?`, params: [targetProvider, sourceProvider] },
     ],
+  },
+  player_delete: {
+    statements: (_effect, { shop, playerId }) => {
+      const id = playerId();
+      return [
+        { sql: `DELETE FROM player_identities WHERE shop_id = ${shop} AND player_id = ?`, params: [id] },
+        { sql: `DELETE FROM player_cards WHERE shop_id = ${shop} AND player_id = ?`, params: [id] },
+        { sql: `DELETE FROM cashier_profiles WHERE shop_id = ${shop} AND player_id = ?`, params: [id] },
+        { sql: `DELETE FROM player_sessions WHERE shop_id = ${shop} AND player_id = ?`, params: [id] },
+        { sql: `DELETE FROM resource_occupancies WHERE shop_id = ${shop} AND player_id = ? AND ended_at IS NOT NULL`, params: [id] },
+        { sql: `DELETE FROM payment_proof_uploads WHERE shop_id = ${shop} AND player_id = ?`, params: [id] },
+        { sql: `DELETE FROM players WHERE shop_id = ${shop} AND id = ?`, params: [id] },
+      ];
+    },
+    refusals: [{
+      when: "FOREIGN KEY constraint failed",
+      code: "PLAYER_HAS_RECORDS",
+      message: "该玩家存在关联业务记录，无法删除。",
+    }],
   },
 };

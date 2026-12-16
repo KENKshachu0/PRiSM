@@ -37,8 +37,7 @@ export type BotCommandId =
   | "addx"
   | "del"
   | "overwrite"
-  | "events"
-  | "group.name";
+  | "events";
 
 export type BotCommandAliasRule = {
   /** Custom default alias (e.g. "绑定", "上机"), displayed everywhere including command menus. */
@@ -405,18 +404,6 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     playerMenu: false,
     staffOnly: true,
   },
-  {
-    id: "group.name",
-    runtimeKey: "group.name",
-    defaultLabel: "group.name",
-    zhDefaultAlias: "群名",
-    shortDesc: "设置当前群备注名",
-    fullDesc: "仅限店员在群聊内使用。为当前群设置备注名称，设置后自动刷新本群指令面板并将群名写入播报来源；留空参数时查看当前群备注与群地址。",
-    args: { zh: "[群备注名]", en: "[group_name]" },
-    builtinAliases: ["群名", "设置群名", "群备注"],
-    playerMenu: false,
-    staffOnly: true,
-  },
 ] as const;
 
 const CATALOG_BY_ID = new Map<BotCommandId, BotCommandCatalogEntry>(
@@ -591,15 +578,7 @@ export const BOT_QUICK_ACTION_CATALOG: readonly BotQuickActionSpec[] = [
   { id: "events", label: "近期动态", commandId: "events", staffOnly: true },
 ];
 
-export const DEFAULT_BOT_QUICK_ACTIONS: readonly BotQuickActionId[] = [
-  "list",
-  "show",
-  "table.list",
-  "login",
-  "logout",
-  "billing",
-  "events",
-];
+export const DEFAULT_BOT_QUICK_ACTIONS: readonly BotQuickActionId[] = [];
 
 const BOT_QUICK_ACTION_ID_SET = new Set<string>(BOT_QUICK_ACTION_CATALOG.map((item) => item.id));
 

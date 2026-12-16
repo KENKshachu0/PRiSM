@@ -51,7 +51,7 @@ export type Announcement = {
   values?: Record<string, string | BotMessage>;
 };
 
-/** Who a fact without a known player is about: a card nobody here owns. Anything else was staff. */
+/** Who a fact without a known player is about: an unbound card, an unlinked scan-page user ("玩家"), or staff ("店员"). */
 const NOBODY: Record<string, string> = { "card.consumed": "未绑定的卡" };
 
 /** The player an event happened to, as a bot needs to name them. */
@@ -116,7 +116,7 @@ export function announcementMessage(announcement: Announcement, templates?: Reco
   const entry = announcementEntry(announcement.key);
   const template = `announce.${announcement.key}.message`;
   const values = {
-    player: announcement.player ?? NOBODY[announcement.key] ?? "店员",
+    player: announcement.player ?? NOBODY[announcement.key] ?? (announcement.via === "page" ? "玩家" : "店员"),
     device: announcement.resourceName || announcement.resourceId,
     where: announcementWhere(announcement.via, announcement.botChannelName),
     ...announcement.values,

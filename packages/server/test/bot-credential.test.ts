@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { groupsOf } from "./announce-groups.js";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -37,7 +36,7 @@ async function fixture() {
     }), env);
     return { status: response.status, body: (await response.json() as any)?.data };
   };
-  const machines = () => (sqlite.query("SELECT id FROM machines WHERE shop_id='shop'").all() as { id: string }[]);
+  const bots = () => (sqlite.query("SELECT id, name FROM shop_bots WHERE shop_id='shop'").all() as { id: string; name: string }[]);
   /**
    * What a bot reads over its connection. The connection is the entry point:
    * the credential alone names the shop, and the hub then runs the read through
@@ -47,7 +46,7 @@ async function fixture() {
     const bot = await call("GET", "/api/v1/shops/shop-code/integration/bot", undefined, token);
     return { status: bot.status, body: bot.body };
   };
-  return { sqlite, call, machines, readBot };
+  return { sqlite, call, bots, readBot };
 }
 
 describe("a bot credential names its shop", () => {
@@ -56,66 +55,88 @@ describe("a bot credential names its shop", () => {
 
   it("reads the shop and the bot's settings by credential alone", async () => {
     const { call, readBot } = await fixture();
-    const created = await call("POST", "/api/v1/merchant/machines", { shopId: "shop", name: "店铺 Bot", bot: {} });
+    const created = await call("POST", "/api/v1/merchant/bots", { shopId: "shop", name: "店铺 Bot" });
+    expect(created.status).toBe(201);
     const boot = await readBot(created.body.botToken);
     expect(boot.status).toBe(200);
     expect(boot.body.shop).toEqual({ code: "shop-code", name: "Arcade" });
-    expect(boot.body.bot.id).toBe(created.body.machine.id);
+    expect(boot.body.bot.id).toBe(created.body.bot.id);
     expect((await readBot("not-a-token")).status).toBe(403);
   });
 
   it("keeps one resource when its credential is rotated, and retires the old one", async () => {
-    const { call, machines, readBot } = await fixture();
-    const created = await call("POST", "/api/v1/merchant/machines", { shopId: "shop", name: "店铺 Bot", bot: {} });
-    const id = created.body.machine.id;
-    expect(machines()).toHaveLength(1);
-    // Exactly what the bot panel's rotate submit sends.
-    const rotated = await call("PATCH", `/api/v1/merchant/machines/${id}`, { shopId: "shop", name: "店铺 Bot", bot: created.body.machine.bot, rotateBotToken: true });
+    const { call, bots, readBot } = await fixture();
+    const created = await call("POST", "/api/v1/merchant/bots", { shopId: "shop", name: "店铺 Bot" });
+    expect(created.status).toBe(201);
+    const id = created.body.bot.id;
+    expect(bots()).toHaveLength(1);
+    // Rotate credential without replacing the bot row.
+    const rotated = await call("PATCH", `/api/v1/merchant/bots/${id}`, { name: "店铺 Bot", rotateToken: true });
     expect(rotated.status).toBe(200);
-    expect(rotated.body.machine.id).toBe(id);
+    expect(rotated.body.bot.id).toBe(id);
     expect(rotated.body.botToken).toMatch(/^prism_integration_/);
-    // The announcement settings round-trip like the rest.
-    const announcing = await call("PATCH", `/api/v1/merchant/machines/${id}`, {
-      shopId: "shop", name: "店铺 Bot",
-      bot: { ...rotated.body.machine.bot, announceGroups: groupsOf([{ events: ["occupancy.started"], sources: [], to: ["onebot:42"] }]), doorPasswordOnEntry: true },
+    // The announcement and door settings round-trip like the rest.
+    const prevConfig = rotated.body.bot.config;
+    const announcing = await call("PATCH", `/api/v1/merchant/bots/${id}`, {
+      name: "店铺 Bot",
+      config: {
+        ...prevConfig,
+        door: { ...prevConfig.door, passwordOnEntry: true },
+        broadcasts: {
+          ...prevConfig.broadcasts,
+          profiles: [
+            {
+              id: "g1",
+              name: "默认播报",
+              enabled: true,
+              events: { "occupancy.started": { on: true, sources: [] } },
+              templates: {},
+            },
+          ],
+        },
+      },
     });
     expect(announcing.status).toBe(200);
-    expect(announcing.body.machine.bot).toMatchObject({
-      announceGroups: groupsOf([{ events: ["occupancy.started"], sources: [], to: ["onebot:42"] }]), doorPasswordOnEntry: true,
-    });
+    expect(announcing.body.bot.config.door.passwordOnEntry).toBe(true);
+    expect(announcing.body.bot.config.broadcasts.profiles[0]?.events).toEqual({ "occupancy.started": { on: true, sources: [] } });
     // The bot is told to hand out a door code on entry, and only when the shop says so.
     expect((await readBot(rotated.body.botToken)).body.settings.doorPasswordOnEntry).toBe(true);
-    expect(machines()).toHaveLength(1);
+    expect(bots()).toHaveLength(1);
     expect((await readBot(rotated.body.botToken)).body.bot.id).toBe(id);
     expect((await readBot(created.body.botToken)).status).toBe(403);
   });
 
   it("refuses a credential no bot resource holds, and adds none", async () => {
-    const { sqlite, call, machines, readBot } = await fixture();
+    const { sqlite, call, bots, readBot } = await fixture();
     sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','unheld','Bot','integration','prism_integration',?, 'active',?)",
       [await sha256Hex("unheld-token"), NOW]);
     expect((await readBot("unheld-token")).status).toBe(403);
     const seated = await call("POST", "/api/v1/shops/shop-code/integration/players/by-identity/session/start",
       { identity: { provider: "onebot", subject: "1" } }, "unheld-token");
     expect(seated.status).toBe(403);
-    expect(machines()).toHaveLength(0);
+    expect(bots()).toHaveLength(0);
     // The credential is left as it was.
     expect(sqlite.query("SELECT status FROM api_tokens WHERE id='unheld'").get()).toEqual({ status: "active" });
   });
 
   it("carries every live integration credential into a bot resource when the migration runs", async () => {
-    const { sqlite, call, machines, readBot } = await fixture();
+    const { sqlite, bots, readBot } = await fixture();
     sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','live','店铺 Bot','integration','prism_integration',?,'active',?)", [await sha256Hex("live-token"), NOW]);
     sqlite.run("INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES ('shop','gone','旧凭据','integration','prism_integration',?,'revoked',?)", [await sha256Hex("gone-token"), NOW]);
-    const migration = resolve(import.meta.dir, "../../../migrations/0043_legacy_bot_resources.sql");
-    for (const sql of splitD1MigrationStatements(readFileSync(migration, "utf8"))) sqlite.run(sql);
-    expect(machines()).toHaveLength(1);
-    const bot = sqlite.query("SELECT m.id, m.name FROM machines m").get() as { id: string; name: string };
+    const mig0043 = resolve(import.meta.dir, "../../../migrations/0043_legacy_bot_resources.sql");
+    const migStandalone = resolve(import.meta.dir, "../../../migrations/20261207174418_standalone_shop_bots.sql");
+    for (const file of [mig0043, migStandalone]) {
+      for (const sql of splitD1MigrationStatements(readFileSync(file, "utf8"))) sqlite.run(sql);
+    }
+    expect(bots()).toHaveLength(1);
+    const bot = bots()[0]!;
     expect(bot.name).toBe("店铺 Bot");
     const boot = await readBot("live-token");
     expect(boot.body.bot.id).toBe(bot.id);
     // Running it again adds nothing.
-    for (const sql of splitD1MigrationStatements(readFileSync(migration, "utf8"))) sqlite.run(sql);
-    expect(machines()).toHaveLength(1);
+    for (const file of [mig0043, migStandalone]) {
+      for (const sql of splitD1MigrationStatements(readFileSync(file, "utf8"))) sqlite.run(sql);
+    }
+    expect(bots()).toHaveLength(1);
   });
 });

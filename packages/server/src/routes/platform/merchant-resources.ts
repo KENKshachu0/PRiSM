@@ -16,7 +16,7 @@ import {
   launcherUpdateSourceSchema,
   programNameSchema,
 } from "../../hardware/node-protocol.js";
-import { exportBotConfig, parseBotConfigImport, vkFromKeyText } from "@prism/core";
+import { vkFromKeyText } from "@prism/core";
 import { machineRelayPath, nodeRelayPath } from "../../gateway/relay-path.js";
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import {
@@ -67,6 +67,7 @@ import { capabilityEffects, storedCapabilities, type StoredCapability } from "..
 import { commitConfig, configEffect, configRemoval, readConfigRow, type ConfigEffect } from "../../events/config-events.js";
 import {
   announceGroupSchema,
+  botChatRuleSchema,
   botReplyTemplatesSchema,
   botSceneButtonsSchema,
   capabilities,
@@ -84,7 +85,7 @@ import {
   type KeysConfig,
   type ResourceButton,
 } from "../../resources/capabilities/catalog.js";
-import { connectedBots, idleSchedule, notifyBotsChangedAfter, pagesChangedAfter, refreshShopHub } from "../../durable-objects/shop-hub-client.js";
+import { idleSchedule, notifyBotsChangedAfter, pagesChangedAfter, refreshShopHub } from "../../durable-objects/shop-hub-client.js";
 import { programGroupsExist } from "../../resources/identity-groups.js";
 import {
   getHaConnection,
@@ -107,17 +108,10 @@ import { DEFAULT_RESOURCE_GROUP_ID } from "../../resources/billing.js";
 import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
 import { assertBillablePlan } from "./merchant-resource-groups.js";
-import { botTokenRelease, botTokenRevocation } from "../../resources/bot.js";
-import {
-  QqBotApiError,
-  QqBotOpenApiClient,
-  loadQqOfficialBotByPublicId,
-  mergeQqKnownGroups,
-  readQqBotRuntimeStates,
-  syncQqBotPanelsForShop,
-  type QqBotWebhookStatus,
-  type QqObservedGroup,
-} from "../../resources/qq-bot/index.js";
+import { botTokenRelease } from "../../resources/bot.js";
+import { logger } from "../../log.js";
+
+const log = logger("merchant-resources");
 
 /** Restore pre-fork merchant machine discovery and audit-history contracts. */
 export const merchantResourceRouter = new Hono<AppBindings>();
@@ -195,7 +189,6 @@ async function presentResource(
   nodeBindings: ReadonlyMap<string, NodeResourceBinding[]>,
   locationOverride: ResourceLocationOverride,
   stock?: ShopStock,
-  qqRuntime?: { observedGroups?: readonly QqObservedGroup[]; webhookStatus?: QqBotWebhookStatus },
 ) {
   const hinata = hinataConfigOf(device);
   const io = device.capabilities.get("hinata_io");
@@ -205,18 +198,12 @@ async function presentResource(
   const keys = keysConfigOf(device);
   const coin = coinConfigOf(device);
   const coinBtn = coinKeyOf(device);
-  const botConfig = device.capabilities.get("bot")?.config as BotConfig | undefined;
   const host = hostConfigOf(device);
   const iot = iotConfigOf(device);
-  const [hinataNode, hostNode, iotNode, botToken] = await Promise.all([
+  const [hinataNode, hostNode, iotNode] = await Promise.all([
     embedded && hinata?.nodeId ? getNode(c.env.DB, device.shopId, hinata.nodeId).catch(() => null) : null,
     host?.nodeId ? getNode(c.env.DB, device.shopId, host.nodeId).catch(() => null) : null,
     iot?.nodeId ? getNode(c.env.DB, device.shopId, iot.nodeId).catch(() => null) : null,
-    botConfig?.tokenId
-      ? c.env.DB.prepare(
-          "SELECT last_used_at FROM api_tokens WHERE shop_id=? AND id=? AND role='integration' AND status='active'",
-        ).bind(device.shopId, botConfig.tokenId).first<{ last_used_at: string | null }>()
-      : null,
   ]);
   const wsUrl = nodeEndpointWsUrl(c);
   const iotPinBindings = iot?.nodeId
@@ -262,28 +249,13 @@ async function presentResource(
     iotVersion: null as string | null,
     iotModel: null as string | null,
     iotBindings: iotPinBindings,
-    // The token itself is only returned when it is issued.
-    bot: (() => {
-      if (!botConfig) return null;
-      const { tokenId: _token, ...settings } = botConfig;
-      if (settings.qqOfficial) {
-        return {
-          ...settings,
-          qqOfficial: {
-            ...settings.qqOfficial,
-            knownGroups: mergeQqKnownGroups(settings.qqOfficial.knownGroups, qqRuntime?.observedGroups),
-          },
-        };
-      }
-      return settings;
-    })(),
-    hasBotToken: !!botToken,
-    botLastUsedAt: botToken?.last_used_at ?? qqRuntime?.webhookStatus?.lastWebhookAt ?? null,
+    // Bots moved to standalone `shop_bots` (`/api/v1/merchant/bots`); keep null fields for schema compat.
+    bot: null,
+    hasBotToken: false,
+    botLastUsedAt: null as string | null,
     botOnline: null as boolean | null,
-    hasQqOfficialSecret: !!device.capabilities.get("bot")?.secretNames.has("qqOfficialSecret"),
-    qqOfficialWebhookUrl: botConfig?.qqOfficial
-      ? `${(c.env.APP_ORIGIN || new URL(c.req.url).origin).replace(/\/+$/, "")}/integration/qq-bot/${encodeURIComponent(device.publicId)}`
-      : null,
+    hasQqOfficialSecret: false,
+    qqOfficialWebhookUrl: null as string | null,
     // Coin is a capability of its own: picks a button in `keys` plus limits & optional GPIO feedback.
     coin: coin ?? null,
     coinKeyId: coin?.keyId ?? null,
@@ -401,24 +373,14 @@ async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<stri
 async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicId: string, canConfigure: boolean) {
   const shopId = devices[0]?.shopId;
   const doorDeviceIds = devices.filter((device) => device.capabilities.has("door")).map((device) => device.id);
-  const qqBotDeviceIds = devices
-    .filter((device) => Boolean((device.capabilities.get("bot")?.config as BotConfig | undefined)?.qqOfficial))
-    .map((device) => device.id);
-  const hasKoishiBot = devices.some(
-    (device) => device.capabilities.has("bot") && !(device.capabilities.get("bot")?.config as BotConfig | undefined)?.qqOfficial,
-  );
-  const [statuses, bindings, bots, io, nodeBindings, locationSettings, doorSummaries, stocks, qqRuntimeStates] = await Promise.all([
+  const [statuses, bindings, io, nodeBindings, locationSettings, doorSummaries, stocks] = await Promise.all([
     liveNodeStatuses(c, devices),
     billingBindings(c, devices),
-    shopId && hasKoishiBot ? connectedBots(c.env, shopId) : null,
     ioSummaries(c, devices),
     shopId ? bindingsByNode(c.env.DB, shopId) : new Map<string, NodeResourceBinding[]>(),
     shopId ? readShopLocationSettings(c.env.DB, shopId) : null,
     shopId && doorDeviceIds.length ? readDoorSummaries(c.env.DB, shopId, doorDeviceIds) : new Map(),
     shopId && devices.some((device) => device.capabilities.has("shop")) ? readShopStocks(c.env.DB, shopId) : new Map<string, ShopStock>(),
-    shopId && qqBotDeviceIds.length
-      ? readQqBotRuntimeStates(c.env.DB, shopId, qqBotDeviceIds)
-      : { groupsByBotId: new Map<string, QqObservedGroup[]>(), statusByBotId: new Map<string, QqBotWebhookStatus>() },
   ]);
   return Promise.all(devices.map(async (device) => {
     const locOverride = locationSettings
@@ -432,10 +394,6 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
       nodeBindings,
       locOverride,
       stocks.get(device.id),
-      {
-        observedGroups: qqRuntimeStates.groupsByBotId.get(device.id),
-        webhookStatus: qqRuntimeStates.statusByBotId.get(device.id),
-      },
     );
     const liveIo = statuses.hinata.get(device.id);
     const liveHost = statuses.host.get(device.id);
@@ -461,7 +419,7 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
       iotOnline: liveIot ? liveIot.online : null,
       iotVersion: liveIot?.version ?? null,
       iotModel: liveIot?.model ?? null,
-      botOnline: device.capabilities.has("bot") && bots !== null ? bots.includes(device.id) : null,
+      botOnline: null as boolean | null,
       io: io.get(device.id) ?? null,
     };
   }));
@@ -1146,9 +1104,11 @@ const machineInput = z.object({
   relayConnection: z.enum(["external", "embedded"]).optional(),
   rotateRelayToken: z.boolean().optional(),
   bot: z.object({
+    adapter: z.enum(["koishi", "qq_official"]).optional(),
     replyTemplates: botReplyTemplatesSchema.optional(),
     replyButtons: botSceneButtonsSchema.optional(),
     replyGroups: z.array(replyGroupSchema).max(10).optional(),
+    chatRules: z.array(botChatRuleSchema).max(50).optional(),
     commandAliases: botCommandAliasesSchema.optional(),
     playerCommands: z.enum(["all", "readonly"]).optional(),
     readOnlyNotice: z.string().max(200).optional(),
@@ -1691,72 +1651,20 @@ async function nextCapabilities(
 
 async function nextBot(
   c: C, shopId: string, machineId: string, stored: ReadonlyMap<CapabilityId, StoredCapability>,
-  next: Map<CapabilityId, StoredCapability>, body: MachineInput, name: string,
+  next: Map<CapabilityId, StoredCapability>, body: MachineInput, _name: string,
 ) {
   const before = stored.get("bot")?.config as BotConfig | undefined;
   const effects: Array<ConfigEffect | null> = [];
   const now = new Date().toISOString();
   if (body.bot === null) {
     next.delete("bot");
-    // Another resource may hold the same credential; unbinding this one must not cut it off.
     if (before?.tokenId) effects.push(await botTokenRelease(c.env.DB, shopId, before.tokenId, machineId, now));
     return { effects, token: null as string | null };
   }
-  if (body.bot === undefined && !body.rotateBotToken && body.qqOfficialSecret === undefined) {
-    return { effects, token: null as string | null };
+  if (body.bot !== undefined || body.rotateBotToken || body.qqOfficialSecret !== undefined) {
+    jsonError(400, "机器人已独立为「机器人」模块，请使用 /api/v1/merchant/bots 管理", "BOT_MOVED");
   }
-  if (!before && body.bot === undefined) return { effects, token: null as string | null };
-  if (body.bot?.doorResourceId) {
-    const door = await c.env.DB.prepare(
-      "SELECT 1 FROM device_capabilities WHERE shop_id=? AND device_id=? AND capability='door'",
-    ).bind(shopId, body.bot.doorResourceId).first();
-    if (!door) jsonError(400, "请选择有门锁能力的资源", "BOT_DOOR_INVALID");
-  }
-  const nextQqOfficial =
-    body.bot?.qqOfficial === undefined
-      ? before?.qqOfficial
-      : body.bot.qqOfficial === null
-        ? null
-        : {
-            ...body.bot.qqOfficial,
-            knownGroups: (body.bot.qqOfficial.knownGroups ?? before?.qqOfficial?.knownGroups ?? []).map((g) => ({
-              groupOpenId: g.groupOpenId,
-              ...(g.name?.trim() ? { name: g.name.trim() } : {}),
-              showAdminCommands: !!g.showAdminCommands,
-            })),
-          };
-  const isQqOfficial = Boolean(nextQqOfficial?.appId);
-
-  let tokenId = before?.tokenId;
-  let token: string | null = null;
-  if (isQqOfficial && !body.rotateBotToken) {
-    // Stateless QQ Official Bots authenticate via AppID/AppSecret and do not use an integration WebSocket token.
-    if (tokenId) {
-      effects.push(await botTokenRelease(c.env.DB, shopId, tokenId, machineId, now));
-      tokenId = undefined;
-    }
-  } else if (!tokenId || body.rotateBotToken) {
-    token = `prism_integration_${randomToken(32)}`;
-    if (tokenId) effects.push(await botTokenRevocation(c.env.DB, shopId, tokenId, now));
-    tokenId = crypto.randomUUID();
-    effects.push(configEffect("api_token", { id: tokenId }, name, null, {
-      label: name, role: "integration", token_prefix: "prism_integration", token_hash: await sha256Hex(token), status: "active",
-    }));
-  }
-  const config = capabilities.bot.config.parse({
-    ...before,
-    ...body.bot,
-    ...(nextQqOfficial !== undefined ? { qqOfficial: nextQqOfficial } : {}),
-    tokenId,
-  });
-  const secrets: Record<string, string> = { ...(stored.get("bot")?.secrets ?? {}) };
-  if (config.qqOfficial == null || body.qqOfficialSecret === null) {
-    delete secrets.qqOfficialSecret;
-  } else if (typeof body.qqOfficialSecret === "string") {
-    secrets.qqOfficialSecret = await encryptSecret(body.qqOfficialSecret, encryptionKey(c));
-  }
-  next.set("bot", { config, secrets, credentialHash: null });
-  return { effects, token };
+  return { effects, token: null as string | null };
 }
 
 async function nextBinding(c: C, shopId: string, machineId: string | null, body: MachineInput) {
@@ -1922,17 +1830,12 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
     }
   }
 
-  const botToken = await c.env.DB.prepare(
-    "SELECT json_extract(config_json,'$.tokenId') AS tokenId FROM device_capabilities WHERE shop_id=? AND device_id=? AND capability='bot'",
-  ).bind(machine.shop_id, id).first<{ tokenId: string | null }>();
-
   const existingLoc = await readShopLocationSettings(c.env.DB, machine.shop_id);
 
   await commitConfig({
     // The resource is gone with this, so the event names it rather than pointing at it.
     db: c.env.DB, env: c.env, shopId: machine.shop_id, editor: user, event: "resource.deleted", name: machine.name,
     effects: [
-      botToken?.tokenId ? await botTokenRelease(c.env.DB, machine.shop_id, botToken.tokenId, id, new Date().toISOString()) : null,
       ...await capabilityEffects(c.env.DB, { shopId: machine.shop_id, deviceId: id, resourceName: machine.name, next: new Map() }),
       await configRemoval(c.env.DB, machine.shop_id, "resource", { id }, machine.name),
       // Remove auto-owned 1:1 edge nodes belonging to this resource.
@@ -1959,129 +1862,4 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
   notifyBotsChangedAfter(c, machine.shop_id);
   afterHaChange(c, machine.shop_id);
   return c.json({ ok: true });
-});
-
-merchantResourceRouter.post("/machines/:id/qq-bot/sync-commands", async (c) => {
-  const user = requireUser(c);
-  const id = c.req.param("id");
-  const machine = await c.env.DB.prepare("SELECT shop_id, public_id FROM machines WHERE id=?")
-    .bind(id)
-    .first<{ shop_id: string; public_id: string }>();
-  if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
-  await assertResourceShop(c, user, machine.shop_id);
-  if (!(await canConfigureResource(c, user, machine.shop_id))) {
-    jsonError(403, "需要店铺管理员权限才能同步指令面板", "FORBIDDEN");
-  }
-  const loaded = await loadQqOfficialBotByPublicId(c.env.DB, machine.public_id, encryptionKey(c));
-  if (!loaded) jsonError(400, "请先保存 QQ 官方机器人的 AppID 和 AppSecret", "QQ_BOT_NOT_CONFIGURED");
-  const client = new QqBotOpenApiClient({
-    appId: loaded.qqOfficial.appId,
-    clientSecret: loaded.clientSecret,
-    sandbox: loaded.qqOfficial.sandbox,
-  });
-  try {
-    const origin = (c.env.APP_ORIGIN || new URL(c.req.url).origin).replace(/\/+$/, "");
-    const panels = await syncQqBotPanelsForShop(c.env, loaded, client, {
-      appOriginOverride: origin,
-    });
-    return c.json({ panels });
-  } catch (error) {
-    if (error instanceof QqBotApiError) {
-      jsonError(502, `同步 QQ 指令面板失败：${error.message}`, "QQ_BOT_API_ERROR");
-    }
-    throw error;
-  }
-});
-
-merchantResourceRouter.get("/machines/:id/bot-config/export", async (c) => {
-  const user = requireUser(c);
-  const id = c.req.param("id");
-  const machine = await c.env.DB.prepare(
-    "SELECT id,shop_id FROM machines WHERE id=?",
-  ).bind(id).first<{ id: string; shop_id: string }>();
-  if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
-  await assertResourceShop(c, user, machine.shop_id);
-  const stored = await storedCapabilities(c.env.DB, machine.shop_id, id);
-  const botCap = stored.get("bot");
-  if (!botCap) jsonError(404, "这个资源没有启用店铺 Bot 能力", "BOT_NOT_FOUND");
-  const config = botCap.config as BotConfig;
-  return c.json(exportBotConfig(config));
-});
-
-const MAX_BOT_CONFIG_IMPORT_BYTES = 2 * 1024 * 1024;
-
-merchantResourceRouter.post("/machines/:id/bot-config/import", async (c) => {
-  const user = requireUser(c);
-  const id = c.req.param("id");
-  const machine = await c.env.DB.prepare(
-    "SELECT id,shop_id,name FROM machines WHERE id=?",
-  ).bind(id).first<{ id: string; shop_id: string; name: string }>();
-  if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
-  const shopId = machine.shop_id;
-  await assertResourceShop(c, user, shopId);
-  if (!await canConfigureResource(c, user, shopId)) {
-    jsonError(403, "只读账号不能配置资源", "FORBIDDEN");
-  }
-  const stored = await storedCapabilities(c.env.DB, shopId, id);
-  const botCap = stored.get("bot");
-  if (!botCap) jsonError(404, "这个资源没有启用店铺 Bot 能力", "BOT_NOT_FOUND");
-  const contentLength = Number(c.req.header("content-length") ?? "");
-  if (Number.isFinite(contentLength) && contentLength > MAX_BOT_CONFIG_IMPORT_BYTES) {
-    jsonError(413, "配置文件过大（上限 2 MiB）", "BOT_CONFIG_IMPORT_TOO_LARGE");
-  }
-  const rawText = await c.req.text().catch(() => "");
-  if (new TextEncoder().encode(rawText).byteLength > MAX_BOT_CONFIG_IMPORT_BYTES) {
-    jsonError(413, "配置文件过大（上限 2 MiB）", "BOT_CONFIG_IMPORT_TOO_LARGE");
-  }
-  const before = botCap.config as BotConfig;
-  const doorRows = await c.env.DB.prepare(
-    "SELECT device_id FROM device_capabilities WHERE shop_id=? AND capability='door'",
-  ).bind(shopId).all<{ device_id: string }>();
-  const validDoorResourceIds = new Set(doorRows.results.map((row) => row.device_id));
-  const parsed = parseBotConfigImport(rawText, { validDoorResourceIds });
-  if (!parsed.ok) {
-    jsonError(422, parsed.error, "BOT_CONFIG_IMPORT_INVALID");
-  }
-  const warnings = [...parsed.warnings];
-  const { qqOfficial: importedQq, ...restSettings } = parsed.settings;
-  let nextQqOfficial = before.qqOfficial ?? null;
-  if (importedQq) {
-    if (before.qqOfficial?.appId) {
-      // Preserve existing QQ Official AppID and encrypted AppSecret (`botCap.secrets`).
-      nextQqOfficial = { ...importedQq, appId: before.qqOfficial.appId };
-    } else {
-      warnings.push({
-        code: "qq_official_skipped",
-        message: "当前 Bot 未配置 QQ 官方机器人 AppID，已跳过 QQ 官方机器人相关设置",
-      });
-    }
-  }
-  // Never modify or overwrite the Bot's credentials (`tokenId`, `qqOfficial.appId`, `botCap.secrets`).
-  const configParsed = capabilities.bot.config.safeParse({
-    ...restSettings,
-    ...(before.tokenId ? { tokenId: before.tokenId } : {}),
-    ...(nextQqOfficial ? { qqOfficial: nextQqOfficial } : {}),
-  });
-  if (!configParsed.success) {
-    jsonError(422, configParsed.error.issues[0]?.message ?? "Bot 配置无效", "BOT_CONFIG_IMPORT_INVALID");
-  }
-  const config = configParsed.data;
-  const next = new Map(stored);
-  next.set("bot", { config, secrets: botCap.secrets, credentialHash: botCap.credentialHash });
-  await commitConfig({
-    db: c.env.DB,
-    env: c.env,
-    shopId,
-    editor: user,
-    event: "resource.updated",
-    name: machine.name,
-    resourceId: id,
-    effects: await capabilityEffects(c.env.DB, { shopId, deviceId: id, resourceName: machine.name, next }),
-  });
-  notifyBotsChangedAfter(c, shopId);
-  const updated = await loadResource(c.env.DB, shopId, id);
-  if (!updated) jsonError(500, "资源保存失败", "DEVICE_SAVE_FAILED");
-  const publicShopId = await shopPublicId(c, shopId);
-  const [presented] = await presentWithStatus(c, [updated], publicShopId, true);
-  return c.json({ machine: presented, warnings });
 });

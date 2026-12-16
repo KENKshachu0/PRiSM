@@ -51,9 +51,12 @@ test("only `events/shop-repositories.ts` makes a shop's repositories, so no stor
     .flatMap((entry) => (entry.isDirectory() ? files(resolve(dir, entry.name)) : entry.name.endsWith(".ts") ? [resolve(dir, entry.name)] : []));
   const makers = files(src)
     .filter((file) => /\b(createD1Repositories|createSqlRepositories|createShopEventStore)\b/.test(readFileSync(file, "utf8")))
-    .map((file) => relative(src, file));
+    .map((file) => relative(src, file).replaceAll("\\", "/"));
   expect(makers).toEqual(["events/shop-repositories.ts"]);
   // The store that tells nobody is the dispatcher's own subscribers' to use, and nothing else's.
-  const unheard = files(src).filter((file) => readFileSync(file, "utf8").includes("eventStoreForSubscriber")).map((file) => relative(src, file)).sort();
+  const unheard = files(src)
+    .filter((file) => readFileSync(file, "utf8").includes("eventStoreForSubscriber"))
+    .map((file) => relative(src, file).replaceAll("\\", "/"))
+    .sort();
   expect(unheard).toEqual(["events/shop-repositories.ts", "events/subscribers.ts"]);
 });

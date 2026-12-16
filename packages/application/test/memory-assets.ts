@@ -16,7 +16,11 @@ export class MemoryAssetRepository implements AssetRepository, ShopEventStore {
   /** What the asset effects said had changed, in commit order. */
   ledgerEntries: AssetLedgerEntry[] = [];
   events: ShopEvent[] = [];
-  private readonly others: { claim?: (claim: PresentClaim) => Promise<void>; player?: (player: Player) => Promise<void> } = {};
+  private readonly others: {
+    claim?: (claim: PresentClaim) => Promise<void>;
+    player?: (player: Player) => Promise<void>;
+    playerDelete?: (playerId: string) => Promise<void>;
+  } = {};
 
   constructor(private readonly holdings: AssetHolding[] = []) {}
 
@@ -36,6 +40,7 @@ export class MemoryAssetRepository implements AssetRepository, ShopEventStore {
     for (const effect of effects) {
       if (effect.kind === "claim") await this.others.claim?.(effect.claim);
       if (effect.kind === "player") await this.others.player?.(effect.player);
+      if (effect.kind === "player_delete") await this.others.playerDelete?.(event.playerId!);
       if (effect.kind !== "asset") continue;
       const next = this.holdings
         .filter((holding) => !holding.id || !effect.holdings.deleteIds.includes(holding.id))

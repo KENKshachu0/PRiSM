@@ -80,14 +80,19 @@ export function getBotAdapterCapabilities(adapterId: BotAdapterId): BotAdapterCa
   return BOT_ADAPTER_CAPABILITIES[adapterId];
 }
 
-/** Determines the active adapter for a Bot config (QQ Official when configured, otherwise Koishi). */
-export function resolveBotAdapterId(config?: { qqOfficial?: { appId?: string | null } | null } | null): BotAdapterId {
+/** Determines the active adapter for a Bot config (explicit `adapter`, else QQ Official when configured, otherwise Koishi). */
+export function resolveBotAdapterId(
+  config?: { adapter?: BotAdapterId | null; qqOfficial?: { appId?: string | null } | null } | null,
+): BotAdapterId {
+  if (config?.adapter === "koishi" || config?.adapter === "qq_official") {
+    return config.adapter;
+  }
   return config?.qqOfficial ? "qq_official" : "koishi";
 }
 
-/** Whether a Bot config should use Markdown defaults (true when QQ Official with richMessages enabled). */
+/** Whether a Bot config should use Markdown defaults (true when QQ Official is active with richMessages enabled). */
 export function botUsesMarkdownDefaults(
-  config?: { qqOfficial?: { appId?: string | null; richMessages?: boolean } | null } | null,
+  config?: { adapter?: BotAdapterId | null; qqOfficial?: { appId?: string | null; richMessages?: boolean } | null } | null,
 ): boolean {
   const adapter = getBotAdapterCapabilities(resolveBotAdapterId(config));
   if (!adapter.supportsMarkdown) return false;
@@ -99,7 +104,7 @@ export function botUsesMarkdownDefaults(
  * When QQ Official has `richMessages === false`, Markdown defaults and interactive buttons are disabled.
  */
 export function getEffectiveBotAdapterCapabilities(
-  config?: { qqOfficial?: { appId?: string | null; richMessages?: boolean } | null } | null,
+  config?: { adapter?: BotAdapterId | null; qqOfficial?: { appId?: string | null; richMessages?: boolean } | null } | null,
 ): BotAdapterCapabilities {
   const adapter = getBotAdapterCapabilities(resolveBotAdapterId(config));
   if (adapter.id === "qq_official" && config?.qqOfficial?.richMessages === false) {

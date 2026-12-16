@@ -60,6 +60,8 @@ export const SHOP_FACTS = [
   "signup.granted",
   /** A player's standing at the shop changed: created, enabled or disabled, an identity bound or removed. */
   "player.changed",
+  /** An empty player profile was deleted from the shop. */
+  "player.deleted",
   /**
    * A player took or left a seat at a table: `resourceId` is the table, and
    * `payload.left` names the table they moved from. Their bills moved with it.

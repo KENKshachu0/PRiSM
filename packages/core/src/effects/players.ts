@@ -121,3 +121,29 @@ export const cashier_card = effect<"cashier_card">()({
   label: "前台档案卡",
   describe: (record) => ({ template: "用 {kind} 卡建立前台档案", params: { kind: record.cardKind } }),
 });
+
+export const player_delete = effect<"player_delete">()({
+  fields: {
+    displayName: { log: "show" },
+    identityCount: { log: "show" },
+  },
+  record: kept,
+  write: {
+    custom: "player_delete",
+    tables: [
+      "player_identities",
+      "player_cards",
+      "cashier_profiles",
+      "player_sessions",
+      "resource_occupancies",
+      "payment_proof_uploads",
+      "players",
+    ],
+  },
+}).saying({
+  label: "删除玩家",
+  describe: (record): { template: string; params: Record<string, string> } =>
+    record.displayName
+      ? { template: "删除玩家档案「{name}」", params: { name: record.displayName } }
+      : { template: "删除玩家档案", params: {} },
+});

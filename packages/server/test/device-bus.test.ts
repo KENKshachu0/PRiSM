@@ -338,4 +338,47 @@ describe("device bus: where events come from and who hears them", () => {
     expect(deviceEventType({ kind: "result", name: "aime.scan", capability: "hinata_io", payload: { outcome: "unknown" } }))
       .toBe("aime.scan.unanswered");
   });
+
+  it("carries declared non-sensitive request parameters onto result events without leaking transient inputs or sensitive results", async () => {
+    const climateDev = device({ climate: { secretNames: new Set(["binding"]) } });
+    const doorDev = device({ door: { config: { lockId: 1 } } });
+    const keyDev = ioDevice({ customKeys: [{ id: "service", name: "测试键", key: 112 }], coinKey: 0 }, ["url", "password"]);
+    const staff = { type: "staff" as const, staffId: "user:s1" };
+    let failClimate = false;
+    const { bus, events } = busWith({
+      runners: {
+        "climate.set_temperature": async () => failClimate ? { outcome: "failed", message: "HA 离线" } : { outcome: "ok" },
+        coin: async () => ({ outcome: "ok" }),
+        "key.press": async () => ({ outcome: "ok" }),
+        "door.passage_mode": async () => ({ outcome: "ok", result: { passageMode: { enabled: false, isAllDay: false, startMinutes: 540, endMinutes: 1320 } } }),
+        "door.manage": async () => ({ outcome: "ok", result: { secretLockToken: "top-secret-value" } }),
+      },
+    });
+
+    await bus.perform({ device: climateDev, action: "climate.set_temperature", actor: player, payload: { temperature: 23 } });
+    failClimate = true;
+    await bus.perform({ device: climateDev, action: "climate.set_temperature", actor: player, payload: { temperature: 25 } });
+    await bus.perform({ device: ioDevice(), action: "coin", actor: player, payload: { count: 2 } });
+    await bus.perform({ device: keyDev, action: "key.press", actor: staff, payload: { keyName: "测试键", key: 112 } });
+    await bus.perform({ device: doorDev, action: "door.passage_mode", actor: staff, payload: { enabled: false, isAllDay: false, startMinutes: 540, endMinutes: 1320 } });
+    const managed = await bus.perform({
+      device: doorDev,
+      action: "door.manage",
+      actor: staff,
+      payload: { command: "lock.rename", label: "修改云端门锁名称" },
+      transient: { parameters: { lockAlias: "secret-pin-123456" } },
+    });
+
+    const results = events.filter((e) => e.kind === "result");
+    expect(results[0]!.payload).toEqual({ temperature: 23, outcome: "ok" });
+    expect(results[1]!.payload).toEqual({ temperature: 25, outcome: "failed", message: "HA 离线" });
+    expect(results[2]!.payload).toEqual({ count: 2, outcome: "ok" });
+    expect(results[3]!.payload).toEqual({ keyName: "测试键", key: 112, outcome: "ok" });
+    expect(results[4]!.payload).toMatchObject({ enabled: false, isAllDay: false, startMinutes: 540, endMinutes: 1320, outcome: "ok" });
+    expect(results[5]!.payload).toEqual({ command: "lock.rename", label: "修改云端门锁名称", outcome: "ok" });
+    expect(managed.result).toEqual({ secretLockToken: "top-secret-value" });
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("top-secret-value");
+    expect(serialized).not.toContain("secret-pin-123456");
+  });
 });

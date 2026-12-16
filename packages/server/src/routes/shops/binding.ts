@@ -18,6 +18,8 @@ import type { PrismAppDependencies } from "../../bindings.js";
 import { recordChatNames } from "../../resources/player-names.js";
 import { accountPlayerId, profileAccountId, WEB_ACCOUNT_PROVIDER } from "../../resources/account-profiles.js";
 import { accountBindingProgress, shopBindingPolicy } from "../../resources/platform-identities.js";
+import { QQ_BOT_PROVIDER } from "../../resources/qq-bot/client.js";
+import { scheduleShopQqPanelSync } from "../../resources/qq-bot/panels.js";
 
 /** What binding needs of where it runs: a route's context, or the shop hub for a bot's command. */
 export type BindingRuntime = Pick<Context<AppBindings>, "env"> & { executionCtx: { waitUntil(promise: Promise<unknown>): void } };
@@ -45,6 +47,9 @@ export async function confirmPlatformBinding(
 ) {
   const body = await c.req.json();
   const player = await confirmBinding(c, shop, getShopDeps(c), body, channel);
+  if (player.provider === QQ_BOT_PROVIDER) {
+    scheduleShopQqPanelSync(c, shop.id, { scopes: ["c2c"] });
+  }
   return c.json({ playerId: player.id, provider: player.provider, subject: player.subject });
 }
 

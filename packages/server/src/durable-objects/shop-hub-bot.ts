@@ -55,6 +55,8 @@ export type BotCommandFrame = {
   from: ChatIdentity;
   target?: ChatIdentity;
   channel: string;
+  /** Optional platform-provided group/channel display name (e.g. OneBot group_name). */
+  channelName?: string;
   /** Optional platform server timestamp (Unix seconds or milliseconds) when the message was sent, for deterministic cross-bot deduplication. */
   sentAt?: number;
 };
@@ -156,6 +158,7 @@ function parseCommand(value: Record<string, unknown>): BotCommandFrame | null {
   if (!id || !name || !from || !channel) return null;
   const args = Array.isArray(value.args) ? value.args.slice(0, 16).map((arg) => String(arg ?? "").slice(0, 512)) : [];
   const target = value.target === undefined ? null : chatIdentity(value.target);
+  const channelName = text(value.channelName, 64);
   const sentAt =
     typeof value.sentAt === "number" && Number.isFinite(value.sentAt) && value.sentAt > 0
       ? Math.trunc(value.sentAt)
@@ -168,6 +171,7 @@ function parseCommand(value: Record<string, unknown>): BotCommandFrame | null {
     from,
     ...(target ? { target } : {}),
     channel,
+    ...(channelName ? { channelName } : {}),
     ...(sentAt !== undefined ? { sentAt } : {}),
   };
 }

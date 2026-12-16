@@ -58,7 +58,7 @@ describe("resource tile", () => {
   });
 
   it("lights a resource without power by its own link, and never a door", () => {
-    expect(tileView(resource({ bot: {} as Resource["bot"], botOnline: true }), null, undefined, undefined, false).lit).toBe(true);
+    expect(tileView(resource({ host: { nodeId: "l-1", defaultProgram: null, programs: [] }, hostOnline: true }), null, undefined, undefined, false).lit).toBe(true);
     expect(tileView(resource({ relayConnection: "embedded", relayOnline: true }), null, undefined, undefined, false).lit).toBe(true);
     expect(tileView(resource({ ttlockLockId: 7 }), null, undefined, undefined, false).lit).toBe(false);
   });

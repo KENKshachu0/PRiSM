@@ -1,4 +1,4 @@
-import type { Resource } from "../../api";
+import type { MerchantBot, Resource } from "../../api";
 import type { Settings } from "../BillingPages";
 import { hasResourceLink, resourceCapabilities, isUnconfigured } from "./resource-capabilities";
 
@@ -65,6 +65,7 @@ export type SetupSignals = {
   /** Whether any resource bills; see `shopBills`. */
   billing: boolean;
   machines: Resource[];
+  bots?: readonly MerchantBot[];
   groups?: readonly SetupResourceGroup[];
   ttLock: {
     clientId?: string;
@@ -146,22 +147,27 @@ export function setupStatus(signals: SetupSignals): SetupStatus {
     (machine) => isUnconfigured(machine) && !resourceBilled(machine, groups),
   ).length;
   const doorDevices = caps.filter((c) => c.door).length;
-  const activeBots = machines.filter(
-    (machine) =>
-      machine.enabled &&
-      machine.bot &&
-      (machine.hasBotToken || (!!machine.bot.qqOfficial && !!machine.hasQqOfficialSecret)),
+  const activeStandaloneBots = (signals.bots ?? []).filter(
+    (bot) =>
+      bot.enabled &&
+      (bot.adapter === "qq_official"
+        ? Boolean(bot.config.connection.qqOfficial?.appId && bot.hasQqOfficialSecret)
+        : bot.hasBotToken),
   );
-  const botConnected = activeBots.some(
-    (machine) =>
-      machine.botOnline === true ||
-      !!machine.botLastUsedAt ||
-      (!!machine.bot?.qqOfficial && !!machine.hasQqOfficialSecret),
+  const botIssued = activeStandaloneBots.length > 0;
+  const botConnected = activeStandaloneBots.some(
+    (bot) =>
+      bot.botOnline === true ||
+      Boolean(bot.botLastUsedAt) ||
+      (bot.adapter === "qq_official" && Boolean(bot.config.connection.qqOfficial?.appId && bot.hasQqOfficialSecret)),
   );
-  const botAnnounceGroups = activeBots.reduce(
-    (sum, machine) => sum + (machine.bot?.announceGroups?.length ?? 0),
-    0,
-  );
+  const botAnnounceGroups = activeStandaloneBots.reduce((sum, bot) => {
+    const enabledIds = new Set(bot.config.broadcasts.profiles.filter((p) => p.enabled).map((p) => p.id));
+    const channels = Object.values(bot.config.access.chats).filter((c) =>
+      (c.broadcastProfileIds ?? []).some((id) => enabledIds.has(id)),
+    ).length;
+    return sum + channels;
+  }, 0);
   const enabledShop = shopResources.filter((machine) => !!machine.enabled);
   const ioMissingToken = enabledShop.filter(
     (machine) =>
@@ -240,7 +246,7 @@ export function setupStatus(signals: SetupSignals): SetupStatus {
     doorDevices,
     identity,
     identityMatters,
-    botIssued: activeBots.length > 0,
+    botIssued,
     botConnected,
     botAnnounceGroups,
     ioMissingToken,

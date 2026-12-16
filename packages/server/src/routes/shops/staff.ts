@@ -24,6 +24,7 @@ import { commitConfig, configRemoval, readConfigRow, settingEffect, type ConfigE
 import { appSettingName } from "@prism/core";
 import { Hono } from "hono";
 import { z } from "zod";
+import { PLAYER_BILLING_LOCK_SCOPE, withOperationLease } from "@prism/application";
 import {
   addLocalDays,
   formatLocalDate,
@@ -70,7 +71,9 @@ import {
   toStaffReportsSummaryView,
   toStoppedSessionView,
 } from "./views.js";
-import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
+import { ACCOUNT_PROFILES_SQL, WEB_ACCOUNT_PROVIDER } from "../../resources/account-profiles.js";
+import { notifyBotsChangedAfter, notifyUserPages } from "../../durable-objects/shop-hub-client.js";
+import { QQ_BOT_PROVIDER, scheduleShopQqPanelSync } from "../../resources/qq-bot/index.js";
 
 export const staffRouter = new Hono<AppBindings>();
 
@@ -405,6 +408,44 @@ staffRouter.patch("/players/:playerId/status", async (c) => {
   return c.json({ player: toPlayerManagementView(player) });
 });
 
+// Delete Player
+staffRouter.delete("/players/:playerId", async (c) => {
+  const shop = getShop(c);
+  const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家的权限");
+  const body = z.object({ clearAssets: z.boolean().optional() }).parse(await c.req.json().catch(() => ({})));
+  if (body.clearAssets) {
+    await requireShopPermission(c, shop, "players.balance", "清空玩家余额与资产需要余额调整权限");
+  }
+  const deps = getShopDeps(c);
+  const playerId = c.req.param("playerId");
+  const deleted = await withOperationLease(
+    { repository: deps.repositories.operationLocks, scope: "platform.identities", resourceId: shop.id, now: () => new Date() },
+    () =>
+      withOperationLease(
+        { repository: deps.repositories.operationLocks, scope: PLAYER_BILLING_LOCK_SCOPE, resourceId: playerId, now: () => new Date() },
+        () =>
+          deps.staffPlayerCommands.deletePlayer({
+            staffId: staff.staffId,
+            playerId,
+            clearAssets: Boolean(body.clearAssets),
+          }),
+      ),
+  );
+  notifyBotsChangedAfter(c, shop.id);
+  if (deleted.deletedIdentities.some((i) => i.provider === QQ_BOT_PROVIDER)) {
+    scheduleShopQqPanelSync(c, shop.id, { scopes: ["c2c"] });
+  }
+  for (const identity of deleted.deletedIdentities) {
+    if (identity.provider !== WEB_ACCOUNT_PROVIDER) continue;
+    try {
+      notifyUserPages(c.env, shop.id, identity.subject, { type: "refresh", reason: "binding" }, c.executionCtx);
+    } catch {
+      // Local server and tests: no execution context to keep the call alive.
+    }
+  }
+  return c.json({ ok: true, deleted });
+});
+
 // Player Assets
 staffRouter.get("/players/:playerId/assets", async (c) => {
   const shop = getShop(c);
@@ -488,14 +529,21 @@ staffRouter.post("/players/:playerId/identities", async (c) => {
     provider: body.provider,
     subject: body.subject,
   });
+  if (identity.provider === QQ_BOT_PROVIDER) {
+    scheduleShopQqPanelSync(c, shop.id, { scopes: ["c2c"] });
+  }
   return c.json({ identity: toPlayerIdentityView(identity) }, 201);
 });
 
 // The UI sends the stored key verbatim, including legacy spelling and URL dot segments.
 staffRouter.delete("/players/:playerId/identities", async (c) => {
-  const staff = await requireShopPermission(c, getShop(c), "players.manage", "没有管理玩家身份的权限");
+  const shop = getShop(c);
+  const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家身份的权限");
   const key = z.object({ provider: z.string(), subject: z.string() }).parse(await c.req.json());
   await getShopDeps(c).staffPlayerCommands.deletePlayerIdentity({ ...key, staffId: staff.staffId, playerId: c.req.param("playerId"), exact: true });
+  if (key.provider.trim().toLowerCase() === QQ_BOT_PROVIDER) {
+    scheduleShopQqPanelSync(c, shop.id, { scopes: ["c2c"] });
+  }
   return c.json({ ok: true });
 });
 
@@ -504,12 +552,16 @@ staffRouter.delete("/players/:playerId/identities/:provider/:subject", async (c)
   const shop = getShop(c);
   const staff = await requireShopPermission(c, shop, "players.manage", "没有管理玩家身份的权限");
   const deps = getShopDeps(c);
+  const provider = c.req.param("provider");
   await deps.staffPlayerCommands.deletePlayerIdentity({
     staffId: staff.staffId,
     playerId: c.req.param("playerId"),
-    provider: c.req.param("provider"),
+    provider,
     subject: c.req.param("subject"),
   });
+  if (provider.trim().toLowerCase() === QQ_BOT_PROVIDER) {
+    scheduleShopQqPanelSync(c, shop.id, { scopes: ["c2c"] });
+  }
   return c.json({ ok: true });
 });
 

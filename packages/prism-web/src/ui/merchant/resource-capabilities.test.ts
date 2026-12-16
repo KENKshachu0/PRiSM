@@ -62,7 +62,6 @@ describe("device capability view", () => {
       iot: false,
       door: false,
       table: false,
-      bot: false,
       shop: false,
     });
     expect(
@@ -89,15 +88,12 @@ describe("device capability view", () => {
       iot: true,
       door: true,
       table: true,
-      bot: false,
       shop: false,
     });
   });
 
   it("enforces declarative capability conflicts, dependencies, and player-link rules", () => {
-    // Bot conflicts with everything; IoT conflicts with table/door/climate; table+climate is allowed.
-    expect(capabilityConflicts("bot", "power")).toBe(true);
-    expect(capabilityConflicts("bot", "iot")).toBe(true);
+    // IoT conflicts with table/door/climate; table+climate is allowed.
     expect(capabilityConflicts("iot", "table")).toBe(true);
     expect(capabilityConflicts("iot", "door")).toBe(true);
     expect(capabilityConflicts("iot", "climate")).toBe(true);
@@ -111,11 +107,10 @@ describe("device capability view", () => {
       machine({ hasKeys: true, coin: { keyId: "coin" } }),
     );
     expect(dependentCapabilities("keys", cabinetCaps)).toEqual(["coin"]);
-    expect(conflictingCapabilities("bot", cabinetCaps)).toEqual(["keys", "coin"]);
+    expect(conflictingCapabilities("table", { ...cabinetCaps, iot: true })).toEqual(["iot"]);
 
-    // Pure bot and pure IoT have no player link; plain QR and IoT+keys+coin do.
+    // Pure IoT has no player link; plain QR and IoT+keys+coin do.
     expect(hasResourceLink(resourceCapabilities(machine()))).toBe(true);
-    expect(hasResourceLink(resourceCapabilities(machine({ bot: { playerCommands: "all", readOnlyNotice: "", staffCommands: true, powerOffStaffOnly: false, doorResourceId: null, doorPasswordOnEntry: false, announceGroups: [], idleReminderMinutes: 5 } })))).toBe(false);
     expect(hasResourceLink(resourceCapabilities(machine({ iot: { nodeId: "iot_1", haWatch: true, ble: { enabled: true, beaconId: 1, txPower: -59, rssiThreshold: -75 } } })))).toBe(false);
     expect(hasResourceLink(resourceCapabilities(machine({
       iot: { nodeId: "iot_1", haWatch: true, ble: { enabled: true, beaconId: 1, txPower: -59, rssiThreshold: -75 } },

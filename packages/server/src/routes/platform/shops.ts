@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { allDayInUtc, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
+import { allDayInUtc, createDefaultBotConfigV2, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
 import { serializePricingProviderConfig } from "@prism/storage-sql";
 import type { AppBindings, AuthUser } from "../../bindings.js";
 import { commitConfig, configEffect, configUpsert, readConfigRow, settingEffect, type ConfigEffect } from "../../events/config-events.js";
@@ -353,21 +353,16 @@ shopsRouter.post("/", async (c) => {
   if (setup) {
     if (botToken) {
       const tokenId = crypto.randomUUID();
-      // The bot is a resource from the start, in the default group, so the shop
-      // sees it before it ever connects and its credential has one resource.
       const botId = crypto.randomUUID();
+      const initialConfig = JSON.stringify(createDefaultBotConfigV2("koishi"));
       statements.push(
         c.env.DB.prepare(
           "INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES (?,?,'Bot','integration','prism_integration',?,'active',?)",
         ).bind(shopId, tokenId, await sha256Hex(botToken), now),
         c.env.DB.prepare(
-          `INSERT INTO machines(id,public_id,shop_id,name,enabled,kind,aliases_json,hinata_url_encrypted)
-           VALUES (?,?,?,'Bot',1,'machine','[]','')`,
-        ).bind(botId, randomToken(12), shopId),
-        c.env.DB.prepare(
-          `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-           VALUES (?,?,'bot',?,'{}',?,?)`,
-        ).bind(shopId, botId, JSON.stringify({ tokenId }), now, now),
+          `INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+           VALUES (?,?,?,'Bot',1,'koishi',?,?,'{}',?,?)`,
+        ).bind(shopId, botId, randomToken(12), tokenId, initialConfig, now, now),
       );
     }
   }
@@ -571,6 +566,9 @@ shopsRouter.delete("/:id", async (c) => {
     c.env.DB.prepare(
       "DELETE FROM machine_tickets WHERE machine_id IN (SELECT id FROM machines WHERE shop_id=?)",
     ).bind(shopId),
+    c.env.DB.prepare("DELETE FROM shop_bot_state WHERE shop_id = ?").bind(shopId),
+    c.env.DB.prepare("DELETE FROM bot_webhook_dedup WHERE bot_id IN (SELECT id FROM shop_bots WHERE shop_id = ?)").bind(shopId),
+    c.env.DB.prepare("DELETE FROM shop_bots WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM machines WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM resource_groups WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM identity_groups WHERE shop_id = ?").bind(shopId),

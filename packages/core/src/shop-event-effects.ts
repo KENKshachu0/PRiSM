@@ -54,6 +54,8 @@ export type EventEffect =
   | { kind: "player"; player: Player }
   /** The player's profile or shop-level options changed. */
   | { kind: "player_update"; status?: PlayerStatus; reportExcluded?: boolean; privacyMode?: boolean }
+  /** The player's empty profile and its remaining shop-scoped bindings were deleted. */
+  | { kind: "player_delete"; displayName?: string; identityCount?: number }
   /** An external identity was bound to or removed from the player. */
   | { kind: "player_identity"; action: "bind"; provider: string; subject: string; createdAt?: Date; namesJson?: string; displayName?: string }
   | { kind: "player_identity"; action: "unbind"; provider: string; subject: string; createdAt?: Date }
