@@ -26,7 +26,7 @@ import {
   type QqPanelRecord,
   type QqPanelScope,
 } from "./client.js";
-import { isHttpsUrl } from "./render.js";
+import { isHttpsUrl, merchantPlayersListDeepLink, shopPlayerWebDeepLink } from "./render.js";
 import {
   listShopQqOfficialBots,
   readQqBotGroupsState,
@@ -36,7 +36,6 @@ import {
 const log = logger("qq-bot");
 
 export type QqPanelTier =
-  | "group_uninitialized"
   | "group_player"
   | "group_admin"
   | "group_disabled"
@@ -83,7 +82,6 @@ function customPanelSignatureKey(
 }
 
 export const PRISM_QQ_PANEL_REMARKS: Record<QqPanelTier, string> = {
-  group_uninitialized: "PRiSM 群聊指令（待初始化）",
   group_player: "PRiSM 群聊指令（玩家）",
   group_admin: "PRiSM 群聊指令（含管理）",
   group_disabled: "PRiSM 群聊停用面板",
@@ -111,7 +109,6 @@ const ADMIN_PANEL_PRIORITY_ORDER: readonly string[] = [
   "events",
   "shop.restock",
   "shop.stock",
-  "group.name",
   "login",
   "logout",
   "billing",
@@ -214,7 +211,7 @@ export function resolveQqGroupPanelRouting(
 
 export function buildPrismQqPanelItems(
   options: {
-    audience?: "group_init" | "unbound" | "c2c_player" | "player" | "admin" | "disabled";
+    audience?: "unbound" | "c2c_player" | "player" | "admin" | "disabled";
     includeBind?: boolean;
     playerCommands?: "all" | "readonly";
     disabledCommands?: ReadonlySet<BotCommandId>;
@@ -246,12 +243,10 @@ export function buildPrismQqPanelItems(
   let entries = [...BOT_COMMAND_CATALOG];
   if (audience === "disabled") {
     entries = entries.filter((entry) => entry.id === "list");
-  } else if (audience === "group_init") {
-    entries = entries.filter((entry) => entry.id === "group.name");
   } else if (audience === "unbound") {
     entries = entries.filter((entry) => {
       if (!C2C_UNBOUND_PANEL_COMMAND_IDS.has(entry.id)) return false;
-      if (accessMap) return accessMap[entry.id] !== "disabled";
+      if (accessMap) return accessMap[entry.id] === "all";
       return !disabledSet?.has(entry.id);
     });
   } else if (audience === "c2c_player") {
@@ -325,76 +320,141 @@ function chunkList<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-async function syncSpecificQqPanel(
+type DesiredSpecificPanelSpec = {
+  tier: QqPanelTier;
+  remark: string;
+  items: QqPanelItem[];
+  targetIds: readonly string[];
+};
+
+/**
+ * Sync all `specific` panels in a scope in two strict phases:
+ * 1) Delete obsolete/empty specific panels and run all `op: "del"` target removals.
+ * 2) Run panel updates, `op: "add"` target additions, and new panel creations.
+ * This prevents QQ OpenAPI conflicts when a target moves from one tier panel to another.
+ */
+async function syncSpecificQqPanelGroup(
   client: QqBotOpenApiClient,
   existingPanels: readonly QqPanelRecord[],
-  options: {
-    scope: "c2c" | "group";
-    tier: QqPanelTier;
-    remark: string;
-    items: QqPanelItem[];
-    targetIds: readonly string[];
-  },
-): Promise<QqPanelSyncEntry | null> {
-  const { scope, tier, remark, items } = options;
-  const desired = uniqueOpenIds(options.targetIds);
-  const existing = existingPanels.find(
-    (record) => record.target_type === "specific" && record.panel?.remark === remark,
-  );
-
-  if (desired.length === 0) {
-    if (existing?.panel_id) {
-      await client.deleteCommandPanel(existing.panel_id);
-      return { scope, targetType: "specific", tier, panelId: existing.panel_id, action: "deleted", targetCount: 0 };
-    }
-    return null;
-  }
-
+  scope: "c2c" | "group",
+  specs: readonly DesiredSpecificPanelSpec[],
+  options: { deleteCustomOrphans?: boolean } = {},
+): Promise<QqPanelSyncEntry[]> {
   const targetField = scope === "c2c" ? "user_openids" : "group_openids";
-  const panel: QqPanelConfig = { items, remark };
+  const results: QqPanelSyncEntry[] = [];
+  const desiredRemarkSet = new Set(specs.map((spec) => spec.remark));
 
-  if (existing?.panel_id) {
-    await client.updateCommandPanel(existing.panel_id, panel);
-    const detail = await client.getCommandPanel(existing.panel_id);
-    const current = uniqueOpenIds(scope === "c2c" ? detail.user_openids : detail.group_openids);
-    const currentSet = new Set(current);
-    const desiredSet = new Set(desired);
-    const toAdd = desired.filter((id) => !currentSet.has(id));
-    const toDel = current.filter((id) => !desiredSet.has(id));
-    for (const batch of chunkList(toAdd, QQ_PANEL_TARGET_BATCH_SIZE)) {
-      await client.updateCommandPanelTargets(existing.panel_id, { op: "add", [targetField]: batch });
+  if (options.deleteCustomOrphans) {
+    for (const record of existingPanels) {
+      if (record.target_type !== "specific" || !record.panel_id) continue;
+      const remark = record.panel?.remark;
+      if (!remark?.startsWith(PRISM_QQ_CUSTOM_GROUP_PANEL_PREFIX)) continue;
+      if (desiredRemarkSet.has(remark)) continue;
+      await client.deleteCommandPanel(record.panel_id);
+      results.push({
+        scope,
+        targetType: "specific",
+        tier: "group_player",
+        panelId: record.panel_id,
+        action: "deleted",
+        targetCount: 0,
+      });
     }
-    for (const batch of chunkList(toDel, QQ_PANEL_TARGET_BATCH_SIZE)) {
-      await client.updateCommandPanelTargets(existing.panel_id, { op: "del", [targetField]: batch });
-    }
-    return {
-      scope,
-      targetType: "specific",
-      tier,
-      panelId: existing.panel_id,
-      action: "updated",
-      targetCount: desired.length,
-    };
   }
 
-  const firstBatch = desired.slice(0, QQ_PANEL_TARGET_BATCH_SIZE);
-  const created = await client.createCommandPanel({
-    scope,
-    target_type: "specific",
-    [targetField]: firstBatch,
-    panel,
-  });
-  for (const batch of chunkList(desired.slice(QQ_PANEL_TARGET_BATCH_SIZE), QQ_PANEL_TARGET_BATCH_SIZE)) {
-    await client.updateCommandPanelTargets(created.panel_id, { op: "add", [targetField]: batch });
+  const pendingUpdates: Array<{
+    spec: DesiredSpecificPanelSpec;
+    panel: QqPanelConfig;
+    desiredCount: number;
+    existingPanelId?: string;
+    toAdd: string[];
+  }> = [];
+
+  for (const spec of specs) {
+    const desired = uniqueOpenIds(spec.targetIds);
+    const existing = existingPanels.find(
+      (record) => record.target_type === "specific" && record.panel?.remark === spec.remark,
+    );
+    if (desired.length === 0) {
+      if (existing?.panel_id) {
+        await client.deleteCommandPanel(existing.panel_id);
+        results.push({
+          scope,
+          targetType: "specific",
+          tier: spec.tier,
+          panelId: existing.panel_id,
+          action: "deleted",
+          targetCount: 0,
+        });
+      }
+      continue;
+    }
+
+    const panel: QqPanelConfig = { items: spec.items, remark: spec.remark };
+    if (existing?.panel_id) {
+      const detail = await client.getCommandPanel(existing.panel_id);
+      const current = uniqueOpenIds(scope === "c2c" ? detail.user_openids : detail.group_openids);
+      const currentSet = new Set(current);
+      const desiredSet = new Set(desired);
+      const toDel = current.filter((id) => !desiredSet.has(id));
+      const toAdd = desired.filter((id) => !currentSet.has(id));
+      for (const batch of chunkList(toDel, QQ_PANEL_TARGET_BATCH_SIZE)) {
+        await client.updateCommandPanelTargets(existing.panel_id, { op: "del", [targetField]: batch });
+      }
+      pendingUpdates.push({
+        spec,
+        panel,
+        desiredCount: desired.length,
+        existingPanelId: existing.panel_id,
+        toAdd,
+      });
+    } else {
+      pendingUpdates.push({
+        spec,
+        panel,
+        desiredCount: desired.length,
+        toAdd: desired,
+      });
+    }
   }
-  return {
-    scope,
-    targetType: "specific",
-    tier,
-    panelId: created.panel_id,
-    action: "created",
-    targetCount: desired.length,
-  };
+
+  for (const entry of pendingUpdates) {
+    if (entry.existingPanelId) {
+      await client.updateCommandPanel(entry.existingPanelId, entry.panel);
+      for (const batch of chunkList(entry.toAdd, QQ_PANEL_TARGET_BATCH_SIZE)) {
+        await client.updateCommandPanelTargets(entry.existingPanelId, { op: "add", [targetField]: batch });
+      }
+      results.push({
+        scope,
+        targetType: "specific",
+        tier: entry.spec.tier,
+        panelId: entry.existingPanelId,
+        action: "updated",
+        targetCount: entry.desiredCount,
+      });
+    } else {
+      const firstBatch = entry.toAdd.slice(0, QQ_PANEL_TARGET_BATCH_SIZE);
+      const created = await client.createCommandPanel({
+        scope,
+        target_type: "specific",
+        [targetField]: firstBatch,
+        panel: entry.panel,
+      });
+      for (const batch of chunkList(entry.toAdd.slice(QQ_PANEL_TARGET_BATCH_SIZE), QQ_PANEL_TARGET_BATCH_SIZE)) {
+        await client.updateCommandPanelTargets(created.panel_id, { op: "add", [targetField]: batch });
+      }
+      results.push({
+        scope,
+        targetType: "specific",
+        tier: entry.spec.tier,
+        panelId: created.panel_id,
+        action: "created",
+        targetCount: entry.desiredCount,
+      });
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -472,7 +532,7 @@ export async function syncQqBotCommandPanels(
             (record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_player ||
               record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_admin ||
               record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_disabled ||
-              record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_uninitialized ||
+              record.panel?.remark === "PRiSM 群聊指令（待初始化）" ||
               record.panel?.remark === PRISM_QQ_PANEL_REMARK),
         ) ?? existing.find((record) => record.target_type === "all");
 
@@ -536,61 +596,49 @@ export async function syncQqBotCommandPanels(
         (id) => !adminGroupSet.has(id) && !disabledGroupSet.has(id) && !customGroupSet.has(id),
       );
 
-      const playerGroupEntry = await syncSpecificQqPanel(client, existing, {
-        scope: "group",
-        tier: "group_player",
-        remark: PRISM_QQ_PANEL_REMARKS.group_player,
-        items: buildPrismQqPanelItems({
-          audience: "player",
-          includeBind: true,
-          playerCommands: options.playerCommands,
-          disabledCommands: options.defaultGroupDisabledCommands,
-          powerOffStaffOnly: options.powerOffStaffOnly,
-          commandAccess: options.defaultGroupCommandAccess,
-          commandAliases: options.commandAliases,
-          linkItem: shopLink,
-        }),
-        targetIds: effectiveDefaultRole === "player" ? [] : playerGroupIds,
-      });
-      if (playerGroupEntry) results.push(playerGroupEntry);
-
-      const adminGroupEntry = await syncSpecificQqPanel(client, existing, {
-        scope: "group",
-        tier: "group_admin",
-        remark: PRISM_QQ_PANEL_REMARKS.group_admin,
-        items: buildPrismQqPanelItems({
-          audience: "admin",
-          includeBind: true,
-          playerCommands: options.playerCommands,
-          disabledCommands: options.defaultGroupDisabledCommands,
-          powerOffStaffOnly: options.powerOffStaffOnly,
-          commandAccess: options.defaultGroupCommandAccess,
-          commandAliases: options.commandAliases,
-          linkItem: merchantLink,
-        }),
-        targetIds: effectiveDefaultRole === "admin" ? [] : adminGroupIds,
-      });
-      if (adminGroupEntry) results.push(adminGroupEntry);
-
-      const disabledGroupEntry = await syncSpecificQqPanel(client, existing, {
-        scope: "group",
-        tier: "group_disabled",
-        remark: PRISM_QQ_PANEL_REMARKS.group_disabled,
-        items: buildPrismQqPanelItems({
-          audience: "disabled",
-          commandAliases: options.commandAliases,
-          linkItem: shopLink,
-        }),
-        targetIds: effectiveDefaultRole === "disabled" ? [] : disabledGroupIds,
-      });
-      if (disabledGroupEntry) results.push(disabledGroupEntry);
-
-      const activeCustomRemarks = new Set<string>();
-      for (const spec of customPanelSpecs) {
-        activeCustomRemarks.add(spec.remark);
-        const customEntry = await syncSpecificQqPanel(client, existing, {
-          scope: "group",
-          tier: spec.role === "admin" ? "group_admin" : "group_player",
+      const groupSpecificSpecs: DesiredSpecificPanelSpec[] = [
+        {
+          tier: "group_player",
+          remark: PRISM_QQ_PANEL_REMARKS.group_player,
+          items: buildPrismQqPanelItems({
+            audience: "player",
+            includeBind: true,
+            playerCommands: options.playerCommands,
+            disabledCommands: options.defaultGroupDisabledCommands,
+            powerOffStaffOnly: options.powerOffStaffOnly,
+            commandAccess: options.defaultGroupCommandAccess,
+            commandAliases: options.commandAliases,
+            linkItem: shopLink,
+          }),
+          targetIds: effectiveDefaultRole === "player" ? [] : playerGroupIds,
+        },
+        {
+          tier: "group_admin",
+          remark: PRISM_QQ_PANEL_REMARKS.group_admin,
+          items: buildPrismQqPanelItems({
+            audience: "admin",
+            includeBind: true,
+            playerCommands: options.playerCommands,
+            disabledCommands: options.defaultGroupDisabledCommands,
+            powerOffStaffOnly: options.powerOffStaffOnly,
+            commandAccess: options.defaultGroupCommandAccess,
+            commandAliases: options.commandAliases,
+            linkItem: merchantLink,
+          }),
+          targetIds: effectiveDefaultRole === "admin" ? [] : adminGroupIds,
+        },
+        {
+          tier: "group_disabled",
+          remark: PRISM_QQ_PANEL_REMARKS.group_disabled,
+          items: buildPrismQqPanelItems({
+            audience: "disabled",
+            commandAliases: options.commandAliases,
+            linkItem: shopLink,
+          }),
+          targetIds: effectiveDefaultRole === "disabled" ? [] : disabledGroupIds,
+        },
+        ...customPanelSpecs.map((spec) => ({
+          tier: (spec.role === "admin" ? "group_admin" : "group_player") as QqPanelTier,
           remark: spec.remark,
           items: buildPrismQqPanelItems({
             audience: spec.role,
@@ -603,32 +651,23 @@ export async function syncQqBotCommandPanels(
             linkItem: spec.role === "admin" ? merchantLink : shopLink,
           }),
           targetIds: spec.groupOpenIds,
-        });
-        if (customEntry) results.push(customEntry);
-      }
-
-      for (const record of existing) {
-        if (record.target_type !== "specific" || !record.panel_id) continue;
-        const remark = record.panel?.remark;
-        if (!remark?.startsWith(PRISM_QQ_CUSTOM_GROUP_PANEL_PREFIX)) continue;
-        if (activeCustomRemarks.has(remark)) continue;
-        await client.deleteCommandPanel(record.panel_id);
-        results.push({
-          scope: "group",
-          targetType: "specific",
-          tier: "group_player",
-          panelId: record.panel_id,
-          action: "deleted",
-          targetCount: 0,
-        });
-      }
+        })),
+      ];
+      results.push(
+        ...(await syncSpecificQqPanelGroup(client, existing, "group", groupSpecificSpecs, {
+          deleteCustomOrphans: true,
+        })),
+      );
       continue;
     }
 
     if (scope === "c2c") {
+      const requestedDefaultRole: BotReplyGroupRole = options.defaultGroupRole ?? "player";
+      const effectiveDefaultRole: BotReplyGroupRole =
+        requestedDefaultRole === "admin" && !staffEnabled ? "player" : requestedDefaultRole;
       const unboundPanel: QqPanelConfig = {
         items: buildPrismQqPanelItems({
-          audience: "unbound",
+          audience: effectiveDefaultRole === "disabled" ? "disabled" : "unbound",
           includeBind: false,
           playerCommands: options.playerCommands,
           disabledCommands: options.defaultGroupDisabledCommands,
@@ -674,40 +713,40 @@ export async function syncQqBotCommandPanels(
         : [...(options.c2cPlayerOpenIds ?? []), ...(options.c2cStaffOpenIds ?? [])];
       const playerIds = uniqueOpenIds(rawPlayerIds).filter((id) => !staffSet.has(id));
 
-      const c2cPlayerEntry = await syncSpecificQqPanel(client, existing, {
-        scope: "c2c",
-        tier: "c2c_player",
-        remark: PRISM_QQ_PANEL_REMARKS.c2c_player,
-        items: buildPrismQqPanelItems({
-          audience: "c2c_player",
-          includeBind: false,
-          playerCommands: options.playerCommands,
-          disabledCommands: options.defaultGroupDisabledCommands,
-          powerOffStaffOnly: options.powerOffStaffOnly,
-          commandAccess: options.defaultGroupCommandAccess,
-          commandAliases: options.commandAliases,
-          linkItem: shopLink,
-        }),
-        targetIds: playerIds,
-      });
-      if (c2cPlayerEntry) results.push(c2cPlayerEntry);
-
-      const c2cStaffEntry = await syncSpecificQqPanel(client, existing, {
-        scope: "c2c",
-        tier: "c2c_staff",
-        remark: PRISM_QQ_PANEL_REMARKS.c2c_staff,
-        items: buildPrismQqPanelItems({
-          audience: "admin",
-          includeBind: false,
-          playerCommands: options.playerCommands,
-          powerOffStaffOnly: options.powerOffStaffOnly,
-          commandAccess: options.defaultGroupCommandAccess,
-          commandAliases: options.commandAliases,
-          linkItem: merchantLink,
-        }),
-        targetIds: staffIds,
-      });
-      if (c2cStaffEntry) results.push(c2cStaffEntry);
+      results.push(
+        ...(await syncSpecificQqPanelGroup(client, existing, "c2c", [
+          {
+            tier: "c2c_player",
+            remark: PRISM_QQ_PANEL_REMARKS.c2c_player,
+            items: buildPrismQqPanelItems({
+              audience: "c2c_player",
+              includeBind: false,
+              playerCommands: options.playerCommands,
+              disabledCommands: options.defaultGroupDisabledCommands,
+              powerOffStaffOnly: options.powerOffStaffOnly,
+              commandAccess: options.defaultGroupCommandAccess,
+              commandAliases: options.commandAliases,
+              linkItem: shopLink,
+            }),
+            targetIds: playerIds,
+          },
+          {
+            tier: "c2c_staff",
+            remark: PRISM_QQ_PANEL_REMARKS.c2c_staff,
+            items: buildPrismQqPanelItems({
+              audience: "admin",
+              includeBind: false,
+              playerCommands: options.playerCommands,
+              disabledCommands: options.defaultGroupDisabledCommands,
+              powerOffStaffOnly: options.powerOffStaffOnly,
+              commandAccess: options.defaultGroupCommandAccess,
+              commandAliases: options.commandAliases,
+              linkItem: merchantLink,
+            }),
+            targetIds: staffIds,
+          },
+        ])),
+      );
       continue;
     }
 
@@ -748,7 +787,7 @@ export async function syncQqBotCommandPanels(
 
 /**
  * Resolve all current shop targets (named player/admin groups, bound C2C players/staff, web links)
- * from D1 + `device_state` and sync the requested QQ `/v2/panels` scopes.
+ * from D1 + `shop_bot_state` and sync the requested QQ `/v2/panels` scopes.
  */
 export async function syncQqBotPanelsForShop(
   env: Env,
@@ -782,13 +821,20 @@ export async function syncQqBotPanelsForShop(
       : Promise.resolve(null),
   ]);
 
-  const c2cStaffOpenIds = view
+  const rawStaffOpenIds = view
     ? view.staff.filter((s) => s.provider === QQ_BOT_PROVIDER).map((s) => s.subject)
     : [];
-  const staffSet = new Set(c2cStaffOpenIds);
+  const staffSet = new Set(rawStaffOpenIds);
+  const c2cStaffOpenIds = rawStaffOpenIds.filter(
+    (subject) => resolveBotV2ChatPolicy(loaded.bot.config, `${QQ_BOT_PROVIDER}:private:${subject}`, QQ_BOT_PROVIDER).role !== "disabled",
+  );
   const c2cPlayerOpenIds = boundPlayers.results
     .map((row) => row.subject)
-    .filter((subject) => !staffSet.has(subject));
+    .filter(
+      (subject) =>
+        !staffSet.has(subject) &&
+        resolveBotV2ChatPolicy(loaded.bot.config, `${QQ_BOT_PROVIDER}:private:${subject}`, QQ_BOT_PROVIDER).role !== "disabled",
+    );
 
   const directoryQqIds = (chatDirectory?.chats ?? [])
     .filter((chat) => chat.provider === QQ_BOT_PROVIDER && chat.kind === "group")
@@ -799,13 +845,9 @@ export async function syncQqBotPanelsForShop(
   ]);
   const routing = resolveQqGroupPanelRouting(loaded.bot.config, allQqGroupOpenIds);
 
-  const origin = (options.appOriginOverride ?? env.APP_ORIGIN ?? "").trim().replace(/\/+$/, "");
-  const shopWebUrl = shopRow?.public_id && isHttpsUrl(origin)
-    ? `${origin}/t/${encodeURIComponent(shopRow.public_id)}`
-    : null;
-  const merchantWebUrl = shopRow?.public_id && isHttpsUrl(origin)
-    ? `${origin}/merchant/${encodeURIComponent(shopRow.public_id)}/players`
-    : null;
+  const origin = options.appOriginOverride ?? env.APP_ORIGIN;
+  const shopWebUrl = shopRow?.public_id ? shopPlayerWebDeepLink(origin, shopRow.public_id) : null;
+  const merchantWebUrl = shopRow?.public_id ? merchantPlayersListDeepLink(origin, shopRow.public_id) : null;
 
   const defaultPolicy = resolveBotV2ChatPolicy(loaded.bot.config, undefined);
   const defaultPlayerCommands = defaultPolicy.playerCommands;

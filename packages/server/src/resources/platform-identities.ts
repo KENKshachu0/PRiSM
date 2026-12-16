@@ -155,36 +155,6 @@ export async function accountBindingProgress(
   };
 }
 
-function addDestinationProvider(target: unknown, add: (provider: string) => void): void {
-  if (typeof target !== "string") return;
-  const trimmed = target.trim();
-  const sep = trimmed.indexOf(":");
-  if (sep <= 0) return;
-  const prefix = trimmed.slice(0, sep).trim().toLowerCase();
-  if (prefix === "private") return;
-  add(prefix);
-}
-
-function collectDestinationProviders(groups: unknown, add: (provider: string) => void): void {
-  if (!Array.isArray(groups)) return;
-  for (const group of groups) {
-    if (!group || typeof group !== "object" || Array.isArray(group)) continue;
-    const to = (group as { to?: unknown }).to;
-    if (!Array.isArray(to)) continue;
-    for (const target of to) {
-      addDestinationProvider(target, add);
-    }
-  }
-}
-
-function collectChatRuleProviders(rules: unknown, add: (provider: string) => void): void {
-  if (!Array.isArray(rules)) return;
-  for (const rule of rules) {
-    if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue;
-    addDestinationProvider((rule as { channel?: unknown }).channel, add);
-  }
-}
-
 const PREFERRED_PROVIDER_ORDER = new Map<string, number>([
   ["qqbot", 0],
   ["onebot", 1],

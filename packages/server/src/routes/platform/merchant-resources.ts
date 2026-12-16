@@ -85,7 +85,7 @@ import {
   type KeysConfig,
   type ResourceButton,
 } from "../../resources/capabilities/catalog.js";
-import { connectedBots, idleSchedule, notifyBotsChangedAfter, pagesChangedAfter, refreshShopHub } from "../../durable-objects/shop-hub-client.js";
+import { idleSchedule, notifyBotsChangedAfter, pagesChangedAfter, refreshShopHub } from "../../durable-objects/shop-hub-client.js";
 import { programGroupsExist } from "../../resources/identity-groups.js";
 import {
   getHaConnection,
@@ -109,11 +109,6 @@ import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
 import { assertBillablePlan } from "./merchant-resource-groups.js";
 import { botTokenRelease } from "../../resources/bot.js";
-import {
-  readQqBotRuntimeStates,
-  type QqBotWebhookStatus,
-  type QqObservedGroup,
-} from "../../resources/qq-bot/index.js";
 import { logger } from "../../log.js";
 
 const log = logger("merchant-resources");
@@ -194,7 +189,6 @@ async function presentResource(
   nodeBindings: ReadonlyMap<string, NodeResourceBinding[]>,
   locationOverride: ResourceLocationOverride,
   stock?: ShopStock,
-  qqRuntime?: { observedGroups?: readonly QqObservedGroup[]; webhookStatus?: QqBotWebhookStatus },
 ) {
   const hinata = hinataConfigOf(device);
   const io = device.capabilities.get("hinata_io");
@@ -204,18 +198,12 @@ async function presentResource(
   const keys = keysConfigOf(device);
   const coin = coinConfigOf(device);
   const coinBtn = coinKeyOf(device);
-  const botConfig = device.capabilities.get("bot")?.config as BotConfig | undefined;
   const host = hostConfigOf(device);
   const iot = iotConfigOf(device);
-  const [hinataNode, hostNode, iotNode, botToken] = await Promise.all([
+  const [hinataNode, hostNode, iotNode] = await Promise.all([
     embedded && hinata?.nodeId ? getNode(c.env.DB, device.shopId, hinata.nodeId).catch(() => null) : null,
     host?.nodeId ? getNode(c.env.DB, device.shopId, host.nodeId).catch(() => null) : null,
     iot?.nodeId ? getNode(c.env.DB, device.shopId, iot.nodeId).catch(() => null) : null,
-    botConfig?.tokenId
-      ? c.env.DB.prepare(
-          "SELECT last_used_at FROM api_tokens WHERE shop_id=? AND id=? AND role='integration' AND status='active'",
-        ).bind(device.shopId, botConfig.tokenId).first<{ last_used_at: string | null }>()
-      : null,
   ]);
   const wsUrl = nodeEndpointWsUrl(c);
   const iotPinBindings = iot?.nodeId
@@ -1842,17 +1830,12 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
     }
   }
 
-  const botToken = await c.env.DB.prepare(
-    "SELECT json_extract(config_json,'$.tokenId') AS tokenId FROM device_capabilities WHERE shop_id=? AND device_id=? AND capability='bot'",
-  ).bind(machine.shop_id, id).first<{ tokenId: string | null }>();
-
   const existingLoc = await readShopLocationSettings(c.env.DB, machine.shop_id);
 
   await commitConfig({
     // The resource is gone with this, so the event names it rather than pointing at it.
     db: c.env.DB, env: c.env, shopId: machine.shop_id, editor: user, event: "resource.deleted", name: machine.name,
     effects: [
-      botToken?.tokenId ? await botTokenRelease(c.env.DB, machine.shop_id, botToken.tokenId, id, new Date().toISOString()) : null,
       ...await capabilityEffects(c.env.DB, { shopId: machine.shop_id, deviceId: id, resourceName: machine.name, next: new Map() }),
       await configRemoval(c.env.DB, machine.shop_id, "resource", { id }, machine.name),
       // Remove auto-owned 1:1 edge nodes belonging to this resource.

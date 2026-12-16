@@ -12,14 +12,12 @@ import {
   renderBotReplyTemplate,
   formatOffsetTimestamp,
   normalizeBotReplyChannel,
-  resolveBotReplyTarget,
   type BotMessage,
   type BotMessagePlayer,
   type BotReplyGroup,
-  type ResolvedBotReplyTarget,
 } from "@prism/core";
 
-export { normalizeBotReplyChannel, resolveBotReplyTarget, type BotReplyGroup, type ResolvedBotReplyTarget };
+export { normalizeBotReplyChannel, type BotReplyGroup };
 
 type R = Record<string, any>;
 
@@ -458,12 +456,7 @@ export function staffPlayerOverviewMarkdown(options: {
 }): BotMessage {
   const { currency, timeZone, who, walletRows, lastSession, itemCount } = options;
   const time = clock(timeZone);
-  const sum = (test: (code: string) => boolean) =>
-    walletRows.filter((row) => test(String(row.assetCode ?? row.type ?? "").toLowerCase())).reduce((total, row) => total + toNumber(row.quantity), 0);
-  const paid = Math.round(sum((code) => code.includes("paid")) * 100) / 100;
-  const free = Math.round(sum((code) => code.includes("free")) * 100) / 100;
-  const other = Math.round(sum((code) => !code.includes("paid") && !code.includes("free")) * 100) / 100;
-  const total = Math.round((paid + free + other) * 100) / 100;
+  const { paid, free, other, total } = summarizeWalletRows(walletRows);
 
   const playerParts: Array<string | BotMessagePlayer> = who.player ? ["\n玩家：", who.player] : [];
   const details: string[] = [

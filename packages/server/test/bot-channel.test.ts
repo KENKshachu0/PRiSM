@@ -126,4 +126,41 @@ describe("unified bot channel (dispatchBotCommand)", () => {
     expect(delivered).toHaveLength(1);
     sqlite.close();
   });
+
+  it("masks secret arguments when /bind or /redeem is invoked via a custom alias", async () => {
+    const { sqlite, env, bot } = createTestShop();
+    const aliasedBot: BotResource = {
+      ...bot,
+      config: {
+        ...bot.config,
+        commands: {
+          ...bot.config.commands,
+          aliases: {
+            bind: { label: "绑定", aliases: [] },
+            redeem: { label: "核销", aliases: [] },
+          },
+        },
+      },
+    };
+    await dispatchBotCommand(
+      { env, shopId: SHOP, bot: aliasedBot },
+      {
+        command: "核销",
+        args: ["GIFT_SECRET_XYZ"],
+        from: { provider: "telegram", subject: "tg_42", nickname: "Alice" },
+        channel: "telegram:-100123456",
+      },
+      { deliver: () => {} },
+    );
+
+    const audit = sqlite
+      .query("SELECT payload_json FROM shop_events WHERE shop_id = ? AND name = 'bot.command' ORDER BY rowid DESC LIMIT 1")
+      .get(SHOP) as { payload_json: string } | null;
+    expect(audit).not.toBeNull();
+    expect(JSON.parse(audit!.payload_json)).toMatchObject({
+      command: "核销",
+      args: ["***"],
+    });
+    sqlite.close();
+  });
 });

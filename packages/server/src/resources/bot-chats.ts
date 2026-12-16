@@ -207,59 +207,29 @@ export async function recordObservedBotChat(
   }
 }
 
-/** Update or insert a single chat remark in shop-wide `bot.chats` via audited `commitConfig`. */
-export async function upsertShopBotChatRemark(input: {
-  db: D1DatabaseLike;
-  env: Env;
-  shopId: string;
-  editor: ConfigEditor | { staffId: string };
-  channel: string;
-  name: string;
-}): Promise<ShopBotChatsSettings> {
-  const parsed = parseBotChatChannel(input.channel);
-  if (!parsed) {
-    throw new Error(`Invalid chat channel: ${input.channel}`);
-  }
-  const cleanName = input.name.trim().slice(0, 64);
-  const current = await readShopBotChatsConfig(input.db, input.shopId);
-  const nextChats: ShopBotChatConfig[] = [];
-  let updated = false;
-  for (const item of current.chats) {
-    if (item.channel === parsed.channel) {
-      updated = true;
-      nextChats.push({
-        channel: parsed.channel,
-        ...(cleanName ? { name: cleanName } : {}),
-      });
-    } else {
-      nextChats.push(item);
-    }
-  }
-  if (!updated) {
-    nextChats.push({
+/** Remove an observed group channel from a Bot (`shop_bot_state` `observed_chats`), e.g. on `GROUP_DEL_ROBOT`. */
+export async function removeObservedBotChat(
+  db: D1DatabaseLike,
+  shopId: string,
+  botId: string,
+  channel: string,
+): Promise<void> {
+  const parsed = parseBotChatChannel(channel);
+  if (!parsed) return;
+  try {
+    const raw = await readShopBotState(db, shopId, botId, "observed_chats");
+    const current = parseObservedList(raw);
+    const next = current.filter((entry) => entry.channel !== parsed.channel);
+    if (next.length === current.length) return;
+    await writeShopBotState(db, shopId, botId, "observed_chats", next);
+  } catch (err) {
+    log.warn("removeObservedBotChat failed", {
+      shopId,
+      botId,
       channel: parsed.channel,
-      ...(cleanName ? { name: cleanName } : {}),
+      error: err instanceof Error ? err.message : String(err),
     });
   }
-  const next = normalizeShopBotChatsSettings({ chats: nextChats });
-  await commitConfig({
-    db: input.db,
-    env: input.env,
-    shopId: input.shopId,
-    editor: input.editor,
-    event: "bot.chats.changed",
-    name: appSettingName(SHOP_BOT_CHATS_KEY),
-    effects: [
-      await settingEffect(
-        input.db,
-        input.shopId,
-        SHOP_BOT_CHATS_KEY,
-        next,
-        normalizeShopBotChatsSettings(null),
-      ),
-    ],
-  });
-  return next;
 }
 
 /** Persist full `bot.chats` remarks via audited `commitConfig` and return the updated directory. */

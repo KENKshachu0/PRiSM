@@ -1,8 +1,7 @@
 /**
- * QQ Official Bot command parsing, execution, rich reply delivery, and `/group.name` config update.
+ * QQ Official Bot command parsing, execution, and rich reply delivery.
  */
 import {
-  botCommandDisplayLabel,
   resolveBotCommand,
   resolveBotV2ChatPolicy,
   type BotCommandAliasMap,
@@ -14,10 +13,9 @@ import type { Env, TenantShop } from "../../bindings.js";
 import type { ChatIdentity } from "../../durable-objects/shop-hub-bot.js";
 import { logger } from "../../log.js";
 import { dispatchBotCommand } from "../bot-channel.js";
-import { listShopBotChats, upsertShopBotChatRemark } from "../bot-chats.js";
+import { listShopBotChats } from "../bot-chats.js";
 import {
   botCommands,
-  botStaffId,
   type BotCommandOutcome,
   type StaffPlayerRef,
 } from "../bot-commands.js";
@@ -25,6 +23,7 @@ import {
   QQ_BOT_PROVIDER,
   QqBotOpenApiClient,
   parseQqDestination,
+  sendQqBotMediaImages,
   type QqRichMessageInput,
   type QqSendMessageInput,
 } from "./client.js";
@@ -149,95 +148,6 @@ export function parseQqCommandText(
   return { name: commandName, args, ...(target ? { target } : {}) };
 }
 
-async function handleGroupNameCommand(input: {
-  env: Env;
-  loaded: LoadedQqOfficialBot;
-  client: QqBotOpenApiClient;
-  shop: TenantShop;
-  from: ChatIdentity;
-  parsed: ParsedQqCommand;
-  isPrivate: boolean;
-  isStaffUser: boolean;
-  staffCommandsEnabled: boolean;
-  groupOpenId: string;
-  groupName?: string;
-  fetchedName?: string;
-  defer: (promise: Promise<unknown>) => void;
-}): Promise<{ says: QqSayItem[]; outcome: BotCommandOutcome }> {
-  const { env, loaded, client, shop, from, parsed, isPrivate, isStaffUser, staffCommandsEnabled, groupOpenId, groupName, fetchedName, defer } = input;
-  if (!staffCommandsEnabled) return { says: [{ message: [{ text: "员工命令未启用" }] }], outcome: { status: "refused", code: "BOT_STAFF_COMMANDS_OFF" } };
-  if (!isStaffUser) return { says: [{ message: [{ text: "权限不足" }] }], outcome: { status: "refused", code: "FORBIDDEN" } };
-  if (isPrivate || !groupOpenId) return { says: [{ message: [{ text: "该命令仅支持在 QQ 群内使用。" }] }], outcome: { status: "refused", code: "QQ_GROUP_ONLY" } };
-
-  if (fetchedName) {
-    return {
-      says: [{ message: [{ text: `当前群已自动获取群名「${fetchedName}」，无需手动设置备注。\n群地址：qqbot:${groupOpenId}` }] }],
-      outcome: { status: "answered" },
-    };
-  }
-
-  const nextName = parsed.args.join(" ").trim().slice(0, 64);
-  if (!nextName) {
-    const currentName = groupName || "未设置";
-    return {
-      says: [{ message: [{ text: `当前群备注：${currentName}\n群地址：qqbot:${groupOpenId}\n发送 /${botCommandDisplayLabel("group.name", loaded.bot.config.commands.aliases)} <群备注名> 即可修改。` }] }],
-      outcome: { status: "answered" },
-    };
-  }
-
-  const staffId = (await botStaffId({ env, shop, from })) ?? `bot:${loaded.bot.id}`;
-  await upsertShopBotChatRemark({
-    db: env.DB,
-    env,
-    shopId: loaded.shopId,
-    editor: { staffId },
-    channel: `${QQ_BOT_PROVIDER}:${groupOpenId}`,
-    name: nextName,
-  });
-  defer(
-    syncQqBotPanelsForShop(env, loaded, client, { scopes: ["group"] }).catch((error) =>
-      log.warn("failed to auto-sync group panels after /group.name", { event: "qq_bot_group_panel_autosync_failed", groupOpenId, error }),
-    ),
-  );
-  return {
-    says: [{ message: [{ text: `已将当前群备注设为「${nextName}」，并已自动刷新本群的指令面板。` }] }],
-    outcome: { status: "answered" },
-  };
-}
-
-async function sendQqBotImages(
-  client: QqBotOpenApiClient,
-  target: { isPrivate: boolean; userOpenId: string; groupOpenId: string; to?: string },
-  images: Array<{ url?: string; fileData?: string }>,
-  passive: { msgId?: string; eventId?: string; nextSeq: () => number },
-): Promise<void> {
-  for (const img of images) {
-    try {
-      const dest = target.to ? parseQqDestination(target.to) : null;
-      const isPrivateDest = dest ? dest.kind === "private" : target.isPrivate;
-      const openId = dest ? dest.openId : (isPrivateDest ? target.userOpenId : target.groupOpenId);
-      if (!openId) continue;
-      const uploadInput = { fileType: 1 as const, url: img.url, fileData: img.fileData, srvSendMsg: false };
-      const uploaded = isPrivateDest
-        ? await client.uploadPrivateFile(openId, uploadInput)
-        : await client.uploadGroupFile(openId, uploadInput);
-      const sendInput: QqSendMessageInput = {
-        msgType: 7,
-        media: { file_info: uploaded.file_info },
-        ...(passive.msgId
-          ? { msgId: passive.msgId, msgSeq: passive.nextSeq() }
-          : passive.eventId
-            ? { eventId: passive.eventId, msgSeq: passive.nextSeq() }
-            : {}),
-      };
-      if (isPrivateDest) await client.sendPrivateMessage(openId, sendInput);
-      else await client.sendGroupMessage(openId, sendInput);
-    } catch (error) {
-      log.warn("failed to send QQ Bot rich media image", { event: "qq_bot_media_failed", error });
-    }
-  }
-}
-
 async function deliverQqCommandSays(input: {
   env: Env;
   loaded: LoadedQqOfficialBot;
@@ -263,7 +173,9 @@ async function deliverQqCommandSays(input: {
   const readonly = policy.playerCommands === "readonly";
   const aliases = loaded.bot.config.commands.aliases;
   const currentCommandId = resolveBotCommand(commandName, aliases)?.id;
-  const includePlayerId = isStaffUser || isAdminGroup;
+  // Never expose internal player IDs or staff quick actions in public player groups even when invoked by a staff member.
+  const allowStaffDecorations = isStaffUser && (isPrivate || isAdminGroup);
+  const includePlayerId = isAdminGroup || (isStaffUser && isPrivate);
   const defaultQuickKeyboard = useRich
     ? buildQqQuickActionsKeyboard({
         quickActions: loaded.qqOfficial.quickActions,
@@ -271,6 +183,7 @@ async function deliverQqCommandSays(input: {
         playerCommands: policy.playerCommands,
         isStaff: isStaffUser,
         isAdminGroup,
+        commandAccess: policy.commandAccess,
         commandAliases: aliases,
         currentCommandId,
       })
@@ -290,7 +203,7 @@ async function deliverQqCommandSays(input: {
     const passiveEventId = sameChannel && !passiveMsgId ? eventId : undefined;
 
     const entityButtons = useRich && say.actions?.length ? buildQqEntityButtons(say.actions) : [];
-    const staffRows = useRich && isStaffUser && say.staffPlayer
+    const staffRows = useRich && allowStaffDecorations && say.staffPlayer
       ? buildQqStaffPlayerRows(say.staffPlayer, {
           shopCode: shop.public_id,
           appOrigin: env.APP_ORIGIN,
@@ -309,6 +222,7 @@ async function deliverQqCommandSays(input: {
             playerCommands: policy.playerCommands,
             isStaff: isStaffUser,
             isAdminGroup,
+            commandAccess: policy.commandAccess,
             commandAliases: aliases,
             currentCommandId,
             prefixRows,
@@ -331,7 +245,7 @@ async function deliverQqCommandSays(input: {
             renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true, includePlayerId }).trim() || text,
             { shopName: shop.name, commandName },
           );
-          const hasStaffContext = !say.customMarkdown && isStaffUser && (
+          const hasStaffContext = !say.customMarkdown && allowStaffDecorations && (
             say.staffPlayer ||
             say.staffPlayers?.length ||
             commandName === "list" ||
@@ -393,10 +307,11 @@ async function deliverQqCommandSays(input: {
     }
 
     if (images.length > 0) {
-      await sendQqBotImages(client, { isPrivate, userOpenId, groupOpenId, to: say.to }, images, {
-        msgId: passiveMsgId,
-        eventId: passiveEventId,
-        nextSeq,
+      const dest = say.to ? parseQqDestination(say.to) : null;
+      const isPrivateImg = dest ? dest.kind === "private" : isPrivate;
+      const openIdImg = dest ? dest.openId : (isPrivateImg ? userOpenId : groupOpenId);
+      await sendQqBotMediaImages(client, { isPrivate: isPrivateImg, openId: openIdImg }, images, {
+        passive: { msgId: passiveMsgId, eventId: passiveEventId, nextSeq },
       });
     }
   }
@@ -445,9 +360,6 @@ export async function executeQqCommandAndReply(input: {
 
   let seq = 1;
   const nextSeq = () => seq++;
-  if (chatPolicy.allowed && isPrivate && input.sendTypingIndicator && msgId) {
-    void client.sendPrivateInputNotify(userOpenId, { msgId, msgSeq: nextSeq(), inputSecond: 15 }).catch(() => {});
-  }
 
   await dispatchBotCommand(
     {
@@ -465,7 +377,7 @@ export async function executeQqCommandAndReply(input: {
       channelName: isPrivate ? "私聊" : (groupName ?? null),
     },
     {
-      beforeExecute: async ({ shop, view, isStaff, defer }) => {
+      beforeExecute: async ({ shop, isStaff, defer }) => {
         if (!chatPolicy.allowed) {
           return { says: [], outcome: { status: "refused", code: "BOT_CHANNEL_FILTERED" } };
         }
@@ -486,22 +398,18 @@ export async function executeQqCommandAndReply(input: {
             outcome: { status: "refused", code: "QQ_C2C_QUERY_ONLY" },
           };
         }
-        if (parsed.name === "group.name") {
-          return handleGroupNameCommand({
-            env,
-            loaded,
-            client,
-            shop,
-            from,
-            parsed,
-            isPrivate,
-            isStaffUser: isStaff,
-            staffCommandsEnabled: view.settings.staffCommands,
-            groupOpenId,
-            groupName,
-            fetchedName: currentObserved?.fetchedName?.trim() || directoryGroup?.fetchedName?.trim() || undefined,
-            defer,
-          });
+        if (isPrivate && input.sendTypingIndicator && msgId) {
+          defer(
+            client
+              .sendPrivateInputNotify(userOpenId, { msgId, msgSeq: nextSeq(), inputSecond: 15 })
+              .catch((error) =>
+                log.warn("failed to send QQ C2C typing indicator", {
+                  event: "qq_bot_typing_notify_failed",
+                  userOpenId,
+                  error,
+                }),
+              ),
+          );
         }
         return null;
       },

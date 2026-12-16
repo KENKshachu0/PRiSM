@@ -23,7 +23,13 @@ import {
   type Announcement,
   type IdleNotice,
 } from "../shop-events.js";
-import { QQ_BOT_PROVIDER, QqBotOpenApiClient, parseQqDestination, type QqFetchFn } from "./client.js";
+import {
+  QQ_BOT_PROVIDER,
+  QqBotOpenApiClient,
+  parseQqDestination,
+  sendQqBotMediaImages,
+  type QqFetchFn,
+} from "./client.js";
 import { resolveQqGroupPanelRouting } from "./panels.js";
 import {
   applyQqSceneButtonConfig,
@@ -96,13 +102,15 @@ async function deliverMessageToDestinations(options: {
           })
         : undefined;
 
+      const chatPolicy = resolveBotV2ChatPolicy(loaded.bot.config, destination, QQ_BOT_PROVIDER);
       const baseKeyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
         ? buildQqQuickActionsKeyboard({
             quickActions: attachQuickActions ? loaded.qqOfficial.quickActions : [],
             isPrivate,
-            playerCommands: resolveBotV2ChatPolicy(loaded.bot.config, destination, QQ_BOT_PROVIDER).playerCommands,
+            playerCommands: chatPolicy.playerCommands,
             isStaff: isStaffDest,
             isAdminGroup,
+            commandAccess: chatPolicy.commandAccess,
             commandAliases: loaded.bot.config.commands.aliases,
             ...(prefixRows && prefixRows.length > 0 ? { prefixRows } : {}),
           })
@@ -149,24 +157,8 @@ async function deliverMessageToDestinations(options: {
       }
     }
 
-    for (const img of images) {
-      try {
-        const uploadInput = { fileType: 1 as const, url: img.url, fileData: img.fileData, srvSendMsg: false };
-        const uploaded = isPrivate
-          ? await client.uploadPrivateFile(parsedDest.openId, uploadInput)
-          : await client.uploadGroupFile(parsedDest.openId, uploadInput);
-        if (isPrivate) {
-          await client.sendPrivateMessage(parsedDest.openId, {
-            msgType: 7,
-            media: { file_info: uploaded.file_info },
-          });
-        } else {
-          await client.sendGroupMessage(parsedDest.openId, {
-            msgType: 7,
-            media: { file_info: uploaded.file_info },
-          });
-        }
-      } catch (error) {
+    await sendQqBotMediaImages(client, { isPrivate, openId: parsedDest.openId }, images, {
+      onError: (error) => {
         log.error("failed to deliver QQ Bot announcement image", {
           event: "qq_bot_announcement_media_failed",
           shopId: options.shopId,
@@ -175,15 +167,16 @@ async function deliverMessageToDestinations(options: {
           key: logKey,
           error,
         });
-      }
-    }
+      },
+    });
   }
 }
 
 async function botDeliveryContext(env: Env, shopId: string, loaded: LoadedQqOfficialBot) {
-  const [observed, c2cUsers] = await Promise.all([
+  const [observed, c2cUsers, view] = await Promise.all([
     readQqBotGroupsState(env.DB, shopId, loaded.bot.id),
     readQqBotC2cState(env.DB, shopId, loaded.bot.id),
+    botConfigView(env.DB, shopId, loaded.bot).catch(() => null),
   ]);
   const rejectedGroupIds = new Set(
     observed.filter((g) => g.rejectProactive).map((g) => g.groupOpenId),
@@ -194,16 +187,11 @@ async function botDeliveryContext(env: Env, shopId: string, loaded: LoadedQqOffi
   const adminGroupIds = new Set(
     resolveQqGroupPanelRouting(loaded.bot.config, observed.map((g) => g.groupOpenId)).adminGroupOpenIds,
   );
-  const useRich = loaded.qqOfficial.richMessages !== false;
-  let staffOpenIds: Set<string> | null = null;
-  if (useRich) {
-    const view = await botConfigView(env.DB, shopId, loaded.bot).catch(() => null);
-    staffOpenIds = new Set(
-      (view?.staff ?? [])
-        .filter((s) => s.provider === QQ_BOT_PROVIDER)
-        .map((s) => s.subject),
-    );
-  }
+  const staffOpenIds = new Set(
+    (view?.staff ?? [])
+      .filter((s) => s.provider === QQ_BOT_PROVIDER)
+      .map((s) => s.subject),
+  );
   return { rejectedGroupIds, rejectedPrivateIds, adminGroupIds, staffOpenIds };
 }
 
@@ -227,8 +215,8 @@ function hasCustomAnnouncementTemplate(
   templates: Readonly<Record<string, string>>,
   announcementKey: string,
 ): boolean {
-  const prefix = `announce.${announcementKey}.`;
-  return Object.entries(templates).some(([key, value]) => key.startsWith(prefix) && typeof value === "string" && value.trim().length > 0);
+  const value = templates[`announce.${announcementKey}.message`];
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 /**

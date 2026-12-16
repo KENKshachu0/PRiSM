@@ -1830,7 +1830,13 @@ export class ShopHub extends BaseDurableObject<Env> {
       }
     }
     if (shopId && notices.length) {
-      await deliverQqOfficialIdleReminders(this.env, shopId, notices).catch(() => {});
+      await deliverQqOfficialIdleReminders(this.env, shopId, notices).catch((error) =>
+        log.error("failed to deliver QQ Official idle reminders", {
+          event: "qq_bot_idle_reminder_failed",
+          shopId,
+          error,
+        }),
+      );
     }
   }
 

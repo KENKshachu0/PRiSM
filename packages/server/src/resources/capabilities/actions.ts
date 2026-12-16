@@ -26,6 +26,7 @@ import { can, loadResources, matchesRef, type Resource } from "../resource.js";
 import { createCardStore } from "../cards.js";
 import { createRuntimeBus } from "./runtime.js";
 import { coinGate } from "./cabinet.js";
+import { currentOrigin } from "../../events/event-origin.js";
 import { logger } from "../../log.js";
 
 const log = logger("devices");
@@ -115,6 +116,7 @@ export function createDeviceActionService(deps: DeviceActionDependencies): Devic
       const actor = actorOf(input);
       const playerId = actor.type === "player" ? actor.playerId : null;
 
+      const origin = currentOrigin();
       const bus = createRuntimeBus({
         db: deps.db,
         env: deps.env,
@@ -123,7 +125,11 @@ export function createDeviceActionService(deps: DeviceActionDependencies): Devic
         now: deps.now,
         id: deps.id,
         // A caller that does not say came through the HTTP API with a token.
-        via: input.via ?? { channel: "api", resourceId: null },
+        via: input.via ?? origin.via ?? { channel: "api", resourceId: null },
+        ...(origin.hub ? { hub: origin.hub } : {}),
+        ...(origin.botChannel !== undefined ? { botChannel: origin.botChannel } : {}),
+        ...(origin.botChannelName !== undefined ? { botChannelName: origin.botChannelName } : {}),
+        ...(origin.defer ? { defer: origin.defer } : {}),
       });
       // The one device the request named, once it is known: a refusal is its event.
       let named: Resource | null = null;

@@ -10,7 +10,9 @@ import {
   renderBotButtonText,
   resolveBotCommand,
   resolveIdentityName,
+  type BotCommandAccess,
   type BotCommandAliasMap,
+  type BotCommandId,
   type BotCustomButton,
   type BotMessage,
   type BotQuickActionId,
@@ -610,20 +612,6 @@ export function buildQqStaffPlayerRows(
   return [{ buttons: row0 }, { buttons: row1 }];
 }
 
-/** Single-row helper wrapper around `buildQqStaffPlayerRows` (returns flattened buttons capped at 5). */
-export function buildQqStaffPlayerButtons(
-  player: StaffPlayerRef,
-  options: {
-    shopCode: string;
-    appOrigin?: string;
-    commandAliases?: BotCommandAliasMap | null;
-    mode?: "reply" | "broadcast";
-    announcementKey?: string;
-  },
-): QqKeyboardButton[] {
-  return buildQqStaffPlayerRows(player, options).flatMap((r) => r.buttons).slice(0, 5);
-}
-
 const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
 
 /**
@@ -718,6 +706,7 @@ export function buildQqQuickActionsKeyboard(options: {
   playerCommands?: "all" | "readonly";
   isStaff?: boolean;
   isAdminGroup?: boolean;
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
   commandAliases?: BotCommandAliasMap | null;
   currentCommandId?: string;
   prefixButtons?: readonly QqKeyboardButton[];
@@ -768,6 +757,9 @@ export function buildQqQuickActionsKeyboard(options: {
     const spec = BOT_QUICK_ACTION_BY_ID.get(id);
     if (!spec) continue;
     if (options.currentCommandId && spec.commandId === options.currentCommandId) continue;
+    const access = options.commandAccess?.[spec.commandId];
+    if (access === "disabled") continue;
+    if (access === "staff" && !allowStaffButtons) continue;
     if (spec.staffOnly && !allowStaffButtons) continue;
     if (spec.requiresEffect && !allowEffectButtons) continue;
     seenQuickIds.add(id);
@@ -943,6 +935,7 @@ export function buildQqWelcomeReply(options: {
   appOrigin?: string;
   isPrivate: boolean;
   playerCommands?: "all" | "readonly";
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
   commandAliases?: BotCommandAliasMap | null;
   quickActions?: readonly BotQuickActionId[] | null;
 }): {
@@ -954,9 +947,11 @@ export function buildQqWelcomeReply(options: {
   const prefix = options.isPrivate ? "" : "@我 并";
   const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) => `/${botCommandDisplayLabel(id, options.commandAliases)}`;
   const webUrl = options.shopCode ? shopPlayerWebDeepLink(options.appOrigin, options.shopCode) : null;
-  const text = readonly
-    ? `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查看店内信息${webUrl ? `，前往店铺网页自助入场：${webUrl}` : ""}。`
-    : `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("login")} 入场、${c("logout")} 结账、${c("list")} 看在店名单、${c("show")} 看设备状态。`;
+  const text = options.isPrivate
+    ? `欢迎使用 ${options.shopName} 店铺助手！私聊支持发送 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查询信息；入场、结账、绑定或操作设备请前往店铺 QQ 群${webUrl ? `或店铺网页：${webUrl}` : ""}。`
+    : readonly
+      ? `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查看店内信息${webUrl ? `，前往店铺网页自助入场：${webUrl}` : ""}。`
+      : `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("login")} 入场、${c("logout")} 结账、${c("list")} 看在店名单、${c("show")} 看设备状态。`;
 
   const bindHint = !options.isPrivate ? qqInlineInputTag(`${c("bind")} `, "输入绑定码") : "";
   const webHint = webUrl ? `[打开店铺网页](${webUrl})` : "";
@@ -965,17 +960,23 @@ export function buildQqWelcomeReply(options: {
   const markdown = [
     `### 👋 欢迎使用 ${options.shopName} 店铺助手`,
     `输入 \`/\` 呼出指令面板，或直接点击下方按钮：`,
-    ...(readonly
+    ...(options.isPrivate
       ? [
           `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
           `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
-          `- **自助入离场**：请扫描店内二维码或点击下方「打开店铺网页」`,
+          `- **入离场与绑定**：入场、结账、账号绑定或控制设备请前往店铺 QQ 群${webUrl ? "或点击下方「打开店铺网页」" : ""}`,
         ]
-      : [
-          `- **自助入离场**：\`${c("login")}\` 入场打卡 · \`${c("logout")}\` 退场结账`,
-          `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
-          `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
-        ]),
+      : readonly
+        ? [
+            `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
+            `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
+            `- **自助入离场**：请扫描店内二维码或点击下方「打开店铺网页」`,
+          ]
+        : [
+            `- **自助入离场**：\`${c("login")}\` 入场打卡 · \`${c("logout")}\` 退场结账`,
+            `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
+            `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
+          ]),
     ...(footerParts.length ? ["", `🌐 ${footerParts.join(" · ")}`] : []),
   ].join("\n");
 
@@ -990,6 +991,7 @@ export function buildQqWelcomeReply(options: {
       quickActions: options.quickActions,
       isPrivate: options.isPrivate,
       playerCommands: options.playerCommands,
+      commandAccess: options.commandAccess,
       commandAliases: options.commandAliases,
       ...(prefixButtons.length ? { prefixButtons } : {}),
     }),
@@ -1001,13 +1003,16 @@ export function buildQqC2cAutoReply(options: {
   shopName: string;
   shopCode?: string;
   appOrigin?: string;
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
   commandAliases?: BotCommandAliasMap | null;
 }): {
   text: string;
   markdown: string;
-  keyboard: QqKeyboardPayload;
+  keyboard?: QqKeyboardPayload;
 } {
   const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) => `/${botCommandDisplayLabel(id, options.commandAliases)}`;
+  const canQueryCmd = (id: BotCommandId) =>
+    !options.commandAccess || options.commandAccess[id] === "all";
   const webUrl = options.shopCode ? shopPlayerWebDeepLink(options.appOrigin, options.shopCode) : null;
   const text = "我是自动服务机器人，私聊仅支持查询指令（发送 / 查看）；入场、绑定或联系店员请前往店铺 QQ 群或店铺网页。";
   const markdown = [
@@ -1016,14 +1021,14 @@ export function buildQqC2cAutoReply(options: {
     ...(webUrl ? ["", `🌐 [打开店铺网页自助办理](${webUrl})`] : []),
   ].join("\n");
   const buttons: QqKeyboardButton[] = [
-    callbackButton("c2c_list", "在店名单", c("list"), { style: 1 }),
-    callbackButton("c2c_show", "设备状态", c("show")),
-    callbackButton("c2c_wallet", "钱包余额", c("wallet")),
+    ...(canQueryCmd("list") ? [callbackButton("c2c_list", "在店名单", c("list"), { style: 1 })] : []),
+    ...(canQueryCmd("show") ? [callbackButton("c2c_show", "设备状态", c("show"))] : []),
+    ...(canQueryCmd("wallet") ? [callbackButton("c2c_wallet", "钱包余额", c("wallet"))] : []),
     ...(webUrl ? [urlButton("c2c_web", "打开店铺网页", webUrl, { style: 1 })] : []),
   ];
   return {
     text,
     markdown,
-    keyboard: { content: { rows: packQqButtonsIntoRows(buttons) } },
+    ...(buttons.length ? { keyboard: { content: { rows: packQqButtonsIntoRows(buttons) } } } : {}),
   };
 }

@@ -345,37 +345,7 @@ export class QqBotOpenApiClient {
       body.msg_seq = input.msgSeq ?? 1;
     }
 
-    const serializedBody = JSON.stringify(body);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const token = await this.getAccessToken({ forceRefresh: attempt > 0 });
-      const response = await this.fetchImpl(`${this.apiOrigin}${path}`, {
-        method: "POST",
-        headers: {
-          authorization: `QQBot ${token}`,
-          "content-type": "application/json; charset=utf-8",
-        },
-        body: serializedBody,
-      });
-
-      const data = (await response.json().catch(() => null)) as
-        | { id?: string; timestamp?: string; err_code?: number; code?: number; message?: string; trace_id?: string }
-        | null;
-      const errCode = data?.err_code ?? data?.code;
-      if (!response.ok || (errCode !== undefined && errCode !== 0)) {
-        if (attempt === 0 && isQqAuthTokenExpiredError(response.status, errCode)) {
-          this.invalidateAccessToken();
-          continue;
-        }
-        throw new QqBotApiError(
-          data?.message || `QQ Bot OpenAPI request failed (HTTP ${response.status})`,
-          response.status,
-          errCode,
-          data?.trace_id ?? response.headers.get("x-tps-trace-id") ?? undefined,
-        );
-      }
-      return { id: data?.id, timestamp: data?.timestamp };
-    }
-    throw new QqBotApiError("QQ Bot OpenAPI request failed after token refresh", 401);
+    return this.requestJson<QqSendMessageResult>("POST", path, body);
   }
 
   /**
@@ -703,5 +673,44 @@ export class QqBotOpenApiClient {
   /** Delete an existing command panel (`DELETE /v2/panels/{panel_id}`). */
   async deleteCommandPanel(panelId: string): Promise<void> {
     await this.requestJson<Record<string, unknown>>("DELETE", `/v2/panels/${encodeURIComponent(panelId)}`);
+  }
+}
+
+/**
+ * Upload and deliver image attachments (`file_type = 1`) via a QQ Official Bot client.
+ * Individual image failures are forwarded to `onError` (or logged) without aborting remaining images.
+ */
+export async function sendQqBotMediaImages(
+  client: QqBotOpenApiClient,
+  target: { isPrivate: boolean; openId: string },
+  images: ReadonlyArray<{ url?: string; fileData?: string }>,
+  options?: {
+    passive?: { msgId?: string; eventId?: string; nextSeq: () => number };
+    onError?: (error: unknown) => void;
+  },
+): Promise<void> {
+  if (!target.openId) return;
+  for (const img of images) {
+    try {
+      const uploadInput = { fileType: 1 as const, url: img.url, fileData: img.fileData, srvSendMsg: false };
+      const uploaded = target.isPrivate
+        ? await client.uploadPrivateFile(target.openId, uploadInput)
+        : await client.uploadGroupFile(target.openId, uploadInput);
+      const passive = options?.passive;
+      const sendInput: QqSendMessageInput = {
+        msgType: 7,
+        media: { file_info: uploaded.file_info },
+        ...(passive?.msgId
+          ? { msgId: passive.msgId, msgSeq: passive.nextSeq() }
+          : passive?.eventId
+            ? { eventId: passive.eventId, msgSeq: passive.nextSeq() }
+            : {}),
+      };
+      if (target.isPrivate) await client.sendPrivateMessage(target.openId, sendInput);
+      else await client.sendGroupMessage(target.openId, sendInput);
+    } catch (error) {
+      if (options?.onError) options.onError(error);
+      else log.warn("failed to send QQ Bot media image", { event: "qq_bot_media_failed", error });
+    }
   }
 }

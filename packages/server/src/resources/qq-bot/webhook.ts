@@ -100,7 +100,9 @@ async function handleInteractionEvent(options: {
   }
 
   if (!isPrivate && groupOpenId) {
-    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch(() => {});
+    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch((error) =>
+      log.warn("failed to record observed QQ group on interaction", { event: "qq_bot_observed_group_failed", groupOpenId, error }),
+    );
     if (waitUntil) waitUntil(recordGroup);
     else await recordGroup;
   }
@@ -144,6 +146,7 @@ async function handleMessageCommandEvent(options: {
         shopName: shopRow?.name || loaded.bot.name || "PRiSM",
         shopCode: shopRow?.public_id,
         appOrigin: env.APP_ORIGIN,
+        commandAccess: c2cPolicy.commandAccess,
         commandAliases: loaded.bot.config.commands.aliases,
       });
       if (loaded.qqOfficial.richMessages !== false) {
@@ -152,24 +155,30 @@ async function handleMessageCommandEvent(options: {
           .sendRichPrivateMessage(userOpenId, {
             text: reply.text,
             markdown: reply.markdown,
-            keyboard: reply.keyboard,
+            ...(reply.keyboard ? { keyboard: reply.keyboard } : {}),
             ...(msgId ? { msgId, nextSeq: () => seq++ } : {}),
           })
-          .catch(() => {});
+          .catch((error) =>
+            log.warn("failed to send QQ Bot C2C rich auto-reply", { event: "qq_bot_c2c_autoreply_failed", userOpenId, error }),
+          );
       } else {
         await client
           .sendPrivateMessage(userOpenId, {
             content: reply.text,
             ...(msgId ? { msgId, msgSeq: 1 } : {}),
           })
-          .catch(() => {});
+          .catch((error) =>
+            log.warn("failed to send QQ Bot C2C plain auto-reply", { event: "qq_bot_c2c_autoreply_failed", userOpenId, error }),
+          );
       }
     }
     return;
   }
 
   if (!isPrivate && groupOpenId) {
-    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch(() => {});
+    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch((error) =>
+      log.warn("failed to record observed QQ group on message", { event: "qq_bot_observed_group_failed", groupOpenId, error }),
+    );
     if (waitUntil) defer(recordGroup);
     else await recordGroup;
   }

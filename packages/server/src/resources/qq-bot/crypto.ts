@@ -24,6 +24,11 @@ function ed25519KeyPair(botSecret: string): { privateKey: KeyObject; publicKey: 
   return { privateKey, publicKey };
 }
 
+/** Strictly validate `op = 13` challenge fields to prevent arbitrary-payload Ed25519 signing oracle abuse. */
+export function isValidQqValidationChallenge(eventTs: string, plainToken: string): boolean {
+  return /^\d{1,16}$/.test(eventTs) && /^[A-Za-z0-9._-]{1,128}$/.test(plainToken);
+}
+
 /**
  * Sign a QQ Bot webhook callback validation challenge (`op = 13`).
  * Message signed is UTF-8 `event_ts + plain_token`, returned as lowercase hex.

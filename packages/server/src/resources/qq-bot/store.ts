@@ -2,15 +2,22 @@
  * QQ Official Bot persistence helpers (`shop_bots` + `shop_bot_state` + `bot_webhook_dedup`).
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { parseBotConfigV2, type BotQqOfficialConnectionV2 } from "@prism/core";
+import type { BotQqOfficialConnectionV2 } from "@prism/core";
 import { decryptSecret } from "../../crypto.js";
 import { logger } from "../../log.js";
-import { readShopBotState, writeShopBotState, type BotResource } from "../bot.js";
+import {
+  SHOP_BOT_COLUMNS,
+  decodeShopBotRow,
+  readShopBotState,
+  writeShopBotState,
+  type BotResource,
+  type ShopBotRow,
+} from "../bot.js";
 
 const log = logger("qq-bot");
 
-/** Event deduplication window for webhook retries (5 minutes). */
-const EVENT_DEDUP_TTL_MS = 5 * 60_000;
+/** Event deduplication window covering the full ±300s timestamp acceptance span (10 minutes). */
+const EVENT_DEDUP_TTL_MS = 10 * 60_000;
 const EVENT_DEDUP_MAX_ENTRIES = 1000;
 
 export type LoadedQqOfficialBot = {
@@ -40,20 +47,6 @@ export type QqObservedC2cUser = {
   updatedAt: string;
 };
 
-type ShopBotDbRow = {
-  shop_id: string;
-  id: string;
-  public_id: string;
-  name: string;
-  enabled: number;
-  adapter: string;
-  token_id: string | null;
-  config_json: string;
-  secret_json: string;
-  created_at: string;
-  updated_at: string;
-};
-
 /* --------------------------- DB bot lookup --------------------------- */
 
 /** Load a QQ Official Bot by its `public_id` (used by the webhook URL). */
@@ -65,12 +58,12 @@ export async function loadQqOfficialBotByPublicId(
   if (!encryptionSecret) return null;
   const row = await db
     .prepare(
-      `SELECT shop_id, id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at
+      `SELECT ${SHOP_BOT_COLUMNS}
        FROM shop_bots
        WHERE public_id = ?`,
     )
     .bind(publicId)
-    .first<ShopBotDbRow>();
+    .first<ShopBotRow>();
   if (!row) return null;
   return decodeQqBotRow(row, encryptionSecret);
 }
@@ -85,12 +78,12 @@ export async function listShopQqOfficialBots(
   const rows = (
     await db
       .prepare(
-        `SELECT shop_id, id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at
+        `SELECT ${SHOP_BOT_COLUMNS}
          FROM shop_bots
          WHERE shop_id = ? AND enabled = 1 AND adapter = 'qq_official'`,
       )
       .bind(shopId)
-      .all<ShopBotDbRow>()
+      .all<ShopBotRow>()
   ).results;
 
   const bots: LoadedQqOfficialBot[] = [];
@@ -102,23 +95,14 @@ export async function listShopQqOfficialBots(
 }
 
 async function decodeQqBotRow(
-  row: ShopBotDbRow,
+  row: ShopBotRow,
   encryptionSecret: string,
 ): Promise<LoadedQqOfficialBot | null> {
-  let rawConfig: Record<string, unknown>;
-  let rawSecrets: Record<string, unknown>;
-  try {
-    rawConfig = JSON.parse(row.config_json || "{}") as Record<string, unknown>;
-    rawSecrets = JSON.parse(row.secret_json || "{}") as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  const config = parseBotConfigV2(rawConfig);
-  const adapter = row.adapter === "qq_official" || row.adapter === "koishi" ? row.adapter : config.connection.adapter;
-  if (adapter !== "qq_official") return null;
-  const qqOfficial = config.connection.qqOfficial;
+  const decoded = decodeShopBotRow(row);
+  if (!decoded || decoded.bot.adapter !== "qq_official") return null;
+  const qqOfficial = decoded.bot.config.connection.qqOfficial;
   if (!qqOfficial?.appId) return null;
-  const encryptedSecret = typeof rawSecrets.qqOfficialSecret === "string" ? rawSecrets.qqOfficialSecret : "";
+  const encryptedSecret = typeof decoded.rawSecrets.qqOfficialSecret === "string" ? decoded.rawSecrets.qqOfficialSecret : "";
   if (!encryptedSecret) return null;
   let clientSecret: string;
   try {
@@ -131,25 +115,9 @@ async function decodeQqBotRow(
     });
     return null;
   }
-  const normalizedConfig =
-    config.connection.adapter === "qq_official"
-      ? config
-      : { ...config, connection: { ...config.connection, adapter: "qq_official" as const } };
   return {
     shopId: row.shop_id,
-    bot: {
-      id: row.id,
-      publicId: row.public_id,
-      shopId: row.shop_id,
-      name: row.name,
-      enabled: row.enabled === 1,
-      adapter: "qq_official",
-      tokenId: row.token_id?.trim() || null,
-      config: normalizedConfig,
-      hasQqOfficialSecret: true,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    },
+    bot: decoded.bot,
     qqOfficial,
     clientSecret,
   };
@@ -222,27 +190,28 @@ export async function readQqBotGroupsState(
   return parseObservedGroups(raw);
 }
 
-/** Batch-read `qq_groups` and `qq_status` from `shop_bot_state` for merchant bot listing. */
+/** Batch-read `qq_groups` and/or `qq_status` from `shop_bot_state` for merchant bot listing. */
 export async function readQqBotRuntimeStates(
   db: D1DatabaseLike,
   shopId: string,
   botIds: readonly string[],
+  keys: readonly ("qq_groups" | "qq_status")[] = ["qq_groups", "qq_status"],
 ): Promise<{
   groupsByBotId: Map<string, QqObservedGroup[]>;
   statusByBotId: Map<string, QqBotWebhookStatus>;
 }> {
   const groupsByBotId = new Map<string, QqObservedGroup[]>();
   const statusByBotId = new Map<string, QqBotWebhookStatus>();
-  if (!botIds.length) return { groupsByBotId, statusByBotId };
+  if (!botIds.length || !keys.length) return { groupsByBotId, statusByBotId };
   try {
     const rows = (
       await db
         .prepare(
           `SELECT bot_id, key, value_json FROM shop_bot_state
-           WHERE shop_id = ? AND key IN ('qq_groups', 'qq_status')
+           WHERE shop_id = ? AND key IN (SELECT value FROM json_each(?))
              AND bot_id IN (SELECT value FROM json_each(?))`,
         )
-        .bind(shopId, JSON.stringify(botIds))
+        .bind(shopId, JSON.stringify(keys), JSON.stringify(botIds))
         .all<{ bot_id: string; key: string; value_json: string }>()
     ).results;
     for (const row of rows) {

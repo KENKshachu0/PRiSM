@@ -80,6 +80,7 @@ async function presentBots(c: C, shopId: string, bots: readonly BotResource[]) {
       c.env.DB,
       shopId,
       bots.map((b) => b.id),
+      ["qq_status"],
     ),
     connectedBots(c.env, shopId).catch(() => null),
   ]);
@@ -196,7 +197,6 @@ merchantBotRouter.post("/bots", async (c) => {
     jsonError(403, "只读账号不能新建机器人", "FORBIDDEN");
   }
 
-  const now = new Date().toISOString();
   const botId = crypto.randomUUID();
   const publicId = randomToken(12);
   const adapter: BotAdapterId = body.adapter ?? "koishi";
@@ -418,9 +418,6 @@ merchantBotRouter.delete("/bots/:id", async (c) => {
     ],
   });
 
-  await c.env.DB.prepare("DELETE FROM bot_webhook_dedup WHERE bot_id = ?").bind(botId).run().catch(() => {});
-  await c.env.DB.prepare("DELETE FROM shop_bot_state WHERE shop_id = ? AND bot_id = ?").bind(shopId, botId).run().catch(() => {});
-
   notifyBotsChangedAfter(c, shopId);
   return c.json({ ok: true });
 });
@@ -557,8 +554,12 @@ merchantBotRouter.post("/bots/:id/import", async (c) => {
   }
 
   const rawImportConfig =
-    parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson) && "config" in parsedJson
-      ? (parsedJson as { config?: unknown }).config
+    parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)
+      ? "config" in parsedJson
+        ? (parsedJson as { config?: unknown }).config
+        : "settings" in parsedJson
+          ? (parsedJson as { settings?: unknown }).settings
+          : parsedJson
       : parsedJson;
   const configErr = validateBotConfigV2Input(merged.config, rawImportConfig);
   if (configErr) {
@@ -601,6 +602,14 @@ merchantBotRouter.post("/bots/:id/import", async (c) => {
   });
 
   notifyBotsChangedAfter(c, shopId);
+  if (
+    beforeBot.enabled &&
+    beforeBot.adapter === "qq_official" &&
+    finalConfig.connection.qqOfficial?.appId &&
+    beforeBot.hasQqOfficialSecret
+  ) {
+    scheduleQqPanelSync(c, beforeBot.publicId);
+  }
   const updated = await findBotById(c.env.DB, shopId, botId);
   if (!updated) jsonError(500, "机器人保存失败", "BOT_SAVE_FAILED");
   const [presented] = await presentBots(c, shopId, [updated]);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { BOT_CONFIG_EXPORT_V2_FORMAT, parseBotConfigV2 } from "@prism/core";
+import { BOT_CONFIG_EXPORT_FORMAT, BOT_CONFIG_EXPORT_V2_FORMAT, parseBotConfigV2 } from "@prism/core";
 import { groupsOf } from "./announce-groups.js";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -554,6 +554,7 @@ describe("the bot seats players through the platform", () => {
     expect(exportedJson).not.toContain("source-qq-secret");
     expect(exportedJson).not.toContain("appId");
     expect(exportedJson).not.toContain("appSecret");
+    expect(exportedJson).not.toContain("sandbox");
 
     // Importing into a configured QQ Official Bot preserves its appId, chats, and encrypted qqOfficialSecret.
     const importedQq = await call("POST", `/api/v1/merchant/bots/${qqTargetId}/import`, OWNER, {
@@ -575,7 +576,7 @@ describe("the bot seats players through the platform", () => {
     expect(importedQq.body.bot.hasQqOfficialSecret).toBe(true);
     expect(importedQq.body.bot.config.connection.qqOfficial).toMatchObject({
       appId: "908070605",
-      sandbox: true,
+      sandbox: false,
       richMessages: false,
       welcomeEnabled: false,
       nameDisplayMode: "nickname",
@@ -587,6 +588,38 @@ describe("the bot seats players through the platform", () => {
       "SELECT secret_json FROM shop_bots WHERE shop_id='shop' AND id=?",
     ).get(qqTargetId) as { secret_json: string };
     expect(afterSecretRow.secret_json).toBe(beforeSecretRow.secret_json);
+
+    // Accepts legacy v1 `prism-bot-config` JSON payloads and validates schedule rules on import.
+    const legacyV1 = await call("POST", `/api/v1/merchant/bots/${qqTargetId}/import`, OWNER, {
+      format: BOT_CONFIG_EXPORT_FORMAT,
+      version: 1,
+      settings: {
+        playerCommands: "readonly",
+        readOnlyNotice: "老版只读提示",
+        replyTemplates: { "wallet.success": "余额 {balance} {currency}" },
+      },
+    });
+    expect(legacyV1.status).toBe(200);
+    expect(legacyV1.body.bot.config.access.defaultCommandPreset).toBe("readonly");
+    expect(legacyV1.body.bot.config.commands.readOnlyNotice).toBe("老版只读提示");
+    expect(legacyV1.body.bot.config.connection.qqOfficial.sandbox).toBe(false);
+
+    const invalidSchedule = await call("POST", `/api/v1/merchant/bots/${qqTargetId}/import`, OWNER, {
+      format: BOT_CONFIG_EXPORT_FORMAT,
+      version: 1,
+      settings: {
+        announceGroups: [
+          {
+            id: "ag-bad",
+            name: "Bad",
+            to: ["qqbot:target-grp"],
+            events: {},
+            schedules: [{ id: "s1", time: "99:99", text: "bad" }],
+          },
+        ],
+      },
+    });
+    expect(invalidSchedule.status).toBe(422);
 
     // Importing QQ Official settings into a Koishi Bot skips them with a warning.
     const plainTarget = await createBot();

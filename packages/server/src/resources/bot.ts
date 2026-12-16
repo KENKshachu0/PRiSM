@@ -39,7 +39,7 @@ export type BotResource = {
   updatedAt: string;
 };
 
-type ShopBotRow = {
+export type ShopBotRow = {
   id: string;
   shop_id: string;
   public_id: string;
@@ -53,9 +53,15 @@ type ShopBotRow = {
   updated_at: string;
 };
 
+export const SHOP_BOT_COLUMNS =
+  "id, shop_id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at";
+
 const log = logger("bot");
 
-function decodeBotRow(row: ShopBotRow): BotResource | null {
+/** Parse a `shop_bots` DB row (together with optional JSON `secret_json`) into `BotResource`. */
+export function decodeShopBotRow(
+  row: ShopBotRow,
+): { bot: BotResource; rawSecrets: Record<string, unknown> } | null {
   let rawConfig: unknown = {};
   let rawSecrets: Record<string, unknown> = {};
   try {
@@ -83,17 +89,20 @@ function decodeBotRow(row: ShopBotRow): BotResource | null {
   const hasQqOfficialSecret =
     typeof rawSecrets.qqOfficialSecret === "string" && rawSecrets.qqOfficialSecret.trim().length > 0;
   return {
-    id: row.id,
-    publicId: row.public_id,
-    shopId: row.shop_id,
-    name: row.name,
-    enabled: row.enabled === 1,
-    adapter,
-    tokenId: row.token_id?.trim() || null,
-    config: normalizedConfig,
-    hasQqOfficialSecret,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    bot: {
+      id: row.id,
+      publicId: row.public_id,
+      shopId: row.shop_id,
+      name: row.name,
+      enabled: row.enabled === 1,
+      adapter,
+      tokenId: row.token_id?.trim() || null,
+      config: normalizedConfig,
+      hasQqOfficialSecret,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    },
+    rawSecrets,
   };
 }
 
@@ -105,29 +114,13 @@ export async function findBotById(
 ): Promise<BotResource | null> {
   const row = await db
     .prepare(
-      `SELECT id, shop_id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at
+      `SELECT ${SHOP_BOT_COLUMNS}
        FROM shop_bots
        WHERE shop_id = ? AND id = ?`,
     )
     .bind(shopId, botId)
     .first<ShopBotRow>();
-  return row ? decodeBotRow(row) : null;
-}
-
-/** Find a shop bot by its globally unique `public_id` (used for webhook routes). */
-export async function findBotByPublicId(
-  db: D1DatabaseLike,
-  publicId: string,
-): Promise<BotResource | null> {
-  const row = await db
-    .prepare(
-      `SELECT id, shop_id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at
-       FROM shop_bots
-       WHERE public_id = ?`,
-    )
-    .bind(publicId)
-    .first<ShopBotRow>();
-  return row ? decodeBotRow(row) : null;
+  return row ? decodeShopBotRow(row)?.bot ?? null : null;
 }
 
 /** List all bots in a shop, ordered by name then id. */
@@ -138,7 +131,7 @@ export async function listShopBots(
   const rows = (
     await db
       .prepare(
-        `SELECT id, shop_id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at
+        `SELECT ${SHOP_BOT_COLUMNS}
          FROM shop_bots
          WHERE shop_id = ?
          ORDER BY name ASC, id ASC`,
@@ -148,8 +141,8 @@ export async function listShopBots(
   ).results;
   const bots: BotResource[] = [];
   for (const row of rows) {
-    const decoded = decodeBotRow(row);
-    if (decoded) bots.push(decoded);
+    const decoded = decodeShopBotRow(row);
+    if (decoded) bots.push(decoded.bot);
   }
   return bots;
 }
@@ -162,13 +155,13 @@ export async function findBotByToken(
 ): Promise<BotResource | null> {
   const row = await db
     .prepare(
-      `SELECT id, shop_id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at
+      `SELECT ${SHOP_BOT_COLUMNS}
        FROM shop_bots
        WHERE shop_id = ? AND token_id = ?`,
     )
     .bind(shopId, tokenId)
     .first<ShopBotRow>();
-  return row ? decodeBotRow(row) : null;
+  return row ? decodeShopBotRow(row)?.bot ?? null : null;
 }
 
 /** The effect revoking a bot's credential, or `null` when it is not active. */

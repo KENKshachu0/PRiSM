@@ -1,13 +1,13 @@
 /**
  * QQ Official Bot group & C2C lifecycle handlers (join/leave/reject/receive + welcome replies).
- * Observed runtime group state is stored in `device_state` (`bot/qq_groups`), never mutating config.
+ * Observed runtime group state is stored in `shop_bot_state` (`qq_groups` / `observed_chats`), never mutating config.
  */
 import { resolveBotV2ChatPolicy } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import { logger } from "../../log.js";
 import { readTenantShop } from "../../middleware/tenant.js";
 import { QQ_BOT_PROVIDER, type QqBotOpenApiClient } from "./client.js";
-import { recordObservedBotChat } from "../bot-chats.js";
+import { recordObservedBotChat, removeObservedBotChat } from "../bot-chats.js";
 import { syncQqBotPanelsForShop } from "./panels.js";
 import { buildQqWelcomeReply } from "./render.js";
 import {
@@ -45,6 +45,11 @@ async function sendWelcomeReply(options: {
 }): Promise<void> {
   const { env, loaded, client, isPrivate, targetOpenId, eventId } = options;
   if (loaded.qqOfficial.welcomeEnabled === false) return;
+  const channel = isPrivate
+    ? `${QQ_BOT_PROVIDER}:private:${targetOpenId}`
+    : `${QQ_BOT_PROVIDER}:${targetOpenId}`;
+  const policy = resolveBotV2ChatPolicy(loaded.bot.config, channel, QQ_BOT_PROVIDER);
+  if (!policy.allowed) return;
   const shopRow = await readTenantShop(env.DB, loaded.shopId);
   const shopName = shopRow?.name || loaded.bot.name || "PRiSM";
   const welcome = buildQqWelcomeReply({
@@ -52,11 +57,8 @@ async function sendWelcomeReply(options: {
     shopCode: shopRow?.public_id,
     appOrigin: env.APP_ORIGIN,
     isPrivate,
-    playerCommands: resolveBotV2ChatPolicy(
-      loaded.bot.config,
-      isPrivate ? undefined : `${QQ_BOT_PROVIDER}:${targetOpenId}`,
-      QQ_BOT_PROVIDER,
-    ).playerCommands,
+    playerCommands: policy.playerCommands,
+    commandAccess: policy.commandAccess,
     commandAliases: loaded.bot.config.commands.aliases,
     quickActions: loaded.qqOfficial.quickActions,
   });
@@ -149,7 +151,10 @@ export async function handleQqGroupLifecycle(options: {
   if (eventType === "GROUP_DEL_ROBOT") {
     await updateQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id, (groups) =>
       groups.filter((g) => g.groupOpenId !== groupOpenId),
-    ).catch(() => {});
+    ).catch((error) =>
+      log.warn("failed to remove QQ group from qq_groups state", { event: "qq_bot_group_del_failed", groupOpenId, error }),
+    );
+    await removeObservedBotChat(env.DB, loaded.shopId, loaded.bot.id, `${QQ_BOT_PROVIDER}:${groupOpenId}`);
     await scheduleGroupPanelSync();
     return;
   }
@@ -159,7 +164,9 @@ export async function handleQqGroupLifecycle(options: {
     const exists = groups.some((g) => g.groupOpenId === groupOpenId);
     if (exists) return groups.map((g) => (g.groupOpenId === groupOpenId ? { ...g, rejectProactive } : g));
     return [{ groupOpenId, joinedAt: nowIso, rejectProactive }, ...groups];
-  }).catch(() => {});
+  }).catch((error) =>
+    log.warn("failed to update QQ group proactive flag", { event: "qq_bot_group_proactive_failed", groupOpenId, error }),
+  );
   await recordObservedBotChat(env.DB, loaded.shopId, loaded.bot.id, {
     channel: `qqbot:${groupOpenId}`,
     rejectProactive,
@@ -209,7 +216,7 @@ export async function handleQqC2cLifecycle(options: {
   }
 }
 
-/** Opportunistically record a group in `device_state` (`bot/qq_groups` + `bot/observed_chats`) if unseen or unnamed. */
+/** Opportunistically record a group in `shop_bot_state` (`qq_groups` + `observed_chats`) if unseen or unnamed. */
 export async function recordObservedGroupIfMissing(
   env: Env,
   loaded: LoadedQqOfficialBot,

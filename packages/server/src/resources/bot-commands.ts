@@ -37,6 +37,7 @@ import {
   yuanOf,
   baseCommandAccessForPreset,
   type BotCommandAccess,
+  type BotCommandAliasMap,
   type BotCommandId,
   type BotEntryPricingRef,
   type BotMessage,
@@ -44,6 +45,7 @@ import {
   type BotSceneButtonConfig,
   type Cents,
 } from "@prism/core";
+import { shopPlayerWebDeepLink } from "./qq-bot/render.js";
 import type { Env, PrismAppDependencies, TenantShop } from "../bindings.js";
 import { jsonError } from "../http.js";
 import { domainErrorStatus } from "../http-errors.js";
@@ -94,7 +96,6 @@ import {
   walletAdjustedMessage,
   walletMarkdown,
   walletMessage,
-  resolveBotReplyTarget,
   type Addressee,
   type Refusal,
 } from "./bot-replies.js";
@@ -406,9 +407,7 @@ function cmdSlash(ctx: BotCommandContext, id: Parameters<typeof botCommandDispla
 }
 
 function shopWebUrl(env: Env, shop: TenantShop): string | null {
-  const origin = (env.APP_ORIGIN ?? "").trim().replace(/\/+$/, "");
-  if (!/^https:\/\/\S+/i.test(origin)) return null;
-  return `${origin}/t/${encodeURIComponent(shop.public_id)}`;
+  return shopPlayerWebDeepLink(env.APP_ORIGIN, shop.public_id);
 }
 
 function messageFor(ctx: BotCommandContext, scene: string, message: BotMessage, values: Parameters<typeof renderBotReplyTemplate>[3] = {}): BotMessage {
@@ -616,12 +615,13 @@ async function doorCodeSay(ctx: BotCommandContext, onEntry: boolean): Promise<Sa
 function power(state: "on" | "off"): BotCommand {
   return {
     effect: true,
-    async run(ctx, [ref]) {
-      if (!ref?.trim()) return notice(ctx, "请指定设备");
+    async run(ctx, args) {
+      const ref = args.join(" ").trim();
+      if (!ref) return notice(ctx, "请指定设备");
       // Switching off may be staff's alone; staff then act as staff, not as a player.
       const staffOnly = state === "off" && cmdAccessForCtx(ctx, "off") === "staff";
       if (staffOnly && !isStaff(ctx.view, ctx.from)) return notice(ctx, "关闭失败，权限不足");
-      return [await deviceActionSay(ctx, `power.${state}`, { kind: "facility", ref: ref.trim() }, { state }, { staffOverride: staffOnly })];
+      return [await deviceActionSay(ctx, `power.${state}`, { kind: "facility", ref }, { state }, { staffOverride: staffOnly })];
     },
   };
 }
@@ -685,8 +685,8 @@ async function seatedPlayer(ctx: BotCommandContext, machineId: string, register:
 const join: BotCommand = {
   effect: true,
   target: "optional",
-  async run(ctx, [raw]) {
-    const ref = raw?.trim();
+  async run(ctx, args) {
+    const ref = args.join(" ").trim();
     if (!ref) return notice(ctx, "请指定桌游桌，例如 /上桌 a；可先使用 /桌游列表 查看可用桌位。");
     const table = await findTable(ctx, ref);
     const player = await seatedPlayer(ctx, table.id, true);
@@ -1297,7 +1297,8 @@ export const botCommands: Record<string, BotCommand> = {
     async run(ctx, args) {
       const name = args.join(" ").trim();
       const staff = isStaff(ctx.view, ctx.from);
-      const hidePrivate = !!ctx.shop.privacy_mode_enabled && !ctx.ignorePrivacyMode && !staff;
+      const isPrivateChat = ctx.channel.startsWith("private:") || ctx.channel.includes(":private:");
+      const hidePrivate = !!ctx.shop.privacy_mode_enabled && !ctx.ignorePrivacyMode && !(staff && isPrivateChat);
       const roster = name ? await ctx.deps.roster.only(name) : await ctx.deps.roster.list();
       if (name && !roster) jsonError(404, `找不到「${name}」`, "ROSTER_TARGET_NOT_FOUND");
       const readonly = isReadonlyForCtx(ctx);
@@ -1449,9 +1450,9 @@ export const botCommands: Record<string, BotCommand> = {
     },
   },
   show: {
-    async run(ctx, [raw]) {
+    async run(ctx, args) {
       const states = ctx.deps.staffQueries.listDeviceStates ? await ctx.deps.staffQueries.listDeviceStates() : [];
-      const name = raw?.trim();
+      const name = args.join(" ").trim();
       const aliases = (device: (typeof states)[number]) => ((device.metadata as { aliases?: string[] } | null)?.aliases ?? []);
       const shown = name
         ? states.filter((device) => device.deviceId === name || device.label === name
@@ -1459,10 +1460,9 @@ export const botCommands: Record<string, BotCommand> = {
         : states;
 
       const staff = isStaff(ctx.view, ctx.from);
-      const readonly = isReadonlyForCtx(ctx);
       const canOn = cmdAccessForCtx(ctx, "on") === "all";
       const offAccess = cmdAccessForCtx(ctx, "off");
-      const canOffButton = offAccess === "all" || (offAccess === "staff" && (!readonly || staff));
+      const canOffButton = offAccess === "all" || (offAccess === "staff" && staff);
       const actions: BotReplyAction[] = [];
       if (canOn || canOffButton) {
         const actionable = shown.filter((d) => d.status !== "offline" && (d.state === "on" || d.state === "off")).slice(0, 3);
@@ -1638,8 +1638,8 @@ export const botCommands: Record<string, BotCommand> = {
   下桌: {
     effect: true,
     target: "optional",
-    async run(ctx, [raw]) {
-      const ref = raw?.trim();
+    async run(ctx, args) {
+      const ref = args.join(" ").trim();
       const named = ref ? await findTable(ctx, ref) : null;
       const player = await ctx.deps.integrationCommands.resolvePlayerByIdentity(identityInput(ctx));
       // The table the player sits at: the one named, or any.
@@ -1695,9 +1695,10 @@ export const botCommands: Record<string, BotCommand> = {
   // Not limited by read-only mode: it never switches anything on, and the
   // platform only accepts it from an entered player for a device that is on.
   keep: {
-    async run(ctx, [ref]) {
-      if (!ref?.trim()) return notice(ctx, "请指定设备");
-      return [await deviceActionSay(ctx, "power.keep", { kind: "facility", ref: ref.trim() })];
+    async run(ctx, args) {
+      const ref = args.join(" ").trim();
+      if (!ref) return notice(ctx, "请指定设备");
+      return [await deviceActionSay(ctx, "power.keep", { kind: "facility", ref })];
     },
   },
   coin: {
@@ -1711,9 +1712,10 @@ export const botCommands: Record<string, BotCommand> = {
   },
   scan: {
     effect: true,
-    async run(ctx, [ref]) {
-      if (!ref?.trim()) return notice(ctx, "请指定设备");
-      return [await deviceActionSay(ctx, "aime.scan", { kind: "game_machine", ref: ref.trim() }, { provider: "aime" })];
+    async run(ctx, args) {
+      const ref = args.join(" ").trim();
+      if (!ref) return notice(ctx, "请指定设备");
+      return [await deviceActionSay(ctx, "aime.scan", { kind: "game_machine", ref }, { provider: "aime" })];
     },
   },
 };
@@ -1997,11 +1999,13 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
   } else if (command.target && staff && view.settings.staffCommands && effectiveArgs.length > 0) {
     // Allow staff in admin groups / C2C to specify target by PRiSM English ID (or @id) when @mention is unavailable.
     const rawFirst = effectiveArgs[0] ?? "";
+    const isTableLeaveTargetLookup = runtimeName === "下桌";
     const shouldResolveFirstArg =
       command.target === "required" ||
       ZERO_ARG_TARGET_COMMANDS.has(runtimeName) ||
       rawFirst.startsWith("@") ||
-      (runtimeName === "上桌" && effectiveArgs.length >= 2);
+      (runtimeName === "上桌" && effectiveArgs.length >= 2) ||
+      isTableLeaveTargetLookup;
     if (shouldResolveFirstArg) {
       const matched = await resolveStaffTargetByPrismId(input.env.DB, input.shop.id, rawFirst, from.provider);
       if (matched.kind === "matched") {
@@ -2104,12 +2108,15 @@ const SECRET_ARGUMENTS = new Set(["bind", "prism.bind", "redeem"]);
 export function botCommandRecord(
   frame: { name: string; args: readonly string[]; from: ChatIdentity; target?: ChatIdentity; channel: string; groupName?: string },
   outcome: BotCommandOutcome,
+  options?: { aliases?: BotCommandAliasMap | null },
 ): Record<string, unknown> {
   const identity = (who: ChatIdentity) => ({ provider: who.provider, subject: who.subject, ...(who.name ? { name: who.name } : {}) });
   const args = frame.args.filter((arg) => arg.trim());
+  const canonicalId = resolveBotCommand(frame.name, options?.aliases)?.id;
+  const isSecret = SECRET_ARGUMENTS.has(frame.name) || (canonicalId !== undefined && SECRET_ARGUMENTS.has(canonicalId));
   return {
     command: frame.name,
-    args: SECRET_ARGUMENTS.has(frame.name) ? args.map(() => "***") : args,
+    args: isSecret ? args.map(() => "***") : args,
     from: identity(frame.from),
     ...(frame.target ? { target: identity(frame.target) } : {}),
     channel: frame.channel,

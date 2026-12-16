@@ -252,7 +252,7 @@ export type ShopIdentityNameSourceOption = {
 
 /**
  * Auto-discover selectable `{ provider, scope }` name reference options for a shop from:
- * 1. Configured and observed QQ Official Bot groups (`knownGroups` + `device_state` `bot/qq_groups`).
+ * 1. Configured and observed QQ Official Bot groups (`shop_bots` + `shop_bot_state` `qq_groups`).
  * 2. Distinct `(provider, scope)` keys already stored in `player_identities.names_json`.
  */
 export async function listShopIdentityNameSources(
