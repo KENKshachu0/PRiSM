@@ -374,6 +374,7 @@ export async function executeQqCommandAndReply(input: {
       from,
       ...(parsed.target ? { target: parsed.target } : {}),
       channel,
+      isDirect: isPrivate,
       channelName: isPrivate ? "私聊" : (groupName ?? null),
     },
     {

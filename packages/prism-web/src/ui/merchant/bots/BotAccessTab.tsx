@@ -11,6 +11,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  User,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -30,7 +32,7 @@ import {
   type BotConfigV2,
   type PricingConfig,
 } from "@prism/core";
-import type { ResourceGroup, ShopBotChat } from "../../../api";
+import type { ResourceGroup, ShopBotChat, ShopBotPrivateCandidate } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { Field, button, buttonDanger, buttonQuiet, input, primary } from "../shared";
 import { EntryPricingSelector } from "./bot-studio-shared";
@@ -81,6 +83,12 @@ const PROVIDER_PREFIXES = [
   { value: "discord", label: "Discord (discord:)" },
 ] as const;
 
+const PRIVATE_ROLE_LABELS: Record<BotChatRole, string> = {
+  player: "常规私聊",
+  admin: "管理视图",
+  disabled: "停用私聊",
+};
+
 const PERMISSION_SECTIONS: ReadonlyArray<{
   id: string;
   label: string;
@@ -128,6 +136,7 @@ const ACCESS_CHOICES: ReadonlyArray<{
 export type BotAccessTabProps = {
   config: BotConfigV2;
   chats: readonly ShopBotChat[];
+  privateCandidates?: readonly ShopBotPrivateCandidate[];
   remarks: Record<string, string>;
   resourceGroups: readonly ResourceGroup[];
   pricingPlans: readonly PricingConfig[];
@@ -136,7 +145,8 @@ export type BotAccessTabProps = {
   onChangeRemark: (channel: string, remark: string) => void;
 };
 
-function roleLabel(role: BotChatRole): string {
+function roleLabel(role: BotChatRole, isPrivate = false): string {
+  if (isPrivate) return PRIVATE_ROLE_LABELS[role];
   return ROLE_OPTIONS.find((r) => r.value === role)?.label ?? role;
 }
 
@@ -228,6 +238,7 @@ function CommandPermissionsMatrix({
 export function BotAccessTab({
   config,
   chats,
+  privateCandidates = [],
   remarks,
   resourceGroups,
   pricingPlans,
@@ -236,8 +247,11 @@ export function BotAccessTab({
   onChangeRemark,
 }: BotAccessTabProps) {
   const { t } = useI18n();
+  const [listTab, setListTab] = useState<"group" | "private">("group");
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState(false);
+  const [candidateSearch, setCandidateSearch] = useState("");
+  const [showManualPrivateAdd, setShowManualPrivateAdd] = useState(false);
   const [addProvider, setAddProvider] = useState<string>(
     config.connection.adapter === "qq_official" ? "qqbot" : "onebot",
   );
@@ -252,7 +266,8 @@ export function BotAccessTab({
   const aliases = config.commands.aliases;
   const defaultOverrideCount = Object.keys(config.access.defaultCommandPermissions ?? {}).length;
 
-  const allRows = useMemo(() => {
+  const { allRows, existingPrivateChannels } = useMemo(() => {
+    const candidateByChannel = new Map(privateCandidates.map((c) => [c.channel, c]));
     const byChannel = new Map<string, ShopBotChat>();
     for (const chat of chats) {
       byChannel.set(chat.channel, chat);
@@ -260,25 +275,36 @@ export function BotAccessTab({
     for (const ch of Object.keys(config.access.chats)) {
       if (!byChannel.has(ch)) {
         const parsed = parseBotChatChannel(ch);
+        const cand = candidateByChannel.get(ch);
+        const candFetchedName =
+          cand && cand.displayName !== cand.playerId ? cand.displayName : undefined;
         byChannel.set(ch, {
           channel: ch,
           provider: parsed?.provider ?? "custom",
           kind: parsed?.kind ?? "group",
           targetId: parsed?.targetId ?? ch,
-          displayName: remarks[ch]?.trim() || ch,
+          ...(candFetchedName ? { fetchedName: candFetchedName } : {}),
+          ...(cand ? { playerId: cand.playerId, isStaff: cand.isStaff } : {}),
+          displayName: cand?.displayName || remarks[ch]?.trim() || ch,
           botIds: [],
           rejectProactive: false,
           manual: true,
         });
       }
     }
+    const existingPrivate = new Set(
+      [...byChannel.values()]
+        .filter((c) => c.kind === "private")
+        .map((c) => c.channel),
+    );
     const q = search.trim().toLowerCase();
-    return [...byChannel.values()]
+    const rows = [...byChannel.values()]
       .filter((chat) => {
         if (!q) return true;
         const label = chat.fetchedName?.trim() || remarks[chat.channel] || chat.remark || "";
         return (
           chat.channel.toLowerCase().includes(q) ||
+          chat.targetId.toLowerCase().includes(q) ||
           label.toLowerCase().includes(q)
         );
       })
@@ -288,7 +314,26 @@ export function BotAccessTab({
         if (aCfg !== bCfg) return aCfg - bCfg;
         return a.channel.localeCompare(b.channel);
       });
-  }, [chats, config.access.chats, remarks, search]);
+    return { allRows: rows, existingPrivateChannels: existingPrivate };
+  }, [chats, privateCandidates, config.access.chats, remarks, search]);
+
+  const groupRows = useMemo(() => allRows.filter((c) => c.kind !== "private"), [allRows]);
+  const privateRows = useMemo(() => allRows.filter((c) => c.kind === "private"), [allRows]);
+  const visibleRows = listTab === "group" ? groupRows : privateRows;
+
+  const availablePrivateCandidates = useMemo(() => {
+    const q = candidateSearch.trim().toLowerCase();
+    return privateCandidates.filter((cand) => {
+      if (existingPrivateChannels.has(cand.channel)) return false;
+      if (!q) return true;
+      return (
+        cand.displayName.toLowerCase().includes(q) ||
+        cand.channel.toLowerCase().includes(q) ||
+        cand.targetId.toLowerCase().includes(q) ||
+        cand.playerId.toLowerCase().includes(q)
+      );
+    });
+  }, [privateCandidates, existingPrivateChannels, candidateSearch]);
 
   const updateAccess = (patch: Partial<BotConfigV2["access"]>) => {
     onChangeConfig({
@@ -354,8 +399,58 @@ export function BotAccessTab({
     onChangeConfig({ ...config, access: nextAccessObj });
   };
 
+  const addPrivateCandidate = (cand: ShopBotPrivateCandidate) => {
+    if (!config.access.chats[cand.channel]) {
+      updateChatBinding(cand.channel, () => ({
+        role: config.access.defaultRole === "disabled" ? "player" : "inherit",
+      }));
+    }
+    setCandidateSearch("");
+    setAdding(false);
+  };
+
   const handleAddChat = () => {
     const raw = addTarget.trim();
+    if (listTab === "private") {
+      if (!raw) {
+        setAddError(t("请填写用户 ID 或 OpenID"));
+        return;
+      }
+      let candidate: string;
+      if (raw.includes(":")) {
+        if (raw.toLowerCase().startsWith("private:")) {
+          candidate = `${addProvider}:${raw}`;
+        } else if (/^[^:]+:private:/i.test(raw)) {
+          candidate = raw;
+        } else {
+          const idx = raw.indexOf(":");
+          candidate = `${raw.slice(0, idx)}:private:${raw.slice(idx + 1)}`;
+        }
+      } else {
+        candidate = `${addProvider}:private:${raw}`;
+      }
+      const parsed = parseBotChatChannel(candidate);
+      if (!parsed || parsed.kind !== "private") {
+        setAddError(t("私聊地址格式无效，请检查后重试"));
+        return;
+      }
+      setAddError("");
+      const existingChat = chats.find((c) => c.channel === parsed.channel);
+      if (addRemark.trim() && !existingChat?.fetchedName?.trim()) {
+        onChangeRemark(parsed.channel, addRemark.trim());
+      }
+      if (!config.access.chats[parsed.channel]) {
+        updateChatBinding(parsed.channel, () => ({
+          role: config.access.defaultRole === "disabled" ? "player" : "inherit",
+        }));
+      }
+      setAddTarget("");
+      setAddRemark("");
+      setShowManualPrivateAdd(false);
+      setAdding(false);
+      return;
+    }
+
     if (!raw) {
       setAddError(t("请填写群号或群 OpenID"));
       return;
@@ -376,6 +471,9 @@ export function BotAccessTab({
         role: config.access.defaultRole === "disabled" ? "player" : "inherit",
       }));
     }
+    if (parsed.kind === "private") {
+      setListTab("private");
+    }
     setAddTarget("");
     setAddRemark("");
     setAdding(false);
@@ -383,6 +481,7 @@ export function BotAccessTab({
 
   const drawerBinding = drawerChannel ? (config.access.chats[drawerChannel] ?? {}) : null;
   const drawerChat = drawerChannel ? allRows.find((r) => r.channel === drawerChannel) : null;
+  const drawerIsPrivate = drawerChat?.kind === "private";
   const drawerEffectiveRole: BotChatRole =
     drawerBinding?.role && drawerBinding.role !== "inherit"
       ? drawerBinding.role
@@ -561,18 +660,73 @@ export function BotAccessTab({
         )}
       </section>
 
-      {/* Single-Screen Interactive Chat Table */}
+      {/* Single-Screen Interactive Chat Table (Groups vs Private Targets) */}
       <section className="admin-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ink/8 px-5 py-4">
-          <div>
-            <h2 className="text-[15px] font-semibold text-ink">
-              {t("群聊列表与订阅绑定")}
-              <span className="ml-2 text-xs font-normal text-ink/45">{allRows.length}</span>
-            </h2>
-            <p className="mt-0.5 text-xs text-ink/55">
-              {config.connection.adapter === "qq_official"
-                ? t("已自动按当前 QQ 官方机器人隔离群 OpenID；拉机器人入群后会自动出现在这里。")
-                : t("在群内发送一次命令后会自动记录到列表，也可以手动添加群聊并绑定权限与播报方案。")}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-[15px] font-semibold text-ink">
+                {t("会话列表与订阅绑定")}
+              </h2>
+              <div
+                role="tablist"
+                aria-label={t("会话类型")}
+                className="inline-flex items-center gap-1 rounded-full border border-ink/10 bg-ink/[0.03] p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={listTab === "group"}
+                  onClick={() => {
+                    setListTab("group");
+                    setAdding(false);
+                    setAddError("");
+                    setShowManualPrivateAdd(false);
+                    setCandidateSearch("");
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    listTab === "group"
+                      ? "bg-panel text-ink shadow-sm"
+                      : "text-ink/55 hover:text-ink"
+                  }`}
+                >
+                  <Users size={12} />
+                  <span>{t("群聊")}</span>
+                  <span className="rounded-full bg-ink/[0.08] px-1.5 py-0.2 text-[10.5px] tabular-nums">
+                    {groupRows.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={listTab === "private"}
+                  onClick={() => {
+                    setListTab("private");
+                    setAdding(false);
+                    setAddError("");
+                    setShowManualPrivateAdd(false);
+                    setCandidateSearch("");
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    listTab === "private"
+                      ? "bg-panel text-ink shadow-sm"
+                      : "text-ink/55 hover:text-ink"
+                  }`}
+                >
+                  <User size={12} />
+                  <span>{t("私聊对象")}</span>
+                  <span className="rounded-full bg-ink/[0.08] px-1.5 py-0.2 text-[10.5px] tabular-nums">
+                    {privateRows.length}
+                  </span>
+                </button>
+              </div>
+            </div>
+            <p className="text-xs text-ink/55">
+              {listTab === "private"
+                ? t("普通玩家私聊不会自动进入列表；这里仅展示已主动配置播报订阅或独立权限的店员 / 玩家私聊对象。")
+                : config.connection.adapter === "qq_official"
+                  ? t("已自动按当前 QQ 官方机器人隔离群 OpenID；拉机器人入群后会自动出现在这里，普通私聊不会自动录入。")
+                  : t("在群内发送一次命令后会自动记录到列表，也可手动添加群聊并绑定权限与播报方案（普通私聊不会自动录入）。")}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -585,7 +739,7 @@ export function BotAccessTab({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={t("搜索群名或群地址…")}
+                placeholder={t(listTab === "private" ? "搜索私聊对象或用户 ID…" : "搜索群名或群地址…")}
                 className={`${input} !min-h-9 !w-52 !rounded-full !pl-8 !text-xs`}
               />
             </div>
@@ -593,16 +747,19 @@ export function BotAccessTab({
               <button
                 type="button"
                 className={`${button} !min-h-9`}
-                onClick={() => setAdding((v) => !v)}
+                onClick={() => {
+                  setAddError("");
+                  setAdding((v) => !v);
+                }}
               >
                 <Plus size={14} />
-                {t("添加群聊")}
+                {t(listTab === "private" ? "添加私聊对象" : "添加群聊")}
               </button>
             )}
           </div>
         </div>
 
-        {adding && canWrite && (
+        {adding && canWrite && listTab === "group" && (
           <div className="border-b border-ink/8 bg-ink/[0.02] px-5 py-3.5">
             <div className="flex flex-wrap items-end gap-2.5">
               <div className="min-w-[165px]">
@@ -658,11 +815,169 @@ export function BotAccessTab({
           </div>
         )}
 
-        {allRows.length === 0 ? (
+        {adding && canWrite && listTab === "private" && (
+          <div className="space-y-3 border-b border-ink/8 bg-ink/[0.02] px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-ink">
+                  {t("选择已绑定身份的店员或玩家（自动带出私聊地址）")}
+                </div>
+                <p className="mt-0.5 text-[11px] text-ink/50">
+                  {t("店员优先置顶展示；选中后即可为其分配播报方案或私聊权限。")}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search
+                    size={13}
+                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink/40"
+                  />
+                  <input
+                    type="text"
+                    value={candidateSearch}
+                    onChange={(e) => setCandidateSearch(e.target.value)}
+                    placeholder={t("搜索昵称、玩家 ID 或平台号…")}
+                    className={`${input} !min-h-8 !w-56 !rounded-full !pl-7 !text-xs`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className={`${buttonQuiet} !min-h-8 !text-xs`}
+                  onClick={() => {
+                    setAddError("");
+                    setShowManualPrivateAdd((v) => !v);
+                  }}
+                >
+                  {t(showManualPrivateAdd ? "收起手动填写" : "手动填写用户 ID")}
+                </button>
+                <button
+                  type="button"
+                  className={`${buttonQuiet} !min-h-8 !text-xs`}
+                  onClick={() => setAdding(false)}
+                >
+                  {t("关闭")}
+                </button>
+              </div>
+            </div>
+
+            {availablePrivateCandidates.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-ink/15 bg-panel/60 px-4 py-3 text-xs text-ink/55">
+                {privateCandidates.length === 0
+                  ? t("当前暂无可选择的已绑定店员或玩家身份，可点击右上角「手动填写用户 ID」。")
+                  : t("没有匹配的未添加私聊对象。")}
+              </div>
+            ) : (
+              <div className="grid max-h-56 gap-2 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
+                {availablePrivateCandidates.map((cand) => (
+                  <div
+                    key={cand.channel}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-ink/10 bg-panel px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-medium text-ink">{cand.displayName}</span>
+                        {cand.isStaff && (
+                          <span className="shrink-0 rounded-full bg-indigo-500/12 px-1.5 py-0.2 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                            {t("店员")}
+                          </span>
+                        )}
+                      </div>
+                      <code className="mt-0.5 block truncate font-mono text-[10.5px] text-ink/50">
+                        {cand.channel}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => addPrivateCandidate(cand)}
+                      className={`${button} !min-h-7 shrink-0 !px-2.5 !text-[11px]`}
+                    >
+                      <Plus size={12} />
+                      {t("添加")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {showManualPrivateAdd && (
+              <div className="border-t border-ink/8 pt-3">
+                <div className="flex flex-wrap items-end gap-2.5">
+                  <div className="min-w-[175px]">
+                    <label className="mb-1 block text-[11px] font-medium text-ink/60">{t("平台")}</label>
+                    <select
+                      className={`${input} !min-h-9 !text-xs`}
+                      value={config.connection.adapter === "qq_official" ? "qqbot" : addProvider}
+                      disabled={config.connection.adapter === "qq_official"}
+                      onChange={(e) => setAddProvider(e.target.value)}
+                    >
+                      {(config.connection.adapter === "qq_official"
+                        ? [{ value: "qqbot", label: "QQ 官方私聊 (qqbot:private:)" }]
+                        : [
+                            { value: "onebot", label: "OneBot QQ 私聊 (onebot:private:)" },
+                            { value: "telegram", label: "Telegram 私聊 (telegram:private:)" },
+                            { value: "discord", label: "Discord 私聊 (discord:private:)" },
+                            { value: "qqbot", label: "QQ 官方私聊 (qqbot:private:)" },
+                          ]
+                      ).map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="min-w-[220px] flex-1">
+                    <label className="mb-1 block text-[11px] font-medium text-ink/60">
+                      {t("用户 ID / OpenID（或完整地址）")}
+                    </label>
+                    <input
+                      type="text"
+                      className={`${input} !min-h-9 !font-mono !text-xs`}
+                      placeholder={
+                        (config.connection.adapter === "qq_official" ? "qqbot" : addProvider) === "qqbot"
+                          ? "USER_OPENID_..."
+                          : "123456789"
+                      }
+                      value={addTarget}
+                      onChange={(e) => setAddTarget(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleAddChat();
+                      }}
+                    />
+                  </div>
+                  <div className="min-w-[160px]">
+                    <label className="mb-1 block text-[11px] font-medium text-ink/60">{t("私聊备注（可选）")}</label>
+                    <input
+                      type="text"
+                      className={`${input} !min-h-9 !text-xs`}
+                      placeholder={t("例如：值班店员")}
+                      value={addRemark}
+                      onChange={(e) => setAddRemark(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleAddChat();
+                      }}
+                    />
+                  </div>
+                  <button type="button" className={`${primary} !min-h-9`} onClick={handleAddChat}>
+                    {t("加入列表")}
+                  </button>
+                </div>
+                {addError && <p className="mt-1.5 text-xs text-rose-600">{addError}</p>}
+              </div>
+            )}
+          </div>
+        )}
+
+        {visibleRows.length === 0 ? (
           <div className="px-6 py-12 text-center">
-            <p className="text-sm font-medium text-ink/75">{t("暂无已记录的群聊")}</p>
+            <p className="text-sm font-medium text-ink/75">
+              {t(listTab === "private" ? "暂无已配置的私聊对象" : "暂无已记录的群聊")}
+            </p>
             <p className="mt-1 text-xs text-ink/50">
-              {t("机器人加入群聊并收到消息后会自动出现在这里，也可点击右上角「添加群聊」提前预设权限与播报方案。")}
+              {t(
+                listTab === "private"
+                  ? "普通玩家私聊不会自动录入此处；点击右上角「添加私聊对象」可从店员/玩家列表中挑选并绑定播报方案。"
+                  : "机器人加入群聊并收到消息后会自动出现在这里，也可点击右上角「添加群聊」提前预设权限与播报方案。",
+              )}
             </p>
           </div>
         ) : (
@@ -670,8 +985,8 @@ export function BotAccessTab({
             <table className="w-full min-w-[840px] border-collapse text-left text-[13px]">
               <thead>
                 <tr className="border-b border-ink/8 bg-ink/[0.02] text-[11.5px] font-medium text-ink/55">
-                  <th className="px-5 py-2.5">{t("群聊名称与地址")}</th>
-                  <th className="w-36 px-3 py-2.5">{t("群身份")}</th>
+                  <th className="px-5 py-2.5">{t(listTab === "private" ? "私聊对象与地址" : "群聊名称与地址")}</th>
+                  <th className="w-36 px-3 py-2.5">{t(listTab === "private" ? "会话角色" : "群身份")}</th>
                   <th className="w-44 px-3 py-2.5">{t("命令权限")}</th>
                   <th className="w-24 px-3 py-2.5 text-center">{t("忽略隐私")}</th>
                   <th className="px-3 py-2.5">{t("订阅播报方案")}</th>
@@ -679,7 +994,8 @@ export function BotAccessTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-ink/8">
-                {allRows.map((chat) => {
+                {visibleRows.map((chat) => {
+                  const isPrivateRow = chat.kind === "private";
                   const binding = config.access.chats[chat.channel];
                   const selectedRole = binding?.role ?? "inherit";
                   const effectiveRole: BotChatRole =
@@ -707,7 +1023,7 @@ export function BotAccessTab({
                               type="text"
                               disabled={!canWrite}
                               value={remarkVal}
-                              placeholder={t("未获取到群名，点击填写备注…")}
+                              placeholder={t(isPrivateRow ? "填写私聊备注…" : "未获取到群名，点击填写备注…")}
                               onChange={(e) => onChangeRemark(chat.channel, e.target.value)}
                               className={`w-full max-w-[230px] rounded-lg border px-1.5 py-0.5 text-[13.5px] font-medium text-ink transition-colors hover:border-ink/20 focus:border-ink/35 focus:bg-panel focus:outline-none ${
                                 remarkVal
@@ -720,6 +1036,16 @@ export function BotAccessTab({
                             <code className="rounded bg-ink/[0.05] px-1.5 py-0.5 font-mono text-[11px] text-ink/60">
                               {chat.channel}
                             </code>
+                            {isPrivateRow && (
+                              <span className="rounded-full bg-ink/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-ink/65">
+                                {t("私聊")}
+                              </span>
+                            )}
+                            {chat.isStaff && (
+                              <span className="rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
+                                {t("店员")}
+                              </span>
+                            )}
                             {chat.rejectProactive && (
                               <span className="rounded-full bg-rose-500/12 px-2 py-0.5 text-[10.5px] font-medium text-rose-600">
                                 {t("已拒收主动消息")}
@@ -732,7 +1058,7 @@ export function BotAccessTab({
                       <td className="px-3 py-3">
                         <select
                           disabled={!canWrite}
-                          aria-label={`${chat.channel} ${t("群身份")}`}
+                          aria-label={`${chat.channel} ${t(isPrivateRow ? "会话角色" : "群身份")}`}
                           value={selectedRole}
                           onChange={(e) => {
                             const val = e.target.value as BotChatRole | "inherit";
@@ -746,11 +1072,11 @@ export function BotAccessTab({
                           className={`${input} !min-h-8 !w-auto !rounded-xl !py-1 !text-xs`}
                         >
                           <option value="inherit">
-                            {t("跟随默认")}（{t(roleLabel(config.access.defaultRole))}）
+                            {t("跟随默认")}（{t(roleLabel(config.access.defaultRole, isPrivateRow))}）
                           </option>
                           {ROLE_OPTIONS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
-                              {t(opt.label)}
+                              {t(roleLabel(opt.value, isPrivateRow))}
                             </option>
                           ))}
                         </select>
@@ -759,7 +1085,7 @@ export function BotAccessTab({
                       <td className="px-3 py-3">
                         {effectiveRole === "disabled" ? (
                           <span className="inline-flex rounded-full bg-ink/[0.05] px-2.5 py-1 text-[11.5px] text-ink/45">
-                            {t("整群已停用")}
+                            {t(isPrivateRow ? "私聊已停用" : "整群已停用")}
                           </span>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -900,7 +1226,7 @@ export function BotAccessTab({
                 return (
                   <div className="min-w-0">
                     <h3 className="truncate text-[15px] font-semibold text-ink">
-                      {t("群聊微调")} · {drawerLabel || drawerChannel}
+                      {t(drawerIsPrivate ? "私聊微调" : "群聊微调")} · {drawerLabel || drawerChannel}
                     </h3>
                     {drawerLabel && (
                       <code className="mt-0.5 block truncate font-mono text-[11px] text-ink/50">
@@ -925,10 +1251,12 @@ export function BotAccessTab({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <span className="text-[13px] font-semibold text-ink">{t("本群单条命令权限")}</span>
+                    <span className="text-[13px] font-semibold text-ink">
+                      {t(drawerIsPrivate ? "本私聊单条命令权限" : "本群单条命令权限")}
+                    </span>
                     <div className="mt-0.5 text-[11px] text-ink/50">
                       {drawerEffectiveRole === "disabled"
-                        ? t("当前群身份为停用命令")
+                        ? t(drawerIsPrivate ? "当前私聊已停用命令" : "当前群身份为停用命令")
                         : `${t("当前基础预设")}：${t(presetLabel(drawerEffectivePreset))}`}
                     </div>
                   </div>
@@ -953,12 +1281,20 @@ export function BotAccessTab({
 
                 {drawerEffectiveRole === "disabled" ? (
                   <p className="rounded-xl border border-ink/10 bg-ink/[0.025] px-3 py-2.5 text-xs leading-relaxed text-ink/60">
-                    {t("该群身份为「停用命令」，不响应任何指令。如需微调单条命令，请先将群身份设为「玩家群」或「管理群」。")}
+                    {t(
+                      drawerIsPrivate
+                        ? "该私聊已设为「停用私聊」，不响应任何指令。如需微调单条命令，请先将身份设为「常规私聊」或「管理视图」。"
+                        : "该群身份为「停用命令」，不响应任何指令。如需微调单条命令，请先将群身份设为「玩家群」或「管理群」。",
+                    )}
                   </p>
                 ) : (
                   <>
                     <p className="text-xs text-ink/55">
-                      {t("支持在「只读查询」群中单独放开指定命令，或在「全部开放」群中将高风险命令设为仅店员 / 停用。")}
+                      {t(
+                        drawerIsPrivate
+                          ? "支持在「只读查询」下单独放开指定命令，或在「全部开放」下将高风险命令设为仅店员 / 停用。"
+                          : "支持在「只读查询」群中单独放开指定命令，或在「全部开放」群中将高风险命令设为仅店员 / 停用。",
+                      )}
                     </p>
                     <CommandPermissionsMatrix
                       compact
@@ -1000,11 +1336,17 @@ export function BotAccessTab({
               {/* Per-chat /login entry pricing override */}
               <div className="space-y-2.5 border-t border-ink/8 pt-4">
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-semibold text-ink">{t("本群入场计费覆盖")}</span>
+                  <span className="text-[13px] font-semibold text-ink">
+                    {t(drawerIsPrivate ? "本私聊入场计费覆盖" : "本群入场计费覆盖")}
+                  </span>
                   <span className="text-[11px] text-ink/45">/login</span>
                 </div>
                 <p className="text-xs text-ink/55">
-                  {t("默认跟随机器人全局入场方案；如需让某个特定群（如包场群、活动群）使用单独计费方案，可在此覆盖。")}
+                  {t(
+                    drawerIsPrivate
+                      ? "默认跟随机器人全局入场方案；如需让该私聊用户使用单独计费方案，可在此覆盖。"
+                      : "默认跟随机器人全局入场方案；如需让某个特定群（如包场群、活动群）使用单独计费方案，可在此覆盖。",
+                  )}
                 </p>
                 <EntryPricingSelector
                   allowInherit
@@ -1027,14 +1369,14 @@ export function BotAccessTab({
               {/* Copy from another chat */}
               {canWrite && allRows.length > 1 && (
                 <div className="space-y-2 border-t border-ink/8 pt-4">
-                  <span className="text-[13px] font-semibold text-ink">{t("从其他群复制配置")}</span>
+                  <span className="text-[13px] font-semibold text-ink">{t("从其他会话复制配置")}</span>
                   <div className="flex items-center gap-2">
                     <select
                       className={`${input} !min-h-9 flex-1 !text-xs`}
                       value={copyFromChannel}
                       onChange={(e) => setCopyFromChannel(e.target.value)}
                     >
-                      <option value="">{t("选择来源群聊…")}</option>
+                      <option value="">{t("选择来源会话…")}</option>
                       {allRows
                         .filter((r) => r.channel !== drawerChannel)
                         .map((r) => (
@@ -1068,11 +1410,14 @@ export function BotAccessTab({
                   className={`${buttonDanger} !min-h-9 !text-xs`}
                   onClick={() => {
                     updateChatBinding(drawerChannel, () => null);
+                    if (drawerIsPrivate && remarks[drawerChannel]) {
+                      onChangeRemark(drawerChannel, "");
+                    }
                     setDrawerChannel(null);
                   }}
                 >
                   <Trash2 size={13} />
-                  {t("清除此群规则")}
+                  {t(drawerIsPrivate ? "移除此私聊" : "清除此群规则")}
                 </button>
                 <button
                   type="button"

@@ -1196,4 +1196,67 @@ describe("what a page drawn from /session/page hears", () => {
       sqlite.close();
     }
   });
+
+  it("never records direct-message commands into observed_chats when `isDirect` is true", async () => {
+    const { hub, send, sqlite, tasks } = await fixture();
+    try {
+      insertBot(
+        sqlite,
+        "bot-1",
+        {
+          version: 2,
+          access: {
+            defaultRole: "player",
+            defaultCommandPreset: "all",
+            staffCommands: true,
+            defaultIgnorePrivacy: false,
+            chats: {},
+          },
+        },
+        { name: "bot-1", tokenId: "t1" },
+      );
+      await hub.botsChanged();
+
+      // 1. Direct message without a `private:` prefix (e.g., Discord DM) with explicit `isDirect: true`
+      const dmDone = await send({
+        type: "command",
+        id: "dm-no-prefix",
+        name: "wallet",
+        args: [],
+        from: { provider: "discord", subject: "user-dm-42", name: "DM Player", groupCard: "不应成为群名" },
+        channel: "discord:dm-42",
+        isDirect: true,
+        sentAt: 1733320090000,
+      });
+      expect(dmDone).toMatchObject({ type: "say", replyTo: "dm-no-prefix", done: true });
+      await Promise.all(tasks.splice(0));
+
+      const afterDm = sqlite
+        .query("SELECT value_json FROM shop_bot_state WHERE shop_id = 'shop' AND bot_id = 'bot-1' AND key = 'observed_chats'")
+        .get() as { value_json: string } | null;
+      expect(afterDm).toBeNull();
+
+      // 2. Normal guild group channel without `isDirect` IS recorded into `observed_chats`
+      const grpDone = await send({
+        type: "command",
+        id: "grp-guild-1",
+        name: "wallet",
+        args: [],
+        from: { provider: "discord", subject: "user-grp-1", name: "Group Player" },
+        channel: "discord:guild-chan-1",
+        sentAt: 1733320091000,
+      });
+      expect(grpDone).toMatchObject({ type: "say", replyTo: "grp-guild-1", done: true });
+      await Promise.all(tasks.splice(0));
+
+      const afterGroup = sqlite
+        .query("SELECT value_json FROM shop_bot_state WHERE shop_id = 'shop' AND bot_id = 'bot-1' AND key = 'observed_chats'")
+        .get() as { value_json: string } | null;
+      expect(afterGroup).not.toBeNull();
+      const observed = JSON.parse(afterGroup!.value_json) as Array<{ channel: string }>;
+      expect(observed.map((c) => c.channel)).toEqual(["discord:guild-chan-1"]);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

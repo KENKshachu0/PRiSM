@@ -27,6 +27,7 @@ import {
   type ResourceGroup,
   type ShopBotChat,
   type ShopBotChatConfig,
+  type ShopBotPrivateCandidate,
 } from "../../../api";
 import { useI18n } from "../../../i18n";
 import {
@@ -77,6 +78,7 @@ export function BotsPage() {
   const [resourceGroups, setResourceGroups] = useState<ResourceGroup[]>([]);
   const [pricingPlans, setPricingPlans] = useState<PricingConfig[]>([]);
   const [chats, setChats] = useState<ShopBotChat[]>([]);
+  const [privateCandidates, setPrivateCandidates] = useState<ShopBotPrivateCandidate[]>([]);
   const [baseRemarks, setBaseRemarks] = useState<Record<string, string>>({});
   const [remarksDraft, setRemarksDraft] = useState<Record<string, string>>({});
   const [allShopChatRemarks, setAllShopChatRemarks] = useState<ShopBotChatConfig[]>([]);
@@ -146,6 +148,7 @@ export function BotsPage() {
   const loadChatsForBot = useCallback(async (botId: string) => {
     if (!botId) {
       setChats([]);
+      setPrivateCandidates([]);
       setBaseRemarks({});
       setRemarksDraft({});
       setAllShopChatRemarks([]);
@@ -154,6 +157,7 @@ export function BotsPage() {
     try {
       const dir = await Api.botChatsForBot(botId);
       setChats(dir.chats);
+      setPrivateCandidates(dir.privateCandidates ?? []);
       setAllShopChatRemarks(dir.settings.chats);
       const map: Record<string, string> = {};
       for (const c of dir.settings.chats) {
@@ -163,6 +167,7 @@ export function BotsPage() {
       setRemarksDraft(map);
     } catch {
       setChats([]);
+      setPrivateCandidates([]);
     }
   }, []);
 
@@ -237,6 +242,7 @@ export function BotsPage() {
         }));
         const dir = await Api.saveBotChatsForBot(shopId, activeBot.id, nextList);
         setChats(dir.chats);
+        setPrivateCandidates(dir.privateCandidates ?? []);
         setAllShopChatRemarks(dir.settings.chats);
         const map: Record<string, string> = {};
         for (const c of dir.settings.chats) {
@@ -673,6 +679,7 @@ export function BotsPage() {
                 key={activeBot.id}
                 config={configDraft}
                 chats={chats}
+                privateCandidates={privateCandidates}
                 remarks={remarksDraft}
                 resourceGroups={resourceGroups}
                 pricingPlans={pricingPlans}
