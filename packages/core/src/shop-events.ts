@@ -206,12 +206,18 @@ function archiveSummary(payload: Record<string, unknown>): string {
 }
 
 function formatPassageModeText(payload: Record<string, unknown>): string {
-  if (payload.enabled === false) return "关闭常开";
-  if (payload.isAllDay !== false) return "全天常开";
-  if (typeof payload.startMinutes === "number" && typeof payload.endMinutes === "number") {
+  const src =
+    payload.enabled !== undefined || payload.isAllDay !== undefined
+      ? payload
+      : payload.passageMode && typeof payload.passageMode === "object"
+        ? (payload.passageMode as Record<string, unknown>)
+        : payload;
+  if (src.enabled === false) return "关闭常开";
+  if (src.isAllDay !== false) return "全天常开";
+  if (typeof src.startMinutes === "number" && typeof src.endMinutes === "number") {
     const fmt = (m: number) =>
       `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-    return `${fmt(payload.startMinutes)}–${fmt(payload.endMinutes)}`;
+    return `${fmt(src.startMinutes)}–${fmt(src.endMinutes)}`;
   }
   return "开启常开";
 }
@@ -519,7 +525,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       key: {
         label: "按键",
         sample: "测试键",
-        from: ({ payload }) => str(payload.label) || str(payload.key) || "按键",
+        from: ({ payload }) => str(payload.label) || str(payload.keyName) || str(payload.key) || "按键",
       },
     },
   }),
@@ -822,7 +828,12 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
           from: ({ payload }) => formatPassageModeText(payload),
         },
       },
-      logDetails: ({ payload }, v) => (typeof payload.enabled === "boolean" && v.mode ? [v.mode] : []),
+      logDetails: ({ payload }, v) => {
+        const hasFlag =
+          typeof payload.enabled === "boolean" ||
+          typeof (payload.passageMode as { enabled?: unknown } | undefined)?.enabled === "boolean";
+        return hasFlag && v.mode ? [v.mode] : [];
+      },
     },
   ),
   ...attempt(["门禁与环境"], "door.manage", "门锁远程管理", {
@@ -1247,6 +1258,7 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "host.fs.write": { label: "写入文件" },
   "host.fs.mkdir": { label: "创建目录" },
   "host.fs.rename": { label: "重命名路径" },
+  "host.fs.copy": { label: "复制路径" },
   "host.fs.delete": { label: "删除路径" },
   "host.powershell": { label: "执行 PowerShell" },
   "host.download.inspect": { label: "解析远程下载" },
@@ -1310,6 +1322,12 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
       return [];
     },
   },
+  "player.deleted": {
+    label: "删除玩家档案",
+    logCategory: "shop",
+    logDetails: ({ payload }) =>
+      typeof payload.displayName === "string" && payload.displayName ? [`档案：${payload.displayName}`] : [],
+  },
   // No longer written: what it stood for says itself now. Kept so that those on the log still read.
   "shop.changed": {
     label: "店铺配置",
@@ -1328,6 +1346,10 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "node.created": { label: "添加硬件节点", logCategory: "shop" },
   "node.updated": { label: "修改硬件节点", logCategory: "shop" },
   "node.deleted": { label: "删除硬件节点", logCategory: "shop" },
+  "bot.created": { label: "添加机器人", logCategory: "shop" },
+  "bot.updated": { label: "修改机器人", logCategory: "shop" },
+  "bot.deleted": { label: "删除机器人", logCategory: "shop" },
+  "bot.chats.changed": { label: "修改机器人群聊目录", logCategory: "shop" },
   "ha_connection.updated": { label: "修改 Home Assistant 连接", logCategory: "shop" },
   "pricing_plan.created": { label: "添加计费方案", logCategory: "shop" },
   "pricing_plan.updated": { label: "修改计费方案", logCategory: "shop" },

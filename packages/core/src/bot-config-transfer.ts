@@ -13,6 +13,12 @@ import {
   type AnnouncementSchedule,
 } from "./bot-announcements";
 import {
+  MAX_BOT_CHAT_RULES,
+  normalizeBotChatRuleChannel,
+  type BotChatAnnouncementConfig,
+  type BotChatRule,
+} from "./bot-chat-rules.js";
+import {
   isBotCommandId,
   isBotQuickActionId,
   type BotCommandAliasMap,
@@ -23,6 +29,7 @@ import {
   botReplyTemplateError,
   botReplyTemplates,
   type BotReplyGroup,
+  type BotReplyGroupRole,
 } from "./bot-reply-template.js";
 import { isAnnouncementKey } from "./shop-events";
 
@@ -58,6 +65,7 @@ export type BotExportedSettings = {
   replyTemplates: Record<string, string>;
   replyButtons?: Record<string, BotSceneButtonConfig>;
   replyGroups: BotReplyGroup[];
+  chatRules?: BotChatRule[];
   commandAliases: BotCommandAliasMap;
   announceGroups: AnnouncementGroup[];
   qqOfficial?: BotExportedQqOfficialSettings;
@@ -169,10 +177,42 @@ function cloneReplyGroup(group: BotReplyGroup): BotReplyGroup {
   return {
     id: group.id,
     name: group.name,
+    ...(group.role !== undefined ? { role: group.role } : {}),
     to: [...group.to],
     templates: cloneTemplates(group.templates),
     ...(buttons ? { buttons } : {}),
     ...(group.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: group.ignorePrivacyMode } : {}),
+  };
+}
+
+function cloneChatAnnouncement(cfg?: BotChatAnnouncementConfig): BotChatAnnouncementConfig | undefined {
+  if (!cfg) return undefined;
+  const events: Record<string, { on: boolean; sources: string[] }> = {};
+  for (const [key, rule] of Object.entries(cfg.events ?? {})) {
+    events[key] = { on: !!rule.on, sources: [...(rule.sources ?? [])] };
+  }
+  const buttons = cloneSceneButtons(cfg.buttons);
+  return {
+    events,
+    templates: cloneTemplates(cfg.templates),
+    ...(buttons ? { buttons } : {}),
+    ...(cfg.schedules ? { schedules: cfg.schedules.map(cloneSchedule) } : {}),
+  };
+}
+
+function cloneChatRule(rule: BotChatRule): BotChatRule {
+  const buttons = cloneSceneButtons(rule.replyButtons);
+  const templates = cloneTemplates(rule.replyTemplates);
+  const announcements = cloneChatAnnouncement(rule.announcements);
+  return {
+    channel: normalizeBotChatRuleChannel(rule.channel) || rule.channel.trim(),
+    role: rule.role ?? "player",
+    ...(rule.commandMode !== undefined ? { commandMode: rule.commandMode } : {}),
+    ...(rule.disabledCommands?.length ? { disabledCommands: [...new Set(rule.disabledCommands)] } : {}),
+    ...(rule.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: rule.ignorePrivacyMode } : {}),
+    ...(Object.keys(templates).length > 0 ? { replyTemplates: templates } : {}),
+    ...(buttons ? { replyButtons: buttons } : {}),
+    ...(announcements ? { announcements } : {}),
   };
 }
 
@@ -242,6 +282,7 @@ export function exportBotConfig(
 ): BotConfigExportFile {
   const qqOfficial = cloneQqOfficial(settings.qqOfficial);
   const replyButtons = cloneSceneButtons(settings.replyButtons);
+  const chatRules = Array.isArray(settings.chatRules) ? settings.chatRules.map(cloneChatRule) : undefined;
   return {
     format: BOT_CONFIG_EXPORT_FORMAT,
     version: BOT_CONFIG_EXPORT_VERSION,
@@ -265,6 +306,7 @@ export function exportBotConfig(
       replyTemplates: cloneTemplates(settings.replyTemplates),
       ...(replyButtons ? { replyButtons } : {}),
       replyGroups: (settings.replyGroups ?? []).map(cloneReplyGroup),
+      ...(chatRules !== undefined ? { chatRules } : {}),
       commandAliases: cloneCommandAliases(settings.commandAliases),
       announceGroups: (settings.announceGroups ?? []).map(cloneAnnounceGroup),
       ...(qqOfficial ? { qqOfficial } : {}),
@@ -478,12 +520,16 @@ function parseReplyGroups(raw: unknown): { ok: true; value: BotReplyGroup[] } | 
     if (!templates.ok) return templates;
     const buttons = parseSceneButtons(item.buttons, "reply", `${label}按钮`);
     if (!buttons.ok) return buttons;
+    if (item.role !== undefined && item.role !== "player" && item.role !== "admin" && item.role !== "disabled") {
+      return { ok: false, error: `${label}的群角色无效` };
+    }
     if (item.ignorePrivacyMode !== undefined && typeof item.ignorePrivacyMode !== "boolean") {
       return { ok: false, error: `${label}的隐私设置无效` };
     }
     out.push({
       id,
       name,
+      ...(item.role !== undefined ? { role: item.role as BotReplyGroupRole } : {}),
       to: to.value,
       templates: templates.value,
       ...(buttons.value ? { buttons: buttons.value } : {}),
@@ -596,6 +642,38 @@ function parseQqOfficial(
   };
 }
 
+function parseAnnounceEvents(
+  rawEvents: unknown,
+  label: string,
+): { ok: true; value: Record<string, { on: boolean; sources: string[] }> } | { ok: false; error: string } {
+  const events: Record<string, { on: boolean; sources: string[] }> = {};
+  if (rawEvents === undefined) return { ok: true, value: events };
+  if (!isRecord(rawEvents)) return { ok: false, error: `${label}的事件配置格式无效` };
+  for (const [eventKey, rule] of Object.entries(rawEvents)) {
+    if (!isAnnouncementKey(eventKey)) {
+      return { ok: false, error: `${label}包含未知的事件「${eventKey}」` };
+    }
+    if (!isRecord(rule)) return { ok: false, error: `${label}的事件「${eventKey}」格式无效` };
+    if (rule.on !== undefined && typeof rule.on !== "boolean") {
+      return { ok: false, error: `${label}的事件「${eventKey}」开关格式无效` };
+    }
+    const sources: string[] = [];
+    if (rule.sources !== undefined) {
+      if (!Array.isArray(rule.sources) || rule.sources.length > 10) {
+        return { ok: false, error: `${label}的事件「${eventKey}」来源设置无效` };
+      }
+      for (const source of rule.sources) {
+        if (typeof source !== "string" || !isShopAnnouncementSource(source)) {
+          return { ok: false, error: `${label}的事件「${eventKey}」包含未知来源「${String(source)}」` };
+        }
+        sources.push(source);
+      }
+    }
+    events[eventKey] = { on: rule.on ?? true, sources };
+  }
+  return { ok: true, value: events };
+}
+
 function parseAnnounceGroups(raw: unknown): { ok: true; value: AnnouncementGroup[] } | { ok: false; error: string } {
   if (raw === undefined) return { ok: true, value: [] };
   if (!Array.isArray(raw)) return { ok: false, error: "播报组列表格式无效" };
@@ -611,32 +689,8 @@ function parseAnnounceGroups(raw: unknown): { ok: true; value: AnnouncementGroup
     if (!name || name.length > 40) return { ok: false, error: `${label}的名称无效` };
     const to = parseDestinations(item.to, label);
     if (!to.ok) return to;
-    const events: Record<string, { on: boolean; sources: string[] }> = {};
-    if (item.events !== undefined) {
-      if (!isRecord(item.events)) return { ok: false, error: `${label}的事件配置格式无效` };
-      for (const [eventKey, rule] of Object.entries(item.events)) {
-        if (!isAnnouncementKey(eventKey)) {
-          return { ok: false, error: `${label}包含未知的事件「${eventKey}」` };
-        }
-        if (!isRecord(rule)) return { ok: false, error: `${label}的事件「${eventKey}」格式无效` };
-        if (rule.on !== undefined && typeof rule.on !== "boolean") {
-          return { ok: false, error: `${label}的事件「${eventKey}」开关格式无效` };
-        }
-        const sources: string[] = [];
-        if (rule.sources !== undefined) {
-          if (!Array.isArray(rule.sources) || rule.sources.length > 10) {
-            return { ok: false, error: `${label}的事件「${eventKey}」来源设置无效` };
-          }
-          for (const source of rule.sources) {
-            if (typeof source !== "string" || !isShopAnnouncementSource(source)) {
-              return { ok: false, error: `${label}的事件「${eventKey}」包含未知来源「${String(source)}」` };
-            }
-            sources.push(source);
-          }
-        }
-        events[eventKey] = { on: rule.on ?? true, sources };
-      }
-    }
+    const events = parseAnnounceEvents(item.events, label);
+    if (!events.ok) return events;
     const templates = parseTemplates(item.templates, "announce", `${label}文案`);
     if (!templates.ok) return templates;
     const buttons = parseSceneButtons(item.buttons, "announce", `${label}按钮`);
@@ -650,11 +704,88 @@ function parseAnnounceGroups(raw: unknown): { ok: true; value: AnnouncementGroup
       id,
       name,
       to: to.value,
-      events,
+      events: events.value,
       templates: templates.value,
       ...(buttons.value ? { buttons: buttons.value } : {}),
       ...(item.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: item.ignorePrivacyMode } : {}),
       ...(schedules.value !== undefined ? { schedules: schedules.value } : {}),
+    });
+  }
+  return { ok: true, value: out };
+}
+
+function parseChatRules(raw: unknown): { ok: true; value: BotChatRule[] | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (!Array.isArray(raw)) return { ok: false, error: "群聊规则列表格式无效" };
+  if (raw.length > MAX_BOT_CHAT_RULES) return { ok: false, error: `群聊规则最多配置 ${MAX_BOT_CHAT_RULES} 条` };
+  const out: BotChatRule[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    const label = `群聊规则 #${i + 1}`;
+    if (!isRecord(item) || typeof item.channel !== "string") return { ok: false, error: `${label}格式无效` };
+    const channel = normalizeBotChatRuleChannel(item.channel);
+    if (!channel || channel.length > 120) return { ok: false, error: `${label}的目标地址无效` };
+    if (seen.has(channel)) return { ok: false, error: `${label}与已有规则重复（${channel}）` };
+    seen.add(channel);
+
+    const roleRaw = item.role ?? "player";
+    if (roleRaw !== "player" && roleRaw !== "admin" && roleRaw !== "disabled") {
+      return { ok: false, error: `${label}的角色设置无效` };
+    }
+    const commandMode = item.commandMode;
+    if (commandMode !== undefined && commandMode !== "inherit" && commandMode !== "all" && commandMode !== "readonly") {
+      return { ok: false, error: `${label}的命令模式无效` };
+    }
+    let disabledCommands: BotCommandId[] | undefined;
+    if (item.disabledCommands !== undefined) {
+      if (!Array.isArray(item.disabledCommands) || item.disabledCommands.length > 50) {
+        return { ok: false, error: `${label}的停用命令列表无效` };
+      }
+      disabledCommands = [];
+      for (const cmd of item.disabledCommands) {
+        if (typeof cmd !== "string" || !isBotCommandId(cmd)) {
+          return { ok: false, error: `${label}包含未知命令 ID「${String(cmd)}」` };
+        }
+        disabledCommands.push(cmd);
+      }
+    }
+    if (item.ignorePrivacyMode !== undefined && typeof item.ignorePrivacyMode !== "boolean") {
+      return { ok: false, error: `${label}的隐私设置无效` };
+    }
+    const replyTemplates = parseTemplates(item.replyTemplates, "reply", `${label}命令回复文案`);
+    if (!replyTemplates.ok) return replyTemplates;
+    const replyButtons = parseSceneButtons(item.replyButtons, "reply", `${label}命令回复按钮`);
+    if (!replyButtons.ok) return replyButtons;
+
+    let announcements: BotChatAnnouncementConfig | undefined;
+    if (item.announcements !== undefined) {
+      if (!isRecord(item.announcements)) return { ok: false, error: `${label}的播报配置格式无效` };
+      const events = parseAnnounceEvents(item.announcements.events, `${label}播报`);
+      if (!events.ok) return events;
+      const templates = parseTemplates(item.announcements.templates, "announce", `${label}播报文案`);
+      if (!templates.ok) return templates;
+      const buttons = parseSceneButtons(item.announcements.buttons, "announce", `${label}播报按钮`);
+      if (!buttons.ok) return buttons;
+      const schedules = parseSchedules(item.announcements.schedules, `${label}定时播报`);
+      if (!schedules.ok) return schedules;
+      announcements = {
+        events: events.value,
+        templates: templates.value,
+        ...(buttons.value ? { buttons: buttons.value } : {}),
+        ...(schedules.value !== undefined ? { schedules: schedules.value } : {}),
+      };
+    }
+
+    out.push({
+      channel,
+      role: roleRaw,
+      ...(commandMode !== undefined ? { commandMode } : {}),
+      ...(disabledCommands?.length ? { disabledCommands: [...new Set(disabledCommands)] } : {}),
+      ...(item.ignorePrivacyMode !== undefined ? { ignorePrivacyMode: item.ignorePrivacyMode } : {}),
+      ...(Object.keys(replyTemplates.value).length > 0 ? { replyTemplates: replyTemplates.value } : {}),
+      ...(replyButtons.value ? { replyButtons: replyButtons.value } : {}),
+      ...(announcements ? { announcements } : {}),
     });
   }
   return { ok: true, value: out };
@@ -767,6 +898,9 @@ export function parseBotConfigImport(
   const replyGroups = parseReplyGroups(s.replyGroups);
   if (!replyGroups.ok) return replyGroups;
 
+  const chatRules = parseChatRules(s.chatRules);
+  if (!chatRules.ok) return chatRules;
+
   const commandAliases = parseCommandAliases(s.commandAliases);
   if (!commandAliases.ok) return commandAliases;
 
@@ -789,6 +923,7 @@ export function parseBotConfigImport(
       replyTemplates: replyTemplates.value,
       ...(replyButtons.value ? { replyButtons: replyButtons.value } : {}),
       replyGroups: replyGroups.value,
+      ...(chatRules.value !== undefined ? { chatRules: chatRules.value } : {}),
       commandAliases: commandAliases.value,
       announceGroups: announceGroups.value,
       ...(qqOfficial.value ? { qqOfficial: qqOfficial.value } : {}),

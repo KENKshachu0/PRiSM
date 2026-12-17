@@ -146,7 +146,7 @@ routes/
 - `POST /`: 新建店铺。支持设置经纬度、地理围栏半径、时区自动判定（`resolveLocationTimeZone`）、初始账务配置（`billingSetup`）及 Bot 对接 Token。
 - `GET /:id`: 根据店铺 UUID 或 8 位公开标识 `public_id` 查询店铺公开属性。
 - `GET /:publicId/hero`: 获取店铺封面图二进制数据，支持基于 `ETag` 和 `If-None-Match` 的 304 强缓存。
-- `PATCH /:id`: 修改店铺名称、定位坐标、围栏半径及封面（仅所有者或管理员可用）。
+- `PATCH /:id`: 修改店铺名称、定位坐标、围栏半径、时区及封面（仅所有者或管理员可用）。`timeZoneOverride` 传入时区名开启手动模式，传 `null` 恢复自动识别，省略则保留原模式。
 - `DELETE /:id`: 删除店铺。具有业务流水或玩家记录的店铺禁止删除（返回 409 `SHOP_HAS_HISTORY`）。
 
 ### 5. 系统运行状态路由

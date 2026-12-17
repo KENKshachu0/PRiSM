@@ -1,12 +1,12 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { yuanOf } from "@prism/core";
+import { PrismDomainError, yuanOf } from "@prism/core";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { sha256Hex } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { confirmPlatformBinding } from "./binding.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
-import { botConfigView, requireBotResource } from "../../resources/bot.js";
+import { botConfigView, requireBotResource, resolveBotEntryPlanId } from "../../resources/bot.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import { loadResources, matchesRef } from "../../resources/resource.js";
 import { loadScannedResource } from "../platform/resource-ticket.js";
@@ -106,6 +106,9 @@ integrationSocketRouter.get("/ws", async (c) => {
   const { code, id } = await shopOfIntegrationToken(c);
   const bot = await requireBotResource(c.env.DB, id, (await integrationToken(c, { id })).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   const headers = new Headers(c.req.raw.headers);
   headers.set("x-prism-hub-shop", id);
   headers.set("x-prism-hub-shop-code", code);
@@ -120,6 +123,9 @@ integrationRouter.get("/ws", async (c) => {
   const shop = getShop(c);
   const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   const code = c.req.path.match(/^\/api\/v1\/shops\/([^/]+)\//)?.[1] ?? shop.id;
   const headers = new Headers(c.req.raw.headers);
   headers.set("x-prism-hub-shop", shop.id);
@@ -194,13 +200,20 @@ integrationRouter.post("/players/by-identity/session/start", async (c) => {
   const deps = getShopDeps(c);
   const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   const body = await c.req.json<any>();
   if (body.pricingConfigIds !== undefined || body.label !== undefined)
     jsonError(400, "请升级 Bot 并使用上下桌接口", "VALIDATION_FAILED");
+  const planId = await resolveBotEntryPlanId(c.env.DB, shop.id, bot.config.entryPricing, {
+    throwOnDisabledGroup: true,
+  });
+  if (!planId) throw new PrismDomainError("这里不计费，无需确认", "RESOURCE_NOT_BILLED");
   const player = await deps.integrationCommands.resolveOrRegisterPlayerByIdentity(botRequest(c, body));
   const result = await deps.resourceBilling.activate({
     playerId: player.id,
-    resourceId: bot.id,
+    pricingConfigId: planId,
     // Audit trail only: records which bot started this session.
     metadata: { createdBy: "integration", botResourceId: bot.id },
   });
@@ -331,6 +344,9 @@ integrationRouter.get("/bot", async (c) => {
   const shop = getShop(c);
   const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   // The shop is told here so a bot joined by credential alone learns it once.
   return c.json({
     ...(await botConfigView(c.env.DB, shop.id, bot)),

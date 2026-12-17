@@ -263,6 +263,38 @@ export const platformSchema = [
     checked INTEGER NOT NULL DEFAULT 0 CHECK(checked IN (0,1)),
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS shop_bots (
+    shop_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    public_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    adapter TEXT NOT NULL DEFAULT 'koishi',
+    token_id TEXT,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secret_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, id),
+    UNIQUE (public_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shop_bots_shop ON shop_bots(shop_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_shop_bots_token ON shop_bots(shop_id, token_id) WHERE token_id IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS shop_bot_state (
+    shop_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, bot_id, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+    bot_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (bot_id, event_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_webhook_dedup_expires ON bot_webhook_dedup(bot_id, expires_at)`,
 ] as const;
 
 export type SqliteD1PreparedStatement = D1PreparedStatementLike & D1BoundStatementLike;
@@ -518,6 +550,31 @@ export function initializeLocalDatabase(
   if (!privacyMode) db.run("ALTER TABLE players ADD COLUMN privacy_mode INTEGER NOT NULL DEFAULT 0 CHECK (privacy_mode IN (0,1))");
   const seatOwned = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('table_seats') WHERE name = 'entry_owned'").get();
   if (!seatOwned) db.run("ALTER TABLE table_seats ADD COLUMN entry_owned INTEGER NOT NULL DEFAULT 0");
+  db.run(`CREATE TABLE IF NOT EXISTS shop_bots (
+    shop_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    public_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    adapter TEXT NOT NULL DEFAULT 'koishi',
+    token_id TEXT,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secret_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, id),
+    UNIQUE (public_id)
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_shop_bots_shop ON shop_bots(shop_id)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_shop_bots_token ON shop_bots(shop_id, token_id) WHERE token_id IS NOT NULL");
+  db.run(`CREATE TABLE IF NOT EXISTS shop_bot_state (
+    shop_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, bot_id, key)
+  )`);
   db.run("UPDATE device_capabilities SET capability = 'table' WHERE capability = 'mahjong'");
   db.run("UPDATE resource_occupancies SET source = 'table' WHERE source = 'mahjong'");
   db.run("UPDATE device_operations SET capability = 'table' WHERE capability = 'mahjong'");
@@ -542,6 +599,109 @@ export function initializeLocalDatabase(
       .query<{ name: string }, [string]>("SELECT name FROM pragma_table_info('machines') WHERE name = ?")
       .get(column);
     if (!exists) db.run(`ALTER TABLE machines ADD COLUMN ${column} ${type}`);
+  }
+
+  // Standalone shop_bots data backfill (migration 20261207174418_standalone_shop_bots.sql).
+  const hasLegacyBotData = !!db
+    .query<{ found: number }, []>(
+      "SELECT 1 AS found FROM device_capabilities WHERE capability = 'bot' UNION ALL SELECT 1 FROM device_state WHERE capability = 'bot' LIMIT 1",
+    )
+    .get();
+  if (hasLegacyBotData) {
+    const pureLegacyBotMachinesSubquery = `SELECT m.id FROM machines m
+      WHERE EXISTS (SELECT 1 FROM shop_bots b WHERE b.shop_id = m.shop_id AND b.id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = m.shop_id AND c.device_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM device_operations o WHERE o.shop_id = m.shop_id AND o.device_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM table_seats s WHERE s.shop_id = m.shop_id AND s.machine_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM resource_occupancies ro WHERE ro.shop_id = m.shop_id AND ro.resource_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM resource_shop_stock rs WHERE rs.shop_id = m.shop_id AND rs.resource_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM resource_shop_receipts rr WHERE rr.shop_id = m.shop_id AND rr.resource_id = m.id)`;
+    db.transaction(() => {
+      db.run(`INSERT OR IGNORE INTO shop_bots
+        (shop_id, id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at)
+        SELECT
+          m.shop_id,
+          m.id,
+          m.public_id,
+          m.name,
+          m.enabled,
+          COALESCE(
+            CASE
+              WHEN json_valid(c.config_json)
+                THEN NULLIF(TRIM(CAST(json_extract(c.config_json, '$.adapter') AS TEXT)), '')
+            END,
+            CASE
+              WHEN json_valid(c.config_json)
+                AND json_extract(c.config_json, '$.qqOfficial.appId') IS NOT NULL
+                AND TRIM(CAST(json_extract(c.config_json, '$.qqOfficial.appId') AS TEXT)) <> ''
+                THEN 'qq_official'
+              ELSE 'koishi'
+            END
+          ),
+          CASE
+            WHEN json_valid(c.config_json)
+              THEN NULLIF(TRIM(CAST(json_extract(c.config_json, '$.tokenId') AS TEXT)), '')
+          END,
+          CASE
+            WHEN m.pricing_config_override_id IS NOT NULL AND TRIM(m.pricing_config_override_id) <> ''
+              THEN json_set(
+                CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
+                '$._legacyEntryPricing',
+                json_object('mode', 'plan', 'targetId', m.pricing_config_override_id)
+              )
+            WHEN m.resource_group_id IS NOT NULL AND TRIM(m.resource_group_id) <> ''
+              THEN json_set(
+                CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
+                '$._legacyEntryPricing',
+                json_object('mode', 'resource_group', 'targetId', m.resource_group_id)
+              )
+            ELSE json_set(
+              CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
+              '$._legacyEntryPricing',
+              json_object('mode', 'resource_group', 'targetId', NULL)
+            )
+          END,
+          CASE WHEN json_valid(c.secret_json) AND json_type(c.secret_json) = 'object' THEN c.secret_json ELSE '{}' END,
+          c.created_at,
+          c.updated_at
+        FROM machines m
+        JOIN device_capabilities c
+          ON c.shop_id = m.shop_id
+         AND c.device_id = m.id
+         AND c.capability = 'bot'`);
+      db.run(`INSERT OR IGNORE INTO shop_bot_state (shop_id, bot_id, key, value_json, updated_at)
+        SELECT ds.shop_id, ds.device_id, ds.key, ds.value_json, ds.changed_at
+        FROM device_state ds
+        WHERE ds.capability = 'bot'
+          AND EXISTS (
+            SELECT 1 FROM shop_bots b
+            WHERE b.shop_id = ds.shop_id AND b.id = ds.device_id
+          )`);
+      db.run("DELETE FROM device_state WHERE capability = 'bot'");
+      db.run("DELETE FROM device_capabilities WHERE capability = 'bot'");
+      db.run(`UPDATE player_operations SET device_id = NULL WHERE device_id IN (${pureLegacyBotMachinesSubquery})`);
+      db.run(`UPDATE shop_events
+        SET device_id = NULL,
+            payload_json = CASE
+              WHEN json_valid(payload_json) AND json_extract(payload_json, '$.resourceName') IS NULL
+                THEN json_set(
+                  payload_json,
+                  '$.resourceName',
+                  (SELECT b.name FROM shop_bots b WHERE b.shop_id = shop_events.shop_id AND b.id = shop_events.device_id)
+                )
+              ELSE payload_json
+            END
+        WHERE device_id IN (${pureLegacyBotMachinesSubquery})`);
+      db.run(`DELETE FROM machine_tickets WHERE machine_id IN (${pureLegacyBotMachinesSubquery})`);
+      db.run(`DELETE FROM machines
+        WHERE EXISTS (SELECT 1 FROM shop_bots b WHERE b.shop_id = machines.shop_id AND b.id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = machines.shop_id AND c.device_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM device_operations o WHERE o.shop_id = machines.shop_id AND o.device_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM table_seats s WHERE s.shop_id = machines.shop_id AND s.machine_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_occupancies ro WHERE ro.shop_id = machines.shop_id AND ro.resource_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_shop_stock rs WHERE rs.shop_id = machines.shop_id AND rs.resource_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_shop_receipts rr WHERE rr.shop_id = machines.shop_id AND rr.resource_id = machines.id)`);
+    })();
   }
 
   // Flat scoped identity names (migration 20261203074112 replacing migration 0057 display_name).

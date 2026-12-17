@@ -327,7 +327,7 @@ export function rosterMarkdown(
     const [only] = roster.groups;
     if (only && !only.members.length && roster.groups.length === 1) {
       const badge = only.kind === "resource" ? `\`0/${only.capacity}\`` : "`0 人`";
-      return botMessage(`### 👥 ${only.name} · ${options.shopName}\n> 当前暂无玩家（${badge}）`);
+      return botMessage(`### 👥 ${only.name}\n当前暂无玩家（${badge}）`);
     }
     for (const group of roster.groups) {
       const count = group.members.length;
@@ -359,11 +359,11 @@ export function rosterMarkdown(
   const shown = groups.filter((group) => group.members.length);
   const total = shown.reduce((sum, group) => sum + group.members.length, 0);
   if (!total) {
-    return botMessage(`### 👥 在店玩家 · ${options.shopName}\n> 🫥 窝里目前没有玩家呢`);
+    return botMessage(`### 👥 在店玩家\n当前没有玩家在店`);
   }
 
   const parts: Array<string | BotMessagePlayer> = [
-    `### 👥 在店玩家 · ${options.shopName}\n> 当前共 **${total}** 人在店\n\n***`,
+    `### 👥 在店玩家（${total} 人）`,
   ];
   for (const group of shown) {
     parts.push(`\n**${group.icon} ${group.heading}**`);

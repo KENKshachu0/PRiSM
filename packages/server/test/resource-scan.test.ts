@@ -131,24 +131,23 @@ describe("resource deletion", () => {
     const { sqlite, call, app, env } = await fixture();
     try {
       sqlite.run("PRAGMA foreign_keys=ON");
-      const created = await call("POST", "/api/v1/merchant/machines", OWNER, { shopId: "shop", name: "临时 Bot", bot: {} });
+      const created = await call("POST", "/api/v1/merchant/bots", OWNER, { shopId: "shop", name: "临时 Bot" });
       expect(created.status).toBe(201);
-      const id = created.body.machine.id;
-      const { tokenId } = sqlite.query("SELECT json_extract(config_json,'$.tokenId') AS tokenId FROM device_capabilities WHERE device_id=? AND capability='bot'").get(id) as { tokenId: string };
+      const id = created.body.bot.id;
+      const { tokenId } = sqlite.query("SELECT token_id AS tokenId FROM shop_bots WHERE id=?").get(id) as { tokenId: string };
       const refreshed: string[] = [], tasks: Promise<unknown>[] = [];
       env.SHOP_HUB = { getByName: () => ({
         async botsChanged() { refreshed.push("bots"); },
         async refresh(shopId: string) { refreshed.push(shopId); },
       }) } as any;
-      const response = await app.fetch(new Request(`https://prism.test/api/v1/merchant/machines/${id}`, {
+      const response = await app.fetch(new Request(`https://prism.test/api/v1/merchant/bots/${id}`, {
         method: "DELETE", headers: { authorization: `Bearer ${OWNER}` },
       }), env, { waitUntil(task: Promise<unknown>) { tasks.push(task); }, passThroughOnException() {} } as any);
       await Promise.all(tasks);
       expect(response.status).toBe(200);
       expect(sqlite.query("SELECT status FROM api_tokens WHERE shop_id='shop' AND id=?").get(tokenId)).toEqual({ status: "revoked" });
-      expect(sqlite.query("SELECT 1 FROM device_capabilities WHERE device_id=?").get(id)).toBeNull();
+      expect(sqlite.query("SELECT 1 FROM shop_bots WHERE id=?").get(id)).toBeNull();
       expect(refreshed).toContain("bots");
-      expect(refreshed).toContain("shop");
     } finally { sqlite.close(); }
   });
 });

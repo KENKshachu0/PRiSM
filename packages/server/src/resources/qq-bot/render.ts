@@ -8,8 +8,11 @@ import {
   botCommandDisplayLabel,
   groupIdentityNameScope,
   renderBotButtonText,
+  resolveBotCommand,
   resolveIdentityName,
+  type BotCommandAccess,
   type BotCommandAliasMap,
+  type BotCommandId,
   type BotCustomButton,
   type BotMessage,
   type BotQuickActionId,
@@ -67,11 +70,12 @@ export function shopPlayerWebDeepLink(appOrigin: string | undefined, shopCode: s
  */
 export function renderQqBotMessage(
   message: BotMessage,
-  options: { nameDisplayMode?: QqNameDisplayMode; groupOpenId?: string; markdown?: boolean } = {},
+  options: { nameDisplayMode?: QqNameDisplayMode; groupOpenId?: string; markdown?: boolean; includePlayerId?: boolean } = {},
 ): string {
   const mode = options.nameDisplayMode ?? "group_card";
   const scope = options.groupOpenId?.trim() ? groupIdentityNameScope(options.groupOpenId) : undefined;
   const asMarkdown = Boolean(options.markdown);
+  const includePlayerId = Boolean(options.includePlayerId);
 
   return message
     .map((segment) => {
@@ -84,11 +88,14 @@ export function renderQqBotMessage(
       const fallbackDisplay = segment.player.displayName?.trim() || undefined;
       const label = qqLabel || (fallbackDisplay && fallbackDisplay !== canonicalId ? fallbackDisplay : undefined);
       if (asMarkdown) {
+        if (!includePlayerId && label && label !== canonicalId) {
+          return `**${label}**`;
+        }
         const idTag = qqInlineInputTag(canonicalId, canonicalId);
         return label && label !== canonicalId ? `**${label}** (${idTag})` : idTag;
       }
       if (label && label !== canonicalId) {
-        return `${label} (${canonicalId})`;
+        return includePlayerId ? `${label} (${canonicalId})` : label;
       }
       return canonicalId;
     })
@@ -177,7 +184,7 @@ function formatStaffPlayerActionFooter(
   ];
   const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
   if (link) opsActions.push(`[打开后台](${link})`);
-  return `***\n> 🛠️ 店员快捷（${label}）：${billingActions.join(" · ")}\n> 🎯 代办与后台：${opsActions.join(" · ")}`;
+  return `🛠️ **店员快捷**（${label}）：${billingActions.join(" · ")}\n🎯 **代办与后台**：${opsActions.join(" · ")}`;
 }
 
 function formatStaffWorkbenchFooter(options: {
@@ -194,7 +201,7 @@ function formatStaffWorkbenchFooter(options: {
       qqInlineInputTag(`${c("shop.restock")} `, "快速补货"),
       ...(link ? [`[商家后台](${link})`] : []),
     ];
-    return `***\n> 🛠️ 店员快捷：${items.join(" · ")}`;
+    return `🛠️ **店员快捷**：${items.join(" · ")}`;
   }
   const items = [
     qqInlineInputTag(`${c("billing")} `, "查玩家"),
@@ -204,7 +211,7 @@ function formatStaffWorkbenchFooter(options: {
     qqInlineInputTag(`${c("shop.restock")} `, "补货"),
     ...(link ? [`[商家后台](${link})`] : []),
   ];
-  return `***\n> 🛠️ 店员常用：${items.join(" · ")}`;
+  return `🛠️ **店员常用**：${items.join(" · ")}`;
 }
 
 /**
@@ -229,19 +236,19 @@ export function formatQqStaffEnrichedMarkdown(options: {
     const isEvents = options.commandName === "events";
     const isList = options.commandName === "list";
     const title = isEvents
-      ? `### 📋 近期动态 · ${options.shopName}`
+      ? `### 📋 近期动态`
       : isList
-        ? `### 👥 在店玩家 · ${options.shopName}`
-        : `### 👥 请选择目标玩家 · ${options.shopName}`;
+        ? `### 👥 在店玩家`
+        : `### 👥 请选择目标玩家`;
     const hintLine = options.staffListHint
-      ? `> ${options.staffListHint}`
+      ? options.staffListHint
       : isEvents
-        ? `> 最近 **${options.staffPlayers.length}** 条动态（点击玩家查看概览与操作）`
+        ? `最近 **${options.staffPlayers.length}** 条动态（点击玩家查看概览与操作）`
         : isList
-          ? `> 当前共 **${options.staffPlayers.length}** 人在店（点击玩家查看账单与操作）`
-          : "> 请点击下方对应玩家 ID 继续操作";
+          ? `当前共 **${options.staffPlayers.length}** 人在店（点击玩家查看账单与操作）`
+          : "请点击下方对应玩家 ID 继续操作";
 
-    const lines = [title, hintLine, "", "***"];
+    const lines = [title, hintLine, ""];
     for (const p of options.staffPlayers) {
       const targetId = p.playerId;
       const showLabel = p.displayName && p.displayName !== targetId ? p.displayName : targetId;
@@ -313,7 +320,10 @@ export function formatQqPlayerEnrichedMarkdown(options: {
       ...(webUrl ? [`[前往网页获取绑定码](${webUrl})`] : []),
     ];
     if (hints.length) {
-      return `${options.baseMarkdown}\n\n***\n> 🔗 快速绑定：${hints.join(" · ")}`;
+      const privateTip = options.isPrivate
+        ? `\n💡 获取绑定码后，请在店铺 QQ 群内 @我 发送 \`${bindCmd} 绑定码\` 完成绑定`
+        : "";
+      return `${options.baseMarkdown}\n\n🔗 **快速绑定**：${hints.join(" · ")}${privateTip}`;
     }
     return options.baseMarkdown;
   }
@@ -325,7 +335,7 @@ export function formatQqPlayerEnrichedMarkdown(options: {
       ...(webLink ? [webLink] : []),
     ];
     if (hints.length) {
-      return `${options.baseMarkdown}\n\n***\n> ⚡ 快捷入口：${hints.join(" · ")}`;
+      return `${options.baseMarkdown}\n\n⚡ **快捷入口**：${hints.join(" · ")}`;
     }
   }
 
@@ -339,7 +349,7 @@ export function formatQqPlayerEnrichedMarkdown(options: {
       qqInlineInputTag(`${keepCmd} `, "延迟关机"),
       ...(webLink ? [webLink] : []),
     ];
-    return `${options.baseMarkdown}\n\n***\n> 🎮 机台微操：${hints.join(" · ")}`;
+    return `${options.baseMarkdown}\n\n🎮 **机台微操**：${hints.join(" · ")}`;
   }
 
   return options.baseMarkdown;
@@ -359,26 +369,13 @@ export function formatQqMarkdownReply(
   const cmdTitle = options.commandName
     ? botCommandCatalogEntryByRuntimeKey(options.commandName)?.shortDesc
     : undefined;
-  const headerTitle =
-    options.title ??
-    (cmdTitle
-      ? `${cmdTitle}${options.shopName ? ` · ${options.shopName}` : ""}`
-      : options.shopName || undefined);
+  const headerTitle = options.title ?? cmdTitle ?? undefined;
 
   const rawLines = trimmed.split(/\r?\n/).map((line) => line.trimEnd());
-  const nonEmpty = rawLines.filter((line) => line.trim().length > 0);
   if (!headerTitle) {
-    return nonEmpty.length <= 2
-      ? nonEmpty.map((line) => `> ${line}`).join("\n")
-      : rawLines.join("\n");
+    return rawLines.join("\n");
   }
-
-  if (nonEmpty.length <= 2) {
-    return `### ${headerTitle}\n${nonEmpty.map((line) => `> ${line}`).join("\n")}`;
-  }
-  const [first, ...rest] = rawLines;
-  const restBody = rest.join("\n").trim();
-  return `### ${headerTitle}\n> ${first}\n\n***\n${restBody}`;
+  return `### ${headerTitle}\n${rawLines.join("\n")}`;
 }
 
 /** Map a shop announcement key to a semantic QQ Markdown card title. */
@@ -399,7 +396,7 @@ export function announcementCardTitle(key: string, shopName?: string): string {
   else if (key.startsWith("coin.") || key.startsWith("cabinet.") || key.startsWith("card.")) label = "🕹️ 机台动态";
   else if (key === "node.offline" || key === "reader.disconnected" || key.endsWith(".failed")) label = "🚨 设备告警";
   else if (key === "node.online" || key === "reader.connected") label = "🟢 设备恢复";
-  return shopName ? `${label} · ${shopName}` : label;
+  return label;
 }
 
 const LEADING_EMOJI_RE = /^(?:[\p{Extended_Pictographic}\uFE0F\u200D]+\s*)/u;
@@ -615,26 +612,93 @@ export function buildQqStaffPlayerRows(
   return [{ buttons: row0 }, { buttons: row1 }];
 }
 
-/** Single-row helper wrapper around `buildQqStaffPlayerRows` (returns flattened buttons capped at 5). */
-export function buildQqStaffPlayerButtons(
-  player: StaffPlayerRef,
-  options: {
-    shopCode: string;
-    appOrigin?: string;
-    commandAliases?: BotCommandAliasMap | null;
-    mode?: "reply" | "broadcast";
-    announcementKey?: string;
-  },
-): QqKeyboardButton[] {
-  return buildQqStaffPlayerRows(player, options).flatMap((r) => r.buttons).slice(0, 5);
+const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
+
+/**
+ * Estimate visual width units of a QQ keyboard button (`render_data.label` + link icon badge)
+ * so wide link buttons automatically flow onto wider rows instead of truncating (`打... 🔗`).
+ */
+export function buttonVisualUnits(btn: QqKeyboardButton): number {
+  const label = (btn.render_data?.label ?? "").trim();
+  let units = 0;
+  for (const ch of label) {
+    const code = ch.codePointAt(0) ?? 0;
+    units += code > 0x2e7f ? 2 : 1;
+  }
+  if (btn.action?.type === 0) units += 4;
+  return units;
 }
 
-const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
+function rowUnitBudget(cols: number): number {
+  if (cols <= 1) return 26;
+  if (cols === 2) return 14;
+  if (cols === 3) return 10;
+  return 8;
+}
+
+/**
+ * Pack flat QQ keyboard buttons into width-aware rows (1–4 buttons per row)
+ * so link buttons with long labels never get squeezed into narrow 3–4 column rows.
+ */
+export function packQqButtonsIntoRows(
+  buttons: readonly QqKeyboardButton[],
+  options: { maxRows?: number } = {},
+): QqKeyboardRow[] {
+  const maxRows = Math.max(0, options.maxRows ?? 5);
+  if (maxRows === 0 || buttons.length === 0) return [];
+  const rows: QqKeyboardRow[] = [];
+  let current: QqKeyboardButton[] = [];
+
+  for (const btn of buttons) {
+    if (rows.length >= maxRows) break;
+    const nextCols = current.length + 1;
+    const budget = rowUnitBudget(nextCols);
+    const fitsExisting =
+      current.length > 0 &&
+      nextCols <= 4 &&
+      buttonVisualUnits(btn) <= budget &&
+      current.every((existing) => buttonVisualUnits(existing) <= budget);
+    if (fitsExisting) {
+      current.push(btn);
+    } else {
+      if (current.length > 0) {
+        rows.push({ buttons: current });
+        if (rows.length >= maxRows) {
+          current = [];
+          break;
+        }
+      }
+      current = [btn];
+    }
+  }
+  if (current.length > 0 && rows.length < maxRows) {
+    rows.push({ buttons: current });
+  }
+  return rows;
+}
+
+/** Canonical semantic deduplication key for a QQ keyboard button across aliases & trailing slashes. */
+export function qqButtonDedupKey(btn: QqKeyboardButton, commandAliases?: BotCommandAliasMap | null): string {
+  if (btn.action.type === 0) {
+    const normalizedUrl = btn.action.data.trim().replace(/\/+$/, "").toLowerCase();
+    return `url:${normalizedUrl}`;
+  }
+  const raw = btn.action.data.startsWith("cmd:") ? btn.action.data.slice(4).trim() : btn.action.data.trim();
+  const normalizedSpace = raw.replace(/\s+/g, " ");
+  const firstSpace = normalizedSpace.indexOf(" ");
+  const rawToken = (firstSpace >= 0 ? normalizedSpace.slice(0, firstSpace) : normalizedSpace).replace(/^\/+/, "");
+  const restArgs = firstSpace >= 0 ? normalizedSpace.slice(firstSpace + 1).trim().toLowerCase() : "";
+  const resolved = rawToken ? resolveBotCommand(rawToken, commandAliases) : null;
+  if (resolved) {
+    return restArgs ? `cmd:${resolved.id} ${restArgs}` : `cmd:${resolved.id}`;
+  }
+  return `raw:${normalizedSpace.toLowerCase()}`;
+}
 
 /**
  * Build a QQ inline `keyboard` from the merchant's ordered `quickActions` list
  * (defaulting to `DEFAULT_BOT_QUICK_ACTIONS` when omitted; empty array disables quick buttons).
- * Optionally prepends entity-specific `prefixRows` or `prefixButtons` at the top.
+ * Deduplicates across entity buttons, quick actions, and current command, and packs rows cleanly.
  */
 export function buildQqQuickActionsKeyboard(options: {
   quickActions?: readonly BotQuickActionId[] | null;
@@ -642,7 +706,9 @@ export function buildQqQuickActionsKeyboard(options: {
   playerCommands?: "all" | "readonly";
   isStaff?: boolean;
   isAdminGroup?: boolean;
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
   commandAliases?: BotCommandAliasMap | null;
+  currentCommandId?: string;
   prefixButtons?: readonly QqKeyboardButton[];
   prefixRows?: readonly QqKeyboardRow[];
 }): QqKeyboardPayload | undefined {
@@ -655,49 +721,71 @@ export function buildQqQuickActionsKeyboard(options: {
       ? DEFAULT_BOT_QUICK_ACTIONS
       : options.quickActions;
 
-  const seen = new Set<string>();
+  const seenKeys = new Set<string>();
+  const rows: QqKeyboardRow[] = [];
+
+  if (options.prefixRows && options.prefixRows.length > 0) {
+    for (const row of options.prefixRows) {
+      const dedupedRow: QqKeyboardButton[] = [];
+      for (const btn of row.buttons) {
+        const key = qqButtonDedupKey(btn, options.commandAliases);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        dedupedRow.push(btn);
+      }
+      if (!dedupedRow.length) continue;
+      for (const packedRow of packQqButtonsIntoRows(dedupedRow, { maxRows: 5 - rows.length })) {
+        rows.push(packedRow);
+      }
+      if (rows.length >= 5) break;
+    }
+  } else if (options.prefixButtons && options.prefixButtons.length > 0) {
+    const dedupedPrefix: QqKeyboardButton[] = [];
+    for (const btn of options.prefixButtons) {
+      const key = qqButtonDedupKey(btn, options.commandAliases);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      dedupedPrefix.push(btn);
+    }
+    rows.push(...packQqButtonsIntoRows(dedupedPrefix, { maxRows: 5 }));
+  }
+
+  const seenQuickIds = new Set<string>();
   const actionButtons: QqKeyboardButton[] = [];
   for (const id of configured) {
-    if (seen.has(id)) continue;
+    if (seenQuickIds.has(id)) continue;
     const spec = BOT_QUICK_ACTION_BY_ID.get(id);
     if (!spec) continue;
+    if (options.currentCommandId && spec.commandId === options.currentCommandId) continue;
+    const access = options.commandAccess?.[spec.commandId];
+    if (access === "disabled") continue;
+    if (access === "staff" && !allowStaffButtons) continue;
     if (spec.staffOnly && !allowStaffButtons) continue;
     if (spec.requiresEffect && !allowEffectButtons) continue;
-    seen.add(id);
+    seenQuickIds.add(id);
     const style: 0 | 1 | 3 | 4 =
       spec.style === "primary" ? 1 : spec.style === "danger" ? 3 : 0;
     const cmdText = `/${botCommandDisplayLabel(spec.commandId, options.commandAliases)}`;
-    actionButtons.push(
-      callbackButton(spec.id, spec.label, cmdText, {
-        style,
-        ...(spec.confirm
-          ? {
-              modal: {
-                content: spec.confirm.content.slice(0, 40),
-                confirm_text: (spec.confirm.confirmText ?? "确认").slice(0, 4),
-                cancel_text: (spec.confirm.cancelText ?? "取消").slice(0, 4),
-              },
-            }
-          : {}),
-      }),
-    );
+    const btn = callbackButton(spec.id, spec.label, cmdText, {
+      style,
+      ...(spec.confirm
+        ? {
+            modal: {
+              content: spec.confirm.content.slice(0, 40),
+              confirm_text: (spec.confirm.confirmText ?? "确认").slice(0, 4),
+              cancel_text: (spec.confirm.cancelText ?? "取消").slice(0, 4),
+            },
+          }
+        : {}),
+    });
+    const key = qqButtonDedupKey(btn, options.commandAliases);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    actionButtons.push(btn);
     if (actionButtons.length >= 10) break;
   }
 
-  const rows: QqKeyboardRow[] = [];
-  if (options.prefixRows && options.prefixRows.length > 0) {
-    for (const row of options.prefixRows) {
-      if (row.buttons.length > 0 && rows.length < 5) {
-        rows.push({ buttons: row.buttons.slice(0, 5) });
-      }
-    }
-  } else if (options.prefixButtons && options.prefixButtons.length > 0) {
-    rows.push({ buttons: options.prefixButtons.slice(0, 5) });
-  }
-  // Pack configured quick actions cleanly at up to 3 buttons per row (QQ allows up to 5 rows × 5 cols).
-  for (let i = 0; i < actionButtons.length && rows.length < 5; i += 3) {
-    rows.push({ buttons: actionButtons.slice(i, i + 3) });
-  }
+  rows.push(...packQqButtonsIntoRows(actionButtons, { maxRows: 5 - rows.length }));
   if (!rows.length) return undefined;
   return { content: { rows } };
 }
@@ -797,19 +885,20 @@ export function buildQqCustomButtonRows(
   const rows: QqKeyboardRow[] = [];
   for (const rowIndex of [...rowMap.keys()].sort((a, b) => a - b)) {
     const btns = rowMap.get(rowIndex);
-    if (btns?.length && rows.length < 5) rows.push({ buttons: btns.slice(0, 5) });
+    if (btns?.length && rows.length < 5) {
+      rows.push(...packQqButtonsIntoRows(btns.slice(0, 5), { maxRows: 5 - rows.length }));
+    }
   }
-  for (let i = 0; i < autoButtons.length && rows.length < 5; i += 3) {
-    rows.push({ buttons: autoButtons.slice(i, i + 3) });
-  }
+  rows.push(...packQqButtonsIntoRows(autoButtons, { maxRows: 5 - rows.length }));
   return rows;
 }
 
-/** Merges a per-scene or per-event `BotSceneButtonConfig` with the default QQ inline keyboard. */
+/** Merges a per-scene or per-event `BotSceneButtonConfig` with the default QQ inline keyboard, deduplicating identical targets. */
 export function applyQqSceneButtonConfig(
   defaultKeyboard: QqKeyboardPayload | undefined,
   config: BotSceneButtonConfig | undefined,
   context: Readonly<Record<string, string | undefined>> = {},
+  commandAliases?: BotCommandAliasMap | null,
 ): QqKeyboardPayload | undefined {
   if (!config || config.mode === "default") return defaultKeyboard;
   if (config.mode === "none") return undefined;
@@ -817,9 +906,25 @@ export function applyQqSceneButtonConfig(
   if (config.mode === "replace") {
     return customRows.length > 0 ? { content: { rows: customRows.slice(0, 5) } } : undefined;
   }
-  // `append`: preserve existing rows and append custom rows up to QQ's 5-row limit.
+  // `append`: preserve existing rows and append custom rows (deduplicated) up to QQ's 5-row limit.
   const baseRows = defaultKeyboard && "content" in defaultKeyboard ? defaultKeyboard.content.rows : [];
-  const merged = [...baseRows, ...customRows].slice(0, 5);
+  const seenKeys = new Set<string>();
+  for (const row of baseRows) {
+    for (const btn of row.buttons) {
+      seenKeys.add(qqButtonDedupKey(btn, commandAliases));
+    }
+  }
+  const dedupedCustomRows: QqKeyboardRow[] = [];
+  for (const row of customRows) {
+    const kept = row.buttons.filter((btn) => {
+      const key = qqButtonDedupKey(btn, commandAliases);
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
+    if (kept.length > 0) dedupedCustomRows.push({ buttons: kept });
+  }
+  const merged = [...baseRows, ...dedupedCustomRows].slice(0, 5);
   return merged.length > 0 ? { content: { rows: merged } } : undefined;
 }
 
@@ -830,6 +935,7 @@ export function buildQqWelcomeReply(options: {
   appOrigin?: string;
   isPrivate: boolean;
   playerCommands?: "all" | "readonly";
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
   commandAliases?: BotCommandAliasMap | null;
   quickActions?: readonly BotQuickActionId[] | null;
 }): {
@@ -841,9 +947,11 @@ export function buildQqWelcomeReply(options: {
   const prefix = options.isPrivate ? "" : "@我 并";
   const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) => `/${botCommandDisplayLabel(id, options.commandAliases)}`;
   const webUrl = options.shopCode ? shopPlayerWebDeepLink(options.appOrigin, options.shopCode) : null;
-  const text = readonly
-    ? `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查看店内信息${webUrl ? `，前往店铺网页自助入场：${webUrl}` : ""}。`
-    : `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("login")} 入场、${c("logout")} 结账、${c("list")} 看在店名单、${c("show")} 看设备状态。`;
+  const text = options.isPrivate
+    ? `欢迎使用 ${options.shopName} 店铺助手！私聊支持发送 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查询信息；入场、结账、绑定或操作设备请前往店铺 QQ 群${webUrl ? `或店铺网页：${webUrl}` : ""}。`
+    : readonly
+      ? `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查看店内信息${webUrl ? `，前往店铺网页自助入场：${webUrl}` : ""}。`
+      : `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("login")} 入场、${c("logout")} 结账、${c("list")} 看在店名单、${c("show")} 看设备状态。`;
 
   const bindHint = !options.isPrivate ? qqInlineInputTag(`${c("bind")} `, "输入绑定码") : "";
   const webHint = webUrl ? `[打开店铺网页](${webUrl})` : "";
@@ -851,21 +959,25 @@ export function buildQqWelcomeReply(options: {
 
   const markdown = [
     `### 👋 欢迎使用 ${options.shopName} 店铺助手`,
-    `> 输入 \`/\` 呼出指令面板，或直接点击下方快捷按钮`,
-    "",
-    "***",
-    ...(readonly
+    `输入 \`/\` 呼出指令面板，或直接点击下方按钮：`,
+    ...(options.isPrivate
       ? [
           `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
           `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
-          `- **自助入离场**：请扫描店内二维码或点击下方「打开店铺网页」完成自助操作`,
+          `- **入离场与绑定**：入场、结账、账号绑定或控制设备请前往店铺 QQ 群${webUrl ? "或点击下方「打开店铺网页」" : ""}`,
         ]
-      : [
-          `- **自助入离场**：\`${c("login")}\` 入场打卡 · \`${c("logout")}\` 退场结账`,
-          `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
-          `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
-        ]),
-    ...(footerParts.length ? ["", `> 🌐 推荐网页自助：${footerParts.join(" · ")}`] : []),
+      : readonly
+        ? [
+            `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
+            `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
+            `- **自助入离场**：请扫描店内二维码或点击下方「打开店铺网页」`,
+          ]
+        : [
+            `- **自助入离场**：\`${c("login")}\` 入场打卡 · \`${c("logout")}\` 退场结账`,
+            `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
+            `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
+          ]),
+    ...(footerParts.length ? ["", `🌐 ${footerParts.join(" · ")}`] : []),
   ].join("\n");
 
   const prefixButtons: QqKeyboardButton[] = webUrl
@@ -879,6 +991,7 @@ export function buildQqWelcomeReply(options: {
       quickActions: options.quickActions,
       isPrivate: options.isPrivate,
       playerCommands: options.playerCommands,
+      commandAccess: options.commandAccess,
       commandAliases: options.commandAliases,
       ...(prefixButtons.length ? { prefixButtons } : {}),
     }),
@@ -890,29 +1003,32 @@ export function buildQqC2cAutoReply(options: {
   shopName: string;
   shopCode?: string;
   appOrigin?: string;
+  commandAccess?: Readonly<Record<BotCommandId, BotCommandAccess>>;
   commandAliases?: BotCommandAliasMap | null;
 }): {
   text: string;
   markdown: string;
-  keyboard: QqKeyboardPayload;
+  keyboard?: QqKeyboardPayload;
 } {
   const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) => `/${botCommandDisplayLabel(id, options.commandAliases)}`;
+  const canQueryCmd = (id: BotCommandId) =>
+    !options.commandAccess || options.commandAccess[id] === "all";
   const webUrl = options.shopCode ? shopPlayerWebDeepLink(options.appOrigin, options.shopCode) : null;
   const text = "我是自动服务机器人，私聊仅支持查询指令（发送 / 查看）；入场、绑定或联系店员请前往店铺 QQ 群或店铺网页。";
   const markdown = [
     `### 🤖 ${options.shopName} · 自动服务助手`,
-    `> 私聊仅支持查询类指令（输入 \`/\` 查看菜单）；入场、绑定、充值或联系店员请前往店铺群或店铺网页。`,
-    ...(webUrl ? ["", `***`, `> 🌐 [打开店铺网页自助办理](${webUrl})`] : []),
+    `私聊仅支持查询类指令（输入 \`/\` 查看菜单）；入场、绑定、充值或联系店员请前往店铺群或店铺网页。`,
+    ...(webUrl ? ["", `🌐 [打开店铺网页自助办理](${webUrl})`] : []),
   ].join("\n");
-  const row0: QqKeyboardButton[] = [
-    callbackButton("c2c_list", "在店名单", c("list"), { style: 1 }),
-    callbackButton("c2c_show", "设备状态", c("show")),
-    callbackButton("c2c_wallet", "钱包余额", c("wallet")),
+  const buttons: QqKeyboardButton[] = [
+    ...(canQueryCmd("list") ? [callbackButton("c2c_list", "在店名单", c("list"), { style: 1 })] : []),
+    ...(canQueryCmd("show") ? [callbackButton("c2c_show", "设备状态", c("show"))] : []),
+    ...(canQueryCmd("wallet") ? [callbackButton("c2c_wallet", "钱包余额", c("wallet"))] : []),
     ...(webUrl ? [urlButton("c2c_web", "打开店铺网页", webUrl, { style: 1 })] : []),
   ];
   return {
     text,
     markdown,
-    keyboard: { content: { rows: [{ buttons: row0 }] } },
+    ...(buttons.length ? { keyboard: { content: { rows: packQqButtonsIntoRows(buttons) } } } : {}),
   };
 }

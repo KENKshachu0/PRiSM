@@ -6,6 +6,8 @@ import { resolve } from "node:path";
 import { createD1Executor } from "@prism/adapter-d1";
 import {
   PLAYER_DISPLAY_NAME_RULE_KEY,
+  buildBotV2RuntimeSettingsView,
+  createDefaultBotConfigV2,
   defaultName,
   parseIdentityNames,
   resolveIdentityName,
@@ -136,15 +138,27 @@ describe("what chat platforms call a shop's players", () => {
       time_zone: "Asia/Shanghai",
       hero_url: null,
     };
-    const botConfig = capabilities.bot.config.parse({ tokenId: "tok1" });
-    const { tokenId: _tok, doorResourceId: _door, ...settings } = botConfig;
+    const botConfig = createDefaultBotConfigV2("koishi");
+    const settings = buildBotV2RuntimeSettingsView(botConfig);
 
     await runBotCommand({
       env: { DB: db, APP_ORIGIN: "https://prism.test" } as never,
       waitUntil: () => {},
       shop,
       deps: getOrCreateShopDependencies(db, shop),
-      bot: { id: "bot1", name: "Shop Bot", enabled: true, config: botConfig },
+      bot: {
+        id: "bot1",
+        publicId: "bot1-pub",
+        shopId: SHOP,
+        name: "Shop Bot",
+        enabled: true,
+        adapter: "koishi",
+        tokenId: "tok1",
+        config: botConfig,
+        hasQqOfficialSecret: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
       view: {
         bot: { id: "bot1", name: "Shop Bot" },
         settings,
@@ -291,10 +305,14 @@ describe("what chat platforms call a shop's players", () => {
       "INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)",
       [SHOP, PLAYER_DISPLAY_NAME_RULE_KEY, JSON.stringify(rule), now],
     );
-    // Add a QQ Official Bot capability with a group remark to verify auto-discovery labels.
+    // Add a standalone QQ Official Bot and shared chat remark to verify auto-discovery labels.
     sqlite.run(
-      "INSERT INTO device_capabilities(shop_id, device_id, capability, config_json, secret_json, created_at, updated_at) VALUES (?, 'bot-1', 'bot', ?, '{}', ?, ?)",
-      [SHOP, JSON.stringify({ qqOfficial: { appId: "111", knownGroups: [{ groupOpenId: "GRP_MAIN", name: "一号店大群", showAdminCommands: false }] } }), now, now],
+      "INSERT INTO shop_bots(shop_id, id, public_id, name, enabled, adapter, config_json, secret_json, created_at, updated_at) VALUES (?, 'bot-1', 'bot-1-pub', 'QQ Bot', 1, 'qq_official', ?, '{}', ?, ?)",
+      [SHOP, JSON.stringify({ version: 2, entryPricing: { mode: "none", targetId: null }, door: { passwordOnEntry: false, resourceId: null }, connection: { adapter: "qq_official", qqOfficial: { appId: "111" } }, access: { defaultRole: "player", defaultCommandPreset: "all", staffCommands: true, defaultIgnorePrivacy: false, chats: { "qqbot:GRP_MAIN": {} } }, commands: { defaultTemplates: {} }, broadcasts: { idleReminderMinutes: 5, profiles: [] } }), now, now],
+    );
+    sqlite.run(
+      "INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?, 'bot.chats', ?, ?)",
+      [SHOP, JSON.stringify({ chats: [{ channel: "qqbot:GRP_MAIN", name: "一号店大群" }] }), now],
     );
 
     const sources = await listShopIdentityNameSources(db, SHOP);
@@ -444,5 +462,63 @@ describe("what chat platforms call a shop's players", () => {
     expect(chatWebRow.names_json).toBeNull();
     expect(rawIdRow.names_json).toBeNull();
     sqlite.close();
+  });
+
+  it("parses explicit `isDirect` flags and skips groupCard extraction on direct-message commands", async () => {
+    expect(
+      parseBotFrame(
+        JSON.stringify({
+          type: "command",
+          id: "dm-1",
+          name: "wallet",
+          args: [],
+          from: { provider: "discord", subject: "u-dm", groupCard: "不应作为群名片", nickname: "私聊昵称" },
+          channel: "discord:999888777",
+          isDirect: true,
+        }),
+      ),
+    ).toMatchObject({
+      type: "command",
+      id: "dm-1",
+      channel: "discord:999888777",
+      isDirect: true,
+    });
+
+    const directNames = extractCommandChatNames(
+      "discord:999888777",
+      { provider: "discord", subject: "u-dm", groupCard: "不应作为群名片", nickname: "私聊昵称" },
+      undefined,
+      true,
+    );
+    expect(directNames).toEqual([
+      { provider: "discord", subject: "u-dm", names: { default: "私聊昵称" } },
+    ]);
+
+    const groupNames = extractCommandChatNames(
+      "discord:999888777",
+      { provider: "discord", subject: "u-grp", groupCard: "工会群名片", nickname: "全局昵称" },
+      undefined,
+      false,
+    );
+    expect(groupNames).toEqual([
+      { provider: "discord", subject: "u-grp", names: { default: "全局昵称", "group:999888777": "工会群名片" } },
+    ]);
+
+    const { db, player, identityNames, sqlite } = fixture();
+    try {
+      player("p-dm", "私聊玩家", [["discord", "u-dm"]]);
+      await recordCommandChatNames(
+        nameEnv(db),
+        SHOP,
+        "discord:999888777",
+        { provider: "discord", subject: "u-dm", groupCard: "误传群名片", nickname: "私聊昵称" },
+        undefined,
+        undefined,
+        true,
+      );
+      expect(identityNames("discord", "u-dm")).toEqual({ default: "私聊昵称" });
+    } finally {
+      sqlite.close();
+    }
   });
 });

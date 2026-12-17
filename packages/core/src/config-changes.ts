@@ -5,7 +5,7 @@
 import { configRule } from "./config-shapes";
 import { keptValue, MASKED, type LooseRule } from "./effects/shape";
 
-export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "api_token" | "ha_connection" | "location_settings"
+export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "shop_bot" | "api_token" | "ha_connection" | "location_settings"
   | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "shop" | "billing_settings" | "identity_group" | "member" | "shop_setting";
 
 /** A row's columns as stored. A column left out of `after` is not touched. */
@@ -89,6 +89,17 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
       channel: { label: "通道", log: "mask" },
       credential_hash: { label: "接入凭据", log: "mask" },
       config_json: { label: "设置", log: "show", json: 1, contents: "declared" },
+    },
+  },
+  shop_bot: {
+    label: "机器人",
+    fields: {
+      name: { label: "名称", log: "show" },
+      enabled: { label: "启用", log: "show", flag: true },
+      adapter: { label: "接入方式", log: "show" },
+      token_id: { label: "接入密钥", log: "show", ref: true },
+      config_json: { label: "设置", log: "show", json: 1, contents: "declared" },
+      secret_json: { label: "密钥", log: "mask" },
     },
   },
   api_token: {
@@ -238,18 +249,31 @@ const SETTING_NAMES: Readonly<Record<string, string>> = {
   "store.proof_verification": "付款凭证自动核验",
   "store.recharge_channels": "购买渠道",
   "store.payment_qr_links": "收款码",
+  "bot.chats": "Bot 群聊目录",
 };
 
 export const appSettingName = (key: string) => SETTING_NAMES[key] ?? key;
 
 /** What the log calls the keys inside a JSON column; one not named here goes by its own name. */
 const KEY_LABELS: Readonly<Record<string, string>> = {
+  adapter: "接入方式",
+  entryPricing: "入场计费",
+  door: "门锁",
+  connection: "连接与展示",
+  access: "群聊与权限",
+  commands: "指令与回复",
+  broadcasts: "播报方案",
+  chats: "群聊",
   products: "商品",
   purchaseOptions: "购买方式",
   announceGroups: "播报组",
   replyTemplates: "回复文案",
   replyButtons: "回复按钮",
   replyGroups: "回复群",
+  chatRules: "群聊规则",
+  commandMode: "命令模式",
+  disabledCommands: "停用命令",
+  announcements: "主动播报",
   playerCommands: "玩家命令",
   staffCommands: "店员命令",
   doorResourceId: "门锁资源",
@@ -272,6 +296,7 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   resources: "资源定位",
   rssiThreshold: "信号阈值",
   timeZone: "时区",
+  manualTimeZone: "手动设置时区",
   rules: "时间规则",
   relations: "关联方案",
   priceCap: "封顶",

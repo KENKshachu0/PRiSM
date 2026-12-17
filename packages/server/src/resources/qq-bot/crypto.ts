@@ -24,6 +24,11 @@ function ed25519KeyPair(botSecret: string): { privateKey: KeyObject; publicKey: 
   return { privateKey, publicKey };
 }
 
+/** Strictly validate `op = 13` challenge fields to prevent arbitrary-payload Ed25519 signing oracle abuse. */
+export function isValidQqValidationChallenge(eventTs: string, plainToken: string): boolean {
+  return /^\d{1,16}$/.test(eventTs) && /^[A-Za-z0-9._-]{1,128}$/.test(plainToken);
+}
+
 /**
  * Sign a QQ Bot webhook callback validation challenge (`op = 13`).
  * Message signed is UTF-8 `event_ts + plain_token`, returned as lowercase hex.
@@ -45,6 +50,25 @@ function decodeHexBytes(hex: string): Buffer | null {
   return Buffer.from(clean, "hex");
 }
 
+/** Maximum accepted clock skew / age (in seconds) for `X-Signature-Timestamp`, aligned with 5m dedup TTL. */
+export const QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS = 300;
+
+/**
+ * Verify that `X-Signature-Timestamp` (epoch seconds) falls within the accepted freshness window.
+ */
+export function isQqWebhookTimestampFresh(
+  timestamp: string | null | undefined,
+  nowMs = Date.now(),
+  maxSkewSeconds = QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS,
+): boolean {
+  if (!timestamp) return false;
+  const clean = timestamp.trim();
+  if (!/^\d+$/.test(clean)) return false;
+  const tsSec = Number(clean);
+  if (!Number.isSafeInteger(tsSec)) return false;
+  return Math.abs(nowMs / 1000 - tsSec) <= maxSkewSeconds;
+}
+
 /**
  * Verify an incoming QQ Bot webhook request's `X-Signature-Ed25519` header against
  * `X-Signature-Timestamp` + raw HTTP request body bytes.
@@ -54,8 +78,15 @@ export function verifyQqWebhookSignature(
   timestamp: string | null | undefined,
   rawBody: Uint8Array | string,
   signatureHex: string | null | undefined,
+  options?: { nowMs?: number; maxSkewSeconds?: number },
 ): boolean {
   if (!botSecret || !timestamp || !signatureHex) return false;
+  if (
+    options?.maxSkewSeconds !== undefined &&
+    !isQqWebhookTimestampFresh(timestamp, options.nowMs, options.maxSkewSeconds)
+  ) {
+    return false;
+  }
   const sig = decodeHexBytes(signatureHex);
   // Tencent's official reference checks 64-byte signature length and top 3 bits of byte 63 == 0.
   if (!sig || sig.length !== 64 || (sig[63]! & 224) !== 0) return false;

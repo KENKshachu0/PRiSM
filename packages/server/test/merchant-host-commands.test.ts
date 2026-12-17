@@ -297,6 +297,57 @@ describe("merchant host file management & PowerShell routes", () => {
     expect(oversized.ok).toBe(false);
     expect(oversized.error).toContain("WebSocket");
   });
+
+  it("relays fs.copy with 65s DO timeout and enforces permissions and validation", async () => {
+    const { app, env, callLogs, setReply, setUser } = fixture();
+
+    setUser({ id: "clerk-1", role: "user", username: "clerk", displayName: "Clerk", bannedAt: null });
+    const clerkRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "fs.copy", from: "D:\\Games\\a.ini", to: "D:\\Games\\b.ini" }),
+      }),
+      env,
+    );
+    expect(clerkRes.status).toBe(403);
+    expect(callLogs).toHaveLength(0);
+
+    setUser({ id: "owner-1", role: "user", username: "owner", displayName: "Owner", bannedAt: null });
+    for (const invalidBody of [
+      { action: "fs.copy", to: "D:\\Games\\b.ini" },
+      { action: "fs.copy", from: "D:\\Games\\a.ini" },
+      { action: "fs.copy", from: "", to: "D:\\Games\\b.ini" },
+    ]) {
+      const badRes = await app.fetch(
+        new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(invalidBody),
+        }),
+        env,
+      );
+      expect(badRes.status).toBe(422);
+    }
+
+    setReply({ ok: true, result: { from: "D:\\Games\\a.ini", to: "D:\\Games\\b.ini" } });
+    const okRes = await app.fetch(
+      new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "fs.copy", from: "D:\\Games\\a.ini", to: "D:\\Games\\b.ini", overwrite: true }),
+      }),
+      env,
+    );
+    expect(okRes.status).toBe(200);
+    expect(callLogs[0]?.method).toBe("host.fs.copy");
+    expect(callLogs[0]?.params).toEqual({ from: "D:\\Games\\a.ini", to: "D:\\Games\\b.ini", overwrite: true });
+    expect(callLogs[0]?.options?.timeoutMs).toBe(65_000);
+    expect(await okRes.json()).toMatchObject({
+      ok: true,
+      result: { from: "D:\\Games\\a.ini", to: "D:\\Games\\b.ini" },
+    });
+  });
 });
 
 

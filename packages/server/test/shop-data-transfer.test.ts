@@ -14,9 +14,14 @@ const migrationDir=resolve(import.meta.dir,"../../../migrations");
 const KEY="transfer-encryption-key";
 type Tables=Record<string,Array<Record<string,string|number|null>>>;
 const newInV8=["identity_groups","shop_nodes","self_service_gift_offers","self_service_gift_order_proofs","pricing_changes"];
+/** The tables of a v13 export of the same shop: standalone shop_bots came with v14. */
+function v13Tables(current:Tables):Tables{
+  const {shop_bots:_bots,...tables}=current;
+  return tables;
+}
 /** The tables of a v12 export of the same shop: no counted stock yet. */
 function v12Tables(current:Tables):Tables{
-  const {resource_shop_stock:_stock,...tables}=current;
+  const {resource_shop_stock:_stock,...tables}=v13Tables(current);
   return tables;
 }
 /** The tables of a v11 export of the same shop: cashier payments and checkout archive flags in separate tables. */
@@ -128,7 +133,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const exported=await app.fetch(new Request(`${url}/source/data/export?scope=business`,{headers}),env);
     expect(exported.status).toBe(200);
     const current=await exported.json() as {version:number;tables:Tables;[key:string]:unknown};
-    expect(current.version).toBe(13);
+    expect(current.version).toBe(14);
 
     const {table_seats:tableSeats,...restTables}=v7Tables(current.tables);
     const v6={
@@ -196,7 +201,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       format:string;version:number;scope:string;tables:{players:Array<{id:string}>};
     };
     expect(backup.format).toBe("prism-shop-data");
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("business");
     expect(backup.tables.players.some(player=>player.id==="player-v2")).toBe(true);
 
@@ -233,7 +238,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     const {tables,...header}=backup;
     const post=async(url:string,payload:unknown)=>{
       return app.fetch(new Request(url,{
@@ -386,6 +391,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
 
   it("round-trips a full configuration backup with the original settings and shop profile",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
+    const manual = { name: "source", timeZone: "America/New_York", manualTimeZone: true };
+    sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('source','store.profile',?,?)",
+      [JSON.stringify(manual), new Date().toISOString()]);
     const source="https://prism.test/api/v1/shops/source/data";
     const dest="https://prism.test/api/v1/shops/destination/data";
     const call=async(url:string,body:unknown)=>app.fetch(new Request(url,{
@@ -399,7 +407,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       tables:Record<string,Array<Record<string,string|number|null>>>;
       [key:string]:unknown;
     };
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     expect(backup.scope).toBe("configuration");
     const {tables,...header}=backup;
     const created=await call(`${dest}/imports`,header);
@@ -418,14 +426,27 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const preview=((await checked.json()) as {data:{canImport:boolean;errors:string[];fingerprint:string}}).data;
     expect(preview.canImport).toBe(true);
     expect(preview.errors).toEqual([]);
-    const applied=await call(`${dest}/imports/${jobId}/apply`,{
-      fingerprint:preview.fingerprint,operationId:crypto.randomUUID(),
-    });
+    const input = { fingerprint: preview.fingerprint, operationId: crypto.randomUUID() };
+    const apply = () => call(`${dest}/imports/${jobId}/apply`, input);
+    // A profile edit holds the destination lease. A busy restore must be safe to retry.
+    sqlite.run(
+      `INSERT INTO operation_locks(shop_id,scope,resource_id,lock_id,acquired_at,expires_at)
+       VALUES ('destination','shop.profile','destination','editing',?,?)`,
+      [new Date().toISOString(), new Date(Date.now() + 60_000).toISOString()],
+    );
+    const busy = await apply();
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toMatchObject({ error: { code: "OPERATION_IN_PROGRESS" } });
+    expect(sqlite.query("SELECT 1 FROM app_settings WHERE shop_id='destination' AND key='store.profile'").get()).toBeNull();
+    sqlite.run("DELETE FROM operation_locks WHERE lock_id='editing'");
+    const applied = await apply();
     expect(applied.status).toBe(200);
     const settings=sqlite.query(
       "SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='venue.operations'",
     ).get() as {value_json:string}|null;
     expect(JSON.parse(settings?.value_json??"{}").coinCooldownMs).toBe(42_000);
+    const profile = sqlite.query("SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='store.profile'").get() as {value_json:string};
+    expect(JSON.parse(profile.value_json)).toEqual(manual);
     expect((sqlite.query("SELECT name FROM shops WHERE id='destination'").get() as {name:string}).name).toBe("source");
     sqlite.close();
   });
@@ -521,6 +542,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       shop_data_exports:"the transfer's own records",
       shop_data_import_attempts:"the transfer's own records",
       shop_data_jobs:"the transfer's own records",
+      shop_bot_state:"runtime bot state (QQ panel hashes, chat directories, idle reminders); rebuilt at runtime",
       shop_imported_accounts:"carried as account_links",
       shop_members:"carried as account_links",
       shop_staff_accounts:"carried as account_links",
@@ -571,7 +593,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const from=await transferFixture(),to=await transferFixture();
     const host=await gamesAndGifts(from.sqlite);
     const backup=await exportBackup(from.app,from.env,from.headers);
-    expect(backup.version).toBe(13);
+    expect(backup.version).toBe(14);
     await restore(to.app,to.env,to.headers,"destination",backup);
     for(const table of newTables)expect(rowsOf(to.sqlite,table,"destination")).toEqual(rowsOf(from.sqlite,table,"source"));
     // The same nodes with the same channels and tokens: deployed machines connect without new ones.
@@ -992,5 +1014,66 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       .get() as { value_json: string } | null;
     expect(JSON.parse(destRow?.value_json ?? "{}")).toEqual(policy);
     sqlite.close();
+  });
+
+  it("carries shop_bots and secrets in backup v14, avoids public_id collisions on copy, and leaves shop_bots untouched for v13", async () => {
+    const from = await transferFixture();
+    const to = await transferFixture();
+    const now = new Date().toISOString();
+    const botCfg = JSON.stringify({
+      version: 2,
+      connection: { adapter: "qq_official", qqOfficial: { appId: "102030", sandbox: false } },
+      access: { chats: {} },
+    });
+    const sealed = JSON.stringify({ qqOfficialSecret: await encryptSecret("qq-top-secret", KEY) });
+    from.sqlite.run(
+      `INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+       VALUES ('source','b1','pub-bot-unique','测试官方Bot',1,'qq_official',NULL,?,?,?,?)`,
+      [botCfg, sealed, now, now],
+    );
+
+    const backup = await exportBackup(from.app, from.env, from.headers, "configuration");
+    expect(backup.version).toBe(14);
+    expect(backup.tables.shop_bots).toHaveLength(1);
+    // Secret is plaintext inside the portable backup file.
+    expect(JSON.parse(String(backup.tables.shop_bots![0]!.secret_json))).toEqual({ qqOfficialSecret: "qq-top-secret" });
+
+    // Restoring into an empty DB preserves public_id and re-seals secret_json at rest.
+    await restore(to.app, to.env, to.headers, "destination", backup);
+    const isolated = to.sqlite
+      .query("SELECT id, public_id, name, adapter, secret_json FROM shop_bots WHERE shop_id='destination'")
+      .get() as { id: string; public_id: string; name: string; adapter: string; secret_json: string };
+    expect(isolated.public_id).toBe("pub-bot-unique");
+    expect(isolated.adapter).toBe("qq_official");
+    const destSecrets = JSON.parse(isolated.secret_json) as Record<string, string>;
+    expect(destSecrets.qqOfficialSecret).not.toBe("qq-top-secret");
+    expect(await decryptSecret(destSecrets.qqOfficialSecret!, KEY)).toBe("qq-top-secret");
+
+    // Copying beside the source shop in the same DB regenerates public_id cleanly without violating UNIQUE(public_id).
+    await restore(from.app, from.env, from.headers, "destination", backup);
+    const copied = from.sqlite
+      .query("SELECT id, public_id, secret_json FROM shop_bots WHERE shop_id='destination'")
+      .get() as { id: string; public_id: string; secret_json: string };
+    expect(copied.id).toBe("b1");
+    expect(copied.public_id).not.toBe("pub-bot-unique");
+    expect(await decryptSecret(JSON.parse(copied.secret_json).qqOfficialSecret, KEY)).toBe("qq-top-secret");
+
+    // Importing a v13 file leaves destination's existing shop_bots alone.
+    const old = await transferFixture();
+    old.sqlite.run(
+      `INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+       VALUES ('destination','keep-bot','pub-keep','保留Bot',1,'koishi',NULL,'{}','{}',?,?)`,
+      [now, now],
+    );
+    await restore(old.app, old.env, old.headers, "destination", {
+      ...backup,
+      version: 13,
+      tables: v13Tables(backup.tables),
+    });
+    expect(rowsOf(old.sqlite, "shop_bots", "destination").map((r) => r.id)).toEqual(["keep-bot"]);
+
+    from.sqlite.close();
+    to.sqlite.close();
+    old.sqlite.close();
   });
 });

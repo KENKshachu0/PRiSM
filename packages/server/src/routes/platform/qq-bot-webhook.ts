@@ -9,7 +9,9 @@ import { Hono } from "hono";
 import type { AppBindings } from "../../bindings.js";
 import { logger } from "../../log.js";
 import {
+  QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS,
   handleQqWebhookDispatch,
+  isValidQqValidationChallenge,
   loadQqOfficialBotByPublicId,
   signQqValidation,
   verifyQqWebhookSignature,
@@ -38,7 +40,11 @@ qqBotWebhookRouter.post("/:botPublicId", async (c) => {
 
   let payload: QqWebhookPayload;
   try {
-    payload = JSON.parse(new TextDecoder().decode(rawBody)) as QqWebhookPayload;
+    const parsed = JSON.parse(new TextDecoder().decode(rawBody)) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "invalid json" }, 400);
+    }
+    payload = parsed as QqWebhookPayload;
   } catch {
     return c.json({ error: "invalid json" }, 400);
   }
@@ -47,7 +53,11 @@ qqBotWebhookRouter.post("/:botPublicId", async (c) => {
   if (payload.op === 13) {
     // If signature headers are present on op=13, verify them as well.
     if (sigHeader || tsHeader) {
-      if (!verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader)) {
+      if (
+        !verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader, {
+          maxSkewSeconds: QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS,
+        })
+      ) {
         log.warn("QQ Bot op=13 validation signature failed", {
           event: "qq_bot_validation_sig_failed",
           botPublicId,
@@ -57,7 +67,11 @@ qqBotWebhookRouter.post("/:botPublicId", async (c) => {
     }
     const plainToken = typeof payload.d?.plain_token === "string" ? payload.d.plain_token : "";
     const eventTs = typeof payload.d?.event_ts === "string" ? payload.d.event_ts : "";
-    if (!plainToken || !eventTs) {
+    if (!isValidQqValidationChallenge(eventTs, plainToken)) {
+      log.warn("QQ Bot op=13 invalid validation challenge", {
+        event: "qq_bot_validation_invalid",
+        botPublicId,
+      });
       return c.json({ error: "invalid validation payload" }, 400);
     }
     log.info("QQ Bot op=13 validation succeeded", {
@@ -68,7 +82,11 @@ qqBotWebhookRouter.post("/:botPublicId", async (c) => {
   }
 
   // All non-validation webhook requests MUST pass Ed25519 signature verification.
-  if (!verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader)) {
+  if (
+    !verifyQqWebhookSignature(loaded.clientSecret, tsHeader, rawBody, sigHeader, {
+      maxSkewSeconds: QQ_WEBHOOK_MAX_TIMESTAMP_SKEW_SECONDS,
+    })
+  ) {
     log.warn("QQ Bot webhook signature verification failed", {
       event: "qq_bot_sig_failed",
       botPublicId,

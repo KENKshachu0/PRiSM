@@ -75,10 +75,11 @@ async function readerAuthorized(): Promise<boolean | null> {
 
 async function loadStatus(shopCode: string, shopId: string) {
   const optional = <T,>(request: Promise<T>) => request.catch(() => null);
-  const [settings, machines, groups] = await Promise.all([
+  const [settings, machines, groups, bots] = await Promise.all([
     api<Settings>(shopApi(shopCode, "settings")),
     Api.machines(shopId).then((r) => r.machines),
     Api.resourceGroups(shopId).then((r) => r.resourceGroups).catch(() => null),
+    Api.bots(shopId).then((r) => r.bots).catch(() => []),
   ]);
   const billing = shopBills(groups ?? [], machines);
   const [staffSettings, players, members, presents, codes, reader] =
@@ -110,6 +111,7 @@ async function loadStatus(shopCode: string, shopId: string) {
     settings,
     billing,
     machines,
+    bots,
     ...(groups ? { groups } : {}),
     ttLock: staffSettings?.settings.ttLockConnection ?? null,
     players: players?.players ?? null,
@@ -413,7 +415,7 @@ function ConceptGallery({
   const dailyChips: [string, string][] =
     mode === "devices"
       ? [
-          ["资源", "控设备 · 管 Bot · 二维码"],
+          ["资源", "控设备 · 二维码"],
           ["设置", "位置校验 · 门锁 · 备份"],
         ]
       : [
@@ -493,7 +495,7 @@ function ConceptGallery({
             </div>
             <div className="grid gap-2">
               <p className="text-xs font-medium text-ink/75">
-                {t("2. 每个资源按需插上 10 种硬件 / Bot 能力")}
+                {t("2. 每个资源按需插上 10 种硬件与业务能力")}
               </p>
               <GuideDiagram id="resource-abilities" mode={mode} wide />
             </div>
@@ -502,13 +504,13 @@ function ConceptGallery({
           <div className="grid gap-3 lg:grid-cols-2">
             <div className="grid gap-2">
               <p className="text-xs font-medium text-ink/70">
-                {t("1. 默认资源组统一管理设备（Bot 独立无二维码）")}
+                {t("1. 默认资源组统一管理设备（按需启用计费与设备能力）")}
               </p>
               <GuideDiagram id="store-hierarchy" mode={mode} />
             </div>
             <div className="grid gap-2">
               <p className="text-xs font-medium text-ink/70">
-                {t("2. 单个资源按需叠加 10 种硬件/Bot 能力")}
+                {t("2. 单个资源按需叠加 10 种硬件与业务能力")}
               </p>
               <GuideDiagram id="resource-abilities" mode={mode} />
             </div>
@@ -862,8 +864,8 @@ function IdentityStep({
         )}
         {policy !== "web" && (
           <>
-            <Link className={button} to={`${base}/resources`}>
-              {t("添加 Bot")}
+            <Link className={button} to={`${base}/bots`}>
+              {t("配置机器人")}
             </Link>
             <Link className={button} to={`${base}/settings?group=players`}>
               {t("绑定提示")}
@@ -874,7 +876,7 @@ function IdentityStep({
       </div>
       {policy !== "web" && (
         <p className="text-xs leading-relaxed text-ink/55">
-          {t("在「资源」页添加带「店铺 Bot」能力的资源并签发凭据；Koishi 插件只需填 API 地址和接入凭据两项，其余权限、播报组和回复模板都在后台设置并实时推送。")}
+          {t("在「机器人」页新建机器人并配置 QQ 官方机器人或 Koishi 凭据；群聊权限、播报方案与指令文案均可独立管理并实时生效。")}
         </p>
       )}
     </div>
@@ -931,16 +933,16 @@ function Optional({
   }[] = [
     {
       icon: Bot,
-      title: "Bot 播报组与命令回复",
-      description: "按听众分组订阅事件提醒，自定义命令文案、入场自动发密码。",
+      title: "Bot 群聊、播报与命令",
+      description: "按群聊配置角色、命令开关、主动播报与自定义回复文案，支持入场自动发密码。",
       state: status.botConnected
         ? status.botAnnounceGroups > 0
-          ? t("已连接 · {count} 个播报组", { count: status.botAnnounceGroups })
+          ? t("已连接 · {count} 个播报频道", { count: status.botAnnounceGroups })
           : "已连接"
         : status.botIssued
           ? "已创建凭据，未连接"
           : undefined,
-      to: `${base}/resources`,
+      to: `${base}/bots`,
     },
     {
       icon: Timer,

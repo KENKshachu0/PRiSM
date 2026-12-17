@@ -206,14 +206,15 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
       // by the bill as it stands when the balance fell short of it, otherwise in a line.
       if (key === "checkout.settled" || key === "checkout.refused") {
         const bill = payload.bill && typeof payload.bill === "object" ? payload.bill as Record<string, unknown> : null;
+        const anonymousActor = event.via?.channel === "page" ? "玩家" : "店员";
         values.bill = bill
           ? receiptMessage(bill, {
             title: key === "checkout.settled" ? "🧾 结算账单" : `⛔ 结账失败：${values.reason ?? ""}`,
             preview: key === "checkout.refused", who: { player: who }, ...await (shop ??= shopWords(context)),
           })
           : key === "checkout.settled"
-            ? botMessage("🧾 ", ...(who ? [who] : ["店员"]), ` 结账 ${values.amount ?? ""}`)
-            : botMessage("⛔ ", ...(who ? [who] : ["店员"]), ` 结账失败：${values.reason ?? ""}`);
+            ? botMessage("🧾 ", ...(who ? [who] : [anonymousActor]), ` 结账 ${values.amount ?? ""}`)
+            : botMessage("⛔ ", ...(who ? [who] : [anonymousActor]), ` 结账失败：${values.reason ?? ""}`);
       }
       const ids = key.startsWith("power.changed.") && event.deviceId
         ? together.get(`${key}@${event.occurredAt.toISOString()}`) ?? [event.deviceId]
@@ -362,7 +363,7 @@ export const billingSubscriber: AfterSubscriber<EventContext> = {
   when: "after",
   wants: [
     "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed", "gift.purchased", "kiosk.exchanged", "signup.granted",
-    "player.changed", "seat.changed", ...SENT,
+    "player.changed", "player.deleted", "seat.changed", ...SENT,
   ],
   async run(context, heard) {
     const { env, shopId } = context;

@@ -69,7 +69,7 @@ async function fixture() {
     ];
     return secrets.filter((secret) => secret && events.includes(secret));
   };
-  return { sqlite, call, told, one, lines, keptSecrets };
+  return { sqlite, db: env.DB, call, told, one, lines, keptSecrets };
 }
 
 describe("editing a shop's setup is an event", () => {
@@ -109,33 +109,33 @@ describe("editing a shop's setup is an event", () => {
     expect(JSON.stringify(sqlite.query("SELECT effects_json, payload_json FROM shop_events").all())).not.toMatch(/p@ss-word|ha-secret-token|another/);
   });
 
-  it("revokes and issues a bot's credential in the same event, and removes a resource with all it had", async () => {
+  it("revokes and issues a bot's credential in the same event, and removes a bot with all it had", async () => {
     const { call, told, one, lines, keptSecrets, sqlite } = await fixture();
-    const created = await call("POST", "/machines", { shopId: "shop", name: "店铺 Bot", bot: {} });
-    const id = created.body.machine.id as string;
+    const created = await call("POST", "/bots", { shopId: "shop", name: "店铺 Bot" });
+    const id = created.body.bot.id as string;
     expect(one().effects.map((effect) => [effect.entity, effect.action])).toEqual([
-      ["resource", "created"], ["capability", "created"], ["api_token", "created"],
+      ["api_token", "created"], ["shop_bot", "created"],
     ]);
 
-    expect((await call("PATCH", `/machines/${id}`, { rotateBotToken: true })).status).toBe(200);
+    expect((await call("PATCH", `/bots/${id}`, { rotateToken: true })).status).toBe(200);
     const rotated = one();
     expect(rotated.effects.map((effect) => [effect.entity, effect.action])).toEqual([
-      ["capability", "updated"], ["api_token", "updated"], ["api_token", "created"],
+      ["api_token", "created"], ["api_token", "updated"], ["shop_bot", "updated"],
     ]);
     expect(lines(rotated)).toContain("修改接入密钥「店铺 Bot」：状态 有效 → 已撤销");
     expect(keptSecrets()).toEqual([]);
 
-    expect((await call("DELETE", `/machines/${id}`)).status).toBe(200);
+    expect((await call("DELETE", `/bots/${id}`)).status).toBe(200);
     const removed = told().at(-1)!;
-    // The resource is gone, so the event names it and points at nothing.
-    expect([removed.name, removed.deviceId, removed.payload.name]).toEqual(["resource.deleted", null, "店铺 Bot"]);
+    // The bot is gone, so the event names it and points at nothing.
+    expect([removed.name, removed.deviceId, removed.payload.name]).toEqual(["bot.deleted", null, "店铺 Bot"]);
     expect(removed.effects.map((effect) => [effect.entity, effect.action])).toEqual([
-      ["api_token", "updated"], ["capability", "deleted"], ["resource", "deleted"],
+      ["shop_bot", "deleted"], ["api_token", "updated"],
     ]);
-    expect(sqlite.query("SELECT 1 FROM machines").all()).toEqual([]);
+    expect(sqlite.query("SELECT 1 FROM shop_bots").all()).toEqual([]);
     expect(sqlite.query("SELECT 1 FROM api_tokens WHERE status='active'").all()).toEqual([]);
-    // What happened to it stays on the log, saying where.
-    expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(device_id) AS here FROM shop_events WHERE name IN ('resource.created','resource.updated')").get())
+    // What happened to it stays on the log, without pointing at a machine resource.
+    expect(sqlite.query("SELECT COUNT(*) AS n, COUNT(device_id) AS here FROM shop_events WHERE name IN ('bot.created','bot.updated')").get())
       .toEqual({ n: 2, here: 0 });
   });
 
@@ -201,6 +201,79 @@ describe("editing a shop's setup is an event", () => {
     expect((await call("POST", `${staff}/gift-store`, { offers: [] })).status).toBe(200);
     expect(lines(one())).toEqual(["删除充值商品「开业礼包」"]);
     expect(sqlite.query("SELECT 1 FROM self_service_gift_offers").all()).toEqual([]);
+  });
+
+  it("pins a shop time zone independently of its location until the owner switches back to automatic", async () => {
+    const { call, one, told, lines, sqlite } = await fixture();
+    const shop = "/api/v1/shops/shop-code";
+    const patch = (body: object) => call("PATCH", "/shops/shop", body);
+    const tokyo = { latitude: 35.6812, longitude: 139.7671 };
+    const auto = { timeZone: "Asia/Tokyo", timeZoneOverride: null };
+    expect((await patch({ ...tokyo, timeZone: "UTC" })).body.shop).toMatchObject(auto);
+    one();
+    const stale = (await call("GET", `${shop}/staff/settings`)).body.settings;
+
+    // Selecting the current zone still changes the mode and must create an event.
+    const pinned = { timeZone: "Asia/Tokyo", timeZoneOverride: "Asia/Tokyo" };
+    expect((await patch({ timeZoneOverride: pinned.timeZone })).body.shop).toMatchObject(pinned);
+    expect(lines(one()).join(" ")).toContain("手动设置时区");
+    expect((await patch({ name: "Moved", latitude: 31.2304, longitude: 121.4737 })).body.shop).toMatchObject(pinned);
+    one();
+    const manual = { timeZone: "America/New_York", timeZoneOverride: "America/New_York" };
+    expect((await patch({ timeZoneOverride: manual.timeZone })).body.shop).toMatchObject(manual);
+    one();
+    expect((await patch({ timeZoneOverride: "Invalid/Zone", ...tokyo })).status).toBe(422);
+    expect(told()).toEqual([]);
+    expect((await call("PUT", `${shop}/staff/settings`, stale)).status).toBe(200);
+    expect((await call("GET", "/shops")).body.shops[0]).toMatchObject({ ...manual, name: "Moved" });
+    expect((await call("GET", "/shops/shop")).body.shop).toMatchObject(manual);
+    expect((await call("GET", shop)).body.shop.timeZone).toBe(manual.timeZone);
+    expect((await patch({ timeZoneOverride: null })).body.shop).toMatchObject({
+      timeZone: "Asia/Shanghai", timeZoneOverride: null,
+    });
+    expect((await patch(tokyo)).body.shop).toMatchObject(auto);
+    sqlite.close();
+  });
+
+  it("keeps both a manual time zone and a concurrent shop rename", async () => {
+    const { call, sqlite, db, one, told } = await fixture();
+    const patch = (body: object) => call("PATCH", "/shops/shop", body);
+    expect((await patch({ latitude: 31.2304, longitude: 121.4737 })).status).toBe(200);
+    one();
+
+    // Pause after the rename reads the old profile but before it commits.
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const batch = db.batch.bind(db);
+    db.batch = async statements => {
+      db.batch = batch;
+      paused.resolve();
+      await resume.promise;
+      return batch(statements);
+    };
+    const renaming = patch({ name: "Renamed" });
+    await paused.promise;
+    const contending = Promise.withResolvers<void>();
+    const prepare = db.prepare.bind(db);
+    db.prepare = sql => {
+      if (sql.includes("INSERT INTO operation_locks")) contending.resolve();
+      return prepare(sql);
+    };
+    const pinning = patch({ timeZoneOverride: "UTC" });
+    // Without a lease the pin finishes first, then the stale rename overwrites it.
+    await Promise.race([contending.promise, pinning]);
+    resume.resolve();
+    const [pin, rename] = await Promise.all([pinning, renaming]);
+    expect([pin.status, rename.status]).toEqual([200, 200]);
+    expect((await call("GET", "/shops/shop")).body.shop).toMatchObject({
+      name: "Renamed", timeZone: "UTC", timeZoneOverride: "UTC",
+    });
+    const profile = sqlite.query<{ value_json: string }, []>(
+      "SELECT value_json FROM app_settings WHERE shop_id='shop' AND key='store.profile'",
+    ).get();
+    expect(JSON.parse(profile!.value_json)).toMatchObject({ name: "Renamed", timeZone: "UTC", manualTimeZone: true });
+    expect(told().map(event => event.name)).toEqual(["shop.updated", "shop.updated"]);
+    sqlite.close();
   });
 
   it("keeps the shop's own settings, saying a key changed and never what it is", async () => {

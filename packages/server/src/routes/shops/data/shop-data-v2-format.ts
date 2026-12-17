@@ -37,6 +37,11 @@ export const extraSchema = [
  PRIMARY KEY(shop_id,source_user_id),UNIQUE(shop_id,player_id),UNIQUE(shop_id,staff_id),
  FOREIGN KEY(shop_id,player_id) REFERENCES players(shop_id,id),
  FOREIGN KEY(shop_id,staff_id) REFERENCES staff_users(shop_id,id))`,
+  `CREATE TABLE IF NOT EXISTS shop_bots (
+ shop_id TEXT NOT NULL,id TEXT NOT NULL,public_id TEXT NOT NULL,name TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),adapter TEXT NOT NULL,token_id TEXT,
+ config_json TEXT NOT NULL,secret_json TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+ PRIMARY KEY(shop_id,id),UNIQUE(public_id))`,
 ] as const;
 
 /**
@@ -255,6 +260,7 @@ export const fullConfigurationTables = [
   "identity_groups",
   "shop_nodes",
   "self_service_gift_offers",
+  "shop_bots",
 ] as const;
 export const fullBusinessTables = [
   "staff_users",
@@ -276,6 +282,7 @@ export const fullBusinessTables = [
   "self_service_gift_order_proofs",
   "pricing_changes",
   "resource_shop_stock",
+  "shop_bots",
 ] as const;
 const v6BusinessTables = [
   "staff_users",
@@ -309,7 +316,7 @@ const v2BusinessTables = [
   "checkout_report_states",
 ] as const;
 export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable | "cashier_payments";
-/** The tables the current format (v13) carries; export writes exactly these. */
+/** The tables the current format (v14) carries; export writes exactly these. */
 export const currentTablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? fullBusinessTables : fullConfigurationTables;
 const v7TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
@@ -407,7 +414,7 @@ v3Schemas.device_events = v5Events;
 const v2Schemas = buildSchemas([...v2BusinessTables, "cashier_payments"], [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema]);
 v2Schemas.player_checkouts = v11PlayerCheckouts;
 
-export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
+export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
 export function schemasFor(version: FormatVersion): Record<FullTable, TableSchema> {
   return version >= 12
     ? schemas
@@ -452,7 +459,7 @@ export function importColumns(table: FullTable, version: FormatVersion): string[
 export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13), z.literal(14)]),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -485,8 +492,14 @@ function baseTables(header: FullHeader): readonly FullTable[] {
 }
 /** The tables a file of this header carries. */
 export function fullTables(header: FullHeader): readonly FullTable[] {
-  // Counted stock came with v13: an older file has none, and leaves what the shop counts alone.
-  const tables: FullTable[] = baseTables(header).filter((table) => header.version >= 13 || table !== "resource_shop_stock").map((table) =>
+  // Counted stock came with v13 and standalone shop_bots came with v14; older files leave existing rows alone.
+  const tables: FullTable[] = baseTables(header)
+    .filter(
+      (table) =>
+        (header.version >= 13 || table !== "resource_shop_stock") &&
+        (header.version >= 14 || table !== "shop_bots"),
+    )
+    .map((table) =>
     header.version < 10 && table === "present_claims"
       ? redeemRecordsTable
       : header.version < 11 && table === "shop_events"
@@ -500,7 +513,7 @@ export function fullTables(header: FullHeader): readonly FullTable[] {
   }
   return tables;
 }
-export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 13): string[] {
+export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 14): string[] {
   const errors: string[] = [],
     schema = schemasFor(version)[table];
   const columns = schema.columns
