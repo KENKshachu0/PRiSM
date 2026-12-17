@@ -550,6 +550,7 @@ export type HostCommandInput =
   | { action: "tasks.list" }
   | { action: "tasks.retry"; taskId: string }
   | { action: "maintenance.set"; enabled: boolean }
+  | { action: "log.read" }
   | { action: "update.check" }
   | { action: "update.apply"; path?: string; url?: string; sha256?: string; signature?: string; force?: boolean }
   | { action: "screenshot"; monitor?: number }

@@ -141,6 +141,7 @@ pub enum HostAction {
     TasksRetry { task_id: String },
     TasksRemove { task_id: String },
     MaintenanceSet { enabled: bool },
+    LogRead,
     UpdateCheck,
     UpdateApply {
         path: Option<String>,
@@ -252,6 +253,7 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
         "host.tasks.list" => HostAction::TasksList,
         "host.tasks.retry" => HostAction::TasksRetry { task_id: required_str(params, "taskId", "缺少任务 ID")?.into() },
         "host.maintenance.set" => HostAction::MaintenanceSet { enabled: params.get("enabled").and_then(Value::as_bool).ok_or("缺少维护开关")? },
+        "host.log.read" => HostAction::LogRead,
         "host.stop" => HostAction::Stop,
         "host.switch" => {
             let name = required_str(params, "name", "缺少目标程序名")?;
@@ -815,6 +817,10 @@ mod tests {
             HostAction::FsRead { path: "D:\\Games\\a.txt".into(), encoding: FsEncoding::Base64 }
         );
         assert!(parse_host_action("host.fs.read", &serde_json::json!({"path": "D:\\Games\\a.txt", "encoding": "hex", "expires_at": 5})).is_err());
+        assert_eq!(
+            parse_host_action("host.log.read", &serde_json::json!({"expires_at": 5})).unwrap().1,
+            HostAction::LogRead
+        );
         assert_eq!(
             parse_host_action("host.fs.write", &serde_json::json!({"path": "D:\\a.txt", "content": "hi", "createDirs": true, "expires_at": 5})).unwrap().1,
             HostAction::FsWrite { path: "D:\\a.txt".into(), content: "hi".into(), encoding: FsEncoding::Utf8, create_dirs: true }

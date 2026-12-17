@@ -132,6 +132,7 @@ export type ActionName =
   | "host.tasks.remove"
   | "host.tasks.retry"
   | "host.maintenance.set"
+  | "host.log.read"
   | "host.update.check"
   | "host.update.apply"
   | "host.screenshot"
@@ -561,6 +562,7 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.tasks.remove": { countsAsPlay: false, staffOnly: true },
     "host.tasks.retry": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.maintenance.set": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.log.read": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.update.check": { countsAsPlay: false, staffOnly: true },
     "host.update.apply": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.screenshot": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
