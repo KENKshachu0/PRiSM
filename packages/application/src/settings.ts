@@ -48,6 +48,8 @@ export type StoreSettings = {
 export type SettingsServiceDependencies = {
   system: SystemRepository;
   events: ShopEventStore;
+  /** On the platform the shop editor owns the name, coordinates and time zone together. */
+  managedStore?: StoreSettings["store"];
   now?: () => Date;
 };
 
@@ -70,7 +72,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
       const displayNameRule = settings.get(PLAYER_DISPLAY_NAME_RULE_KEY);
 
       return {
-        store: {
+        store: dependencies.managedStore ?? {
           name: typeof store?.name === "string" && store.name.trim() ? store.name : UNSET_STORE.name,
           timeZone: typeof store?.timeZone === "string" && store.timeZone.trim() ? store.timeZone : UNSET_STORE.timeZone,
         },
@@ -89,7 +91,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
     },
 
     async updateSettings(input: StoreSettings, asked: { staffId?: string | null } = {}): Promise<StoreSettings> {
-      const next = normalizeSettings(input);
+      const next = normalizeSettings({ ...input, store: dependencies.managedStore ?? input.store });
       const haConnection: HomeAssistantConnectionConfig = {
         url: typeof input.homeAssistantConnection?.url === "string" ? input.homeAssistantConnection.url.trim() : "",
         token: typeof input.homeAssistantConnection?.token === "string" ? input.homeAssistantConnection.token.trim() : "",
@@ -115,7 +117,7 @@ export function createSettingsService(dependencies: SettingsServiceDependencies)
         : normalizePlayerDisplayNameRule(input.playerDisplayNameRule);
 
       const settings = [
-        { key: "store.profile", value: next.store, unset: UNSET_STORE },
+        ...(dependencies.managedStore ? [] : [{ key: "store.profile", value: next.store, unset: UNSET_STORE }]),
         { key: "venue.operations", value: next.operations, unset: UNSET_OPERATIONS },
         { key: "devices.homeassistant_connection", value: haConnection, unset: { url: "", token: "" } },
         { key: "devices.ttlock_connection", value: ttLockConnection, unset: normalizeTTLockConnectionConfig(undefined) },

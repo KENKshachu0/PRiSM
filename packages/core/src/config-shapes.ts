@@ -201,7 +201,7 @@ export const shopBotShape = {
 
 /** The value of each setting a shop keeps under a key. */
 export const settingRules = {
-  "store.profile": { log: "show", fields: { name: show, timeZone: show } },
+  "store.profile": { log: "show", fields: { name: show, timeZone: show, manualTimeZone: show } },
   "venue.operations": { log: "show", fields: { coinCooldownMs: show, timeZone: show } },
   "devices.homeassistant_connection": { log: "show", fields: { url: show, token: mask } },
   "devices.ttlock_connection": {

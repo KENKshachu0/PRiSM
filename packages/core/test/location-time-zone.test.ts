@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { resolveLocationTimeZone } from "../src/location-time-zone";
+import { isShopTimeZone, resolveLocationTimeZone } from "../src/location-time-zone";
+
+test("manual shop time zones accept supported names and UTC, rejecting invalid names and raw offsets", () => {
+  for (const zone of ["UTC", "Asia/Shanghai", "America/New_York", "Asia/Kathmandu"]) expect(isShopTimeZone(zone)).toBe(true);
+  for (const zone of ["", "Invalid/Zone", "+08:00", "-0730", null, true]) expect(isShopTimeZone(zone)).toBe(false);
+});
 
 test("store coordinates resolve to geographic IANA zones rather than longitude offsets", () => {
   for (const [lat, lng, zone] of [

@@ -5,7 +5,7 @@ import type { LegacyD1Database } from "./compat.js";
 import { registerShopExportRoutes, sourceColumns, importAttemptStatement, shopExportError } from "./shop-data-export.js";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { validatePricingConfig, resolveLocationTimeZone } from "@prism/core";
+import { isShopTimeZone, validatePricingConfig, resolveLocationTimeZone } from "@prism/core";
 import { toPricingConfig, type PricingConfigRow } from "@prism/storage-sql";
 import { withOperationLease } from "@prism/application";
 import { requireUser } from "../../../middleware/auth.js";
@@ -170,6 +170,13 @@ async function stage(
     }
   if (table === "app_settings")
     for (const row of input.rows) {
+      if (row.key === "store.profile") {
+        const profile = JSON.parse(String(row.value_json));
+        if (profile?.manualTimeZone !== undefined &&
+            (typeof profile.manualTimeZone !== "boolean" || (profile.manualTimeZone && !isShopTimeZone(profile.timeZone)))) {
+          jsonError(400, "请选择有效的店铺时区", "INVALID_BACKUP");
+        }
+      }
       if (!String(row.key).startsWith(HA_CONNECTION_PREFIX)) continue;
       const connection = JSON.parse(String(row.value_json)) as Record<string, unknown>;
       for (const name of HA_CONNECTION_SECRETS)
@@ -875,7 +882,11 @@ async function applyJob(
     db
       .prepare(
         `INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,'store.profile',?,?)
-    ON CONFLICT(shop_id,key) DO UPDATE SET value_json=json_set(app_settings.value_json,'$.name',json_extract(excluded.value_json,'$.name'),'$.timeZone',json_extract(excluded.value_json,'$.timeZone')),updated_at=excluded.updated_at`,
+    ON CONFLICT(shop_id,key) DO UPDATE SET value_json=json_set(app_settings.value_json,
+      '$.name',json_extract(excluded.value_json,'$.name'),
+      '$.timeZone',CASE WHEN json_extract(app_settings.value_json,'$.manualTimeZone')=1
+        THEN json_extract(app_settings.value_json,'$.timeZone') ELSE json_extract(excluded.value_json,'$.timeZone') END),
+      updated_at=excluded.updated_at`,
       )
       .bind(shop.id, JSON.stringify({ name: profile?.name ?? shop.name, timeZone }), now),
   );

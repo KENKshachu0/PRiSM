@@ -51,7 +51,7 @@ type CapabilitySettings = {
 
 /** What each setting a shop keeps under a key holds. */
 type SettingValues = {
-  "store.profile": StoreSettings["store"];
+  "store.profile": StoreSettings["store"] & { manualTimeZone?: boolean };
   /** Shops set up before times were kept in UTC have the zone here too. */
   "venue.operations": StoreSettings["operations"] & { timeZone?: string };
   "devices.homeassistant_connection": HomeAssistantConnectionConfig;

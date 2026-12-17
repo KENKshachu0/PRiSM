@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { isShopTimeZone, resolveLocationTimeZone } from "@prism/core";
 import { Link } from "react-router-dom";
 import { Save } from "lucide-react";
 import {
@@ -50,6 +51,17 @@ export function LocationSettings({
 
   const [latitude, setLatitude] = useState<number | null>(shop.latitude);
   const [longitude, setLongitude] = useState<number | null>(shop.longitude);
+  const [timeZoneOverride, setTimeZoneOverride] = useState(shop.timeZoneOverride ?? null);
+  const locationZone = useMemo(() => {
+    if (latitude === null || longitude === null) return null;
+    try { return resolveLocationTimeZone(latitude, longitude); }
+    catch { return null; }
+  }, [latitude, longitude]);
+  const timeZones = useMemo(() => {
+    if (timeZoneOverride === null || !Intl.supportedValuesOf) return null;
+    // Some browsers list only the older alias for a region returned by tz-lookup.
+    return [...new Set([...Intl.supportedValuesOf("timeZone"), "UTC", timeZoneOverride])].sort();
+  }, [timeZoneOverride]);
   const [radiusMeters, setRadiusMeters] = useState(String(shop.radiusMeters ?? shop.radius_meters ?? 80));
   const [geoBusy, setGeoBusy] = useState(false);
   const [geoError, setGeoError] = useState("");
@@ -61,8 +73,15 @@ export function LocationSettings({
   useEffect(() => {
     setLatitude(shop.latitude);
     setLongitude(shop.longitude);
+    setTimeZoneOverride(shop.timeZoneOverride ?? null);
     setRadiusMeters(String(shop.radiusMeters ?? shop.radius_meters ?? 80));
-  }, [shop.id, shop.latitude, shop.longitude, shop.radiusMeters, shop.radius_meters]);
+  }, [shop.id, shop.latitude, shop.longitude, shop.radiusMeters, shop.radius_meters, shop.timeZoneOverride]);
+
+  function changeTimeZone(value: string | null) {
+    setTimeZoneOverride(value);
+    setGeoSaved(false);
+    setGeoError("");
+  }
 
   const loadAll = useCallback(async () => {
     try {
@@ -120,8 +139,12 @@ export function LocationSettings({
   async function saveGeofence(e: FormEvent) {
     e.preventDefault();
     if (geoBusy) return;
-    if (latitude === null || longitude === null) {
+    if (latitude === null || longitude === null || !locationZone) {
       setGeoError("请在地图上选择或填写店铺位置");
+      return;
+    }
+    if (timeZoneOverride !== null && !isShopTimeZone(timeZoneOverride)) {
+      setGeoError("请选择有效的店铺时区");
       return;
     }
     const radius = Number(radiusMeters);
@@ -134,10 +157,10 @@ export function LocationSettings({
     setGeoSaved(false);
     try {
       await Api.updateShop(shop.id, {
-        name: shop.name,
         latitude,
         longitude,
         radiusMeters: radius,
+        timeZoneOverride,
       });
       setGeoSaved(true);
       window.dispatchEvent(new Event("prism-shop-settings"));
@@ -417,10 +440,42 @@ export function LocationSettings({
         <p className="text-xs leading-relaxed text-ink/55">
           {t("以地图标记为中心；无在线蓝牙信标时，范围内允许入场和资源操作，离场结账须在范围外。")}
         </p>
+        <fieldset disabled={geoBusy} className="grid min-w-0 gap-3 rounded-2xl bg-[var(--admin-bg)] p-4">
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
+            {t("手动设置时区")}
+            <input
+              type="checkbox"
+              role="switch"
+              className="admin-switch"
+              checked={timeZoneOverride !== null}
+              onChange={(event) => changeTimeZone(event.target.checked ? locationZone ?? shop.timeZone ?? "UTC" : null)}
+            />
+          </label>
+          {timeZoneOverride === null ? (
+            <p role="status" className="break-words text-sm">
+              {t("店铺时区（随位置自动设置）")}：{" "}
+              <span className="font-mono">{locationZone ?? t("选择位置后自动识别")}</span>
+            </p>
+          ) : (
+            <label className="grid min-w-0 gap-1 text-xs text-ink/70">
+              {t("店铺时区")}
+              {timeZones ? (
+                <select className={`${input} min-w-0`} value={timeZoneOverride} onChange={(e) => changeTimeZone(e.target.value)}>
+                  {timeZones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
+                </select>
+              ) : (
+                <input className={input} required placeholder="Asia/Shanghai" value={timeZoneOverride} onChange={(e) => changeTimeZone(e.target.value)} />
+              )}
+            </label>
+          )}
+          <p className="text-xs leading-relaxed text-ink/55">
+            {t("开启后，修改店铺位置会保留所选时区。时区用于时间展示和规则编辑，计费统一使用 UTC。")}
+          </p>
+        </fieldset>
         <div className="flex items-center gap-3">
           <button className={primary} disabled={geoBusy}>
             <Save size={16} />
-            {t(geoBusy ? "处理中…" : "保存地理围栏")}
+            {t(geoBusy ? "处理中…" : "保存位置与时区")}
           </button>
           {geoSaved && <span role="status" className="text-sm text-mint">{t("已保存")}</span>}
         </div>

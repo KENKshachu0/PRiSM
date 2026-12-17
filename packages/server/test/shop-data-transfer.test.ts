@@ -391,6 +391,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
 
   it("round-trips a full configuration backup with the original settings and shop profile",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
+    const manual = { name: "source", timeZone: "America/New_York", manualTimeZone: true };
+    sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('source','store.profile',?,?)",
+      [JSON.stringify(manual), new Date().toISOString()]);
     const source="https://prism.test/api/v1/shops/source/data";
     const dest="https://prism.test/api/v1/shops/destination/data";
     const call=async(url:string,body:unknown)=>app.fetch(new Request(url,{
@@ -431,6 +434,8 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       "SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='venue.operations'",
     ).get() as {value_json:string}|null;
     expect(JSON.parse(settings?.value_json??"{}").coinCooldownMs).toBe(42_000);
+    const profile = sqlite.query("SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='store.profile'").get() as {value_json:string};
+    expect(JSON.parse(profile.value_json)).toEqual(manual);
     expect((sqlite.query("SELECT name FROM shops WHERE id='destination'").get() as {name:string}).name).toBe("source");
     sqlite.close();
   });

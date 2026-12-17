@@ -78,7 +78,7 @@ const groups = [
   {
     id: "location",
     label: "位置校验",
-    description: "地理围栏、蓝牙信标池，以及入场、离场与资源操作的位置校验。",
+    description: "店铺时区、地理围栏、蓝牙信标池，以及入场、离场与资源操作的位置校验。",
     icon: MapPin,
   },
   {

@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { allDayInUtc, createDefaultBotConfigV2, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
+import { allDayInUtc, appSettingName, createDefaultBotConfigV2, isShopTimeZone, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
 import { serializePricingProviderConfig } from "@prism/storage-sql";
 import type { AppBindings, AuthUser } from "../../bindings.js";
 import { commitConfig, configEffect, configUpsert, readConfigRow, settingEffect, type ConfigEffect } from "../../events/config-events.js";
@@ -17,6 +17,7 @@ export type ShopRow = {
   publicId: string;
   name: string;
   timeZone: string;
+  timeZoneOverride: string | null;
   heroUrl: string | null;
   latitude: number;
   longitude: number;
@@ -69,7 +70,10 @@ export const createShopSchema = z.object({
 
 export const patchShopSchema = createShopSchema
   .omit({ billingSetup: true })
-  .partial();
+  .partial()
+  .extend({
+    timeZoneOverride: z.string().trim().refine(isShopTimeZone, "请选择有效的店铺时区").nullable().optional(),
+  });
 
 export function shopHeroPath(publicId: string, hash: string): string {
   return `/api/v1/shops/${publicId}/hero?v=${hash}`;
@@ -82,7 +86,7 @@ export function shopTimeZoneStatement(
   location?: { latitude: number; longitude: number },
 ) {
   const where = location
-    ? "id=? AND latitude=? AND longitude=? AND COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'')!=?"
+    ? "id=? AND latitude=? AND longitude=? AND NOT EXISTS (SELECT 1 FROM app_settings WHERE shop_id=shops.id AND key='store.profile' AND (json_extract(value_json,'$.manualTimeZone')=1 OR json_extract(value_json,'$.timeZone')=?))"
     : "id=?";
   return db
     .prepare(
@@ -262,6 +266,12 @@ export async function canAccessShop(
   return Boolean(row);
 }
 
+const shopTimeZoneColumns = `
+  COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings
+    WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone,
+  (SELECT json_extract(value_json,'$.timeZone') FROM app_settings
+    WHERE shop_id=shops.id AND key='store.profile' AND json_extract(value_json,'$.manualTimeZone')=1) AS timeZoneOverride`;
+
 export async function listShopsForUser(
   c: Context<AppBindings>,
   user: AuthUser,
@@ -269,7 +279,7 @@ export async function listShopsForUser(
   if (user.role === "admin") {
     return (
       await c.env.DB.prepare(
-        "SELECT id, public_id AS publicId, name, COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_by FROM shops ORDER BY created_at DESC",
+        `SELECT id, public_id AS publicId, name, ${shopTimeZoneColumns}, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_by FROM shops ORDER BY created_at DESC`,
       )
         .bind()
         .all<ShopRow>()
@@ -278,7 +288,7 @@ export async function listShopsForUser(
   return (
     await c.env.DB.prepare(
       `SELECT shops.id, shops.public_id AS publicId, shops.name,
-              COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone,
+              ${shopTimeZoneColumns},
               CASE WHEN shops.hero_data IS NULL OR shops.hero_data = '' THEN NULL ELSE '/api/v1/shops/' || shops.public_id || '/hero?v=' || COALESCE(shops.hero_hash, 'original') END AS heroUrl,
               shops.latitude, shops.longitude,
               shops.radius_meters AS radiusMeters, shops.radius_meters, shops.created_by
@@ -377,6 +387,7 @@ shopsRouter.post("/", async (c) => {
         publicId,
         ...shop,
         timeZone,
+        timeZoneOverride: null,
         heroUrl: heroHash ? shopHeroPath(publicId, heroHash) : null,
       },
     },
@@ -389,7 +400,7 @@ shopsRouter.get("/:id", async (c) => {
   const idOrPublicId = c.req.param("id");
   const shop = await c.env.DB.prepare(
     `SELECT id, public_id AS publicId, name,
-            COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone,
+            ${shopTimeZoneColumns},
             CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl,
             latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_at AS createdAt, updated_at AS updatedAt, created_by AS createdBy
      FROM shops
@@ -476,28 +487,26 @@ shopsRouter.patch("/:id", async (c) => {
   }
 
   const body = patchShopSchema.parse(await c.req.json());
-  const location = await c.env.DB.prepare(
-    "SELECT latitude, longitude FROM shops WHERE id = ?",
-  )
-    .bind(shopId)
-    .first<{ latitude: number; longitude: number }>();
+  const stored = await readConfigRow(c.env.DB, shopId, "shop", {});
+  if (!stored) jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
 
-  if (!location) {
-    jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
-  }
-
-  const latitude = body.latitude ?? location.latitude;
-  const longitude = body.longitude ?? location.longitude;
-  const timeZone = resolveLocationTimeZone(latitude, longitude);
+  const latitude = body.latitude ?? Number(stored.latitude);
+  const longitude = body.longitude ?? Number(stored.longitude);
   const radius =
     body.radiusMeters !== undefined
       ? clampShopRadius(body.radiusMeters)
       : null;
 
-  const stored = (await readConfigRow(c.env.DB, shopId, "shop", {}))!;
   const name = body.name ?? String(stored.name);
   const profile = await readConfigRow(c.env.DB, shopId, "shop_setting", { key: "store.profile" });
-  // The name is kept twice, and the time zone follows where the shop is.
+  const current = JSON.parse(String(profile?.value_json ?? "{}"));
+  // Omission keeps the existing mode. An explicit null returns to location lookup.
+  const override = body.timeZoneOverride === undefined
+    ? (current.manualTimeZone === true ? current.timeZone : null)
+    : body.timeZoneOverride;
+  const next = { ...current, name, timeZone: override ?? resolveLocationTimeZone(latitude, longitude) };
+  if (override) next.manualTimeZone = true;
+  else delete next.manualTimeZone;
   await commitConfig({
     db: c.env.DB, env: c.env, shopId, editor: user, event: "shop.updated", name,
     effects: [
@@ -507,12 +516,14 @@ shopsRouter.patch("/:id", async (c) => {
           ? { hero_data: body.heroData, hero_hash: body.heroData ? await sha256(body.heroData) : null }
           : {}),
       }),
-      await settingEffect(c.env.DB, shopId, "store.profile", { ...JSON.parse(String(profile?.value_json ?? "{}")), name, timeZone }),
+      configEffect("shop_setting", { key: "store.profile" }, appSettingName("store.profile"), profile, {
+        value_json: JSON.stringify(next),
+      }),
     ],
   });
 
   const updated = await c.env.DB.prepare(
-    "SELECT id, public_id AS publicId, name, COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_at AS createdAt, updated_at AS updatedAt FROM shops WHERE id = ?",
+    `SELECT id, public_id AS publicId, name, ${shopTimeZoneColumns}, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_at AS createdAt, updated_at AS updatedAt FROM shops WHERE id = ?`,
   )
     .bind(shopId)
     .first<ShopRow>();

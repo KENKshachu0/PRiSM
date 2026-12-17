@@ -203,6 +203,38 @@ describe("editing a shop's setup is an event", () => {
     expect(sqlite.query("SELECT 1 FROM self_service_gift_offers").all()).toEqual([]);
   });
 
+  it("pins a shop time zone independently of its location until the owner switches back to automatic", async () => {
+    const { call, one, told, lines, sqlite } = await fixture();
+    const shop = "/api/v1/shops/shop-code";
+    const patch = (body: object) => call("PATCH", "/shops/shop", body);
+    const tokyo = { latitude: 35.6812, longitude: 139.7671 };
+    const auto = { timeZone: "Asia/Tokyo", timeZoneOverride: null };
+    expect((await patch({ ...tokyo, timeZone: "UTC" })).body.shop).toMatchObject(auto);
+    one();
+    const stale = (await call("GET", `${shop}/staff/settings`)).body.settings;
+
+    // Selecting the current zone still changes the mode and must create an event.
+    const pinned = { timeZone: "Asia/Tokyo", timeZoneOverride: "Asia/Tokyo" };
+    expect((await patch({ timeZoneOverride: pinned.timeZone })).body.shop).toMatchObject(pinned);
+    expect(lines(one()).join(" ")).toContain("手动设置时区");
+    expect((await patch({ name: "Moved", latitude: 31.2304, longitude: 121.4737 })).body.shop).toMatchObject(pinned);
+    one();
+    const manual = { timeZone: "America/New_York", timeZoneOverride: "America/New_York" };
+    expect((await patch({ timeZoneOverride: manual.timeZone })).body.shop).toMatchObject(manual);
+    one();
+    expect((await patch({ timeZoneOverride: "Invalid/Zone", ...tokyo })).status).toBe(422);
+    expect(told()).toEqual([]);
+    expect((await call("PUT", `${shop}/staff/settings`, stale)).status).toBe(200);
+    expect((await call("GET", "/shops")).body.shops[0]).toMatchObject({ ...manual, name: "Moved" });
+    expect((await call("GET", "/shops/shop")).body.shop).toMatchObject(manual);
+    expect((await call("GET", shop)).body.shop.timeZone).toBe(manual.timeZone);
+    expect((await patch({ timeZoneOverride: null })).body.shop).toMatchObject({
+      timeZone: "Asia/Shanghai", timeZoneOverride: null,
+    });
+    expect((await patch(tokyo)).body.shop).toMatchObject(auto);
+    sqlite.close();
+  });
+
   it("keeps the shop's own settings, saying a key changed and never what it is", async () => {
     const { call, told, one, lines, sqlite } = await fixture();
     const shop = "/api/v1/shops/shop-code";
