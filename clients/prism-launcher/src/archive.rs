@@ -315,6 +315,7 @@ pub fn start(
         snap
     };
 
+    info!("开始解包: {} -> {}", source_path.display(), extract_dir.display());
     let mgr = manager();
     let auto_dest_dir = if smart && auto_place && !recorded_dest_dir.is_empty() {
         Some(PathBuf::from(&recorded_dest_dir))
@@ -552,7 +553,9 @@ fn run_extract_task(
         cancel_flag: cancel_flag.clone(),
     };
 
-    let outcome: Result<()> = (|| {
+    // The container parsers are third-party code fed untrusted files: a panic in one
+    // must end as a failed task instead of leaving it "extracting" forever.
+    let outcome: Result<()> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         fs::create_dir_all(&dest_dir).map_err(|e| anyhow!("创建目标目录失败: {e}"))?;
         match format {
             ArchiveFormat::Opt | ArchiveFormat::App => {
@@ -566,7 +569,13 @@ fn run_extract_task(
             ArchiveFormat::Zip => extract_zip(&source_path, password.as_deref(), &mut sink),
             ArchiveFormat::SevenZ => extract_7z(&source_path, password.as_deref(), &mut sink),
         }
-    })();
+    }))
+    .unwrap_or_else(|payload| {
+        Err(anyhow!(
+            "解包器内部错误（文件可能已损坏或格式不受支持）: {}",
+            crate::log::panic_message(payload.as_ref())
+        ))
+    });
 
     let cancelled = cancel_flag.load(Ordering::Relaxed)
         || outcome

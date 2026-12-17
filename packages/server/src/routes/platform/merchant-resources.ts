@@ -782,6 +782,7 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.tasks.remove"
     | "host.tasks.retry"
     | "host.maintenance.set"
+    | "host.log.read"
     | "host.update.check"
     | "host.update.apply"
     | "host.screenshot"

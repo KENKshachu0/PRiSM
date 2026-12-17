@@ -164,6 +164,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.archive.smartDiscard` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "cancelled", ... } \| null }` |
 | Launcher | `host.archive.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | Launcher | `host.archive.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
+| Launcher | `host.log.read` | `{ "expires_at": ... }` | `{ "path": "...\\launcher.log", "content": "...", "size": 123456, "truncated": false }` |
 | Launcher | `host.update.check` | `{ "expires_at": ... }` | `{ "status": "current" \| "checking" \| "pending", "version"?: "..." }` |
 | Launcher | `host.update.apply` | `{ "path"?: "...", "url"?: "https://...", "sha256"?: "...", "signature"?: "...", "force"?: false, "expires_at": ... }` | `{ "status": "pending", "version": "0.3.8" }` |
 | IoT | `gpio.pulse` | `{ "pin": 12, "duration_ms": 80, "count": 1, "active_low": true, "expires_at": ... }` | `{}` |
@@ -224,6 +225,8 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 `GET /api/v1/merchant/machines/:id/host/tasks` 经设备管理权限校验调用 `host.tasks.list`，返回 `{ok,maintenance,program,tasks:[{kind,startedAt,canRetry,task}]}`；只读轮询不写操作审计。下载/解包任务快照沿用现有字段，历史最多 30 项且只保存在 Launcher 当前进程内，重开页面可恢复进度。
 
 主机命令 `maintenance.set {enabled:boolean}`、`tasks.retry {taskId}` 经 DeviceBus 审计，分别转为 `host.maintenance.set` / `host.tasks.retry`。维护开关持久保存到节点本地，暂停自动启动与崩溃守护但不终止当前游戏；结束后恢复。任务重试只接受失败/取消的历史任务，用当前目录限制重新验证；敏感下载参数和解包密码只留在 Launcher 内存，不经列表返回。取消沿用 download.cancel/archive.cancel。详情见 Launcher README。
+
+主机命令 `log.read`（无参数）经 DeviceBus 审计转为 `host.log.read`，需设备管理权限，Launcher 0.3.9 起支持。节点返回本地持久化日志（`%LOCALAPPDATA%\PRiSM Launcher\launcher.log` 及轮转文件）最新的至多 512 KiB 文本：`content` 旧行在前，`size` 为全部日志字节数，超出上限时 `truncated` 为 `true`。日志跨重启与崩溃保留，含每次启动的分隔行与 panic 记录，可在节点重新上线后取回上次运行的日志；正文属敏感结果，只回给调用方，不写入操作审计。任务中心的「下载日志」按钮使用该命令。
 
 任务中心按实际面板宽度自适应：内容区宽度至少 680px 时双栏，窄面板/手机单栏。已结束任务提供「删除记录」（`tasks.remove {taskId}` / `host.tasks.remove`，设备管理权限与操作审计）；只清除节点内的记录及重试参数，保留下载/解包文件。进行中任务必须先取消并等待后台线程退出。删除后轮询不恢复已移除记录。
 

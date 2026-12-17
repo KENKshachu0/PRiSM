@@ -672,6 +672,25 @@ describe("Launcher task center and maintenance", () => {
     expect(callLogs[4]?.method).toBe("host.stop");
     expect(callLogs[4]?.params).toEqual({});
   });
+  it("relays the persisted Launcher log to device managers only", async () => {
+    const { app, env, sqlite, callLogs, setReply, setUser } = fixture();
+    const read = () => app.fetch(new Request("https://prism.test/api/v1/merchant/machines/pc-1/host/commands", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "log.read" }),
+    }), env);
+    setReply({ ok: true, result: { path: "C:\\log\\launcher.log", content: "LAUNCHER ERROR PANIC\n", size: 21, truncated: false } });
+    const response = await read();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, result: { content: "LAUNCHER ERROR PANIC\n", truncated: false } });
+    expect(callLogs[0]?.method).toBe("host.log.read");
+    expect(callLogs[0]?.params).toEqual({});
+    // The log text is returned to the caller but never copied into the audit trail.
+    const events = sqlite.query("SELECT * FROM shop_events").all();
+    expect(events.length).toBeGreaterThan(0);
+    expect(JSON.stringify(events)).not.toContain("PANIC");
+    setUser({ id: "clerk-1", role: "user", username: "clerk", displayName: "Clerk", bannedAt: null });
+    expect((await read()).status).toBe(403);
+    expect(callLogs).toHaveLength(1);
+  });
   it("rejects ordinary clerks and invalid maintenance inputs", async () => {
     const { app, env, setUser, callLogs } = fixture();
     setUser({ id: "clerk-1", role: "user", username: "clerk", displayName: "Clerk", bannedAt: null });

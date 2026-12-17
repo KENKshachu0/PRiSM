@@ -200,6 +200,7 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
             Ok(serde_json::json!({"removed":true}))
         }
         HostAction::TasksRetry { .. } => unreachable!("retry resolved before dispatch"),
+        HostAction::LogRead => log::read_tail(),
         HostAction::Stop => {
             let mut guard = state.lock().map_err(|_| "内部状态锁定失败")?;
             if !guard.maintenance.enabled { return Err("请先进入维护模式".into()); }
@@ -787,6 +788,7 @@ async fn async_main() {
         }
     }
     let _instance = instance;
+    log::log_session_start(VERSION);
 
     let raw = match fs::read_to_string(&config_path) {
         Ok(s) => s,

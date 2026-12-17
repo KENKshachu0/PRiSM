@@ -1238,6 +1238,7 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "host.tasks.remove": { label: "删除任务记录" },
   "host.tasks.retry": { label: "重试任务" },
   "host.maintenance.set": { label: "维护模式" },
+  "host.log.read": { label: "读取启动器日志" },
   "host.update.check": { label: "检查更新" },
   "host.update.apply": { label: "手动更新启动器" },
   "host.screenshot": { label: "截取画面" },
