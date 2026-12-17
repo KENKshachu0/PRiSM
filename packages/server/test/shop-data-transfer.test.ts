@@ -391,6 +391,9 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
 
   it("round-trips a full configuration backup with the original settings and shop profile",async()=>{
     const {sqlite,env,app,headers}=await transferFixture();
+    const manual = { name: "source", timeZone: "America/New_York", manualTimeZone: true };
+    sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('source','store.profile',?,?)",
+      [JSON.stringify(manual), new Date().toISOString()]);
     const source="https://prism.test/api/v1/shops/source/data";
     const dest="https://prism.test/api/v1/shops/destination/data";
     const call=async(url:string,body:unknown)=>app.fetch(new Request(url,{
@@ -423,14 +426,27 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     const preview=((await checked.json()) as {data:{canImport:boolean;errors:string[];fingerprint:string}}).data;
     expect(preview.canImport).toBe(true);
     expect(preview.errors).toEqual([]);
-    const applied=await call(`${dest}/imports/${jobId}/apply`,{
-      fingerprint:preview.fingerprint,operationId:crypto.randomUUID(),
-    });
+    const input = { fingerprint: preview.fingerprint, operationId: crypto.randomUUID() };
+    const apply = () => call(`${dest}/imports/${jobId}/apply`, input);
+    // A profile edit holds the destination lease. A busy restore must be safe to retry.
+    sqlite.run(
+      `INSERT INTO operation_locks(shop_id,scope,resource_id,lock_id,acquired_at,expires_at)
+       VALUES ('destination','shop.profile','destination','editing',?,?)`,
+      [new Date().toISOString(), new Date(Date.now() + 60_000).toISOString()],
+    );
+    const busy = await apply();
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toMatchObject({ error: { code: "OPERATION_IN_PROGRESS" } });
+    expect(sqlite.query("SELECT 1 FROM app_settings WHERE shop_id='destination' AND key='store.profile'").get()).toBeNull();
+    sqlite.run("DELETE FROM operation_locks WHERE lock_id='editing'");
+    const applied = await apply();
     expect(applied.status).toBe(200);
     const settings=sqlite.query(
       "SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='venue.operations'",
     ).get() as {value_json:string}|null;
     expect(JSON.parse(settings?.value_json??"{}").coinCooldownMs).toBe(42_000);
+    const profile = sqlite.query("SELECT value_json FROM app_settings WHERE shop_id='destination' AND key='store.profile'").get() as {value_json:string};
+    expect(JSON.parse(profile.value_json)).toEqual(manual);
     expect((sqlite.query("SELECT name FROM shops WHERE id='destination'").get() as {name:string}).name).toBe("source");
     sqlite.close();
   });

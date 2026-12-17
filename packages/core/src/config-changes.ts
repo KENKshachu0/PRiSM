@@ -296,6 +296,7 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   resources: "资源定位",
   rssiThreshold: "信号阈值",
   timeZone: "时区",
+  manualTimeZone: "手动设置时区",
   rules: "时间规则",
   relations: "关联方案",
   priceCap: "封顶",

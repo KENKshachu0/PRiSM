@@ -107,6 +107,7 @@ export type Shop = {
   publicId: string;
   name: string;
   timeZone?: string;
+  timeZoneOverride?: string | null;
   heroUrl?: string | null;
   latitude: number;
   longitude: number;
@@ -1008,6 +1009,7 @@ export const Api = {
       heroData?: string | null;
       latitude?: number;
       longitude?: number;
+      timeZoneOverride?: string | null;
       radiusMeters?: number;
     },
   ) =>
