@@ -1,10 +1,12 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { allDayInUtc, appSettingName, createDefaultBotConfigV2, isShopTimeZone, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
+import { withOperationLease } from "@prism/application";
+import { allDayInUtc, appSettingName, createDefaultBotConfigV2, isShopTimeZone, type OperationLockRepository, PrismDomainError, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
 import { serializePricingProviderConfig } from "@prism/storage-sql";
 import type { AppBindings, AuthUser } from "../../bindings.js";
 import { commitConfig, configEffect, configUpsert, readConfigRow, settingEffect, type ConfigEffect } from "../../events/config-events.js";
+import { shopReads } from "../../events/shop-repositories.js";
 import { randomToken, sha256, sha256Hex } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
@@ -466,6 +468,16 @@ shopsRouter.get("/:publicId/hero", async (c) => {
   return new Response(bytes, { headers });
 });
 
+export function withShopProfileLease<T>(repository: OperationLockRepository, shopId: string, action: () => Promise<T>) {
+  return withOperationLease({
+    repository, scope: "shop.profile", resourceId: shopId, now: () => new Date(), waitMs: 2_000,
+  }, action).catch((error: unknown) => {
+    if (error instanceof PrismDomainError && error.code === "OPERATION_IN_PROGRESS")
+      jsonError(409, "店铺资料正在更新，请稍后重试", error.code);
+    throw error;
+  });
+}
+
 // Update shop details
 shopsRouter.patch("/:id", async (c) => {
   const user = requireUser(c);
@@ -487,6 +499,11 @@ shopsRouter.patch("/:id", async (c) => {
   }
 
   const body = patchShopSchema.parse(await c.req.json());
+  const { operationLocks } = shopReads({ db: c.env.DB, shopId });
+  return withShopProfileLease(operationLocks, shopId, () => updateShopProfile(c, shopId, user, body));
+});
+
+async function updateShopProfile(c: Context<AppBindings>, shopId: string, user: AuthUser, body: z.infer<typeof patchShopSchema>) {
   const stored = await readConfigRow(c.env.DB, shopId, "shop", {});
   if (!stored) jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
 
@@ -529,7 +546,7 @@ shopsRouter.patch("/:id", async (c) => {
     .first<ShopRow>();
 
   return c.json({ shop: updated });
-});
+}
 
 // Delete shop
 shopsRouter.delete("/:id", async (c) => {

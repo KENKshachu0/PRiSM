@@ -69,7 +69,7 @@ async function fixture() {
     ];
     return secrets.filter((secret) => secret && events.includes(secret));
   };
-  return { sqlite, call, told, one, lines, keptSecrets };
+  return { sqlite, db: env.DB, call, told, one, lines, keptSecrets };
 }
 
 describe("editing a shop's setup is an event", () => {
@@ -232,6 +232,47 @@ describe("editing a shop's setup is an event", () => {
       timeZone: "Asia/Shanghai", timeZoneOverride: null,
     });
     expect((await patch(tokyo)).body.shop).toMatchObject(auto);
+    sqlite.close();
+  });
+
+  it("keeps both a manual time zone and a concurrent shop rename", async () => {
+    const { call, sqlite, db, one, told } = await fixture();
+    const patch = (body: object) => call("PATCH", "/shops/shop", body);
+    expect((await patch({ latitude: 31.2304, longitude: 121.4737 })).status).toBe(200);
+    one();
+
+    // Pause after the rename reads the old profile but before it commits.
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const batch = db.batch.bind(db);
+    db.batch = async statements => {
+      db.batch = batch;
+      paused.resolve();
+      await resume.promise;
+      return batch(statements);
+    };
+    const renaming = patch({ name: "Renamed" });
+    await paused.promise;
+    const contending = Promise.withResolvers<void>();
+    const prepare = db.prepare.bind(db);
+    db.prepare = sql => {
+      if (sql.includes("INSERT INTO operation_locks")) contending.resolve();
+      return prepare(sql);
+    };
+    const pinning = patch({ timeZoneOverride: "UTC" });
+    // Without a lease the pin finishes first, then the stale rename overwrites it.
+    await Promise.race([contending.promise, pinning]);
+    resume.resolve();
+    const [pin, rename] = await Promise.all([pinning, renaming]);
+    expect([pin.status, rename.status]).toEqual([200, 200]);
+    expect((await call("GET", "/shops/shop")).body.shop).toMatchObject({
+      name: "Renamed", timeZone: "UTC", timeZoneOverride: "UTC",
+    });
+    const profile = sqlite.query<{ value_json: string }, []>(
+      "SELECT value_json FROM app_settings WHERE shop_id='shop' AND key='store.profile'",
+    ).get();
+    expect(JSON.parse(profile!.value_json)).toMatchObject({ name: "Renamed", timeZone: "UTC", manualTimeZone: true });
+    expect(told().map(event => event.name)).toEqual(["shop.updated", "shop.updated"]);
     sqlite.close();
   });
 

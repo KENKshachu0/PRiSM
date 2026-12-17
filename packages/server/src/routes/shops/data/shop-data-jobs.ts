@@ -13,7 +13,7 @@ import { type BillingShop } from "./compat.js";
 import { freeShopStatements } from "../../../resources/billed-sql.js";
 import { ensureDefaultGroupStatement } from "../../../resources/repository.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../../resources/billing.js";
-import { missingFrontDeskStatements } from "../../platform/shops.js";
+import { missingFrontDeskStatements, withShopProfileLease } from "../../platform/shops.js";
 import { notifyBotsChangedAfter } from "../../../durable-objects/shop-hub-client.js";
 import { encryptSecret, sha256 } from "../../../crypto.js";
 import { jsonError } from "../../../http.js";
@@ -1037,7 +1037,9 @@ export function registerShopDataJobRoutes(app: Hono<AppBindings>) {
     });
     return withOperationLease(
       { repository: repos.operationLocks, scope: "shop.cashier", resourceId: shop.id, now: () => new Date() },
-      async () => c.json(await applyJob(c, shop, job, header, input.fingerprint, input.operationId, input.overwrite ?? false)),
+      () => withShopProfileLease(repos.operationLocks, shop.id, async () =>
+        c.json(await applyJob(c, shop, job, header, input.fingerprint, input.operationId, input.overwrite ?? false)),
+      ),
     );
   });
 }
