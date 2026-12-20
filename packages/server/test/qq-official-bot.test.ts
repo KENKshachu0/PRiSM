@@ -18,6 +18,7 @@ import {
   QqBotOpenApiClient,
   buildPrismQqPanelItems,
   buildQqQuickActionsKeyboard,
+  buildQqStaffPlayerRows,
   clearQqSeenEvents,
   clearQqTokenCache,
   deliverQqOfficialAnnouncements,
@@ -767,10 +768,11 @@ describe("QQ Official Bot Webhook adapter", () => {
       shopName: "测试店",
       shopCode: "shop1",
       appOrigin: "https://prism.test",
-      isPrivate: true,
       staffPlayers: [{ playerId: "p_1", displayName: "alice 空格名", detail: "1h20m" }],
     });
-    expect(c2cStaffMd).toContain(`<qqbot-cmd-enter text="${encodeURIComponent("/billing p_1")}" />`);
+    // `<qqbot-cmd-enter>` can't carry a label, so QQ would print the raw command in place of the name.
+    expect(c2cStaffMd).not.toContain("qqbot-cmd-enter");
+    expect(c2cStaffMd).toContain(`<qqbot-cmd-input text="${encodeURIComponent("/billing p_1")}" show="${encodeURIComponent("alice 空格名")}" />`);
     expect(c2cStaffMd).toContain('(<qqbot-cmd-input text="p_1" show="p_1" />)');
     expect(c2cStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
 
@@ -780,12 +782,60 @@ describe("QQ Official Bot Webhook adapter", () => {
       shopName: "测试店",
       shopCode: "shop1",
       appOrigin: "https://prism.test",
-      isPrivate: false,
       staffPlayers: [{ playerId: "p_1", displayName: "alice 空格名", detail: "14:22 退场", eventKind: "leave" }],
     });
     expect(groupStaffMd).toContain(`<qqbot-cmd-input text="${encodeURIComponent("/billing p_1")}" show="${encodeURIComponent("alice 空格名")}" />`);
     expect(groupStaffMd).toContain("🧾");
     expect(groupStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
+
+    // Player card: the text line holds only operations that need an argument, everything one-tap is a button.
+    const uuid = "f14783b1-73a6-42da-bd23-30c86bf42498";
+    const uuidPlayer = { player: { playerId: uuid, displayName: "蓝鲸鱼", identities: [] } };
+    const cardBody = renderQqBotMessage([{ text: "玩家：" }, uuidPlayer], { markdown: true, includePlayerId: true });
+    expect(cardBody).toBe(`玩家：**蓝鲸鱼** (<qqbot-cmd-input text="${uuid}" show="f14783b1" />)`);
+    const staffCard = (body: string, inShop?: boolean) =>
+      formatQqStaffEnrichedMarkdown({
+        baseMarkdown: body,
+        commandName: "billing",
+        shopName: "测试店",
+        shopCode: "shop1",
+        appOrigin: "https://prism.test",
+        staffPlayer: { playerId: uuid, displayName: "蓝鲸鱼", ...(inShop === undefined ? {} : { inShop }) },
+      });
+    const visible = (md: string) =>
+      md.replace(/<qqbot-cmd-input text="[^"]*" show="([^"]*)" \/>/g, (_, show: string) => decodeURIComponent(show));
+    expect(visible(staffCard(cardBody, true))).toBe(
+      "玩家：**蓝鲸鱼** (f14783b1)\n\n🛠️ **店员操作**：加赠送 · 加付费 · 扣余额 · 调价结账 · 代上桌",
+    );
+    expect(visible(staffCard(cardBody, false))).toContain("🛠️ **店员操作**：加赠送 · 加付费 · 扣余额");
+    expect(visible(staffCard(cardBody, false))).not.toContain("调价结账");
+    expect(visible(staffCard("操作成功", true))).toContain("**店员操作**（**蓝鲸鱼** f14783b1）：");
+
+    const staffLabels = (inShop: boolean | undefined, extra: { mode?: "broadcast"; announcementKey?: string } = {}) => {
+      const prefixRows = buildQqStaffPlayerRows(
+        { playerId: uuid, displayName: "蓝鲸鱼", ...(inShop === undefined ? {} : { inShop }) },
+        { shopCode: "shop1", appOrigin: "https://prism.test", ...extra },
+      );
+      const keyboard = buildQqQuickActionsKeyboard({ isPrivate: true, isStaff: true, prefixRows });
+      return keyboard && "content" in keyboard
+        ? keyboard.content.rows.map((row) => row.buttons.map((btn) => btn.render_data.label))
+        : [];
+    };
+    expect(staffLabels(true)).toEqual([
+      ["刷新账单", "查钱包", "游玩记录", "拥有物品"],
+      ["代为退场", "免单结账"],
+      ["代下桌", "打开后台"],
+    ]);
+    expect(staffLabels(false)).toEqual([
+      ["玩家概览", "查钱包", "游玩记录", "拥有物品"],
+      ["代为入场", "打开后台"],
+    ]);
+    expect(staffLabels(undefined)).toEqual([["玩家概览", "查钱包", "游玩记录", "拥有物品"], ["打开后台"]]);
+    expect(staffLabels(true, { mode: "broadcast" })).toEqual([["玩家概览", "打开后台"], ["代为退场", "免单结账"]]);
+    expect(staffLabels(undefined, { mode: "broadcast", announcementKey: "checkout.refused" })).toEqual([
+      ["玩家概览", "打开后台"],
+      ["免单结账", "游玩记录"],
+    ]);
 
     // Custom aliases and default Chinese names both resolve to the canonical runtime command
     expect(parseQqCommandText("/上机", undefined, { login: { label: "上机", aliases: ["开玩"] } })?.name).toBe("login");
@@ -1474,7 +1524,8 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(overviewMsg?.body.markdown.content).toContain("25 猫粮");
     expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
     expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/del p-guest "));
-    expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/table.join p-guest "));
+    expect(overviewMsg?.body.markdown.content).not.toContain(encodeURIComponent("/table.join p-guest"));
+    expect(overviewMsg?.body.markdown.content).not.toContain("打开后台");
     const overviewButtons = (overviewMsg?.body.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons);
     expect(overviewButtons.some((b: any) => b.action.data === "cmd:/login p-guest")).toBe(true);
     expect(overviewButtons.some((b: any) => b.action.data === "cmd:/wallet p-guest")).toBe(true);
@@ -1541,17 +1592,17 @@ describe("QQ Official Bot Webhook adapter", () => {
     const playerGrpMsg = broadcastMsgs.find((m) => m.url.includes("/GRP_PLAYER/"));
     const staffDmMsg = broadcastMsgs.find((m) => m.url.includes("/STAFF_OPENID/"));
 
-    expect(adminGrpMsg?.body.markdown.content).toContain("店员快捷");
+    expect(adminGrpMsg?.body.markdown.content).toContain("店员操作");
     expect(adminGrpMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
     const adminGrpButtons = (adminGrpMsg?.body.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons);
     expect(adminGrpButtons.some((b: any) => b.action.data === "cmd:/logout p-guest")).toBe(true);
     expect(adminGrpButtons.some((b: any) => b.action.data === "cmd:/overwrite p-guest 0 店员免单")).toBe(true);
     expect(adminGrpButtons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
-    expect(staffDmMsg?.body.markdown.content).toContain("店员快捷");
+    expect(staffDmMsg?.body.markdown.content).toContain("店员操作");
     expect(staffDmMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/billing p-guest")).toBe(true);
     expect(playerGrpMsg?.body.markdown.content).toContain("**玩家群名片**");
     expect(playerGrpMsg?.body.markdown.content).not.toContain("p-guest");
-    expect(playerGrpMsg?.body.markdown.content).not.toContain("店员快捷");
+    expect(playerGrpMsg?.body.markdown.content).not.toContain("店员操作");
     expect(playerGrpMsg?.body.keyboard).toBeUndefined();
 
     // 4. Player /wallet gets crisp Markdown card (no blockquotes/dividers/self playerId), inline `/redeem` hint, and width-aware buttons.

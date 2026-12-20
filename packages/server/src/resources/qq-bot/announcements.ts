@@ -127,9 +127,6 @@ async function deliverMessageToDestinations(options: {
               content: mdContent,
               announcementKey,
               shopName,
-              shopCode,
-              appOrigin: env.APP_ORIGIN,
-              isPrivate,
               commandAliases: loaded.bot.config.commands.aliases,
               ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
             })

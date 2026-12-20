@@ -261,7 +261,6 @@ async function deliverQqCommandSays(input: {
                 shopName: shop.name,
                 shopCode: shop.public_id,
                 appOrigin: env.APP_ORIGIN,
-                isPrivate,
                 commandAliases: aliases,
                 staffPlayer: say.staffPlayer,
                 staffPlayers: say.staffPlayers,

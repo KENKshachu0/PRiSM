@@ -67,6 +67,7 @@ export function shopPlayerWebDeepLink(appOrigin: string | undefined, shopCode: s
  * - plain text: `群A名片 (p_1)`
  * - markdown (`markdown: true`): `**群A名片** (<qqbot-cmd-input text="p_1" show="p_1" />)`
  *   so tapping the ID in any group/C2C immediately inserts it into the input box for easy copy.
+ *   A UUID is shown by its first 8 characters; tapping still inserts the full ID.
  */
 export function renderQqBotMessage(
   message: BotMessage,
@@ -91,7 +92,7 @@ export function renderQqBotMessage(
         if (!includePlayerId && label && label !== canonicalId) {
           return `**${label}**`;
         }
-        const idTag = qqInlineInputTag(canonicalId, canonicalId);
+        const idTag = playerIdTag(canonicalId);
         return label && label !== canonicalId ? `**${label}** (${idTag})` : idTag;
       }
       if (label && label !== canonicalId) {
@@ -121,15 +122,21 @@ export function extractQqBotImages(message: BotMessage): Array<{ url?: string; f
   return images;
 }
 
-function qqInlineCmdTag(commandText: string, showLabel: string, isPrivate: boolean): string {
-  if (isPrivate) {
-    return `<qqbot-cmd-enter text="${encodeURIComponent(commandText)}" />`;
-  }
+/**
+ * Inline link that puts `commandText` in the input box and reads as `showLabel`.
+ *
+ * Never use `<qqbot-cmd-enter>` for a command that carries a player ID: that tag has no `show`,
+ * so QQ prints the whole command, UUID included. One-tap commands belong on keyboard buttons.
+ */
+function qqInlineInputTag(commandText: string, showLabel: string): string {
   return `<qqbot-cmd-input text="${encodeURIComponent(commandText)}" show="${encodeURIComponent(showLabel)}" />`;
 }
 
-function qqInlineInputTag(commandText: string, showLabel: string): string {
-  return `<qqbot-cmd-input text="${encodeURIComponent(commandText)}" show="${encodeURIComponent(showLabel)}" />`;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Tappable player ID: inserts the full ID, but shows only the first 8 characters of a UUID. */
+function playerIdTag(playerId: string): string {
+  return qqInlineInputTag(playerId, UUID_RE.test(playerId) ? playerId.slice(0, 8) : playerId);
 }
 
 function eventKindIcon(kind?: StaffPlayerRef["eventKind"]): string {
@@ -149,42 +156,30 @@ function eventKindIcon(kind?: StaffPlayerRef["eventKind"]): string {
   }
 }
 
+/**
+ * One line of staff operations that need a typed amount or table name. Everything that runs with one tap
+ * (checkout, leave table, lookups, admin page) is a button in `buildQqStaffPlayerRows`; don't repeat it here.
+ */
 function formatStaffPlayerActionFooter(
   player: StaffPlayerRef,
   options: {
-    shopCode: string;
-    appOrigin?: string;
-    isPrivate: boolean;
+    /** Card body above the footer; the player is named again only when the body doesn't identify them. */
+    body: string;
     commandAliases?: BotCommandAliasMap | null;
   },
 ): string {
-  const addCmd = `/${botCommandDisplayLabel("add", options.commandAliases)}`;
-  const addxCmd = `/${botCommandDisplayLabel("addx", options.commandAliases)}`;
-  const delCmd = `/${botCommandDisplayLabel("del", options.commandAliases)}`;
-  const overwriteCmd = `/${botCommandDisplayLabel("overwrite", options.commandAliases)}`;
-  const tableJoinCmd = `/${botCommandDisplayLabel("table.join", options.commandAliases)}`;
-  const tableLeaveCmd = `/${botCommandDisplayLabel("table.leave", options.commandAliases)}`;
-  const billingCmd = `/${botCommandDisplayLabel("billing", options.commandAliases)}`;
   const targetId = player.playerId;
-  const idTag = qqInlineInputTag(targetId, targetId);
-  const label = player.displayName && player.displayName !== targetId
-    ? `**${player.displayName}** (${idTag})`
-    : idTag;
-
-  const billingActions = [
-    qqInlineInputTag(`${addCmd} ${targetId} `, "加赠送"),
-    qqInlineInputTag(`${addxCmd} ${targetId} `, "加付费"),
-    qqInlineInputTag(`${delCmd} ${targetId} `, "扣余额"),
-    ...(player.inShop !== false ? [qqInlineInputTag(`${overwriteCmd} ${targetId} `, "调价结账")] : []),
+  const input = (id: Parameters<typeof botCommandDisplayLabel>[0], label: string) =>
+    qqInlineInputTag(`/${botCommandDisplayLabel(id, options.commandAliases)} ${targetId} `, label);
+  const actions = [
+    input("add", "加赠送"),
+    input("addx", "加付费"),
+    input("del", "扣余额"),
+    ...(player.inShop !== false ? [input("overwrite", "调价结账"), input("table.join", "代上桌")] : []),
   ];
-  const opsActions = [
-    qqInlineInputTag(`${tableJoinCmd} ${targetId} `, "代上桌"),
-    qqInlineCmdTag(`${tableLeaveCmd} ${targetId}`, "代下桌", options.isPrivate),
-    qqInlineCmdTag(`${billingCmd} ${targetId}`, "刷新概览", options.isPrivate),
-  ];
-  const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
-  if (link) opsActions.push(`[打开后台](${link})`);
-  return `🛠️ **店员快捷**（${label}）：${billingActions.join(" · ")}\n🎯 **代办与后台**：${opsActions.join(" · ")}`;
+  const name = player.displayName && player.displayName !== targetId ? `**${player.displayName}** ` : "";
+  const target = options.body.includes(targetId) ? "" : `（${name}${playerIdTag(targetId)}）`;
+  return `🛠️ **店员操作**${target}：${actions.join(" · ")}`;
 }
 
 function formatStaffWorkbenchFooter(options: {
@@ -224,7 +219,6 @@ export function formatQqStaffEnrichedMarkdown(options: {
   shopName: string;
   shopCode: string;
   appOrigin?: string;
-  isPrivate: boolean;
   commandAliases?: BotCommandAliasMap | null;
   staffPlayer?: StaffPlayerRef;
   staffPlayers?: StaffPlayerRef[];
@@ -252,8 +246,8 @@ export function formatQqStaffEnrichedMarkdown(options: {
     for (const p of options.staffPlayers) {
       const targetId = p.playerId;
       const showLabel = p.displayName && p.displayName !== targetId ? p.displayName : targetId;
-      const cmdTag = qqInlineCmdTag(`${billingCmd} ${targetId}`, showLabel, options.isPrivate);
-      const idChip = p.displayName && p.displayName !== targetId ? ` (${qqInlineInputTag(targetId, targetId)})` : "";
+      const cmdTag = qqInlineInputTag(`${billingCmd} ${targetId}`, showLabel);
+      const idChip = p.displayName && p.displayName !== targetId ? ` (${playerIdTag(targetId)})` : "";
       const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
       const linkPart = link ? ` · [后台](${link})` : "";
       const detailPart = p.detail ? ` · ${p.detail}` : "";
@@ -276,9 +270,7 @@ export function formatQqStaffEnrichedMarkdown(options: {
 
   if (options.staffPlayer) {
     const footer = formatStaffPlayerActionFooter(options.staffPlayer, {
-      shopCode: options.shopCode,
-      appOrigin: options.appOrigin,
-      isPrivate: options.isPrivate,
+      body: options.baseMarkdown,
       commandAliases: options.commandAliases,
     });
     return `${options.baseMarkdown}\n\n${footer}`;
@@ -406,9 +398,6 @@ export function formatQqAnnouncementMarkdown(options: {
   content: string;
   announcementKey: string;
   shopName?: string;
-  shopCode?: string;
-  appOrigin?: string;
-  isPrivate: boolean;
   commandAliases?: BotCommandAliasMap | null;
   staffPlayer?: StaffPlayerRef;
 }): string {
@@ -417,11 +406,9 @@ export function formatQqAnnouncementMarkdown(options: {
   const card = formatQqMarkdownReply(cleanedContent || options.content, {
     title: announcementCardTitle(options.announcementKey, options.shopName),
   });
-  if (!options.staffPlayer || !options.shopCode) return card;
+  if (!options.staffPlayer) return card;
   const footer = formatStaffPlayerActionFooter(options.staffPlayer, {
-    shopCode: options.shopCode,
-    appOrigin: options.appOrigin,
-    isPrivate: options.isPrivate,
+    body: card,
     commandAliases: options.commandAliases,
   });
   return `${card}\n\n${footer}`;
@@ -509,7 +496,11 @@ export function buildQqEntityButtons(actions: readonly BotReplyAction[]): QqKeyb
 }
 
 /**
- * Build 1–2 organized contextual button rows for staff inspecting or receiving a broadcast about a specific player.
+ * Build the one-tap button rows for staff inspecting, or receiving a broadcast about, a specific player.
+ *
+ * - Reply cards: row 1 always looks the player up; the rows below act on them (checkout, table, admin page).
+ * - Broadcasts: two rows at most; the overview button opens the full card.
+ * - Entering or leaving is offered only when the player's in-shop state is known.
  * Every command uses canonical `player.playerId` to avoid nickname collisions or spaces.
  */
 export function buildQqStaffPlayerRows(
@@ -535,81 +526,36 @@ export function buildQqStaffPlayerRows(
     style: 3,
     modal: { content: `确认代「${shortName}」退场结账吗？`, confirm_text: "退场", cancel_text: "取消" },
   });
-  const webBtn = link ? urlButton("stf_web", "打开后台", link, { style: 1 }) : null;
+  const webBtns = link ? [urlButton("stf_web", "打开后台", link, { style: 1 })] : [];
+  const loginBtn = callbackButton("stf_in", "代为入场", `${c("login")} ${id}`, { style: 1 });
+  const historyBtn = callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`);
+  const overviewBtn = (label: string) => callbackButton("stf_view", label, `${c("billing")} ${id}`, { style: 1 });
+  const toRows = (groups: QqKeyboardButton[][]): QqKeyboardRow[] =>
+    groups.filter((buttons) => buttons.length > 0).map((buttons) => ({ buttons }));
 
   if (options.mode === "broadcast") {
-    const row0: QqKeyboardButton[] = [
-      callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }),
-      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
-    ];
-    if (player.inShop === true) {
-      row0.push(logoutBtn, freeCheckoutBtn);
-    } else if (player.inShop === false) {
-      row0.push(
-        callbackButton("stf_in", "代为入场", `${c("login")} ${id}`, { style: 1 }),
-        callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
-      );
-    } else if (options.announcementKey === "checkout.refused") {
-      row0.push(freeCheckoutBtn, callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`));
-    } else {
-      row0.push(callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`));
-    }
-    const rows: QqKeyboardRow[] = [{ buttons: row0.slice(0, 5) }];
-    if (webBtn) {
-      rows.push({
-        buttons: [
-          callbackButton("stf_ev", "近期动态", c("events")),
-          callbackButton("stf_lst", "在店名单", c("list")),
-          webBtn,
-        ],
-      });
-    }
-    return rows;
+    const handle =
+      player.inShop === true
+        ? [logoutBtn, freeCheckoutBtn]
+        : player.inShop === false
+          ? [loginBtn, historyBtn]
+          : options.announcementKey === "checkout.refused"
+            ? [freeCheckoutBtn, historyBtn]
+            : [];
+    return toRows([[overviewBtn("玩家概览"), ...webBtns], handle]);
   }
 
-  if (player.inShop === true) {
-    const row0: QqKeyboardButton[] = [
-      callbackButton("stf_bill", "刷新账单", `${c("billing")} ${id}`, { style: 1 }),
-      logoutBtn,
-      freeCheckoutBtn,
-      callbackButton("stf_tl", "代下桌", `${c("table.leave")} ${id}`),
-    ];
-    const row1: QqKeyboardButton[] = [
-      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
-      callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
-      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
-      ...(webBtn ? [webBtn] : []),
-    ];
-    return [{ buttons: row0 }, { buttons: row1 }];
-  }
-
-  if (player.inShop === false) {
-    const row0: QqKeyboardButton[] = [
-      callbackButton("stf_in", "代为入场", `${c("login")} ${id}`, { style: 1 }),
-      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
-      callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
-      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
-    ];
-    const row1: QqKeyboardButton[] = [
-      callbackButton("stf_ev", "近期动态", c("events")),
-      callbackButton("stf_lst", "在店名单", c("list")),
-      ...(webBtn ? [webBtn] : []),
-    ];
-    return [{ buttons: row0 }, { buttons: row1 }];
-  }
-
-  const row0: QqKeyboardButton[] = [
-    callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }),
+  const lookup = [
+    overviewBtn(player.inShop === true ? "刷新账单" : "玩家概览"),
     callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
+    historyBtn,
     callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
-    callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
   ];
-  const row1: QqKeyboardButton[] = [
-    callbackButton("stf_in", "代为入场", `${c("login")} ${id}`),
-    logoutBtn,
-    ...(webBtn ? [webBtn] : []),
-  ];
-  return [{ buttons: row0 }, { buttons: row1 }];
+  if (player.inShop === true) {
+    const tableLeaveBtn = callbackButton("stf_tl", "代下桌", `${c("table.leave")} ${id}`);
+    return toRows([lookup, [logoutBtn, freeCheckoutBtn], [tableLeaveBtn, ...webBtns]]);
+  }
+  return toRows([lookup, [...(player.inShop === false ? [loginBtn] : []), ...webBtns]]);
 }
 
 const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
