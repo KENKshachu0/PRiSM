@@ -7,6 +7,7 @@ import {
   AssetRepository,
   Present,
   Player,
+  PlayerDeleteBlockers,
   PlayerIdentity,
   PlayerIdentityRepository,
   PlayerRepository,
@@ -20,6 +21,7 @@ import { MemoryAssetRepository } from "./memory-assets";
 class MemoryPlayerRepository implements PlayerRepository {
   saved: Player[] = [];
   statuses: Array<{ playerId: string; status: PlayerStatus }> = [];
+  blockers?: Partial<PlayerDeleteBlockers>;
 
   constructor(private readonly players: Player[] = []) {}
 
@@ -37,6 +39,28 @@ class MemoryPlayerRepository implements PlayerRepository {
 
   async updateStatus(playerId: string, status: PlayerStatus): Promise<void> {
     this.statuses.push({ playerId, status });
+  }
+
+  async delete(playerId: string): Promise<void> {
+    const remove = (items: Player[]) => {
+      const idx = items.findIndex((player) => player.id === playerId);
+      if (idx >= 0) items.splice(idx, 1);
+    };
+    remove(this.players);
+    remove(this.saved);
+  }
+
+  async findDeleteBlockers(): Promise<PlayerDeleteBlockers> {
+    return {
+      sessions: 0,
+      checkouts: 0,
+      tableSeats: 0,
+      pricingHistory: 0,
+      presentClaims: 0,
+      deviceOperations: 0,
+      activeOccupancies: 0,
+      ...this.blockers,
+    };
   }
 }
 
@@ -64,6 +88,16 @@ class MemoryPlayerIdentityRepository implements PlayerIdentityRepository {
     };
     remove(this.identities);
     remove(this.saved);
+  }
+
+  async deleteByPlayerId(playerId: string): Promise<void> {
+    const prune = (items: PlayerIdentity[]) => {
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        if (items[i]!.playerId === playerId) items.splice(i, 1);
+      }
+    };
+    prune(this.identities);
+    prune(this.saved);
   }
 
   async findPlayerByIdentity(provider: string, subject: string): Promise<Player | null> {
@@ -345,4 +379,77 @@ it("allows cashier external identities without changing payment mode and reserve
   expect(playerIdentities.saved).toHaveLength(1);
   await service.deletePlayerIdentity({ playerId: player.id, provider: " ONEBOT ", subject: " 114514 " });
   expect(playerIdentities.saved).toHaveLength(0);
+});
+
+it("deletes empty profiles cleanly, enforces blockers, and clears holdings when confirmed", async () => {
+  const player: Player = { id: "player-del", displayName: "测试小号", status: "active", createdAt: new Date("2026-06-07T10:00:00.000Z") };
+  const players = new MemoryPlayerRepository([player]);
+  const playerIdentities = new MemoryPlayerIdentityRepository(players, [
+    { playerId: player.id, provider: "qqbot", subject: "OPENID_1", createdAt: new Date("2026-06-07T10:00:00.000Z") },
+  ]);
+  const assets = new MemoryAssetRepository([
+    { id: "h-paid", assetType: "currency", assetCode: "paid", quantity: centsOf(12.5) },
+  ]).alsoApplying({
+    playerDelete: async (playerId) => {
+      await playerIdentities.deleteByPlayerId(playerId);
+      await players.delete(playerId);
+    },
+  });
+  let seq = 0;
+  const service = createStaffPlayerService({
+    events: assets,
+    players,
+    assets,
+    playerIdentities,
+    id: () => `id-${++seq}`,
+    now: () => new Date("2026-06-07T12:00:00.000Z"),
+  });
+
+  players.blockers = { tableSeats: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_ACTIVE_SEAT" });
+  players.blockers = { activeOccupancies: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_ACTIVE_OCCUPANCY" });
+  players.blockers = { sessions: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { checkouts: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { pricingHistory: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { presentClaims: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { deviceOperations: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = {};
+
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_ASSETS" });
+  const deleted = await service.deletePlayer({ staffId: "staff-1", playerId: player.id, clearAssets: true });
+  expect(deleted).toEqual({
+    playerId: player.id,
+    displayName: "测试小号",
+    deletedIdentities: [{ provider: "qqbot", subject: "OPENID_1" }],
+    clearedHoldings: 1,
+  });
+  expect(await players.findById(player.id)).toBeNull();
+  expect(await playerIdentities.listByPlayerId(player.id)).toEqual([]);
+  expect(await assets.listAssetHoldings()).toEqual([]);
+  expect(assets.ledgerEntries).toEqual([
+    {
+      assetType: "currency",
+      assetCode: "paid",
+      delta: -centsOf(12.5),
+      reason: "staff.player.delete",
+      refId: player.id,
+    },
+  ]);
+  expect(assets.events.at(-1)).toMatchObject({
+    name: "player.deleted",
+    playerId: player.id,
+    staffId: "staff-1",
+    payload: {
+      displayName: "测试小号",
+      identities: [{ provider: "qqbot", subject: "OPENID_1" }],
+      clearedHoldings: 1,
+    },
+  });
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_NOT_FOUND" });
 });

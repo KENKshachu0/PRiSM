@@ -11,10 +11,13 @@ import {
   locationRule,
   nodeShape,
   settingRules,
+  shopBotShape,
+  type BotConfigV2,
   type PlatformBindingPolicy,
   type PlayerDisplayNameRule,
   type Rule,
   type Shape,
+  type ShopBotChatsSettings,
 } from "@prism/core";
 import type { z } from "zod";
 import type { HinataNodeConfig, IotNodeConfig, LauncherNodeConfig } from "../hardware/node-protocol.js";
@@ -48,7 +51,7 @@ type CapabilitySettings = {
 
 /** What each setting a shop keeps under a key holds. */
 type SettingValues = {
-  "store.profile": StoreSettings["store"];
+  "store.profile": StoreSettings["store"] & { manualTimeZone?: boolean };
   /** Shops set up before times were kept in UTC have the zone here too. */
   "venue.operations": StoreSettings["operations"] & { timeZone?: string };
   "devices.homeassistant_connection": HomeAssistantConnectionConfig;
@@ -66,10 +69,12 @@ type SettingValues = {
   "store.proof_verification": boolean;
   "store.recharge_channels": RechargeChannel[];
   "store.payment_qr_links": string[];
+  "bot.chats": ShopBotChatsSettings;
 };
 
 capabilityShapes satisfies { [Id in CapabilityId]: Shape<CapabilitySettings[Id]> };
 nodeShape satisfies Shape<HinataNodeConfig | LauncherNodeConfig | IotNodeConfig>;
+shopBotShape satisfies Shape<BotConfigV2>;
 // A rule with no type to check it against does not compile either.
 settingRules satisfies { [Key in keyof typeof settingRules]: Rule<SettingValues[Key]> } satisfies Record<keyof SettingValues, unknown>;
 haConnectionRule satisfies Rule<StoredHaConnection>;

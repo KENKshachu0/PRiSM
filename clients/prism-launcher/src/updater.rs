@@ -526,10 +526,25 @@ impl Updater {
         verify(&bytes, &expected_sha)?;
         verify_pe_arch(&bytes)?;
 
-        let staged = stage_and_verify(&self.exe, &bytes, Some(&remote), Some(&manifest.target))?;
-        if let Err(e) = replace_from_staged(&self.exe, &staged.path) {
-            let _ = fs::remove_file(&staged.path);
-            return Err(e.into());
+        let staged = write_staged(&self.exe, &bytes)?;
+        let installed = install_verified(&self.exe, &staged, |info| {
+            if info.version != remote {
+                return Err(format!(
+                    "更新文件实际版本 v{} 与清单声明 v{} 不一致",
+                    info.version, remote
+                ));
+            }
+            if info.target != manifest.target {
+                return Err(format!(
+                    "更新文件架构 {} 与清单声明 {} 不一致",
+                    info.target, manifest.target
+                ));
+            }
+            Ok(())
+        });
+        if let Err(e) = installed {
+            let _ = fs::remove_file(&staged);
+            return Err(e.into_message().into());
         }
         self.pending = Some(remote.to_string());
         log::info!("新版 {} 已下载，下次启动生效", remote);
@@ -592,14 +607,14 @@ impl Updater {
         }
         verify_pe_arch(&bytes)?;
 
-        let staged = stage_and_verify(&self.exe, &bytes, None, None)?;
-        let result = (|| -> Result<SelfCheckInfo, String> {
+        let staged = write_staged(&self.exe, &bytes)?;
+        let result = install_verified(&self.exe, &staged, |info| {
             let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
                 .map_err(|e| format!("解析当前版本失败: {e}"))?;
-            if !req.force && staged.info.version <= current {
+            if !req.force && info.version <= current {
                 return Err(format!(
                     "目标版本 v{} 不高于当前版本 v{}（如需覆盖或降级请启用强制安装）",
-                    staged.info.version, current
+                    info.version, current
                 ));
             }
             if let Some(sig) = req.signature.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -607,23 +622,16 @@ impl Updater {
                     .public_key
                     .as_ref()
                     .ok_or_else(|| "未配置更新验签公钥，无法校验签名".to_string())?;
-                verify_signature(
-                    pk,
-                    &staged.info.version.to_string(),
-                    &staged.info.target,
-                    &actual_sha,
-                    sig,
-                )?;
+                verify_signature(pk, &info.version.to_string(), &info.target, &actual_sha, sig)?;
             }
-            replace_from_staged(&self.exe, &staged.path).map_err(|e| e.to_string())?;
-            Ok(staged.info.clone())
-        })();
+            Ok(())
+        });
 
         let info = match result {
             Ok(info) => info,
             Err(e) => {
-                let _ = fs::remove_file(&staged.path);
-                return Err(e.into());
+                let _ = fs::remove_file(&staged);
+                return Err(e.into_message().into());
             }
         };
 
@@ -633,45 +641,94 @@ impl Updater {
     }
 }
 
-struct StagedCandidate {
-    path: PathBuf,
-    info: SelfCheckInfo,
-}
-
-fn stage_and_verify(
-    exe: &Path,
-    bytes: &[u8],
-    expected_version: Option<&semver::Version>,
-    expected_target: Option<&str>,
-) -> Result<StagedCandidate, String> {
+fn write_staged(exe: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let temp = exe.with_extension("exe.tmp");
     fs::write(&temp, bytes).map_err(|e| format!("写入更新临时文件失败: {e}"))?;
-    match probe_candidate(&temp) {
+    Ok(temp)
+}
+
+/// Why a candidate could not be self-checked.
+#[derive(Debug)]
+enum ProbeError {
+    /// Windows refused to start it from this path (AppLocker / SRP / WDAC, e.g. kiosk machines).
+    BlockedByPolicy(String),
+    Failed(String),
+}
+
+impl ProbeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::BlockedByPolicy(msg) | Self::Failed(msg) => msg,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum InstallError {
+    /// The candidate is not acceptable. The old executable is in place and the candidate is back at its staged path.
+    Rejected(String),
+    /// Swapping files on disk failed; the candidate itself was not judged bad.
+    Io(String),
+}
+
+impl InstallError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Rejected(msg) | Self::Io(msg) => msg,
+        }
+    }
+}
+
+/// Self-check the candidate at `staged`, run `check` on what it reports, then make it `exe`.
+///
+/// Kiosk policies commonly allow only the Launcher's own path, so the candidate cannot be
+/// started from its staged name. In that case it is swapped into `exe` first and probed
+/// there; anything short of a passing self-check and `check` swaps the old executable back.
+fn install_verified(
+    exe: &Path,
+    staged: &Path,
+    check: impl Fn(&SelfCheckInfo) -> Result<(), String>,
+) -> Result<SelfCheckInfo, InstallError> {
+    install_verified_with(exe, staged, &probe_candidate_at, check)
+}
+
+fn install_verified_with(
+    exe: &Path,
+    staged: &Path,
+    probe: &dyn Fn(&Path) -> Result<SelfCheckInfo, ProbeError>,
+    check: impl Fn(&SelfCheckInfo) -> Result<(), String>,
+) -> Result<SelfCheckInfo, InstallError> {
+    let blocked = match probe(staged) {
         Ok(info) => {
-            if let Some(ver) = expected_version {
-                if &info.version != ver {
-                    let _ = fs::remove_file(&temp);
-                    return Err(format!(
-                        "更新文件实际版本 v{} 与清单声明 v{} 不一致",
-                        info.version, ver
-                    ));
-                }
-            }
-            if let Some(target) = expected_target {
-                if info.target != target {
-                    let _ = fs::remove_file(&temp);
-                    return Err(format!(
-                        "更新文件架构 {} 与清单声明 {} 不一致",
-                        info.target, target
-                    ));
-                }
-            }
-            Ok(StagedCandidate { path: temp, info })
+            check(&info).map_err(InstallError::Rejected)?;
+            replace_from_staged(exe, staged).map_err(|e| InstallError::Io(e.to_string()))?;
+            return Ok(info);
         }
-        Err(e) => {
-            let _ = fs::remove_file(&temp);
-            Err(e)
+        Err(ProbeError::Failed(e)) => return Err(InstallError::Rejected(e)),
+        Err(ProbeError::BlockedByPolicy(e)) => e,
+    };
+
+    log::warn!("{blocked}；改为换入正式路径后自检，未通过则回滚");
+    let swap = swap_in(exe, staged).map_err(|e| InstallError::Io(e.to_string()))?;
+    let verdict = match probe(exe) {
+        Ok(info) => check(&info).map(|()| info),
+        Err(ProbeError::BlockedByPolicy(e)) => Err(format!(
+            "新版在正式路径同样被系统策略拦截，已回滚（策略按文件哈希或发布者放行时，需先将新版加入白名单）: {e}"
+        )),
+        Err(ProbeError::Failed(e)) => Err(e),
+    };
+    match verdict {
+        Ok(info) => {
+            swap.commit();
+            Ok(info)
         }
+        Err(reason) => match swap.rollback(exe, staged) {
+            Ok(()) => Err(InstallError::Rejected(reason)),
+            Err(e) => {
+                log::error!("新版自检未通过且回滚失败: {e}");
+                Err(InstallError::Io(format!("{reason}; 回滚失败: {e}")))
+            }
+        },
     }
 }
 
@@ -818,6 +875,22 @@ pub fn parse_self_check_output(raw: &str) -> Result<SelfCheckInfo, String> {
 }
 
 pub fn probe_candidate(candidate_path: &Path) -> Result<SelfCheckInfo, String> {
+    probe_candidate_at(candidate_path).map_err(ProbeError::into_message)
+}
+
+/// ERROR_ACCESS_DISABLED_BY_POLICY (AppLocker / Software Restriction Policies).
+const ERROR_ACCESS_DISABLED_BY_POLICY: i32 = 1260;
+/// ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION (WDAC / App Control).
+const ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION: i32 = 4551;
+
+fn is_policy_block(err: &std::io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(ERROR_ACCESS_DISABLED_BY_POLICY | ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION)
+    )
+}
+
+fn probe_candidate_at(candidate_path: &Path) -> Result<SelfCheckInfo, ProbeError> {
     let mut cmd = Command::new(candidate_path);
     cmd.arg("--self-check")
         .stdin(Stdio::null())
@@ -826,9 +899,18 @@ pub fn probe_candidate(candidate_path: &Path) -> Result<SelfCheckInfo, String> {
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("无法启动新版执行防砖自检: {e}"))?;
+    let child = cmd.spawn().map_err(|e| {
+        let msg = format!("无法启动新版执行防砖自检: {e}");
+        if is_policy_block(&e) {
+            ProbeError::BlockedByPolicy(msg)
+        } else {
+            ProbeError::Failed(msg)
+        }
+    })?;
+    wait_self_check(child).map_err(ProbeError::Failed)
+}
+
+fn wait_self_check(mut child: std::process::Child) -> Result<SelfCheckInfo, String> {
     let stdout = child.stdout.take();
     let reader = std::thread::spawn(move || -> Vec<u8> {
         let Some(mut pipe) = stdout else { return Vec::new() };
@@ -906,15 +988,8 @@ pub fn try_apply_staged_new(exe: &Path, public_key: Option<[u8; 32]>) -> Option<
         quarantine_staged(&staged);
         return None;
     }
-    let info = match probe_candidate(&staged) {
-        Ok(info) => info,
-        Err(e) => {
-            log::warn!("离线更新自检失败，已隔离 {}: {e}", staged.display());
-            quarantine_staged(&staged);
-            return None;
-        }
-    };
     let sig_path = exe.with_extension("exe.new.sig");
+    let mut signature: Option<([u8; 32], String)> = None;
     if let Ok(sig_meta) = fs::symlink_metadata(&sig_path) {
         if sig_meta.is_file() {
             let Some(pk) = public_key else {
@@ -922,38 +997,60 @@ pub fn try_apply_staged_new(exe: &Path, public_key: Option<[u8; 32]>) -> Option<
                 quarantine_staged(&staged);
                 return None;
             };
-            let sig_raw = match fs::read_to_string(&sig_path) {
-                Ok(s) => s,
+            match fs::read_to_string(&sig_path) {
+                Ok(s) => signature = Some((pk, s.trim().to_string())),
                 Err(e) => {
                     log::warn!("读取离线签名文件失败: {e}");
                     quarantine_staged(&staged);
                     return None;
                 }
-            };
-            let sha = hex::encode(Sha256::digest(&bytes));
-            if let Err(e) = verify_signature(
-                &pk,
-                &info.version.to_string(),
-                &info.target,
-                &sha,
-                sig_raw.trim(),
-            ) {
-                log::warn!("离线更新数字签名校验失败: {e}");
-                quarantine_staged(&staged);
-                return None;
             }
         }
     }
 
-    if let Err(e) = replace_from_staged(exe, &staged) {
-        log::error!("替换离线更新 {} 失败: {e}", staged.display());
-        return None;
+    let sha = hex::encode(Sha256::digest(&bytes));
+    let installed = install_verified(exe, &staged, |info| match &signature {
+        Some((pk, sig)) => verify_signature(pk, &info.version.to_string(), &info.target, &sha, sig)
+            .map_err(|e| format!("数字签名校验失败: {e}")),
+        None => Ok(()),
+    });
+    match installed {
+        Ok(_) => {}
+        Err(InstallError::Rejected(e)) => {
+            log::warn!("离线更新未通过校验，已隔离 {}: {e}", staged.display());
+            quarantine_staged(&staged);
+            return None;
+        }
+        Err(InstallError::Io(e)) => {
+            log::error!("替换离线更新 {} 失败: {e}", staged.display());
+            return None;
+        }
     }
     let _ = fs::remove_file(&sig_path);
     Some(exe.to_path_buf())
 }
 
-fn replace_from_staged(exe: &Path, staged: &Path) -> std::io::Result<()> {
+/// A candidate now sitting at the executable path, with the previous executable kept aside.
+struct SwappedIn {
+    backup: PathBuf,
+    ephemeral: bool,
+}
+
+impl SwappedIn {
+    fn commit(self) {
+        if self.ephemeral {
+            let _ = fs::remove_file(&self.backup);
+        }
+    }
+
+    /// Put the previous executable back and return the candidate to `staged`.
+    fn rollback(self, exe: &Path, staged: &Path) -> std::io::Result<()> {
+        fs::rename(exe, staged)?;
+        fs::rename(&self.backup, exe)
+    }
+}
+
+fn swap_in(exe: &Path, staged: &Path) -> std::io::Result<SwappedIn> {
     let primary_old = exe.with_extension("exe.old");
     let _ = fs::remove_file(&primary_old);
     let (backup, ephemeral) = if primary_old.exists() {
@@ -969,9 +1066,11 @@ fn replace_from_staged(exe: &Path, staged: &Path) -> std::io::Result<()> {
             "替换失败: {e}; 回滚: {rollback:?}"
         )));
     }
-    if ephemeral {
-        let _ = fs::remove_file(&backup);
-    }
+    Ok(SwappedIn { backup, ephemeral })
+}
+
+fn replace_from_staged(exe: &Path, staged: &Path) -> std::io::Result<()> {
+    swap_in(exe, staged)?.commit();
     Ok(())
 }
 
@@ -1043,6 +1142,72 @@ mod tests {
         result.unwrap();
         assert!(ready);
         assert!(alive);
+    }
+
+    fn fake_info(version: &str) -> SelfCheckInfo {
+        SelfCheckInfo { version: semver::Version::parse(version).unwrap(), target: current_target() }
+    }
+
+    /// A kiosk policy that only lets `allowed` run: every other path fails like os error 1260.
+    fn kiosk_probe(allowed: Option<PathBuf>) -> impl Fn(&Path) -> Result<SelfCheckInfo, ProbeError> {
+        move |path: &Path| {
+            if allowed.as_deref() != Some(path) {
+                return Err(ProbeError::BlockedByPolicy("blocked by group policy".into()));
+            }
+            match fs::read(path).unwrap().as_slice() {
+                b"new" => Ok(fake_info("9.9.9")),
+                _ => Err(ProbeError::Failed("新版自检退出异常".into())),
+            }
+        }
+    }
+
+    #[test]
+    fn policy_blocked_candidate_is_probed_in_place_and_rolled_back_on_failure() {
+        let dir = std::env::temp_dir().join(format!("prism-kiosk-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("launcher.exe");
+        let staged = exe.with_extension("exe.tmp");
+        let accept = |_: &SelfCheckInfo| Ok(());
+
+        // Path rule: only the Launcher's own path may run, so the candidate is verified there.
+        fs::write(&exe, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let info = install_verified_with(&exe, &staged, &kiosk_probe(Some(exe.clone())), accept).unwrap();
+        assert_eq!(info, fake_info("9.9.9"));
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        assert_eq!(fs::read(exe.with_extension("exe.old")).unwrap(), b"old");
+        assert!(!staged.exists());
+
+        // The candidate runs in place but the caller's check (version, signature) rejects it.
+        fs::write(&exe, b"old").unwrap();
+        fs::write(&staged, b"new").unwrap();
+        let err = install_verified_with(&exe, &staged, &kiosk_probe(Some(exe.clone())), |_| Err("签名不符".into())).unwrap_err();
+        assert!(matches!(err, InstallError::Rejected(ref m) if m == "签名不符"));
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+
+        // The candidate starts in place but fails its self-check.
+        fs::write(&staged, b"broken").unwrap();
+        let err = install_verified_with(&exe, &staged, &kiosk_probe(Some(exe.clone())), accept).unwrap_err();
+        assert!(matches!(err, InstallError::Rejected(_)));
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        assert_eq!(fs::read(&staged).unwrap(), b"broken");
+
+        // Hash/publisher rule: the new build is blocked everywhere, so the old one must stay.
+        fs::write(&staged, b"new").unwrap();
+        let err = install_verified_with(&exe, &staged, &kiosk_probe(None), accept).unwrap_err();
+        assert!(matches!(err, InstallError::Rejected(ref m) if m.contains("白名单")));
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        assert_eq!(fs::read(&staged).unwrap(), b"new");
+
+        // No policy in the way: a candidate failing at its staged path never touches the executable.
+        let plain_failure = |_: &Path| Err(ProbeError::Failed("新版自检超时".into()));
+        let err = install_verified_with(&exe, &staged, &plain_failure, accept).unwrap_err();
+        assert!(matches!(err, InstallError::Rejected(_)));
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

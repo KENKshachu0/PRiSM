@@ -14,6 +14,7 @@ const EVENT_TITLES: Record<string, string> = {
   "wallet.adjusted": "调整余额",
   "assets.adjusted": "调整资产",
   "signup.granted": "新玩家赠礼",
+  "player.deleted": "删除玩家档案",
 };
 
 /** The changes within one event worth naming beside it. */
@@ -36,6 +37,7 @@ const RECORDED_TITLES: Record<string, string> = {
   "staff.asset.revoke": "已撤销",
   "legacy.ADD_WALLET": "充值",
   "legacy.DEDUCT_WALLET": "扣款",
+  "staff.player.delete": "删除档案清空",
 };
 
 export function ledgerWhy(entry: LedgerWhy, t: (message: string) => string): string[] {

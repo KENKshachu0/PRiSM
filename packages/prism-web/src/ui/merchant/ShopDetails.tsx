@@ -89,9 +89,7 @@ export function ShopForm({
         const result = await Api.updateShop(shop.id, {
           name,
           ...(heroData !== undefined ? { heroData } : {}),
-          latitude,
-          longitude,
-          radiusMeters: radius,
+          ...(!hideLocation ? { latitude, longitude, radiusMeters: radius } : {}),
         });
         window.dispatchEvent(new Event("prism-shop-settings"));
         await onSaved(result.shop);

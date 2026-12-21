@@ -752,10 +752,17 @@ describe("Worker Entrypoint & Root Application Suite", () => {
         "INSERT INTO shops (id, public_id, name, latitude, longitude, radius_meters, created_by) VALUES ('ny_shop', 'ny', 'New York Arcade', 40.7128, -74.0060, 80, 'u1')",
       );
 
+      sqlite.run(
+        "INSERT INTO shops (id, public_id, name, latitude, longitude, radius_meters, created_by) VALUES ('manual_shop', 'manual', 'Manual', 35.6812, 139.7671, 80, 'u1')",
+      );
+      sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('manual_shop','store.profile',?,?)",
+        [JSON.stringify({ manualTimeZone: true, timeZone: "UTC" }), new Date().toISOString()]);
+
       // Run migration
       const res1 = await migrateShopLocationTimeZones(db);
       expect(res1.applied).toBe(true);
-      expect(res1.shops).toBe(2);
+      expect(res1.shops).toBe(3);
+      expect(sqlite.query("SELECT json_extract(value_json,'$.timeZone') AS zone FROM app_settings WHERE shop_id='manual_shop' AND key='store.profile'").get()).toEqual({ zone: "UTC" });
 
       // Verify profile app_settings
       const tokyoProfile = sqlite

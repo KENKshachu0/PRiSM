@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, ChevronDown, Download, ListTodo, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, Wrench, X } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, Download, FileText, ListTodo, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, Wrench, X } from "lucide-react";
 import { Api, type HostCommandInput, type HostTaskEntry } from "../../api";
 import { useI18n } from "../../i18n";
 import { buttonQuiet } from "./shared";
@@ -72,6 +72,26 @@ export function HostTaskCenter({ machineId, visible, disabled, embedded = false,
     } catch (e) { setError(e instanceof Error ? e.message : t("指令执行失败")); }
     finally { setBusy(false); }
   }
+  async function downloadLog() {
+    setBusy(true);
+    try {
+      const res = await Api.hostCommand(machineId, { action: "log.read" });
+      if (!res.ok) throw new Error(res.error || t("无法读取启动器日志"));
+      const content = typeof res.result?.content === "string" ? res.result.content : "";
+      if (!content) throw new Error(t("启动器日志为空"));
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+      const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `prism-launcher-${stamp}.log`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setError("");
+    } catch (e) { setError(e instanceof Error ? e.message : t("无法读取启动器日志")); }
+    finally { setBusy(false); }
+  }
   const orderedTasks = [...tasks].sort((a, b) => Number(active(b.task.status)) - Number(active(a.task.status)) || b.startedAt - a.startedAt);
   const runningCount = tasks.filter(entry => active(entry.task.status)).length;
   const smallButton = `${buttonQuiet} min-h-8 px-2.5 text-xs`;
@@ -114,9 +134,14 @@ export function HostTaskCenter({ machineId, visible, disabled, embedded = false,
           <h3 className="text-sm font-semibold">{t("任务记录")}</h3>
           <span className="text-[11px] text-ink/45">{runningCount ? t("{count} 项进行中", { count: runningCount }) : t(tasks.length ? "所有任务已结束" : "暂无任务")}</span>
         </div>
-        <button type="button" className={smallButton} disabled={busy || disabled} onClick={() => setRevision(n => n + 1)}>
-          <RefreshCw size={13} aria-hidden="true" />{t("刷新")}
-        </button>
+        <div className="flex items-center gap-1">
+          <button type="button" className={smallButton} disabled={busy || disabled} title={t("下载启动器的持久化运行日志，包含上次运行与崩溃记录")} onClick={() => void downloadLog()}>
+            <FileText size={13} aria-hidden="true" />{t("下载日志")}
+          </button>
+          <button type="button" className={smallButton} disabled={busy || disabled} onClick={() => setRevision(n => n + 1)}>
+            <RefreshCw size={13} aria-hidden="true" />{t("刷新")}
+          </button>
+        </div>
       </div>
       {!tasks.length ? <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-ink/10 py-10 text-ink/40">
         <ListTodo size={24} strokeWidth={1.5} aria-hidden="true" />

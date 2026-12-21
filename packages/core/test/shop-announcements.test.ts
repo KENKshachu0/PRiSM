@@ -158,6 +158,24 @@ describe("shop announcement catalog", () => {
         payload: { label: "投币键" },
       }),
     ).toEqual({ key: "投币键" });
+
+    expect(
+      extractAnnouncementValues("key.press.sent", {
+        payload: { keyName: "测试键", key: 112 },
+      }),
+    ).toEqual({ key: "测试键" });
+
+    expect(
+      extractAnnouncementValues("door.passage_mode.sent", {
+        payload: { passageMode: { enabled: false, isAllDay: true } },
+      }),
+    ).toEqual({ mode: "关闭常开" });
+
+    expect(
+      extractAnnouncementValues("door.passage_mode.sent", {
+        payload: { enabled: false, isAllDay: true },
+      }),
+    ).toEqual({ mode: "关闭常开" });
   });
 
   it("previews a self-service purchase as the purchase, not as the sample checkout bill", () => {

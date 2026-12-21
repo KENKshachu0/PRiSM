@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { createPrivateKey, sign as cryptoSign } from "node:crypto";
+import { createDefaultBotConfigV2, parseBotConfigV2 } from "@prism/core";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createApp } from "../src/app.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
@@ -17,6 +18,7 @@ import {
   QqBotOpenApiClient,
   buildPrismQqPanelItems,
   buildQqQuickActionsKeyboard,
+  buildQqStaffPlayerRows,
   clearQqSeenEvents,
   clearQqTokenCache,
   deliverQqOfficialAnnouncements,
@@ -24,15 +26,24 @@ import {
   deliverQqOfficialMaintenance,
   deriveQqEd25519Seed,
   formatQqStaffEnrichedMarkdown,
+  isQqWebhookTimestampFresh,
+  packQqButtonsIntoRows,
   parseQqCommandText,
   parseQqDestination,
+  qqButtonDedupKey,
+  readQqBotC2cState,
+  readQqBotGroupsState,
   renderQqBotMessage,
+  resolveQqGroupPanelRouting,
   shortQqOpenIdLabel,
   signQqValidation,
+  stripQqPlainTextUrls,
   syncQqBotCommandPanels,
+  urlButton,
   verifyQqWebhookSignature,
 } from "../src/resources/qq-bot/index.js";
 import { applyQqSceneButtonConfig } from "../src/resources/qq-bot/render.js";
+import { purgeExpiredPlatformState } from "../src/tasks/cron-handlers.js";
 
 const NOW = new Date().toISOString();
 const OWNER = "owner-token";
@@ -48,6 +59,8 @@ function signTestWebhook(secret: string, timestamp: string, rawBody: string): st
   });
   return cryptoSign(null, Buffer.from(`${timestamp}${rawBody}`, "utf8"), privateKey).toString("hex");
 }
+
+const freshTs = () => String(Math.floor(Date.now() / 1000));
 
 function plan(sqlite: Database, id: string) {
   sqlite.run(
@@ -206,14 +219,16 @@ describe("QQ Official Bot Webhook adapter", () => {
   });
 
   it("handles op=13 validation, op=0 group/C2C commands, deduplication, and proactive announcements without DO", async () => {
-    const { app, env, call } = await fixture();
+    const { sqlite, app, env, call } = await fixture();
     const appId = "11111111";
     const clientSecret = "DG5g3B4j9X2KOErG";
 
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
       name: "QQ 官方机器人",
-      bot: {
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
         qqOfficial: { appId, sandbox: false },
         announceGroups: groupsOf([
           {
@@ -222,11 +237,11 @@ describe("QQ Official Bot Webhook adapter", () => {
             to: ["qqbot:GROUP_ANNOUNCE", "qqbot:private:STAFF_OPENID"],
           },
         ]),
-      },
+      }),
       qqOfficialSecret: clientSecret,
     });
     expect(created.status).toBe(201);
-    const machine = created.body.machine;
+    const machine = created.body.bot;
     expect(machine.hasQqOfficialSecret).toBe(true);
     // Stateless QQ Official Bots must NOT mint an unused Koishi integration token.
     expect(machine.hasBotToken).toBe(false);
@@ -255,6 +270,30 @@ describe("QQ Official Bot Webhook adapter", () => {
       signature: "87befc99c42c651b3aac0278e71ada338433ae26fcb24307bdc5ad38c1adc2d01bcfcadc0842edac85e85205028a1132afe09280305f13aa6909ffc2d652c706",
     });
 
+    // Reject malformed op=13 challenges (Ed25519 oracle hardening) & non-object JSON arrays.
+    const oracleRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-bot-appid": appId },
+        body: JSON.stringify({
+          op: 13,
+          d: { plain_token: "forged\nmultiline", event_ts: "not-a-timestamp" },
+        }),
+      }),
+      env,
+    );
+    expect(oracleRes.status).toBe(400);
+
+    const jsonArrayRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-bot-appid": appId },
+        body: JSON.stringify([1, 2, 3]),
+      }),
+      env,
+    );
+    expect(jsonArrayRes.status).toBe(400);
+
     // 2. Reject invalid signature and mismatched AppID on op=0.
     const badSigRes = await app.fetch(
       new Request(`https://prism.test${webhookPath}`, {
@@ -262,7 +301,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         headers: {
           "content-type": "application/json",
           "x-bot-appid": appId,
-          "x-signature-timestamp": "1725442341",
+          "x-signature-timestamp": freshTs(),
           "x-signature-ed25519": "00".repeat(64),
         },
         body: JSON.stringify({ op: 0, t: "GROUP_AT_MESSAGE_CREATE", d: {} }),
@@ -302,7 +341,7 @@ describe("QQ Official Bot Webhook adapter", () => {
 
     const sendSigned = async (payload: Record<string, unknown>) => {
       const raw = JSON.stringify(payload);
-      const ts = "1725442341";
+      const ts = freshTs();
       const sig = signTestWebhook(clientSecret, ts, raw);
       return app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
@@ -319,7 +358,95 @@ describe("QQ Official Bot Webhook adapter", () => {
       );
     };
 
-    // Group /login command (rich Markdown + contextual keyboard buttons)
+    // 3a. Unbound QQBot user running commands does NOT auto-create a profile; instead guides to web binding.
+    const unboundGroupRes = await sendSigned({
+      op: 0,
+      id: "evt-unbound-group",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_UNBOUND_GROUP_1",
+        group_openid: "GROUP_OPENID_1",
+        content: " /login",
+        author: { id: "USER_OPENID_1", member_openid: "USER_OPENID_1", username: "小明" },
+      },
+    });
+    expect(unboundGroupRes.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.body.markdown.content).toContain("账号尚未绑定");
+    expect(sent[0]!.body.markdown.content).toContain("前往网页获取绑定码");
+    expect(sent[0]!.body.markdown.content).toContain(encodeURIComponent("/bind "));
+    expect(sent[0]!.body.keyboard.content.rows[0].buttons.some((b: any) => b.id === "err_bind_web" && b.action.data === "https://prism.test/t/shop-code")).toBe(true);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE shop_id='shop'").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM player_identities WHERE shop_id='shop'").get()).toEqual({ n: 0 });
+
+    const beforeUnboundC2c = sent.length;
+    const unboundC2cRes = await sendSigned({
+      op: 0,
+      id: "evt-unbound-c2c",
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "MSG_UNBOUND_C2C_1",
+        content: "/wallet",
+        author: { id: "USER_OPENID_1", user_openid: "USER_OPENID_1", username: "小明" },
+      },
+    });
+    expect(unboundC2cRes.status).toBe(200);
+    const unboundC2cMsg = sent.slice(beforeUnboundC2c).find((m) => m.body?.msg_type === 2);
+    expect(unboundC2cMsg?.body.markdown.content).toContain("账号尚未绑定");
+    expect(unboundC2cMsg?.body.markdown.content).toContain("请在店铺 QQ 群内");
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE shop_id='shop'").get()).toEqual({ n: 0 });
+
+    // Issuing a binding code on web and running /bind in group creates the profile during bind (not before).
+    sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('u_web_1','user',?,?)", [NOW, NOW]);
+    const webToken = "web-tok-user-1";
+    sqlite.run(
+      "INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES ('auth_web_1','u_web_1',?,?)",
+      [await sha256(webToken), new Date(Date.now() + 86_400_000).toISOString()],
+    );
+    const codeRes = await call("POST", "/api/v1/shops/shop-code/platform-binding", webToken);
+    expect(codeRes.status).toBe(200);
+    const beforeWebBind = sent.length;
+    const bindWebRes = await sendSigned({
+      op: 0,
+      id: "evt-bind-web-1",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_BIND_WEB_1",
+        group_openid: "GROUP_OPENID_1",
+        content: `/bind ${codeRes.body.code}`,
+        author: { id: "USER_OPENID_1", member_openid: "USER_OPENID_1", username: "小明" },
+      },
+    });
+    expect(bindWebRes.status).toBe(200);
+    const bindWebMsg = sent.slice(beforeWebBind).find((m) => m.body?.msg_type === 2);
+    expect(bindWebMsg?.body.markdown.content).toContain("账号绑定成功");
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE shop_id='shop'").get()).toEqual({ n: 1 });
+    expect(
+      sqlite.query("SELECT provider, subject FROM player_identities WHERE shop_id='shop' ORDER BY provider").all(),
+    ).toEqual([
+      { provider: "qqbot", subject: "USER_OPENID_1" },
+      { provider: "web-account", subject: "u_web_1" },
+    ]);
+
+    // Attaching another QQ OpenID to the same web account reuses the existing profile instead of creating a new one.
+    const codeRes2 = await call("POST", "/api/v1/shops/shop-code/platform-binding", webToken);
+    expect(codeRes2.status).toBe(200);
+    const bindWebRes2 = await sendSigned({
+      op: 0,
+      id: "evt-bind-web-2",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_BIND_WEB_2",
+        group_openid: "GROUP_OPENID_1",
+        content: `/bind ${codeRes2.body.code}`,
+        author: { id: "USER_OPENID_1_ALT", member_openid: "USER_OPENID_1_ALT", username: "小明小号" },
+      },
+    });
+    expect(bindWebRes2.status).toBe(200);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE shop_id='shop'").get()).toEqual({ n: 1 });
+
+    // Group /login command (rich Markdown + contextual keyboard buttons) for bound player
+    const beforeLogin = sent.length;
     const loginPayload = {
       op: 0,
       id: "evt-1",
@@ -334,24 +461,29 @@ describe("QQ Official Bot Webhook adapter", () => {
     const loginRes = await sendSigned(loginPayload);
     expect(loginRes.status).toBe(200);
     expect((await loginRes.json()) as unknown).toEqual({ op: 12 });
-    expect(sent.length).toBe(1);
-    expect(sent[0]!.url).toBe("https://api.bot.qq.com/v2/groups/GROUP_OPENID_1/messages");
-    expect(sent[0]!.auth).toBe("QQBot qq-test-token");
-    expect(sent[0]!.body).toMatchObject({
+    const loginMsgs = sent.slice(beforeLogin);
+    expect(loginMsgs.length).toBe(1);
+    expect(loginMsgs[0]!.url).toBe("https://api.bot.qq.com/v2/groups/GROUP_OPENID_1/messages");
+    expect(loginMsgs[0]!.auth).toBe("QQBot qq-test-token");
+    expect(loginMsgs[0]!.body).toMatchObject({
       msg_type: 2,
       msg_id: "MSG_GROUP_1",
       msg_seq: 1,
     });
-    expect(sent[0]!.body.content).toBeUndefined();
-    expect(sent[0]!.body.markdown.content).toContain("入场成功");
-    expect(sent[0]!.body.keyboard.content.rows.length).toBeGreaterThan(0);
+    expect(loginMsgs[0]!.body.content).toBeUndefined();
+    expect(loginMsgs[0]!.body.markdown.content).toContain("### 🟢 已入场");
+    expect(loginMsgs[0]!.body.markdown.content).not.toContain("\n> ");
+    expect(loginMsgs[0]!.body.markdown.content).not.toContain("***");
+    expect(loginMsgs[0]!.body.markdown.content).not.toContain("· Arcade");
+    expect(loginMsgs[0]!.body.keyboard.content.rows.length).toBeGreaterThan(0);
 
     // Duplicate delivery of same msg_id is ignored
     const dupRes = await sendSigned(loginPayload);
     expect(dupRes.status).toBe(200);
-    expect(sent.length).toBe(1);
+    expect(sent.length).toBe(beforeLogin + 1);
 
     // C2C /wallet command triggers typing indicator (msg_type=6) + rich Markdown reply (msg_type=2)
+    const beforeWallet = sent.length;
     const walletRes = await sendSigned({
       op: 0,
       id: "evt-2",
@@ -363,7 +495,7 @@ describe("QQ Official Bot Webhook adapter", () => {
       },
     });
     expect(walletRes.status).toBe(200);
-    const c2cMsgs = sent.slice(1);
+    const c2cMsgs = sent.slice(beforeWallet);
     const typingMsg = c2cMsgs.find((m) => m.body.msg_type === 6);
     const walletMsg = c2cMsgs.find((m) => m.body.msg_type === 2);
     expect(typingMsg?.url).toBe("https://api.bot.qq.com/v2/users/USER_OPENID_1/messages");
@@ -442,8 +574,11 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(announceMsgs.length).toBe(1);
     expect(announceMsgs[0]!.url).toBe("https://api.bot.qq.com/v2/users/STAFF_OPENID/messages");
     expect(announceMsgs[0]!.body.msg_id).toBeUndefined();
-    expect(announceMsgs[0]!.body.markdown.content).toContain("### 🚪 玩家入场 · Arcade");
-    expect(announceMsgs[0]!.body.markdown.content).toContain('**QQ小明** (<qqbot-cmd-input text="p-1" show="p-1" />)');
+    expect(announceMsgs[0]!.body.markdown.content).toContain("### 🚪 玩家入场");
+    expect(announceMsgs[0]!.body.markdown.content).not.toContain("· Arcade");
+    // Unbound/non-staff DM does not expose internal playerId (`p-1`).
+    expect(announceMsgs[0]!.body.markdown.content).toContain("**QQ小明**");
+    expect(announceMsgs[0]!.body.markdown.content).not.toContain("p-1");
 
     // 5. Non-staff C2C side-effect commands (e.g. /bind) are refused with web guidance, and non-command C2C gets rich auto-reply.
     const beforeC2cGuard = sent.length;
@@ -479,7 +614,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(c2cChatReplies.length).toBe(1);
     expect(c2cChatReplies[0]!.body.msg_type).toBe(2);
     expect(c2cChatReplies[0]!.body.markdown.content).toContain("自动服务助手");
-    expect(c2cChatReplies[0]!.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/t/shop-code")).toBe(true);
+    expect(c2cChatReplies[0]!.body.keyboard.content.rows.flatMap((r: any) => r.buttons).some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/t/shop-code")).toBe(true);
   });
 
   it("gracefully degrades keyboard -> markdown -> plain text and supports rich media & wakeup", async () => {
@@ -549,17 +684,20 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(readonlyItems.some((i) => i.name === "/猫粮")).toBe(true);
     expect(readonlyItems.some((i) => i.name === "/show")).toBe(true);
 
-    // Unbound C2C panel shows public read-only queries (no /bind); group_init shows only /group.name;
-    // c2c_player shows strictly read-only queries; admin includes staff commands + /events <= 20 items.
-    const groupInitItems = buildPrismQqPanelItems({ audience: "group_init" });
-    expect(groupInitItems.map((i) => i.name)).toEqual(["/group.name"]);
-
+    // Unbound C2C panel shows public read-only queries (no /bind) filtered by commandAccess;
+    // c2c_player shows strictly read-only queries; admin includes staff commands + /events <= 20 items (without removed /group.name).
     const unboundItems = buildPrismQqPanelItems({
       audience: "unbound",
       linkItem: { name: "打开店铺网页", desc: "网页自助入场", url: "https://prism.test/t/shop1" },
     });
     expect(unboundItems.map((i) => i.name)).toEqual(["/list", "/show", "/table.list", "打开店铺网页"]);
     expect(unboundItems.at(-1)).toMatchObject({ type: "link", link: "https://prism.test/t/shop1" });
+
+    const unboundFilteredItems = buildPrismQqPanelItems({
+      audience: "unbound",
+      commandAccess: { list: "staff", show: "all", "table.list": "disabled" } as any,
+    });
+    expect(unboundFilteredItems.map((i) => i.name)).toEqual(["/show"]);
 
     const c2cPlayerItems = buildPrismQqPanelItems({ audience: "c2c_player" });
     expect(c2cPlayerItems.map((i) => i.name)).toEqual([
@@ -570,6 +708,7 @@ describe("QQ Official Bot Webhook adapter", () => {
       "/list",
       "/show",
       "/table.list",
+      "/shop.stock",
     ]);
 
     const adminItems = buildPrismQqPanelItems({
@@ -584,6 +723,9 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(adminItems.some((i) => i.name === "/del")).toBe(true);
     expect(adminItems.some((i) => i.name === "/overwrite")).toBe(true);
     expect(adminItems.some((i) => i.name === "/events")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/shop.restock")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/shop.stock")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/group.name")).toBe(false);
     expect(adminItems.some((i) => i.name === "/bind")).toBe(false);
     expect(adminItems.at(-1)).toMatchObject({ type: "link", name: "打开商家后台" });
 
@@ -610,11 +752,13 @@ describe("QQ Official Bot Webhook adapter", () => {
       },
       { text: " 已退场" },
     ];
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A" })).toBe("群A名片 (p_1) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B" })).toBe("群B名片 (p_1) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER" })).toBe("QQ昵称B (p_1) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A" })).toBe("QQ昵称B (p_1) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A", markdown: true })).toBe('**群A名片** (<qqbot-cmd-input text="p_1" show="p_1" />) 已退场');
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A" })).toBe("群A名片 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A", includePlayerId: true })).toBe("群A名片 (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B", includePlayerId: true })).toBe("群B名片 (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER", includePlayerId: true })).toBe("QQ昵称B (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A", includePlayerId: true })).toBe("QQ昵称B (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A", markdown: true })).toBe("**群A名片** 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A", markdown: true, includePlayerId: true })).toBe('**群A名片** (<qqbot-cmd-input text="p_1" show="p_1" />) 已退场');
     expect(shortQqOpenIdLabel("A1B2C3D4E5F6")).toBe("未绑定QQ用户 (…E5F6)");
 
     // Staff Markdown enrichment ALWAYS passes canonical `playerId` in command payloads (even when displayName has spaces).
@@ -624,10 +768,11 @@ describe("QQ Official Bot Webhook adapter", () => {
       shopName: "测试店",
       shopCode: "shop1",
       appOrigin: "https://prism.test",
-      isPrivate: true,
       staffPlayers: [{ playerId: "p_1", displayName: "alice 空格名", detail: "1h20m" }],
     });
-    expect(c2cStaffMd).toContain(`<qqbot-cmd-enter text="${encodeURIComponent("/billing p_1")}" />`);
+    // `<qqbot-cmd-enter>` can't carry a label, so QQ would print the raw command in place of the name.
+    expect(c2cStaffMd).not.toContain("qqbot-cmd-enter");
+    expect(c2cStaffMd).toContain(`<qqbot-cmd-input text="${encodeURIComponent("/billing p_1")}" show="${encodeURIComponent("alice 空格名")}" />`);
     expect(c2cStaffMd).toContain('(<qqbot-cmd-input text="p_1" show="p_1" />)');
     expect(c2cStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
 
@@ -637,12 +782,60 @@ describe("QQ Official Bot Webhook adapter", () => {
       shopName: "测试店",
       shopCode: "shop1",
       appOrigin: "https://prism.test",
-      isPrivate: false,
       staffPlayers: [{ playerId: "p_1", displayName: "alice 空格名", detail: "14:22 退场", eventKind: "leave" }],
     });
     expect(groupStaffMd).toContain(`<qqbot-cmd-input text="${encodeURIComponent("/billing p_1")}" show="${encodeURIComponent("alice 空格名")}" />`);
     expect(groupStaffMd).toContain("🧾");
     expect(groupStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
+
+    // Player card: the text line holds only operations that need an argument, everything one-tap is a button.
+    const uuid = "f14783b1-73a6-42da-bd23-30c86bf42498";
+    const uuidPlayer = { player: { playerId: uuid, displayName: "蓝鲸鱼", identities: [] } };
+    const cardBody = renderQqBotMessage([{ text: "玩家：" }, uuidPlayer], { markdown: true, includePlayerId: true });
+    expect(cardBody).toBe(`玩家：**蓝鲸鱼** (<qqbot-cmd-input text="${uuid}" show="f14783b1" />)`);
+    const staffCard = (body: string, inShop?: boolean) =>
+      formatQqStaffEnrichedMarkdown({
+        baseMarkdown: body,
+        commandName: "billing",
+        shopName: "测试店",
+        shopCode: "shop1",
+        appOrigin: "https://prism.test",
+        staffPlayer: { playerId: uuid, displayName: "蓝鲸鱼", ...(inShop === undefined ? {} : { inShop }) },
+      });
+    const visible = (md: string) =>
+      md.replace(/<qqbot-cmd-input text="[^"]*" show="([^"]*)" \/>/g, (_, show: string) => decodeURIComponent(show));
+    expect(visible(staffCard(cardBody, true))).toBe(
+      "玩家：**蓝鲸鱼** (f14783b1)\n\n🛠️ **店员操作**：加赠送 · 加付费 · 扣余额 · 调价结账 · 代上桌",
+    );
+    expect(visible(staffCard(cardBody, false))).toContain("🛠️ **店员操作**：加赠送 · 加付费 · 扣余额");
+    expect(visible(staffCard(cardBody, false))).not.toContain("调价结账");
+    expect(visible(staffCard("操作成功", true))).toContain("**店员操作**（**蓝鲸鱼** f14783b1）：");
+
+    const staffLabels = (inShop: boolean | undefined, extra: { mode?: "broadcast"; announcementKey?: string } = {}) => {
+      const prefixRows = buildQqStaffPlayerRows(
+        { playerId: uuid, displayName: "蓝鲸鱼", ...(inShop === undefined ? {} : { inShop }) },
+        { shopCode: "shop1", appOrigin: "https://prism.test", ...extra },
+      );
+      const keyboard = buildQqQuickActionsKeyboard({ isPrivate: true, isStaff: true, prefixRows });
+      return keyboard && "content" in keyboard
+        ? keyboard.content.rows.map((row) => row.buttons.map((btn) => btn.render_data.label))
+        : [];
+    };
+    expect(staffLabels(true)).toEqual([
+      ["刷新账单", "查钱包", "游玩记录", "拥有物品"],
+      ["代为退场", "免单结账"],
+      ["代下桌", "打开后台"],
+    ]);
+    expect(staffLabels(false)).toEqual([
+      ["玩家概览", "查钱包", "游玩记录", "拥有物品"],
+      ["代为入场", "打开后台"],
+    ]);
+    expect(staffLabels(undefined)).toEqual([["玩家概览", "查钱包", "游玩记录", "拥有物品"], ["打开后台"]]);
+    expect(staffLabels(true, { mode: "broadcast" })).toEqual([["玩家概览", "打开后台"], ["代为退场", "免单结账"]]);
+    expect(staffLabels(undefined, { mode: "broadcast", announcementKey: "checkout.refused" })).toEqual([
+      ["玩家概览", "打开后台"],
+      ["免单结账", "游玩记录"],
+    ]);
 
     // Custom aliases and default Chinese names both resolve to the canonical runtime command
     expect(parseQqCommandText("/上机", undefined, { login: { label: "上机", aliases: ["开玩"] } })?.name).toBe("login");
@@ -708,7 +901,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         if (method === "PUT" && url.includes("/v2/panels/")) {
           return new Response(JSON.stringify({ version: 2 }), { status: 200 });
         }
-        if (method === "DELETE" && url.endsWith("/v2/panels/p_group_admin")) {
+        if (method === "DELETE" && url.includes("/v2/panels/")) {
           return new Response(JSON.stringify({}), { status: 200 });
         }
         return new Response("not found", { status: 404 });
@@ -733,10 +926,79 @@ describe("QQ Official Bot Webhook adapter", () => {
       { scope: "c2c", targetType: "all", tier: "c2c_unbound", panelId: "p_created_1", action: "created" },
       { scope: "c2c", targetType: "specific", tier: "c2c_player", panelId: "p_c2c_player_old", action: "updated", targetCount: 2 },
       { scope: "c2c", targetType: "specific", tier: "c2c_staff", panelId: "p_created_2", action: "created", targetCount: 1 },
-      { scope: "group", targetType: "all", tier: "group_uninitialized", panelId: "p_group_all", action: "updated" },
-      { scope: "group", targetType: "specific", tier: "group_player", panelId: "p_created_3", action: "created", targetCount: 1 },
+      { scope: "group", targetType: "all", tier: "group_player", panelId: "p_group_all", action: "updated" },
       { scope: "group", targetType: "specific", tier: "group_admin", panelId: "p_group_admin", action: "deleted", targetCount: 0 },
     ]);
+
+    // When defaultGroupRole is "player" (the default), disabledGroupOpenIds gets a `specific` `group_disabled` panel.
+    const playerDefaultWithMuted = await syncQqBotCommandPanels(client, {
+      playerCommands: "all",
+      staffCommands: true,
+      defaultGroupRole: "player",
+      playerGroupOpenIds: ["GRP_NAMED_1"],
+      adminGroupOpenIds: [],
+      disabledGroupOpenIds: ["GRP_MUTED"],
+      c2cPlayerOpenIds: [],
+      c2cStaffOpenIds: [],
+      shopWebUrl: "https://prism.test/t/shop1",
+    });
+    expect(playerDefaultWithMuted.some((e) => e.scope === "group" && e.targetType === "all" && e.tier === "group_player")).toBe(true);
+    expect(playerDefaultWithMuted.some((e) => e.scope === "group" && e.targetType === "specific" && e.tier === "group_disabled" && e.targetCount === 1)).toBe(true);
+
+    // When defaultGroupRole is "disabled", `group/all` uses `group_disabled` and allowlisted player groups get a `specific` `group_player` panel.
+    const disabledDefaultSynced = await syncQqBotCommandPanels(client, {
+      playerCommands: "all",
+      staffCommands: true,
+      defaultGroupRole: "disabled",
+      playerGroupOpenIds: ["GRP_NAMED_1"],
+      adminGroupOpenIds: [],
+      disabledGroupOpenIds: ["GRP_MUTED"],
+      c2cPlayerOpenIds: [],
+      c2cStaffOpenIds: [],
+      shopWebUrl: "https://prism.test/t/shop1",
+    });
+    expect(disabledDefaultSynced.some((e) => e.scope === "group" && e.targetType === "all" && e.tier === "group_disabled")).toBe(true);
+    expect(disabledDefaultSynced.some((e) => e.scope === "group" && e.targetType === "specific" && e.tier === "group_player" && e.targetCount === 1)).toBe(true);
+    expect(disabledDefaultSynced.some((e) => e.scope === "group" && e.targetType === "specific" && e.tier === "group_disabled")).toBe(false);
+
+    // Unified reply-group role routing: empty replyGroups defaults globally to `player`;
+    // exact rules override wildcard `*`, and `disabled` groups are tracked for `group_disabled` panel tier.
+    const emptyRouting = resolveQqGroupPanelRouting(createDefaultBotConfigV2("qq_official"), ["G1", "G2"]);
+    expect(emptyRouting.defaultRole).toBe("player");
+    expect(emptyRouting.roleForGroup("G1")).toBe("player");
+
+    const mixedRouting = resolveQqGroupPanelRouting(
+      parseBotConfigV2({
+        version: 2,
+        entryPricing: { mode: "none", targetId: null },
+        door: { passwordOnEntry: false, resourceId: null },
+        connection: { adapter: "qq_official", qqOfficial: { appId: "123" } },
+        access: {
+          defaultRole: "player",
+          defaultCommandPreset: "all",
+          staffCommands: true,
+          defaultIgnorePrivacy: false,
+          chats: {
+            "qqbot:G_ADMIN": { role: "admin" },
+            "qqbot:G_MUTED": { role: "disabled" },
+          },
+        },
+        commands: { defaultTemplates: {} },
+        broadcasts: { idleReminderMinutes: 5, profiles: [] },
+      }),
+      ["G_ADMIN", "G_MUTED", "G_WILD", "g-missing-not-matched"],
+    );
+    expect(mixedRouting.defaultRole).toBe("player");
+    expect(mixedRouting.adminGroupOpenIds).toEqual(["G_ADMIN"]);
+    expect(mixedRouting.disabledGroupOpenIds).toEqual(["G_MUTED"]);
+    expect(mixedRouting.playerGroupOpenIds).toEqual(["G_WILD", "g-missing-not-matched"]);
+
+    // Disabled panel audience stays clean and optional link item is supported.
+    const disabledItems = buildPrismQqPanelItems({
+      audience: "disabled",
+      linkItem: { name: "打开店铺网页", desc: "网页自助入场", url: "https://prism.test/t/shop1" },
+    });
+    expect(disabledItems.at(-1)).toMatchObject({ type: "link", link: "https://prism.test/t/shop1" });
 
     // Verify target diffing on existing c2c_player panel: adds U_NEW, removes U_OLD.
     expect(calls.some((c) =>
@@ -756,17 +1018,95 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(staffCreate?.body.user_openids).toEqual(["U_STAFF"]);
     expect(staffCreate?.body.panel.items.every((item: any) => item.only_admin === undefined)).toBe(true);
     expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/v2/panels/p_group_admin"))).toBe(true);
+
+    // Two-phase delete-before-add ordering: when moving G_MOVE from group_admin to group_player,
+    // all `op: "del"` calls MUST execute before any `op: "add"` calls; defaultRole="disabled" puts c2c/all in disabled mode.
+    const migrationCalls: Array<{ method: string; url: string; body: any }> = [];
+    const migrationClient = new QqBotOpenApiClient({
+      appId: "22222223",
+      clientSecret: "DG5g3B4j9X2KOErG",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        migrationCalls.push({ method, url, body });
+        if (url.includes("/getAppAccessToken")) {
+          return new Response(JSON.stringify({ access_token: "panel-tok-2", expires_in: "7200" }), { status: 200 });
+        }
+        if (method === "GET" && url.includes("scope=group")) {
+          return new Response(JSON.stringify({
+            records: [
+              { panel_id: "p_g_player", scope: "group", target_type: "specific", panel: { items: [], remark: PRISM_QQ_PANEL_REMARKS.group_player } },
+              { panel_id: "p_g_admin", scope: "group", target_type: "specific", panel: { items: [], remark: PRISM_QQ_PANEL_REMARKS.group_admin } },
+            ],
+            is_end: true,
+          }), { status: 200 });
+        }
+        if (method === "GET" && url.includes("scope=c2c")) {
+          return new Response(JSON.stringify({ records: [], is_end: true }), { status: 200 });
+        }
+        if (method === "GET" && url.endsWith("/v2/panels/p_g_player")) {
+          return new Response(JSON.stringify({
+            panel_id: "p_g_player",
+            scope: "group",
+            target_type: "specific",
+            group_openids: ["G_KEEP"],
+            panel: { items: [], remark: PRISM_QQ_PANEL_REMARKS.group_player },
+          }), { status: 200 });
+        }
+        if (method === "GET" && url.endsWith("/v2/panels/p_g_admin")) {
+          return new Response(JSON.stringify({
+            panel_id: "p_g_admin",
+            scope: "group",
+            target_type: "specific",
+            group_openids: ["G_MOVE", "G_STAY_ADMIN"],
+            panel: { items: [], remark: PRISM_QQ_PANEL_REMARKS.group_admin },
+          }), { status: 200 });
+        }
+        if (method === "POST" && url.endsWith("/v2/panels")) {
+          return new Response(JSON.stringify({ panel_id: "p_c2c_disabled_all" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ version: 2 }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    await syncQqBotCommandPanels(migrationClient, {
+      scopes: ["group", "c2c"],
+      defaultGroupRole: "disabled",
+      playerGroupOpenIds: ["G_KEEP", "G_MOVE"],
+      adminGroupOpenIds: ["G_STAY_ADMIN"],
+      shopWebUrl: "https://prism.test/t/shop1",
+    });
+    const delIndex = migrationCalls.findIndex(
+      (c) => c.method === "PUT" && c.url.endsWith("/v2/panels/p_g_admin/target") && c.body?.op === "del",
+    );
+    const addIndex = migrationCalls.findIndex(
+      (c) => c.method === "PUT" && c.url.endsWith("/v2/panels/p_g_player/target") && c.body?.op === "add",
+    );
+    expect(delIndex).toBeGreaterThan(-1);
+    expect(addIndex).toBeGreaterThan(delIndex);
+    const c2cDisabledCreate = migrationCalls.find(
+      (c) => c.method === "POST" && c.url.endsWith("/v2/panels") && c.body?.scope === "c2c" && c.body?.target_type === "all",
+    );
+    expect(c2cDisabledCreate?.body?.panel?.items?.some((i: any) => i.type === "cmd")).toBe(false);
+    expect(c2cDisabledCreate?.body?.panel?.items?.[0]?.type).toBe("link");
   });
 
-  it("buildQqQuickActionsKeyboard respects defaults, custom ordering, empty disable, and role/mode filters", () => {
-    // Default preset: 6 buttons packed 3 per row (2 rows).
-    const def = buildQqQuickActionsKeyboard({ isPrivate: false, playerCommands: "all" });
+  it("buildQqQuickActionsKeyboard respects defaults, custom ordering, empty disable, dedup, and width-aware packing", () => {
+    // Default quickActions is empty (no global 7-button spam unless merchant configures or scene provides buttons).
+    expect(buildQqQuickActionsKeyboard({ isPrivate: false, playerCommands: "all" })).toBeUndefined();
+
+    // Explicit quickActions pack compactly and omit the currently executed command (`currentCommandId`).
+    const def = buildQqQuickActionsKeyboard({
+      quickActions: ["list", "show", "table.list", "login", "logout", "billing"],
+      isPrivate: false,
+      playerCommands: "all",
+      currentCommandId: "list",
+    });
     expect(def && "content" in def).toBe(true);
     if (def && "content" in def) {
-      expect(def.content.rows.map((r) => r.buttons.map((b) => b.id))).toEqual([
-        ["list", "show", "table.list"],
-        ["login", "logout", "billing"],
-      ]);
+      const flatIds = def.content.rows.flatMap((r) => r.buttons.map((b) => b.id));
+      expect(flatIds).not.toContain("list");
+      expect(flatIds).toEqual(["show", "table.list", "login", "logout", "billing"]);
     }
 
     // Custom selection & ordering + staff-only filtering.
@@ -790,18 +1130,60 @@ describe("QQ Official Bot Webhook adapter", () => {
       playerCommands: "readonly",
     });
     if (customStaff && "content" in customStaff) {
-      // Staff DM keeps both `events` and `login` in exact configured order.
-      expect(customStaff.content.rows.map((r) => r.buttons.map((b) => b.id))).toEqual([
-        ["billing", "events", "wallet"],
-        ["login"],
+      // Staff DM keeps both `events` and `login` in exact configured order without truncation.
+      expect(customStaff.content.rows.flatMap((r) => r.buttons.map((b) => b.id))).toEqual([
+        "billing",
+        "events",
+        "wallet",
+        "login",
       ]);
     }
 
     // Empty array disables quick action buttons completely.
     expect(buildQqQuickActionsKeyboard({ quickActions: [], isPrivate: false })).toBeUndefined();
+
+    // Width-aware packing keeps wide URL buttons from being cramped into 3-4 column rows.
+    const packedRows = packQqButtonsIntoRows([
+      {
+        id: "wal",
+        render_data: { label: "查钱包", visited_label: "查钱包", style: 0 },
+        action: { type: 1, permission: { type: 2 }, data: "cmd:/wallet" },
+      },
+      urlButton("web", "打开店铺网页", "https://prism.test/t/shop"),
+    ]);
+    expect(packedRows.length).toBeGreaterThanOrEqual(1);
+    const webRow = packedRows.find((r) => r.buttons.some((b) => b.id === "web"));
+    expect(webRow && webRow.buttons.length <= 2).toBe(true);
+
+    // Semantic deduplication unifies alias commands & URLs across prefix buttons and quick actions.
+    const deduped = buildQqQuickActionsKeyboard({
+      quickActions: ["wallet", "billing"],
+      isPrivate: false,
+      playerCommands: "all",
+      prefixButtons: [
+        {
+          id: "prefix_wal",
+          render_data: { label: "查看钱包", visited_label: "查看钱包", style: 0 },
+          action: { type: 1, permission: { type: 2 }, data: "cmd:/钱包" },
+        },
+      ],
+    });
+    if (deduped && "content" in deduped) {
+      const ids = deduped.content.rows.flatMap((r) => r.buttons.map((b) => b.id));
+      expect(ids).toEqual(["prefix_wal", "billing"]);
+    }
+    expect(qqButtonDedupKey({
+      id: "b1",
+      render_data: { label: "钱包", visited_label: "钱包", style: 0 },
+      action: { type: 1, permission: { type: 2 }, data: "cmd:/钱包" },
+    })).toBe(qqButtonDedupKey({
+      id: "b2",
+      render_data: { label: "Wallet", visited_label: "Wallet", style: 0 },
+      action: { type: 1, permission: { type: 2 }, data: "cmd:/wallet" },
+    }));
   });
 
-  it("deduplicates across isolates via D1, separates device_state from config, audits /group.name, respects privacy mode, delivers idle/maintenance, and refuses ambiguous staff targets", async () => {
+  it("deduplicates across isolates via D1, separates device_state from config, persists chat remarks via merchant API and rejects removed /group.name, respects privacy mode, delivers idle/maintenance, and refuses ambiguous staff targets", async () => {
     const { sqlite, app, env, call } = await fixture();
     const appId = "33333333";
     const clientSecret = "DG5g3B4j9X2KOErG";
@@ -819,10 +1201,12 @@ describe("QQ Official Bot Webhook adapter", () => {
       [JSON.stringify({ enabled: true }), NOW],
     );
 
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
       name: "审计测试机器人",
-      bot: {
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
         qqOfficial: { appId, sandbox: false },
         announceGroups: [
           {
@@ -848,11 +1232,11 @@ describe("QQ Official Bot Webhook adapter", () => {
             ignorePrivacyMode: true,
           },
         ],
-      },
+      }),
       qqOfficialSecret: clientSecret,
     });
     expect(created.status).toBe(201);
-    const machine = created.body.machine;
+    const machine = created.body.bot;
     const webhookPath = `/integration/qq-bot/${machine.publicId}`;
 
     const sent: Array<{ url: string; body: any }> = [];
@@ -873,7 +1257,7 @@ describe("QQ Official Bot Webhook adapter", () => {
 
     const sendSigned = async (payload: Record<string, unknown>) => {
       const raw = JSON.stringify(payload);
-      const ts = "1725442341";
+      const ts = freshTs();
       const sig = signTestWebhook(clientSecret, ts, raw);
       return app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
@@ -909,26 +1293,29 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect((await sendSigned(pingEvent)).status).toBe(200);
     expect(sent.length).toBe(countAfterFirst);
 
-    // 2. Runtime observed group lives in `device_state` (bot/qq_groups), NOT in `device_capabilities.config_json`,
-    //    yet is merged into GET /api/v1/merchant/machines.
+    // 2. Runtime observed group lives in `shop_bot_state` (`qq_groups`), NOT in `shop_bots.config_json`,
+    //    yet is surfaced in the bot-scoped chat directory (/api/v1/merchant/bots/:id/chats).
     const capRowBefore = sqlite
-      .query("SELECT config_json FROM device_capabilities WHERE shop_id = 'shop' AND device_id = ? AND capability = 'bot'")
+      .query("SELECT config_json FROM shop_bots WHERE shop_id = 'shop' AND id = ?")
       .get(machine.id) as { config_json: string };
-    expect(JSON.parse(capRowBefore.config_json).qqOfficial.knownGroups ?? []).toEqual([]);
+    expect("qqbot:GROUP_OBSERVED_1" in (JSON.parse(capRowBefore.config_json).access?.chats ?? {})).toBe(false);
     const stateRow = sqlite
-      .query("SELECT value_json FROM device_state WHERE shop_id = 'shop' AND device_id = ? AND capability = 'bot' AND key = 'qq_groups'")
+      .query("SELECT value_json FROM shop_bot_state WHERE shop_id = 'shop' AND bot_id = ? AND key = 'qq_groups'")
       .get(machine.id) as { value_json: string } | null;
     expect(stateRow).not.toBeNull();
     expect(JSON.parse(stateRow!.value_json).groups.some((g: { groupOpenId: string }) => g.groupOpenId === "GROUP_OBSERVED_1")).toBe(true);
 
-    const listed = await call("GET", "/api/v1/merchant/machines?shopId=shop", OWNER);
-    const presented = listed.body.machines.find((m: { id: string }) => m.id === machine.id);
-    expect(presented.bot.qqOfficial.knownGroups.some((g: { groupOpenId: string }) => g.groupOpenId === "GROUP_OBSERVED_1")).toBe(true);
+    const listed = await call("GET", "/api/v1/merchant/bots?shopId=shop", OWNER);
+    const presented = listed.body.bots.find((m: { id: string }) => m.id === machine.id);
     expect(presented.botLastUsedAt).toBeTruthy();
+    const botChatsRes = await call("GET", `/api/v1/merchant/bots/${machine.id}/chats`, OWNER);
+    expect(botChatsRes.status).toBe(200);
+    expect(botChatsRes.body.chats.some((c: { channel: string }) => c.channel === "qqbot:GROUP_OBSERVED_1")).toBe(true);
 
-    // 3. `/group.name` commits merchant config through `commitConfig`, writing an audited `resource.updated` event.
+    // 3. Removed `/group.name` does not modify `bot.chats`; remarks are edited via merchant `/bot-chats`, writing `bot.chats.changed`,
+    //    and standalone `shop_bots` bot name resolves properly in `/api/v1/merchant/events`.
     const beforeRenameEvents = (
-      sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id = 'shop' AND name = 'resource.updated'").get() as { n: number }
+      sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id = 'shop' AND name = 'bot.chats.changed'").get() as { n: number }
     ).n;
     const renameRes = await sendSigned({
       op: 0,
@@ -942,16 +1329,28 @@ describe("QQ Official Bot Webhook adapter", () => {
       },
     });
     expect(renameRes.status).toBe(200);
+    expect(
+      (sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id = 'shop' AND name = 'bot.chats.changed'").get() as { n: number }).n,
+    ).toBe(beforeRenameEvents);
+
+    const putRemarkRes = await call("PUT", `/api/v1/merchant/bot-chats?shopId=shop&botId=${machine.id}`, OWNER, {
+      chats: [{ channel: "qqbot:GROUP_OBSERVED_1", name: "一号店大群" }],
+    });
+    expect(putRemarkRes.status).toBe(200);
     const afterRenameEvents = (
-      sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id = 'shop' AND name = 'resource.updated'").get() as { n: number }
+      sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id = 'shop' AND name = 'bot.chats.changed'").get() as { n: number }
     ).n;
     expect(afterRenameEvents).toBe(beforeRenameEvents + 1);
-    const capRowAfter = sqlite
-      .query("SELECT config_json FROM device_capabilities WHERE shop_id = 'shop' AND device_id = ? AND capability = 'bot'")
-      .get(machine.id) as { config_json: string };
-    expect(JSON.parse(capRowAfter.config_json).qqOfficial.knownGroups).toEqual([
-      { groupOpenId: "GROUP_OBSERVED_1", name: "一号店大群", showAdminCommands: false },
-    ]);
+    const chatsAfterRename = await call("GET", `/api/v1/merchant/bot-chats?shopId=shop&botId=${machine.id}`, OWNER);
+    expect(chatsAfterRename.status).toBe(200);
+    expect(chatsAfterRename.body.chats.find((c: { channel: string; remark?: string }) => c.channel === "qqbot:GROUP_OBSERVED_1")?.remark).toBe("一号店大群");
+
+    const opEventsRes = await call("GET", "/api/v1/merchant/events?shopId=shop&limit=20", OWNER);
+    expect(opEventsRes.status).toBe(200);
+    const botCmdEvt = (opEventsRes.body.events as Array<{ name: string; device?: { id: string; name: string | null } | null }>).find(
+      (evt) => evt.name === "bot.command" && evt.device?.id === machine.id,
+    );
+    expect(botCmdEvt?.device?.name).toBe("审计测试机器人");
 
     // 4. Privacy mode (`player.privacy`) masks player names unless `ignorePrivacyMode` is true.
     const beforePrivacy = sent.length;
@@ -974,7 +1373,8 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(maskedMsg?.body.markdown.content).not.toContain("同名玩家");
     expect(maskedMsg?.body.markdown.content).not.toContain("隐私昵称");
     expect(maskedMsg?.body.markdown.content).toContain("玩家");
-    expect(unmaskedMsg?.body.markdown.content).toContain('**隐私昵称** (<qqbot-cmd-input text="p-dup-1" show="p-dup-1" />)');
+    expect(unmaskedMsg?.body.markdown.content).toContain("**隐私昵称**");
+    expect(unmaskedMsg?.body.markdown.content).not.toContain("p-dup-1");
 
     // 5. Idle reminder & platform maintenance delivery.
     const beforeSys = sent.length;
@@ -1043,10 +1443,12 @@ describe("QQ Official Bot Webhook adapter", () => {
       ],
     );
 
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
       name: "全功能交互机器人",
-      bot: {
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
         qqOfficial: {
           appId,
           sandbox: false,
@@ -1062,11 +1464,11 @@ describe("QQ Official Bot Webhook adapter", () => {
             to: ["qqbot:GRP_ADMIN", "qqbot:GRP_PLAYER", "qqbot:private:STAFF_OPENID"],
           },
         ]),
-      },
+      }),
       qqOfficialSecret: clientSecret,
     });
     expect(created.status).toBe(201);
-    const machine = created.body.machine;
+    const machine = created.body.bot;
     const webhookPath = `/integration/qq-bot/${machine.publicId}`;
 
     const sent: Array<{ url: string; body: any }> = [];
@@ -1084,7 +1486,7 @@ describe("QQ Official Bot Webhook adapter", () => {
 
     const sendSigned = async (payload: Record<string, unknown>) => {
       const raw = JSON.stringify(payload);
-      const ts = "1725442341";
+      const ts = freshTs();
       const sig = signTestWebhook(clientSecret, ts, raw);
       return app.fetch(
         new Request(`https://prism.test${webhookPath}`, {
@@ -1114,17 +1516,20 @@ describe("QQ Official Bot Webhook adapter", () => {
       },
     });
     const overviewMsg = sent.slice(beforeOverview).find((m) => m.body?.msg_type === 2);
-    expect(overviewMsg?.body.markdown.content).toContain("### 👤 玩家概览 · Arcade");
+    expect(overviewMsg?.body.markdown.content).toContain("### 👤 玩家概览");
+    expect(overviewMsg?.body.markdown.content).not.toContain("· Arcade");
+    expect(overviewMsg?.body.markdown.content).not.toContain("\n> ");
+    expect(overviewMsg?.body.markdown.content).not.toContain("***");
     expect(overviewMsg?.body.markdown.content).toContain("不在店");
     expect(overviewMsg?.body.markdown.content).toContain("25 猫粮");
     expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
     expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/del p-guest "));
-    expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/table.join p-guest "));
-    // 2 organized rows for offline staff actions: row 0 has `/login p-guest` + wallet/items/history; row 1 has events/list + URL button.
-    const overviewRows = overviewMsg?.body.keyboard?.content?.rows ?? [];
-    expect(overviewRows[0]?.buttons.some((b: any) => b.action.data === "cmd:/login p-guest")).toBe(true);
-    expect(overviewRows[0]?.buttons.some((b: any) => b.action.data === "cmd:/wallet p-guest")).toBe(true);
-    expect(overviewRows[1]?.buttons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
+    expect(overviewMsg?.body.markdown.content).not.toContain(encodeURIComponent("/table.join p-guest"));
+    expect(overviewMsg?.body.markdown.content).not.toContain("打开后台");
+    const overviewButtons = (overviewMsg?.body.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons);
+    expect(overviewButtons.some((b: any) => b.action.data === "cmd:/login p-guest")).toBe(true);
+    expect(overviewButtons.some((b: any) => b.action.data === "cmd:/wallet p-guest")).toBe(true);
+    expect(overviewButtons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
 
     // 2. Staff `/events` includes `checkout.refused` + `checkout.settled` (in yuan: 15 猫粮) + filter buttons + staff workbench bar.
     const beforeEvents = sent.length;
@@ -1140,13 +1545,15 @@ describe("QQ Official Bot Webhook adapter", () => {
       },
     });
     const eventsAllMsg = sent.slice(beforeEvents).find((m) => m.body?.msg_type === 2);
-    expect(eventsAllMsg?.body.markdown.content).toContain("### 📋 近期动态 · Arcade");
+    expect(eventsAllMsg?.body.markdown.content).toContain("### 📋 近期动态");
+    expect(eventsAllMsg?.body.markdown.content).not.toContain("· Arcade");
     expect(eventsAllMsg?.body.markdown.content).toContain("15 猫粮");
     expect(eventsAllMsg?.body.markdown.content).toContain("余额不足");
     expect(eventsAllMsg?.body.markdown.content).toContain(encodeURIComponent("/billing p-guest"));
     expect(eventsAllMsg?.body.markdown.content).toContain("店员常用");
-    const evRow0 = eventsAllMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
-    expect(evRow0.map((b: any) => b.id)).toEqual(["ev_all", "ev_leave", "ev_refused", "ev_list"]);
+    const evRows = eventsAllMsg?.body.keyboard?.content?.rows ?? [];
+    expect(evRows[0]?.buttons.length).toBeLessThanOrEqual(3);
+    expect(evRows.flatMap((r: any) => r.buttons).map((b: any) => b.id)).toEqual(["ev_all", "ev_leave", "ev_refused", "ev_list"]);
 
     // Filter `/events 异常` returns only refused events.
     const beforeRefused = sent.length;
@@ -1185,18 +1592,20 @@ describe("QQ Official Bot Webhook adapter", () => {
     const playerGrpMsg = broadcastMsgs.find((m) => m.url.includes("/GRP_PLAYER/"));
     const staffDmMsg = broadcastMsgs.find((m) => m.url.includes("/STAFF_OPENID/"));
 
-    expect(adminGrpMsg?.body.markdown.content).toContain("店员快捷");
+    expect(adminGrpMsg?.body.markdown.content).toContain("店员操作");
     expect(adminGrpMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
-    expect(adminGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/logout p-guest")).toBe(true);
-    expect(adminGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/overwrite p-guest 0 店员免单")).toBe(true);
-    expect(adminGrpMsg?.body.keyboard.content.rows[1].buttons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
-    expect(staffDmMsg?.body.markdown.content).toContain("店员快捷");
+    const adminGrpButtons = (adminGrpMsg?.body.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons);
+    expect(adminGrpButtons.some((b: any) => b.action.data === "cmd:/logout p-guest")).toBe(true);
+    expect(adminGrpButtons.some((b: any) => b.action.data === "cmd:/overwrite p-guest 0 店员免单")).toBe(true);
+    expect(adminGrpButtons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
+    expect(staffDmMsg?.body.markdown.content).toContain("店员操作");
     expect(staffDmMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/billing p-guest")).toBe(true);
-    expect(playerGrpMsg?.body.markdown.content).toContain('**玩家群名片** (<qqbot-cmd-input text="p-guest" show="p-guest" />)');
-    expect(playerGrpMsg?.body.markdown.content).not.toContain("店员快捷");
-    expect(playerGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => String(b.action.data).includes("p-guest"))).toBe(false);
+    expect(playerGrpMsg?.body.markdown.content).toContain("**玩家群名片**");
+    expect(playerGrpMsg?.body.markdown.content).not.toContain("p-guest");
+    expect(playerGrpMsg?.body.markdown.content).not.toContain("店员操作");
+    expect(playerGrpMsg?.body.keyboard).toBeUndefined();
 
-    // 4. Player /wallet gets rich Markdown card, inline `/redeem` input hint, and player contextual buttons (including web CTA).
+    // 4. Player /wallet gets crisp Markdown card (no blockquotes/dividers/self playerId), inline `/redeem` hint, and width-aware buttons.
     const beforeWallet = sent.length;
     await sendSigned({
       op: 0,
@@ -1210,11 +1619,18 @@ describe("QQ Official Bot Webhook adapter", () => {
       },
     });
     const guestWalletMsg = sent.slice(beforeWallet).find((m) => m.body?.msg_type === 2);
-    expect(guestWalletMsg?.body.markdown.content).toContain("### 💰 钱包余额 · Arcade");
+    expect(guestWalletMsg?.body.markdown.content).toContain("### 💰 钱包余额");
+    expect(guestWalletMsg?.body.markdown.content).not.toContain("· Arcade");
+    expect(guestWalletMsg?.body.markdown.content).not.toContain("\n> ");
+    expect(guestWalletMsg?.body.markdown.content).not.toContain("***");
+    expect(guestWalletMsg?.body.markdown.content).not.toContain("p-guest");
     expect(guestWalletMsg?.body.markdown.content).toContain(encodeURIComponent("/redeem "));
-    const walletRow0 = guestWalletMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
-    expect(walletRow0.some((b: any) => b.id === "wal_billing")).toBe(true);
-    expect(walletRow0.some((b: any) => b.id === "wal_web" && b.action.type === 0)).toBe(true);
+    const walletRows = guestWalletMsg?.body.keyboard?.content?.rows ?? [];
+    const walletBtns = walletRows.flatMap((r: any) => r.buttons);
+    expect(walletBtns.some((b: any) => b.id === "wal_billing")).toBe(true);
+    expect(walletBtns.some((b: any) => b.id === "wal_web" && b.action.type === 0)).toBe(true);
+    const webBtnRow = walletRows.find((r: any) => r.buttons.some((b: any) => b.id === "wal_web"));
+    expect(webBtnRow && webBtnRow.buttons.length <= 2).toBe(true);
 
     // 5. QqBotOpenApiClient strips URL buttons (type=0) first while preserving callback buttons (type=1).
     const fbCalls: any[] = [];
@@ -1262,16 +1678,17 @@ describe("QQ Official Bot Webhook adapter", () => {
     const { sqlite, env, app, call } = await fixture();
     const appId = "66666666";
     const clientSecret = "secret-bind-policy-test-key";
-    const webhookSecretTs = "1725442341";
+    const webhookSecretTs = freshTs();
 
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
       name: "QQ 官方机器人",
-      bot: { qqOfficial: { appId, sandbox: false } },
+      adapter: "qq_official",
+      config: parseBotConfigV2({ adapter: "qq_official", qqOfficial: { appId, sandbox: false } }),
       qqOfficialSecret: clientSecret,
     });
     expect(created.status).toBe(201);
-    const webhookPath = `/integration/qq-bot/${created.body.machine.publicId}`;
+    const webhookPath = `/integration/qq-bot/${created.body.bot.publicId}`;
 
     const sent: Array<{ url: string; body: any }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1415,10 +1832,12 @@ describe("QQ Official Bot Webhook adapter", () => {
     sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-custom','qqbot','CUSTOM_OPENID',?,?)", [JSON.stringify({ default: "测试玩家" }), NOW]);
     sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-c1','p-custom','currency','paid',8800)");
 
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
       shopId: "shop",
       name: "Custom MD Bot",
-      bot: {
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
         qqOfficial: {
           appId,
           sandbox: false,
@@ -1472,11 +1891,11 @@ describe("QQ Official Bot Webhook adapter", () => {
             },
           },
         ],
-      },
+      }),
       qqOfficialSecret: secret,
     });
     expect(created.status).toBe(201);
-    const machine = created.body.machine;
+    const machine = created.body.bot;
     const webhookPath = `/integration/qq-bot/${machine.publicId}`;
 
     // Trigger /wallet command via webhook
@@ -1491,7 +1910,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
       },
     });
-    const ts = "1725442399";
+    const ts = freshTs();
     const sig = signTestWebhook(secret, ts, payload);
     const whRes = await app.fetch(
       new Request(`https://prism.test${webhookPath}`, {
@@ -1530,7 +1949,7 @@ describe("QQ Official Bot Webhook adapter", () => {
       values: { plan: "包夜套餐" },
     });
     const annMsg = sent.slice(beforeAnn).find((m) => m.url.includes("/GRP_CUSTOM/"));
-    expect(annMsg?.body.markdown.content).toBe('### 🎮 自定义上机\n> **测试玩家** (<qqbot-cmd-input text="p-custom" show="p-custom" />) 使用了 **包夜套餐**');
+    expect(annMsg?.body.markdown.content).toBe("### 🎮 自定义上机\n> **测试玩家** 使用了 **包夜套餐**");
     const annBtns = annMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
     expect(annBtns.length).toBe(1);
     expect(annBtns[0]!.render_data.label).toBe("查 测试玩家 账单");
@@ -1545,8 +1964,14 @@ describe("QQ Official Bot Webhook adapter", () => {
     sqlite.run(
       "INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-item-1','p-custom','coupon','free_ticket',2)",
     );
-    const patched = await call("PATCH", `/api/v1/merchant/machines/${machine.id}`, OWNER, {
-      bot: {
+    const patched = await call("PATCH", `/api/v1/merchant/bots/${machine.id}`, OWNER, {
+      config: parseBotConfigV2({
+        adapter: "qq_official",
+        qqOfficial: {
+          appId,
+          sandbox: false,
+          knownGroups: [{ groupOpenId: "GRP_CUSTOM", name: "自定义群", showAdminCommands: false }],
+        },
         replyTemplates: {
           "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
           "items.item": "• [{name}] ×{quantity}",
@@ -1580,7 +2005,7 @@ describe("QQ Official Bot Webhook adapter", () => {
             },
           },
         ],
-      },
+      }),
     });
     expect(patched.status).toBe(200);
 
@@ -1640,14 +2065,18 @@ describe("QQ Official Bot Webhook adapter", () => {
       "INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json,label) VALUES ('shop','sess-custom-1','p-custom',?,'active','unpaid',?,'包夜区')",
       [new Date(Date.now() - 30 * 60_000).toISOString(), JSON.stringify(["base"])],
     );
-    const patchedReceipt = await call("PATCH", `/api/v1/merchant/machines/${machine.id}`, OWNER, {
-      bot: {
-        replyTemplates: {
-          "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
-          "items.item": "• [{name}] ×{quantity}",
-          "billing.item": "• {plan} ({duration})：{amount} {currency}",
-          "logout.success": "### ✅ 退场\n{items}\n实付：{paidDelta}｜赠送：{freeDelta}",
-          "logout.item": "• {plan}：{amount} {currency}",
+    const patchedReceipt = await call("PATCH", `/api/v1/merchant/bots/${machine.id}`, OWNER, {
+      config: {
+        ...patched.body.bot.config,
+        commands: {
+          ...patched.body.bot.config.commands,
+          defaultTemplates: {
+            "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
+            "items.item": "• [{name}] ×{quantity}",
+            "billing.item": "• {plan} ({duration})：{amount} {currency}",
+            "logout.success": "### ✅ 退场\n{items}\n实付：{paidDelta}｜赠送：{freeDelta}",
+            "logout.item": "• {plan}：{amount} {currency}",
+          },
         },
       },
     });
@@ -1713,5 +2142,1130 @@ describe("QQ Official Bot Webhook adapter", () => {
     const logoutMsg = sent.slice(beforeLogout).find((m) => m.body?.msg_type === 2);
     expect(logoutMsg?.body.markdown.content).toContain("• 包夜区：1 猫粮");
     expect(logoutMsg?.body.markdown.content).toContain("实付：0.5｜赠送：0.5");
+  });
+
+  it("switches adapters losslessly, blocks disabled replyGroups, and serves GET/PUT /merchant/bot-chats", async () => {
+    const { sqlite, env, app, call } = await fixture();
+    const appId = "77889900";
+    const clientSecret = "lossless-switch-secret";
+    const sent: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "switch-tok", expires_in: "7200" }), { status: 200 });
+      }
+      if (url.includes("/v2/panels")) {
+        return new Response(JSON.stringify({ records: [], is_end: true, panel_id: "p_sw" }), { status: 200 });
+      }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify({ id: `sw-${sent.length}`, timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-sw','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-sw','qqbot','OPENID_SW',?,?)", [JSON.stringify({ default: "切换测试玩家" }), NOW]);
+
+    // 1. Create a Koishi bot (issues integration token)
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name: "可切换机器人",
+      adapter: "koishi",
+      config: parseBotConfigV2({
+        adapter: "koishi",
+        replyGroups: [
+          { id: "rg-allow", name: "开放群", role: "player", to: ["qqbot:GRP_ALLOW"], templates: {} },
+          { id: "rg-ban", name: "禁用群", role: "disabled", to: ["qqbot:GRP_BANNED"], templates: {} },
+        ],
+      }),
+    });
+    expect(created.status).toBe(201);
+    const botToken = created.body.botToken as string;
+    const machineId = created.body.bot.id as string;
+    const webhookPath = `/integration/qq-bot/${created.body.bot.publicId}`;
+    expect(created.body.bot.hasBotToken).toBe(true);
+    expect(created.body.bot.adapter).toBe("koishi");
+
+    // 2. Koishi route works; QQ webhook is rejected while adapter === "koishi"
+    const koishiOk = await call("GET", "/api/v1/shops/shop-code/integration/bot", botToken);
+    expect(koishiOk.status).toBe(200);
+
+    const signAndSend = async (groupOpenId: string, msgId: string, content: string) => {
+      const raw = JSON.stringify({
+        op: 0,
+        id: `evt-${msgId}`,
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: {
+          id: msgId,
+          group_openid: groupOpenId,
+          content,
+          author: { id: "OPENID_SW", member_openid: "OPENID_SW" },
+        },
+      });
+      const ts = freshTs();
+      return app.fetch(
+        new Request(`https://prism.test${webhookPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bot-appid": appId,
+            "x-signature-timestamp": ts,
+            "x-signature-ed25519": signTestWebhook(clientSecret, ts, raw),
+          },
+          body: raw,
+        }),
+        env,
+      );
+    };
+    const qqWhileKoishi = await signAndSend("GRP_ALLOW", "MSG_WH_KOISHI", "/list");
+    expect(qqWhileKoishi.status).toBe(404);
+
+    // 3. Switch to QQ Official -> Koishi token is PRESERVED (hasBotToken: true), Koishi API returns 409 BOT_ADAPTER_INACTIVE
+    const toQq = await call("PATCH", `/api/v1/merchant/bots/${machineId}`, OWNER, {
+      adapter: "qq_official",
+      config: {
+        ...created.body.bot.config,
+        connection: {
+          adapter: "qq_official",
+          qqOfficial: { appId, sandbox: false },
+        },
+      },
+      qqOfficialSecret: clientSecret,
+    });
+    expect(toQq.status).toBe(200);
+    expect(toQq.body.bot.adapter).toBe("qq_official");
+    expect(toQq.body.bot.hasBotToken).toBe(true);
+    expect(toQq.body.bot.hasQqOfficialSecret).toBe(true);
+
+    const koishiBlocked = await call("GET", "/api/v1/shops/shop-code/integration/bot", botToken);
+    expect(koishiBlocked.status).toBe(409);
+    expect(koishiBlocked.body.error.code).toBe("BOT_ADAPTER_INACTIVE");
+
+    // 4. Allowed group replies cleanly; disabled replyGroup silently drops incoming commands (still ACKs op=12)
+    const beforeAllow = sent.length;
+    expect((await signAndSend("GRP_ALLOW", "MSG_ALLOW_1", "/list")).status).toBe(200);
+    expect(sent.slice(beforeAllow).length).toBe(1);
+    expect(sent.slice(beforeAllow)[0]!.body.markdown.content).not.toContain("\n> ");
+    expect(sent.slice(beforeAllow)[0]!.body.markdown.content).not.toContain("***");
+
+    const beforeBan = sent.length;
+    expect((await signAndSend("GRP_BANNED", "MSG_BAN_1", "/list")).status).toBe(200);
+    expect(sent.slice(beforeBan).length).toBe(0);
+
+    // 5. Switch BACK to Koishi without re-entering secret -> QQ secret is PRESERVED, Koishi works again with the SAME token!
+    const toKoishi = await call("PATCH", `/api/v1/merchant/bots/${machineId}`, OWNER, {
+      adapter: "koishi",
+    });
+    expect(toKoishi.status).toBe(200);
+    expect(toKoishi.body.bot.adapter).toBe("koishi");
+    expect(toKoishi.body.bot.hasBotToken).toBe(true);
+    expect(toKoishi.body.bot.hasQqOfficialSecret).toBe(true);
+    expect(toKoishi.body.bot.config.connection.qqOfficial?.appId).toBe(appId);
+
+    const koishiRestored = await call("GET", "/api/v1/shops/shop-code/integration/bot", botToken);
+    expect(koishiRestored.status).toBe(200);
+    expect((await signAndSend("GRP_ALLOW", "MSG_WH_RESTORED", "/list")).status).toBe(404);
+
+    // 6. PUT & GET /api/v1/merchant/bot-chats updates shared shop directory and never leaks private:* as group observations
+    const putChats = await call("PUT", "/api/v1/merchant/bot-chats?shopId=shop", OWNER, {
+      chats: [
+        { channel: "onebot:999888", name: "总玩家群" },
+        { channel: "qqbot:GRP_ALLOW", name: "官方允许群" },
+      ],
+    });
+    expect(putChats.status).toBe(200);
+    expect(putChats.body.chats.find((c: { channel: string; remark?: string }) => c.channel === "onebot:999888")?.remark).toBe("总玩家群");
+    expect(putChats.body.chats.find((c: { channel: string; remark?: string }) => c.channel === "qqbot:GRP_ALLOW")?.remark).toBe("官方允许群");
+  });
+
+  it("renders crisp default Markdown cards across commands with zero blockquotes, dividers, filler, or self playerIds", async () => {
+    const { sqlite, env, app, call } = await fixture();
+    const appId = "88990011";
+    const clientSecret = "clean-cards-secret";
+    const sent: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "cards-tok", expires_in: "7200" }), { status: 200 });
+      }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify({ id: `card-${sent.length}`, timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-clean','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-clean','qqbot','OPENID_CLEAN',?,?)", [JSON.stringify({ default: "清爽玩家" }), NOW]);
+    sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-clean','p-clean','currency','paid',3000)");
+    sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES ('shop','sess-clean','p-clean',?,'active','unpaid',?)", [
+      new Date(Date.now() - 15 * 60_000).toISOString(),
+      JSON.stringify(["base"]),
+    ]);
+
+    const botAll = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name: "Cards Bot All",
+      adapter: "qq_official",
+      config: parseBotConfigV2({ adapter: "qq_official", qqOfficial: { appId, sandbox: false } }),
+      qqOfficialSecret: clientSecret,
+    });
+    expect(botAll.status).toBe(201);
+    const webhookPath = `/integration/qq-bot/${botAll.body.bot.publicId}`;
+    const sendCmd = async (msgId: string, content: string) => {
+      const raw = JSON.stringify({
+        op: 0,
+        id: `evt-${msgId}`,
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: msgId, group_openid: "GRP_CLEAN", content, author: { id: "OPENID_CLEAN", member_openid: "OPENID_CLEAN" } },
+      });
+      const ts = freshTs();
+      const res = await app.fetch(
+        new Request(`https://prism.test${webhookPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bot-appid": appId,
+            "x-signature-timestamp": ts,
+            "x-signature-ed25519": signTestWebhook(clientSecret, ts, raw),
+          },
+          body: raw,
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      return sent.at(-1);
+    };
+
+    for (const [id, cmd] of [
+      ["MSG_C_WALLET", "/wallet"],
+      ["MSG_C_BILLING", "/billing"],
+      ["MSG_C_LIST", "/list"],
+      ["MSG_C_SHOW", "/show"],
+      ["MSG_C_TABLES", "/table.list"],
+    ] as const) {
+      const reply = await sendCmd(id, cmd);
+      const md: string = reply?.body?.markdown?.content ?? "";
+      expect(md).toContain("### ");
+      expect(md).not.toContain("\n> ");
+      expect(md.startsWith("> ")).toBe(false);
+      expect(md).not.toContain("***");
+      expect(md).not.toContain("· Arcade");
+      expect(md).not.toContain("p-clean");
+      if (cmd === "/table.list") {
+        expect(reply?.body?.keyboard).toBeUndefined();
+      }
+    }
+
+    // Readonly bot `/login` returns single web link button and zero > / *** / playerId.
+    const switchedReadonly = await call("PATCH", `/api/v1/merchant/bots/${botAll.body.bot.id}`, OWNER, {
+      config: {
+        ...botAll.body.bot.config,
+        access: { ...botAll.body.bot.config.access, defaultCommandPreset: "readonly" },
+      },
+    });
+    expect(switchedReadonly.status).toBe(200);
+    const readonlyReply = await sendCmd("MSG_C_READONLY", "/login");
+    const roMd: string = readonlyReply?.body?.markdown?.content ?? "";
+    expect(roMd).toContain("### ");
+    expect(roMd).not.toContain("\n> ");
+    expect(roMd).not.toContain("***");
+    expect(roMd).not.toContain("p-clean");
+    const roButtons = (readonlyReply?.body?.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons);
+    expect(roButtons).toHaveLength(1);
+    expect(roButtons[0]?.action?.type).toBe(0);
+    expect(roButtons[0]?.action?.data).toBe("https://prism.test/t/shop-code");
+  });
+
+  it("enforces unified chatRules: clears legacy groups, overrides commandMode/disabledCommands, syncs per-chat QQ panels, unifies ignorePrivacyMode, and delivers to disabled-role broadcast chats", async () => {
+    const { sqlite, env, app, call } = await fixture();
+    const appId = "77665544";
+    const secret = "chat-rules-secret";
+    const sentMsgs: Array<{ url: string; body: any }> = [];
+    const panelCalls: Array<{ method: string; url: string; body: any }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "rules-tok", expires_in: "7200" }), { status: 200 });
+      }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      if (url.includes("/v2/panels")) {
+        panelCalls.push({ method, url, body });
+        if (method === "GET") {
+          return new Response(JSON.stringify({ records: [], is_end: true }), { status: 200 });
+        }
+        if (method === "POST" && url.endsWith("/v2/panels")) {
+          return new Response(JSON.stringify({ panel_id: `panel_${panelCalls.length}` }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      sentMsgs.push({ url, body });
+      return new Response(JSON.stringify({ id: `m-${sentMsgs.length}`, timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    // Enable shop-wide privacy mode
+    sqlite.run(
+      "INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','player.privacy',?,?)",
+      [JSON.stringify({ enabled: true }), NOW],
+    );
+    // Privacy-enabled active player + open active player (so OPENID_OPEN can query /list)
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-priv','active',1,?)", [NOW]);
+    sqlite.run(
+      "INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-priv','qqbot','OPENID_PRIV',?,?)",
+      [JSON.stringify({ default: "隐私真名" }), NOW],
+    );
+    sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES ('shop','s-priv','p-priv',?,'active','unpaid',?)", [
+      NOW,
+      JSON.stringify(["base"]),
+    ]);
+
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-open','active',0,?)", [NOW]);
+    sqlite.run(
+      "INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-open','qqbot','OPENID_OPEN',?,?)",
+      [JSON.stringify({ default: "普通玩家" }), NOW],
+    );
+    sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-open','p-open','currency','paid',5000)");
+
+    // Create Bot first with legacy replyGroups + announceGroups
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name: "ChatRules Bot",
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
+        playerCommands: "all",
+        replyGroups: [{ id: "old-rg", name: "旧回复组", role: "player", to: ["qqbot:G_OLD"], templates: {} }],
+        announceGroups: [
+          {
+            id: "old-ag",
+            name: "旧播报组",
+            to: ["qqbot:G_OLD"],
+            events: { "power.changed.on": { on: true, sources: [] } },
+            templates: {},
+          },
+        ],
+        qqOfficial: { appId, sandbox: false },
+      }),
+      qqOfficialSecret: secret,
+    });
+    expect(created.status).toBe(201);
+    const botId = created.body.bot.id as string;
+    const webhookPath = `/integration/qq-bot/${created.body.bot.publicId}`;
+
+    // PATCH with canonical chatRules -> clears legacy bindings & profiles
+    const patched = await call("PATCH", `/api/v1/merchant/bots/${botId}`, OWNER, {
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
+        playerCommands: "all",
+        chatRules: [
+          {
+            channel: "qqbot:G_READONLY",
+            role: "player",
+            commandMode: "readonly",
+            disabledCommands: ["billing"],
+            ignorePrivacyMode: false,
+          },
+          {
+            channel: "qqbot:G_PRIV_ADMIN",
+            role: "admin",
+            commandMode: "all",
+            ignorePrivacyMode: true,
+            announcements: {
+              events: { "session.started": { on: true, sources: ["page"] } },
+              templates: { "announce.session.started.message": "管理:{player}" },
+            },
+          },
+          {
+            channel: "qqbot:G_BCAST_ONLY",
+            role: "disabled",
+            ignorePrivacyMode: false,
+            announcements: {
+              events: { "session.started": { on: true, sources: ["page"] } },
+              templates: { "announce.session.started.message": "通知:{player}" },
+            },
+          },
+        ],
+        qqOfficial: { appId, sandbox: false },
+      }),
+    });
+    expect(patched.status).toBe(200);
+    expect(Object.keys(patched.body.bot.config.access.chats).sort()).toEqual([
+      "qqbot:G_BCAST_ONLY",
+      "qqbot:G_PRIV_ADMIN",
+      "qqbot:G_READONLY",
+    ]);
+    expect(patched.body.bot.config.broadcasts.profiles).toHaveLength(2);
+
+    // bot-chats directory discovers all concrete chatRules channels
+    const chatDir = await call("GET", "/api/v1/merchant/bot-chats?shopId=shop", OWNER);
+    expect(chatDir.status).toBe(200);
+    const listedChannels = new Set((chatDir.body.chats as Array<{ channel: string }>).map((c) => c.channel));
+    expect(listedChannels.has("qqbot:G_READONLY")).toBe(true);
+    expect(listedChannels.has("qqbot:G_PRIV_ADMIN")).toBe(true);
+    expect(listedChannels.has("qqbot:G_BCAST_ONLY")).toBe(true);
+
+    const sendGroupCmd = async (groupOpenId: string, msgId: string, content: string, subject = "OPENID_OPEN") => {
+      const before = sentMsgs.length;
+      const raw = JSON.stringify({
+        op: 0,
+        id: `evt-${msgId}`,
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: msgId, group_openid: groupOpenId, content, author: { id: subject, member_openid: subject } },
+      });
+      const ts = freshTs();
+      const res = await app.fetch(
+        new Request(`https://prism.test${webhookPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bot-appid": appId,
+            "x-signature-timestamp": ts,
+            "x-signature-ed25519": signTestWebhook(secret, ts, raw),
+          },
+          body: raw,
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      return sentMsgs.slice(before);
+    };
+
+    // 1. G_READONLY overrides global "all" -> blocks /login with readonly notice, while /wallet still works
+    const roLogin = await sendGroupCmd("G_READONLY", "M_RO_LOGIN", "/login");
+    expect(roLogin[0]?.body?.markdown?.content).toContain("仅支持查询");
+    const roWallet = await sendGroupCmd("G_READONLY", "M_RO_WALLET", "/wallet");
+    expect(roWallet[0]?.body?.markdown?.content).toContain("50");
+
+    // 2. G_READONLY disables billing -> BOT_COMMAND_DISABLED_IN_CHAT notice instead of ledger
+    const roBilling = await sendGroupCmd("G_READONLY", "M_RO_BILL", "/billing");
+    expect(roBilling[0]?.body?.markdown?.content).toContain("未开放");
+
+    // 3. /list in G_READONLY masks p-priv, while /list in G_PRIV_ADMIN reveals real name (unified ignorePrivacyMode)
+    const roList = await sendGroupCmd("G_READONLY", "M_RO_LIST", "/list");
+    expect(roList[0]?.body?.markdown?.content).toContain("匿名玩家");
+    expect(roList[0]?.body?.markdown?.content).not.toContain("隐私真名");
+
+    const adminList = await sendGroupCmd("G_PRIV_ADMIN", "M_ADM_LIST", "/list");
+    expect(adminList[0]?.body?.markdown?.content).toContain("隐私真名");
+    expect(adminList[0]?.body?.markdown?.content).toContain("p-priv");
+
+    // 4. G_BCAST_ONLY has role: "disabled" -> silently ignores commands
+    const mutedReply = await sendGroupCmd("G_BCAST_ONLY", "M_MUTED_WALLET", "/wallet");
+    expect(mutedReply).toHaveLength(0);
+
+    // 5. Proactive announcement delivers to both G_PRIV_ADMIN (unmasked) and G_BCAST_ONLY (masked, despite disabled command role)
+    const beforeAnn = sentMsgs.length;
+    await deliverQqOfficialAnnouncements(env, "shop", {
+      key: "session.started",
+      resourceId: "res-1",
+      resourceName: "机台 A",
+      player: {
+        playerId: "p-priv",
+        displayName: "隐私真名",
+        identities: [{ provider: "qqbot", subject: "OPENID_PRIV" }],
+      },
+      via: "page",
+      values: { plan: "自由计时" },
+    });
+    const annSent = sentMsgs.slice(beforeAnn);
+    const adminAnn = annSent.find((m) => m.url.includes("/G_PRIV_ADMIN/"));
+    const bcastOnlyAnn = annSent.find((m) => m.url.includes("/G_BCAST_ONLY/"));
+    expect(adminAnn?.body?.markdown?.content).toContain("管理:");
+    expect(adminAnn?.body?.markdown?.content).toContain("隐私真名");
+    expect(adminAnn?.body?.markdown?.content).toContain("p-priv");
+    expect(adminAnn?.body?.markdown?.content).not.toContain("匿名玩家");
+    expect(bcastOnlyAnn?.body?.markdown?.content).toContain("通知:");
+    expect(bcastOnlyAnn?.body?.markdown?.content).toContain("匿名玩家");
+    expect(bcastOnlyAnn?.body?.markdown?.content).not.toContain("隐私真名");
+
+    // 6. QQ /v2/panels sync routes G_BCAST_ONLY -> group_disabled, G_PRIV_ADMIN -> group_admin, and G_READONLY omits billing & login
+    panelCalls.length = 0;
+    const synced = await call("POST", `/api/v1/merchant/bots/${botId}/qq-bot/sync-commands`, OWNER, {});
+    expect(synced.status).toBe(200);
+    const createdPanels = panelCalls.filter((c) => c.method === "POST" && c.url.endsWith("/v2/panels"));
+    const disabledPanel = createdPanels.find(
+      (c) => c.body?.scope === "group" && c.body?.group_openids?.includes("G_BCAST_ONLY"),
+    );
+    expect(disabledPanel?.body?.panel?.remark).toBe(PRISM_QQ_PANEL_REMARKS.group_disabled);
+    expect(disabledPanel?.body?.panel?.items?.some((i: any) => i.type === "cmd")).toBe(false);
+    expect(disabledPanel?.body?.panel?.items?.[0]?.type).toBe("link");
+
+    const readonlyPanel = createdPanels.find(
+      (c) => c.body?.scope === "group" && c.body?.group_openids?.includes("G_READONLY"),
+    );
+    const roPanelCmds = (readonlyPanel?.body?.panel?.items ?? []).map((i: any) => i.name);
+    expect(roPanelCmds).toContain("/wallet");
+    expect(roPanelCmds).not.toContain("/billing");
+    expect(roPanelCmds).not.toContain("/login");
+  });
+
+  it("enforces timestamp freshness window, token 401 refresh retry, smart fallback without extra seq, proactive images, C2C reject persistence, panel auto-sync triggers, dedup cleanup, and connectivity test", async () => {
+    // A. Timestamp freshness window unit checks
+    const nowMs = 1_750_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    expect(isQqWebhookTimestampFresh(String(nowSec), nowMs, 300)).toBe(true);
+    expect(isQqWebhookTimestampFresh(String(nowSec - 300), nowMs, 300)).toBe(true);
+    expect(isQqWebhookTimestampFresh(String(nowSec + 300), nowMs, 300)).toBe(true);
+    expect(isQqWebhookTimestampFresh(String(nowSec - 301), nowMs, 300)).toBe(false);
+    expect(isQqWebhookTimestampFresh(String(nowSec + 301), nowMs, 300)).toBe(false);
+    expect(isQqWebhookTimestampFresh("not-a-timestamp", nowMs, 300)).toBe(false);
+
+    const vecSecret = "naOC0ocQE3shWLAfffVLB1rhYPG7";
+    const staleTs = String(nowSec - 301);
+    const sampleBody = '{"op":0,"t":"GROUP_AT_MESSAGE_CREATE","d":{}}';
+    const staleSig = signTestWebhook(vecSecret, staleTs, sampleBody);
+    expect(verifyQqWebhookSignature(vecSecret, staleTs, sampleBody, staleSig, { nowMs, maxSkewSeconds: 300 })).toBe(false);
+
+    // B. Access token 401 refresh retry for both postMessage and requestJson
+    clearQqTokenCache();
+    let tokenIssueCount = 0;
+    let apiAttempt = 0;
+    const retryCalls: Array<{ path: string; auth: string | null }> = [];
+    const retryClient = new QqBotOpenApiClient({
+      appId: "retry-app-1",
+      clientSecret: "retry-secret-1",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.toString() === "https://api.bot.qq.com/app/getAppAccessToken") {
+          tokenIssueCount += 1;
+          return new Response(JSON.stringify({ access_token: `tok-r-${tokenIssueCount}`, expires_in: 7200 }), { status: 200 });
+        }
+        apiAttempt += 1;
+        retryCalls.push({ path: url.pathname, auth: new Headers(init?.headers).get("authorization") });
+        if (apiAttempt === 1 || apiAttempt === 3) {
+          return new Response(JSON.stringify({ code: 11244, message: "token expired" }), { status: 401 });
+        }
+        return new Response(JSON.stringify({ id: "ok-after-refresh", panel_id: "p1", scope: "group", target_type: "all", panel: { items: [] } }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    const postRes = await retryClient.sendGroupMessage("GRP_RETRY", { content: "hi" });
+    expect(postRes.id).toBe("ok-after-refresh");
+    const panelRes = await retryClient.getCommandPanel("p1");
+    expect(panelRes.panel_id).toBe("p1");
+    expect(tokenIssueCount).toBe(3);
+    expect(retryCalls).toEqual([
+      { path: "/v2/groups/GRP_RETRY/messages", auth: "QQBot tok-r-1" },
+      { path: "/v2/groups/GRP_RETRY/messages", auth: "QQBot tok-r-2" },
+      { path: "/v2/panels/p1", auth: "QQBot tok-r-2" },
+      { path: "/v2/panels/p1", auth: "QQBot tok-r-3" },
+    ]);
+
+    // C. Smart fallback: skips redundant unstripped Markdown, strips plain-text URLs, and respects msg_seq <= 5
+    expect(stripQqPlainTextUrls("请前往网页充值：https://prism.test/t/s1")).toBe("请前往网页充值");
+    const fallbackCalls: Array<{ msgType: number; msgSeq?: number; markdown?: string; content?: string; hasKeyboard: boolean }> = [];
+    const seqCapClient = new QqBotOpenApiClient({
+      appId: "fb-seq-app",
+      clientSecret: "fb-seq-secret",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+          return new Response(JSON.stringify({ access_token: "fb-seq-tok", expires_in: 7200 }), { status: 200 });
+        }
+        const body = JSON.parse(String(init?.body));
+        fallbackCalls.push({
+          msgType: body.msg_type,
+          msgSeq: body.msg_seq,
+          markdown: body.markdown?.content,
+          content: body.content,
+          hasKeyboard: Boolean(body.keyboard),
+        });
+        if (body.msg_type === 2) {
+          return new Response(JSON.stringify({ code: 40034011, message: "markdown rejected" }), { status: 400 });
+        }
+        if (body.msg_type === 0 && typeof body.content === "string" && body.content.includes("https://")) {
+          return new Response(JSON.stringify({ code: 304082, message: "url not allowed" }), { status: 400 });
+        }
+        return new Response(JSON.stringify({ id: "plain-ok" }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    let c2cSeq = 2;
+    const seqCapRes = await seqCapClient.sendRichPrivateMessage("USR_SEQ", {
+      text: "请前往网页：https://prism.test/t/shop",
+      markdown: "### 提示\n[打开店铺网页](https://prism.test/t/shop)",
+      keyboard: {
+        content: {
+          rows: [{
+            buttons: [
+              { id: "b1", render_data: { label: "打开", visited_label: "打开", style: 1 }, action: { type: 0, permission: { type: 2 }, data: "https://prism.test/t/shop" } },
+              { id: "b2", render_data: { label: "查账", visited_label: "查账", style: 0 }, action: { type: 1, permission: { type: 2 }, data: "cmd:/billing" } },
+            ],
+          }],
+        },
+      },
+      msgId: "MSG_SEQ_CAP",
+      nextSeq: () => c2cSeq++,
+    });
+    expect(seqCapRes.id).toBe("plain-ok");
+    expect(fallbackCalls.map((c) => c.msgSeq)).toEqual([2, 3, 4, 5]);
+    expect(fallbackCalls[2]!.markdown).not.toContain("https://");
+    expect(fallbackCalls[3]!).toMatchObject({ msgType: 0, msgSeq: 5, content: "请前往网页" });
+
+    // D. Full HTTP integration checks on freshly created bot
+    const { sqlite, env, app, call } = await fixture();
+    const appId = "88990011";
+    const clientSecret = "edge-gap-secret-key-01";
+    const calls: Array<{ method: string; url: string; body: any }> = [];
+    let getAccessTokenFail = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        if (getAccessTokenFail) {
+          return new Response(JSON.stringify({ code: 100007, message: "invalid secret" }), { status: 400 });
+        }
+        return new Response(JSON.stringify({ access_token: "edge-tok", expires_in: 7200 }), { status: 200 });
+      }
+      calls.push({ method, url, body });
+      if (method === "GET" && url.includes("/v2/groups/GRP_NEW_INTER/info")) {
+        return new Response(JSON.stringify({ group_openid: "GRP_NEW_INTER", group_name: "按钮新群" }), { status: 200 });
+      }
+      if (method === "GET" && url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      if (url.includes("/v2/panels")) {
+        if (method === "GET") return new Response(JSON.stringify({ records: [], is_end: true }), { status: 200 });
+        if (method === "POST" && url.endsWith("/v2/panels")) return new Response(JSON.stringify({ panel_id: `p_${calls.length}` }), { status: 200 });
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (url.endsWith("/files")) {
+        return new Response(JSON.stringify({ file_info: `FILE_${calls.length}`, ttl: 3600 }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: `m_${calls.length}`, timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name: "Edge Gap Bot",
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        adapter: "qq_official",
+        qqOfficial: { appId, sandbox: false },
+        chatRules: [
+          {
+            channel: "qqbot:GRP_PROOF",
+            role: "player",
+            announcements: { events: { "gift.purchased": { on: true, sources: [] } } },
+          },
+          {
+            channel: "qqbot:private:USER_C2C_OK",
+            role: "player",
+            announcements: {
+              events: {
+                "gift.purchased": { on: true, sources: [] },
+                "idle.reminder": { on: true, sources: ["system"] },
+                "platform.maintenance": { on: true, sources: ["system"] },
+              },
+              buttons: {
+                "idle.reminder": {
+                  mode: "replace",
+                  buttons: [{ id: "idle_btn", label: "{shop}", actionType: "callback", data: "/show" }],
+                },
+                "platform.maintenance": {
+                  mode: "replace",
+                  buttons: [{ id: "maint_btn", label: "{shop}", actionType: "callback", data: "/show" }],
+                },
+              },
+            },
+          },
+          {
+            channel: "qqbot:private:USER_C2C_MUTED",
+            role: "disabled",
+          },
+        ],
+      }),
+      qqOfficialSecret: clientSecret,
+    });
+    expect(created.status).toBe(201);
+    const botId = created.body.bot.id as string;
+    const webhookPath = `/integration/qq-bot/${created.body.bot.publicId}`;
+
+    // D1. Connectivity test route succeeds & handles invalid credentials (502 QQ_BOT_API_ERROR)
+    const testOk = await call("POST", `/api/v1/merchant/bots/${botId}/qq-bot/test`, OWNER, {});
+    expect(testOk.status).toBe(200);
+    expect(testOk.body).toMatchObject({ ok: true, appId, sandbox: false });
+    expect(typeof testOk.body.latencyMs).toBe("number");
+
+    getAccessTokenFail = true;
+    const testFail = await call("POST", `/api/v1/merchant/bots/${botId}/qq-bot/test`, OWNER, {});
+    expect(testFail.status).toBe(502);
+    expect(testFail.body.error.code).toBe("QQ_BOT_API_ERROR");
+    getAccessTokenFail = false;
+
+    const postWebhook = async (payload: Record<string, unknown>, tsOverride?: string, waitUntil?: (p: Promise<unknown>) => void) => {
+      const raw = JSON.stringify(payload);
+      const ts = tsOverride ?? freshTs();
+      const req = new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(clientSecret, ts, raw),
+        },
+        body: raw,
+      });
+      return waitUntil
+        ? app.fetch(req, env, { waitUntil, passThroughOnException: () => {} } as unknown as ExecutionContext)
+        : app.fetch(req, env);
+    };
+
+    // D2. Validly signed webhook older than 5m is rejected with HTTP 401
+    const expiredRes = await postWebhook(
+      { op: 0, id: "evt-stale-1", t: "GROUP_AT_MESSAGE_CREATE", d: { id: "M_STALE", group_openid: "GRP_PROOF", content: "/show", author: { id: "U1", member_openid: "U1" } } },
+      String(Math.floor(Date.now() / 1000) - 301),
+    );
+    expect(expiredRes.status).toBe(401);
+
+    // D3. Proactive announcement with proof image uploads & sends msg_type=7 to both group & C2C
+    const proofBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const beforeImg = calls.length;
+    await deliverQqOfficialAnnouncements(env, "shop", {
+      key: "gift.purchased",
+      resourceId: "order-1",
+      resourceName: "充值礼",
+      player: null,
+      via: "page",
+      values: {
+        bill: [
+          { text: "充值购买（已发放）\n项目：100币" },
+          { image: `data:image/png;base64,${proofBase64}` },
+        ],
+      },
+    });
+    const imgCalls = calls.slice(beforeImg);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/groups/GRP_PROOF/files") && c.body?.file_type === 1 && c.body?.file_data === proofBase64)).toBe(true);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/groups/GRP_PROOF/messages") && c.body?.msg_type === 7 && c.body?.media?.file_info)).toBe(true);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/users/USER_C2C_OK/files") && c.body?.file_type === 1)).toBe(true);
+    expect(imgCalls.some((c) => c.url.endsWith("/v2/users/USER_C2C_OK/messages") && c.body?.msg_type === 7)).toBe(true);
+
+    // D4. idle.reminder & platform.maintenance resolve tenant shop name ("Arcade") instead of bot name
+    const beforeSysCtx = calls.length;
+    await deliverQqOfficialIdleReminders(env, "shop", [{ reason: "device_idle", at: Date.now() + 5 * 60_000, devices: [{ name: "舞萌" }] }]);
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "ahead", minutes: 5, expectedMinutes: 10 });
+    const sysCtxMsgs = calls.slice(beforeSysCtx).filter((c) => c.url.includes("/v2/users/USER_C2C_OK/messages"));
+    expect(sysCtxMsgs).toHaveLength(2);
+    for (const msg of sysCtxMsgs) {
+      const btnLabels = (msg.body?.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons).map((b: any) => b.render_data.label);
+      expect(btnLabels).toContain("Arcade");
+    }
+
+    // D5. C2C_MSG_REJECT persists state and suppresses proactive delivery; C2C_MSG_RECEIVE re-enables it
+    await postWebhook({ op: 0, id: "evt-c2c-rej", t: "C2C_MSG_REJECT", d: { user_openid: "USER_C2C_OK" } });
+    expect(await readQqBotC2cState(env.DB, "shop", botId)).toEqual([
+      expect.objectContaining({ userOpenId: "USER_C2C_OK", rejectProactive: true }),
+    ]);
+    const beforeRejDeliver = calls.length;
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "done" });
+    expect(calls.slice(beforeRejDeliver).some((c) => c.url.includes("USER_C2C_OK"))).toBe(false);
+
+    await postWebhook({ op: 0, id: "evt-c2c-recv", t: "C2C_MSG_RECEIVE", d: { openid: "USER_C2C_OK" } });
+    expect(await readQqBotC2cState(env.DB, "shop", botId)).toEqual([]);
+    const beforeRecvDeliver = calls.length;
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "done" });
+    expect(calls.slice(beforeRecvDeliver).some((c) => c.url.includes("USER_C2C_OK"))).toBe(true);
+
+    // D6. FRIEND_DEL also blocks proactive C2C delivery
+    await postWebhook({ op: 0, id: "evt-c2c-fdel", t: "FRIEND_DEL", d: { user_openid: "USER_C2C_OK" } });
+    const beforeFdelDeliver = calls.length;
+    await deliverQqOfficialMaintenance(env, "shop", { stage: "done" });
+    expect(calls.slice(beforeFdelDeliver).some((c) => c.url.includes("USER_C2C_OK"))).toBe(false);
+
+    // D7. Disabled C2C chat silently drops both non-query command (no input_notify, no refusal) and non-command chat
+    const beforeMutedC2c = calls.length;
+    await postWebhook({
+      op: 0,
+      id: "evt-c2c-muted-cmd",
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "M_MUTED_CMD", content: "/bind 123456", author: { id: "USER_C2C_MUTED", user_openid: "USER_C2C_MUTED" } },
+    });
+    await postWebhook({
+      op: 0,
+      id: "evt-c2c-muted-chat",
+      t: "C2C_MESSAGE_CREATE",
+      d: { id: "M_MUTED_CHAT", content: "老板在吗", author: { id: "USER_C2C_MUTED", user_openid: "USER_C2C_MUTED" } },
+    });
+    expect(calls.slice(beforeMutedC2c)).toHaveLength(0);
+
+    // D8. INTERACTION_CREATE in unseen group records the group (including getGroupInfo)
+    const beforeInter = calls.length;
+    await postWebhook({
+      op: 0,
+      id: "evt-inter-newgrp",
+      t: "INTERACTION_CREATE",
+      d: {
+        id: "INTER_NEW_GRP",
+        chat_type: 1,
+        group_openid: "GRP_NEW_INTER",
+        group_member_openid: "OPENID_INTER_1",
+        data: { resolved: { button_data: "cmd:/list" } },
+      },
+    });
+    const interCalls = calls.slice(beforeInter);
+    expect(interCalls.some((c) => c.method === "GET" && c.url.includes("/v2/groups/GRP_NEW_INTER/info"))).toBe(true);
+    const interChats = await call("GET", "/api/v1/merchant/bot-chats?shopId=shop", OWNER);
+    expect((interChats.body.chats as Array<{ channel: string; fetchedName?: string }>).find((c) => c.channel === "qqbot:GRP_NEW_INTER")?.fetchedName).toBe("按钮新群");
+
+    // D9. GROUP_ADD_ROBOT & GROUP_DEL_ROBOT trigger group panel sync automatically
+    const beforeJoinPanel = calls.length;
+    await postWebhook({ op: 0, id: "GROUP_ADD_ROBOT:evt-join-panel", t: "GROUP_ADD_ROBOT", d: { group_openid: "GRP_JOIN_SYNC" } });
+    expect(calls.slice(beforeJoinPanel).some((c) => c.url.includes("/v2/panels?scope=group"))).toBe(true);
+
+    const beforeLeavePanel = calls.length;
+    await postWebhook({ op: 0, id: "GROUP_DEL_ROBOT:evt-leave-panel", t: "GROUP_DEL_ROBOT", d: { group_openid: "GRP_JOIN_SYNC" } });
+    expect(calls.slice(beforeLeavePanel).some((c) => c.url.includes("/v2/panels?scope=group"))).toBe(true);
+    const groupsAfterLeave = await readQqBotGroupsState(env.DB, "shop", botId);
+    expect(groupsAfterLeave.some((g) => g.groupOpenId === "GRP_JOIN_SYNC")).toBe(false);
+    const chatsAfterLeave = await call("GET", `/api/v1/merchant/bots/${botId}/chats`, OWNER);
+    expect((chatsAfterLeave.body.chats as Array<{ channel: string }>).some((c) => c.channel === "qqbot:GRP_JOIN_SYNC")).toBe(false);
+
+    // D10. Staff member permission updates, web/staff qqbot binding, and staff player identity CRUD schedule c2c panel sync via executionCtx
+    sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('u_staff2','user',?,?), ('u_player2','user',?,?)", [NOW, NOW, NOW, NOW]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-staff2','active',0,?), ('shop','p-pl2','active',0,?)", [NOW, NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff2','web-account','u_staff2',?), ('shop','p-staff2','qqbot','OPENID_STAFF2',?)", [NOW, NOW]);
+    const waitPromises: Promise<unknown>[] = [];
+    const callWithCtx = async (method: string, path: string, body?: unknown) => {
+      const waitUntil = (p: Promise<unknown>) => { waitPromises.push(p); };
+      const res = await app.fetch(
+        new Request(`https://prism.test${path}`, {
+          method,
+          headers: { authorization: `Bearer ${OWNER}`, "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        env,
+        { waitUntil, passThroughOnException: () => {} } as unknown as ExecutionContext,
+      );
+      await Promise.allSettled(waitPromises.splice(0));
+      return { status: res.status, body: ((await res.json()) as any)?.data };
+    };
+
+    const beforeMemberSync = calls.length;
+    expect((await callWithCtx("POST", "/api/v1/merchant/shop-members", { shopId: "shop", user: "u_staff2", role: "staff", permissions: ["players.read"] })).status).toBe(200);
+    expect(calls.slice(beforeMemberSync).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    const beforeStaffBind = calls.length;
+    const staffBindRes = await callWithCtx("POST", `/api/v1/shops/shop-code/staff/players/p-pl2/identities`, { provider: "qqbot", subject: "OPENID_PL2" });
+    expect(staffBindRes.status).toBe(201);
+    expect(calls.slice(beforeStaffBind).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    const beforeStaffDelId = calls.length;
+    expect((await callWithCtx("DELETE", `/api/v1/shops/shop-code/staff/players/p-pl2/identities/qqbot/OPENID_PL2`)).status).toBe(200);
+    expect(calls.slice(beforeStaffDelId).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    const codeForPlayer = await call("POST", "/api/v1/shops/shop-code/platform-binding", OWNER);
+    expect(codeForPlayer.status).toBe(200);
+    const beforeConfirmSync = calls.length;
+    const confirmRes = await callWithCtx("POST", "/api/v1/shops/shop-code/staff/platform-binding/confirm", {
+      code: codeForPlayer.body.code,
+      provider: "qqbot",
+      subject: "OPENID_OWNER_BOUND",
+    });
+    expect(confirmRes.status).toBe(200);
+    expect(calls.slice(beforeConfirmSync).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    expect((await callWithCtx("POST", `/api/v1/shops/shop-code/staff/players/p-pl2/identities`, { provider: "qqbot", subject: "OPENID_PL2_DEL" })).status).toBe(201);
+    const beforeDelPlayer = calls.length;
+    expect((await callWithCtx("DELETE", `/api/v1/shops/shop-code/staff/players/p-pl2`, {})).status).toBe(200);
+    expect(calls.slice(beforeDelPlayer).some((c) => c.url.includes("/v2/panels?scope=c2c"))).toBe(true);
+
+    // D11. bot_webhook_dedup cron purge & single-bot delete cleanup
+    const futureIso = new Date(Date.now() + 300_000).toISOString();
+    const pastIso = new Date(Date.now() - 10_000).toISOString();
+    sqlite.run("INSERT INTO bot_webhook_dedup(bot_id,event_key,expires_at) VALUES (?, 'expired-evt', ?), (?, 'live-evt', ?)", [botId, pastIso, botId, futureIso]);
+    await purgeExpiredPlatformState(env, new Date());
+    const remainingDedupKeys = sqlite
+      .query<{ event_key: string }, [string]>("SELECT event_key FROM bot_webhook_dedup WHERE bot_id=?")
+      .all(botId)
+      .map((r) => r.event_key);
+    expect(remainingDedupKeys).not.toContain("expired-evt");
+    expect(remainingDedupKeys).toContain("live-evt");
+
+    sqlite.run("INSERT OR REPLACE INTO shop_bot_state(shop_id,bot_id,key,value_json,updated_at) VALUES ('shop',?,'qq_status','{}',?)", [botId, NOW]);
+    expect((await call("DELETE", `/api/v1/merchant/bots/${botId}`, OWNER, {})).status).toBe(200);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM bot_webhook_dedup WHERE bot_id=?").get(botId)).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_bot_state WHERE bot_id=?").get(botId)).toEqual({ n: 0 });
+  });
+
+  it("enforces public-group staff privacy/ID masking, multi-word device/table commands, staff /下桌 <playerId>, /show off-button ACL, and cross-group botChannel propagation", async () => {
+    const { sqlite, app, env, call } = await fixture();
+    const appId = "66666666";
+    const clientSecret = "DG5g3B4j9X2KOErG";
+
+    // Enable shop privacy mode and create staff, privacy-enabled active player, and a regular non-staff player.
+    sqlite.run(
+      "INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','player.privacy',?,?)",
+      [JSON.stringify({ enabled: true }), NOW],
+    );
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-staff','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff','web-account','owner-user',?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-staff','qqbot','STAFF_QQ',?,?)", [JSON.stringify({ default: "店员QQ" }), NOW]);
+
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-secret','active',1,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-secret','qqbot','SECRET_QQ',?,?)", [JSON.stringify({ default: "隐私选手" }), NOW]);
+    sqlite.run(
+      "INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES ('shop','s-secret','p-secret',?,'active','unpaid',?)",
+      [NOW, JSON.stringify(["base"])],
+    );
+
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-guest','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-guest','qqbot','GUEST_QQ',?,?)", [JSON.stringify({ default: "路人甲" }), NOW]);
+    sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-guest','p-guest','currency','paid',5000)");
+    sqlite.run("INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-staff','p-staff','currency','paid',5000)");
+
+    // Multi-word table ("Desk A 1") + multi-word HA power machine ("Maimai DX 1").
+    sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted,aliases_json,capacity) VALUES ('tbl-mw','tbl-mw-pub','shop','Desk A 1','','[]',4)");
+    sqlite.run("INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at) VALUES ('shop','tbl-mw','table',?,'{}',?,?)", [JSON.stringify({ pricingConfigIds: ["base"] }), NOW, NOW]);
+
+    const powerCreate = await call("POST", "/api/v1/merchant/machines", OWNER, {
+      shopId: "shop",
+      name: "Maimai DX 1",
+      homeAssistant: { url: "https://ha.test", token: "ha-secret", entityId: "switch.maimai_dx_1" },
+    });
+    expect(powerCreate.status).toBe(201);
+    const powerDevId = powerCreate.body.machine.id as string;
+    sqlite.run(
+      "INSERT INTO device_state(shop_id,device_id,capability,key,value_json,authority,changed_at) VALUES ('shop',?,'power','live',?,'observed',?)",
+      [powerDevId, JSON.stringify({ state: "on", status: "idle" }), NOW],
+    );
+
+    const botRes = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name: "综合回归 Bot",
+      adapter: "qq_official",
+      config: parseBotConfigV2({
+        version: 2,
+        entryPricing: { mode: "none", targetId: null },
+        door: { passwordOnEntry: false, resourceId: null },
+        connection: { adapter: "qq_official", qqOfficial: { appId, sandbox: false } },
+        access: {
+          defaultRole: "player",
+          defaultCommandPreset: "all",
+          defaultCommandPermissions: { off: "staff" },
+          staffCommands: true,
+          defaultIgnorePrivacy: false,
+          chats: {
+            "qqbot:GRP_ADMIN": { role: "admin" },
+          },
+        },
+        commands: { defaultTemplates: {} },
+        broadcasts: {
+          idleReminderMinutes: 5,
+          profiles: [
+            {
+              id: "prof-power",
+              name: "电源通知",
+              enabled: true,
+              events: { "power.on.sent": { on: true, sources: ["bot"] } },
+              templates: {},
+            },
+          ],
+        },
+      }),
+      qqOfficialSecret: clientSecret,
+    });
+    expect(botRes.status).toBe(201);
+    const botId = botRes.body.bot.id as string;
+    const patchedSubs = await call("PATCH", `/api/v1/merchant/bots/${botId}`, OWNER, {
+      config: {
+        ...botRes.body.bot.config,
+        access: {
+          ...botRes.body.bot.config.access,
+          chats: {
+            "qqbot:GRP_PUBLIC": { role: "player", broadcastProfileIds: ["prof-power"] },
+            "qqbot:GRP_ADMIN": { role: "admin", broadcastProfileIds: ["prof-power"] },
+          },
+        },
+      },
+    });
+    expect(patchedSubs.status).toBe(200);
+    const webhookPath = `/integration/qq-bot/${botRes.body.bot.publicId}`;
+
+    const sent: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "reg-tok", expires_in: "7200" }), { status: 200 });
+      }
+      if (url.startsWith("https://ha.test/")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      if (url.includes("/v2/panels")) {
+        return new Response(JSON.stringify({ records: [], is_end: true }), { status: 200 });
+      }
+      sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify({ id: "msg-ok", timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const sendEvent = async (payload: Record<string, unknown>) => {
+      const raw = JSON.stringify(payload);
+      const ts = freshTs();
+      const sig = signTestWebhook(clientSecret, ts, raw);
+      const waits: Promise<unknown>[] = [];
+      const res = await app.fetch(
+        new Request(`https://prism.test${webhookPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bot-appid": appId,
+            "x-signature-timestamp": ts,
+            "x-signature-ed25519": sig,
+          },
+          body: raw,
+        }),
+        env,
+        { waitUntil: (p: Promise<unknown>) => { waits.push(p); }, passThroughOnException: () => {} } as unknown as ExecutionContext,
+      );
+      await Promise.allSettled(waits);
+      return res;
+    };
+
+    // 1. Staff /list in a public player group MUST mask private players, omit internal playerId, and omit merchant player buttons.
+    const beforePubList = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-pub-staff-list",
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "M_PUB_SL", group_openid: "GRP_PUBLIC", content: "/list", author: { id: "STAFF_QQ", member_openid: "STAFF_QQ" } },
+      })).status,
+    ).toBe(200);
+    const pubListMsg = sent.slice(beforePubList).find((m) => m.url.includes("/GRP_PUBLIC/"));
+    expect(pubListMsg?.body?.markdown?.content).toContain("匿名玩家");
+    expect(pubListMsg?.body?.markdown?.content).not.toContain("隐私选手");
+    expect(pubListMsg?.body?.markdown?.content).not.toContain("p-secret");
+    const pubButtons = (pubListMsg?.body?.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons ?? []);
+    expect(pubButtons.some((b: any) => b.action?.data?.includes("p-secret"))).toBe(false);
+
+    // 2. Staff /list in private C2C chat unmasks private players and includes internal playerId.
+    const beforeC2cList = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-c2c-staff-list",
+        t: "C2C_MESSAGE_CREATE",
+        d: { id: "M_C2C_SL", content: "/list", author: { id: "STAFF_QQ", user_openid: "STAFF_QQ" } },
+      })).status,
+    ).toBe(200);
+    const c2cListMsg = sent.slice(beforeC2cList).find((m) => m.url.includes("/v2/users/STAFF_QQ/") && m.body?.msg_type === 2);
+    expect(c2cListMsg?.body?.markdown?.content).toContain("p-secret");
+    expect(c2cListMsg?.body?.markdown?.content).not.toContain("匿名玩家");
+
+    // 3. /show Maimai DX 1 matches multi-word device name and omits "关 Maimai DX 1" button for non-staff player when off="staff".
+    const beforeShow = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-show-mw",
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "M_SHOW_MW", group_openid: "GRP_PUBLIC", content: "/show Maimai DX 1", author: { id: "GUEST_QQ", member_openid: "GUEST_QQ" } },
+      })).status,
+    ).toBe(200);
+    const showMsg = sent.slice(beforeShow).find((m) => m.url.includes("/GRP_PUBLIC/"));
+    expect(showMsg?.body?.markdown?.content).toContain("Maimai DX 1");
+    const showButtons = (showMsg?.body?.keyboard?.content?.rows ?? []).flatMap((r: any) => r.buttons ?? []);
+    expect(showButtons.some((b: any) => b.render_data?.label?.includes("关 "))).toBe(false);
+
+    // 4. Multi-word table /table.join Desk A 1 + staff /下桌 <playerId> + staff /下桌 <tableName>.
+    const beforeJoinMw = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-join-mw",
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "M_JOIN_MW", group_openid: "GRP_PUBLIC", content: "/table.join Desk A 1", author: { id: "GUEST_QQ", member_openid: "GUEST_QQ" } },
+      })).status,
+    ).toBe(200);
+    expect(sent.slice(beforeJoinMw)[0]?.body?.markdown?.content).toContain("Desk A 1");
+
+    const beforeTableCheck1 = sent.length;
+    await sendEvent({
+      op: 0,
+      id: "evt-tlist-1",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: { id: "M_TL_1", group_openid: "GRP_ADMIN", content: "/table.list", author: { id: "STAFF_QQ", member_openid: "STAFF_QQ" } },
+    });
+    expect(sent.slice(beforeTableCheck1)[0]?.body?.markdown?.content).toContain("路人甲");
+    expect(sent.slice(beforeTableCheck1)[0]?.body?.markdown?.content).toContain("1/4");
+
+    const beforeStaffLeaveTarget = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-leave-target",
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "M_LEAVE_T", group_openid: "GRP_ADMIN", content: "/下桌 p-guest", author: { id: "STAFF_QQ", member_openid: "STAFF_QQ" } },
+      })).status,
+    ).toBe(200);
+    expect(sent.slice(beforeStaffLeaveTarget)[0]?.body?.markdown?.content).toContain("Desk A 1");
+
+    const beforeTableCheck2 = sent.length;
+    await sendEvent({
+      op: 0,
+      id: "evt-tlist-2",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: { id: "M_TL_2", group_openid: "GRP_ADMIN", content: "/table.list", author: { id: "STAFF_QQ", member_openid: "STAFF_QQ" } },
+    });
+    expect(sent.slice(beforeTableCheck2)[0]?.body?.markdown?.content).not.toContain("路人甲");
+    expect(sent.slice(beforeTableCheck2)[0]?.body?.markdown?.content).toContain("0/4");
+
+    const beforeStaffJoinMw = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-staff-join-mw",
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "M_SJOIN_MW", group_openid: "GRP_ADMIN", content: "/table.join Desk A 1", author: { id: "STAFF_QQ", member_openid: "STAFF_QQ" } },
+      })).status,
+    ).toBe(200);
+    expect(sent.slice(beforeStaffJoinMw)[0]?.body?.markdown?.content).toContain("Desk A 1");
+
+    const beforeStaffLeaveSelf = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-staff-leave-mw",
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "M_SLEAVE_MW", group_openid: "GRP_ADMIN", content: "/下桌 Desk A 1", author: { id: "STAFF_QQ", member_openid: "STAFF_QQ" } },
+      })).status,
+    ).toBe(200);
+    expect(sent.slice(beforeStaffLeaveSelf)[0]?.body?.markdown?.content).toContain("Desk A 1");
+
+    const beforeTableCheck3 = sent.length;
+    await sendEvent({
+      op: 0,
+      id: "evt-tlist-3",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: { id: "M_TL_3", group_openid: "GRP_ADMIN", content: "/table.list", author: { id: "STAFF_QQ", member_openid: "STAFF_QQ" } },
+    });
+    expect(sent.slice(beforeTableCheck3)[0]?.body?.markdown?.content).not.toContain("店员QQ");
+    expect(sent.slice(beforeTableCheck3)[0]?.body?.markdown?.content).toContain("0/4");
+
+    // 5. /on Maimai DX 1 via bot skips echo to originating GRP_PUBLIC (`botChannel`) while announcing to GRP_ADMIN.
+    const beforePower = sent.length;
+    expect(
+      (await sendEvent({
+        op: 0,
+        id: "evt-power-mw",
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: { id: "M_PWR_MW", group_openid: "GRP_PUBLIC", content: "/on Maimai DX 1", author: { id: "SECRET_QQ", member_openid: "SECRET_QQ" } },
+      })).status,
+    ).toBe(200);
+    const powerSent = sent.slice(beforePower);
+    const pubPowerMsgs = powerSent.filter((m) => m.url.includes("/GRP_PUBLIC/"));
+    const adminPowerMsgs = powerSent.filter((m) => m.url.includes("/GRP_ADMIN/"));
+    expect(pubPowerMsgs).toHaveLength(1); // Only the command reply, NO duplicate announcement
+    expect(pubPowerMsgs[0]?.body?.markdown?.content).toContain("Maimai DX 1");
+    expect(adminPowerMsgs).toHaveLength(1); // Proactive announcement delivered to other subscribed group
+    expect(adminPowerMsgs[0]?.body?.markdown?.content).toContain("Maimai DX 1");
   });
 });

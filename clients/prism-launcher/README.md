@@ -54,6 +54,8 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 - **路径隔离与进程树控制**：所有文件操作与 PowerShell `cwd` 均做规范化及符号链接逃逸校验，本地 `allowed_roots` 优先级高于远端下发配置；PowerShell 通过 `-EncodedCommand` 与受限管道在独立 Windows Job Object 中运行，单流输出上限 64 KiB，超时自动清理整棵子进程树。
 - **非阻塞命令执行**：按键、截屏、切游戏、文件操作与 PowerShell 均在后台阻塞线程池执行，不会阻塞 WebSocket 60 秒心跳；入站帧上限提升至 1 MiB 以安全承载 512 KiB 文件上传。
 - **令牌失效保护**：收到 `401/403` 停止重连并保持进程存活，避免关闭 Job Object 误杀正在运行的游戏。
+- **持久化日志与远程取回（0.3.9）**：日志写入 `%LOCALAPPDATA%\PRiSM Launcher\launcher.log`，逐行落盘，单文件满 512 KiB 轮转为 `launcher.log.1` / `.2`，重启与崩溃后保留。每次启动写一行 `===== PRiSM Launcher vX.Y.Z 启动 (pid N) =====` 分隔各次运行；任何线程 panic 都会先记一行 `PANIC 线程 … 于 文件:行:列: 消息` 再继续展开（GUI 子系统进程没有 stderr，此前崩溃不留痕迹）。主机命令 `{"action":"log.read"}`（`host.log.read`，设备管理权限与操作审计，日志正文不进审计）返回 `{path, content, size, truncated}`：`content` 是跨轮转文件拼接后最新的至多 512 KiB 文本（旧行在前，截断时丢弃开头不完整的一行），`size` 为全部日志字节数。机台操作页「任务中心」的「下载日志」按钮调用它并保存为 `.log` 文件，节点重新上线后即可取回上次运行（含崩溃前）的日志。
+- **解包器故障隔离（0.3.9）**：release 构建保留栈展开（不再 `panic = "abort"`），解包线程用 `catch_unwind` 兜底：第三方容器解析库在损坏或罕见布局的文件上 panic 时，任务以「解包器内部错误」失败并上报 `event.archive`，Launcher 进程、节点连接与游戏守护不受影响。
 
 ## 编译与测试
 
@@ -64,7 +66,7 @@ cargo test
 cargo build --release
 ```
 
-产物位于 `target/release/prism-launcher.exe`。完整节点通信协议见 [`docs/nodes-protocol.md`](../../docs/nodes-protocol.md)。
+产物位于 `target/release/prism-launcher.exe`。`.opt` 的 exFAT 解析库 `exfat-fs` 以源码形式放在 `vendor/exfat-fs`（MIT，基于 jujuforce 分支 `dc50d05`），并带一处本地修复：目录项恰好填满最后一个簇、没有目录结束标记时，按簇链结尾结束目录，不再越界 panic（`SDDT_A032` / `SDDT_A033` 即此布局）。设置 `PRISM_FSDECRYPT_FIXTURES=<目录>` 后 `cargo test` 会实际解包该目录下的 `.opt` / `.app` 作回归。完整节点通信协议见 [`docs/nodes-protocol.md`](../../docs/nodes-protocol.md)。
 
 ## 无感自动更新与手动/离线更新
 
@@ -86,6 +88,7 @@ cargo build --release
 
 - **共用抗断流与断点续传引擎**：Launcher 更新器与远程下载（HTTPS 直链与 QQ 闪传）共用底层 `http_download` 抗断流下载引擎。连接失败、请求超时、可重试状态码（`408` / `429` / `5xx`）、读取中断以及未达到声明长度的提前 EOF 均会自动按 `1s` / `2s` / `4s` 指数退避重试，其余 `4xx` 快速失败；连续无净进展（`< 64 KiB`）最多重试 3 次，单次尝试净推进达到 `64 KiB` 则重置连续失败计数（更新清单总尝试上限 `4` 次、更新 EXE 总尝试上限 `8` 次，更新采用 `15s` 连接超时 + `30s` 单块超时，单文件上限 `64 MiB`）。具备强 `ETag` 或端到端校验和时自动发送 `Range` / `If-Range` 断点续传，严格校验 `206 Content-Range` 偏移/总长/`ETag`（拒绝错位拼接并安全重置），正确处理 `416` 完成或回退重下，回退 `200 OK` 时清空临时缓冲并刷新 `ETag`。
 - **完整校验与 `--self-check` 防砖**：清单包含 `version`（稳定 SemVer）、`url`、`sha256`（64 位十六进制）、`target`（必须匹配运行架构，当前为 `x86_64-pc-windows-msvc`）以及可选 Ed25519 `signature`（对 `prism-launcher-update-v1\n<version>\n<target>\n<sha256>` 签名，128 位十六进制或 Base64）。当构建嵌入 `PRISM_LAUNCHER_UPDATE_PUBKEY` 或 `launcher.json` 配有 `update_public_key` 时，自动更新强制要求签名通过。校验 SHA-256 与 PE 机器头后，更新器先写入 `.exe.tmp` 并无窗口试跑 `--self-check`（`5s` 超时），确认退出码为 0 且输出有效 JSON（`app === "prism-launcher"`、`version`、`target` 一致）后才允许替换主程序。
+- **Kiosk / 应用白名单下的自检（0.3.10）**：自检默认在临时文件 `prism-launcher.exe.tmp`（离线兜底为 `.exe.new`）上运行。AppLocker、软件限制策略或 WDAC 只放行 Launcher 自身路径时，Windows 会以 `os error 1260`（或 `4551`）拒绝启动临时文件；此时 Launcher 改为先把新版换到 `prism-launcher.exe`、旧版留在 `.exe.old`，在正式路径执行 `--self-check` 并完成版本、架构与签名核对，任何一步不通过都把旧版换回、新版退回临时路径后按失败处理。策略若按文件哈希或发布者放行，新版在正式路径同样会被拦截：更新回滚并报「需先将新版加入白名单」，旧版继续运行。0.3.9 及更早版本没有这条回退，在此类机台上无法自更新，需手动覆盖一次 `prism-launcher.exe`。
 - **在线热替换**：验证通过后将运行中的 EXE 重命名为 `.exe.old`（若同一进程周期内已有 `.exe.old` 被占用则自动使用带序号的临时备份），再将临时文件改名为原路径；替换失败自动回滚。当前进程继续运行，下次开机或重启才加载新版，不主动结束游戏、不修改令牌/配置。目录必须允许当前账号写入；备份会在下次启动清理。
 
 ### 后台手动更新与 `.exe.new` 离线兜底

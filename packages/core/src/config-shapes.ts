@@ -49,9 +49,34 @@ export const capabilityShapes = {
   door: { lockId: show },
   table: { pricingConfigIds: show, startWhen: show },
   bot: {
+    adapter: show,
     replyTemplates: show,
     replyButtons: show,
-    replyGroups: { log: "show", each: wording },
+    replyGroups: { log: "show", each: { ...wording, role: show } },
+    chatRules: {
+      log: "show",
+      each: {
+        channel: show,
+        role: show,
+        commandMode: show,
+        disabledCommands: show,
+        ignorePrivacyMode: show,
+        replyTemplates: show,
+        replyButtons: show,
+        announcements: {
+          log: "show",
+          fields: {
+            events: show,
+            templates: show,
+            buttons: show,
+            schedules: {
+              log: "show",
+              each: { id: show, enabled: show, time: show, additionalTimes: show, text: show, date: show, weekdays: show },
+            },
+          },
+        },
+      },
+    },
     tokenId: show,
     playerCommands: show,
     readOnlyNotice: show,
@@ -107,9 +132,76 @@ export const nodeShape = {
   ble: { log: "show", fields: { enabled: show, beaconId: show, txPower: show } },
 } as const;
 
+/** The settings of a standalone shop bot (`shop_bots.config_json`). */
+export const shopBotShape = {
+  version: show,
+  entryPricing: { log: "show", fields: { mode: show, targetId: show } },
+  door: { log: "show", fields: { passwordOnEntry: show, resourceId: show } },
+  connection: {
+    log: "show",
+    fields: {
+      adapter: show,
+      qqOfficial: {
+        log: "show",
+        fields: {
+          appId: show,
+          sandbox: show,
+          richMessages: show,
+          welcomeEnabled: show,
+          nameDisplayMode: show,
+          quickActions: show,
+          broadcastQuickActions: show,
+        },
+      },
+    },
+  },
+  access: {
+    log: "show",
+    fields: {
+      defaultRole: show,
+      defaultCommandPreset: show,
+      defaultCommandPermissions: show,
+      staffCommands: show,
+      defaultIgnorePrivacy: show,
+      chats: show,
+    },
+  },
+  commands: {
+    log: "show",
+    fields: {
+      readOnlyNotice: show,
+      aliases: show,
+      defaultTemplates: show,
+      defaultButtons: show,
+      chatOverrides: show,
+    },
+  },
+  broadcasts: {
+    log: "show",
+    fields: {
+      idleReminderMinutes: show,
+      profiles: {
+        log: "show",
+        each: {
+          id: show,
+          name: show,
+          enabled: show,
+          events: show,
+          templates: show,
+          buttons: show,
+          schedules: {
+            log: "show",
+            each: { id: show, enabled: show, time: show, additionalTimes: show, text: show, date: show, weekdays: show },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
 /** The value of each setting a shop keeps under a key. */
 export const settingRules = {
-  "store.profile": { log: "show", fields: { name: show, timeZone: show } },
+  "store.profile": { log: "show", fields: { name: show, timeZone: show, manualTimeZone: show } },
   "venue.operations": { log: "show", fields: { coinCooldownMs: show, timeZone: show } },
   "devices.homeassistant_connection": { log: "show", fields: { url: show, token: mask } },
   "devices.ttlock_connection": {
@@ -145,6 +237,7 @@ export const settingRules = {
   "store.proof_verification": show,
   "store.recharge_channels": { log: "show", each: { label: show, url: show } },
   "store.payment_qr_links": show,
+  "bot.chats": { log: "show", fields: { chats: { log: "show", each: { channel: show, name: show } } } },
 } as const;
 
 /** A Home Assistant connection, kept as a setting of its own for each. */
@@ -167,6 +260,7 @@ const declared: Partial<Record<ConfigEntity, (key: RowKey) => LooseRule | undefi
     return fields && { log: "show", fields };
   },
   node: () => ({ log: "show", fields: nodeShape }),
+  shop_bot: () => ({ log: "show", fields: shopBotShape }),
   shop_setting: (key) => (settingRules as Readonly<Record<string, LooseRule>>)[key?.key ?? ""],
   ha_connection: () => haConnectionRule,
   location_settings: () => locationRule,

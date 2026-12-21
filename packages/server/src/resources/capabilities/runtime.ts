@@ -42,6 +42,8 @@ export type DeviceRuntime = {
   hub?: HubCalls;
   subscribers?: readonly EventSubscriber<EventContext>[];
   via?: DeviceEventVia;
+  botChannel?: string | null;
+  botChannelName?: string | null;
   defer?: (work: Promise<unknown>) => void;
 };
 
@@ -260,6 +262,7 @@ type HostRpcMethod =
   | "host.tasks.remove"
   | "host.tasks.retry"
   | "host.maintenance.set"
+  | "host.log.read"
   | "host.update.check"
   | "host.update.apply"
   | "host.screenshot"
@@ -451,6 +454,7 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "host.tasks.remove": hostRunner(runtime, "host.tasks.remove", p => typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : null),
     "host.tasks.retry": hostRunner(runtime, "host.tasks.retry", p => typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : null, () => 90_000),
     "host.maintenance.set": hostRunner(runtime, "host.maintenance.set", p => typeof p.enabled === "boolean" ? { enabled: p.enabled } : null),
+    "host.log.read": hostRunner(runtime, "host.log.read", () => ({}), () => FILE_TRANSFER_TTL_MS),
     "host.update.check": hostRunner(runtime, "host.update.check", () => ({}), () => 90_000),
     "host.update.apply": hostRunner(
       runtime,
@@ -669,6 +673,8 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
         shopId: runtime.shopId,
         ...(runtime.now ? { now: runtime.now } : {}),
         ...(runtime.hub ? { hub: runtime.hub } : {}),
+        ...(runtime.botChannel !== undefined ? { botChannel: runtime.botChannel } : {}),
+        ...(runtime.botChannelName !== undefined ? { botChannelName: runtime.botChannelName } : {}),
       },
       ...(runtime.defer ? { defer: runtime.defer } : {}),
     }),

@@ -3,6 +3,7 @@
  * Routes callback button interactions, lifecycle events (`lifecycle.ts`), and chat commands (`commands.ts`)
  * directly inside the Worker without invoking `ShopHub` Durable Object.
  */
+import { resolveBotV2ChatPolicy } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import { logger } from "../../log.js";
 import { readTenantShop } from "../../middleware/tenant.js";
@@ -76,7 +77,7 @@ async function handleInteractionEvent(options: {
     (typeof innerData.button_data === "string" ? innerData.button_data : "") ||
     (typeof data.button_data === "string" ? data.button_data : "");
   const commandText = rawButtonData.startsWith("cmd:") ? rawButtonData.slice(4).trim() : rawButtonData.trim();
-  const parsed = commandText ? parseQqCommandText(commandText, undefined, loaded.bot.config.commandAliases) : null;
+  const parsed = commandText ? parseQqCommandText(commandText, undefined, loaded.bot.config.commands.aliases) : null;
   if (!parsed) {
     await ackPromise;
     return;
@@ -96,6 +97,14 @@ async function handleInteractionEvent(options: {
   if (!userOpenId || (!isPrivate && !groupOpenId)) {
     await ackPromise;
     return;
+  }
+
+  if (!isPrivate && groupOpenId) {
+    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch((error) =>
+      log.warn("failed to record observed QQ group on interaction", { event: "qq_bot_observed_group_failed", groupOpenId, error }),
+    );
+    if (waitUntil) waitUntil(recordGroup);
+    else await recordGroup;
   }
 
   await Promise.all([
@@ -127,15 +136,18 @@ async function handleMessageCommandEvent(options: {
   const groupOpenId = !isPrivate && typeof data.group_openid === "string" ? data.group_openid : "";
   if (!userOpenId || (!isPrivate && !groupOpenId)) return;
 
-  const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commandAliases);
+  const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commands.aliases);
   if (!parsed) {
     if (isPrivate && content.trim()) {
+      const c2cPolicy = resolveBotV2ChatPolicy(loaded.bot.config, `${QQ_BOT_PROVIDER}:private:${userOpenId}`, QQ_BOT_PROVIDER);
+      if (!c2cPolicy.allowed) return;
       const shopRow = await readTenantShop(env.DB, loaded.shopId).catch(() => null);
       const reply = buildQqC2cAutoReply({
         shopName: shopRow?.name || loaded.bot.name || "PRiSM",
         shopCode: shopRow?.public_id,
         appOrigin: env.APP_ORIGIN,
-        commandAliases: loaded.bot.config.commandAliases,
+        commandAccess: c2cPolicy.commandAccess,
+        commandAliases: loaded.bot.config.commands.aliases,
       });
       if (loaded.qqOfficial.richMessages !== false) {
         let seq = 1;
@@ -143,24 +155,30 @@ async function handleMessageCommandEvent(options: {
           .sendRichPrivateMessage(userOpenId, {
             text: reply.text,
             markdown: reply.markdown,
-            keyboard: reply.keyboard,
+            ...(reply.keyboard ? { keyboard: reply.keyboard } : {}),
             ...(msgId ? { msgId, nextSeq: () => seq++ } : {}),
           })
-          .catch(() => {});
+          .catch((error) =>
+            log.warn("failed to send QQ Bot C2C rich auto-reply", { event: "qq_bot_c2c_autoreply_failed", userOpenId, error }),
+          );
       } else {
         await client
           .sendPrivateMessage(userOpenId, {
             content: reply.text,
             ...(msgId ? { msgId, msgSeq: 1 } : {}),
           })
-          .catch(() => {});
+          .catch((error) =>
+            log.warn("failed to send QQ Bot C2C plain auto-reply", { event: "qq_bot_c2c_autoreply_failed", userOpenId, error }),
+          );
       }
     }
     return;
   }
 
   if (!isPrivate && groupOpenId) {
-    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch(() => {});
+    const recordGroup = recordObservedGroupIfMissing(env, loaded, client, groupOpenId).catch((error) =>
+      log.warn("failed to record observed QQ group on message", { event: "qq_bot_observed_group_failed", groupOpenId, error }),
+    );
     if (waitUntil) defer(recordGroup);
     else await recordGroup;
   }
@@ -210,7 +228,7 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
     return handleInteractionEvent({ env, loaded, client, payload, data, waitUntil: options.waitUntil });
   }
   if (QQ_GROUP_LIFECYCLE_EVENTS.has(eventType)) {
-    return handleQqGroupLifecycle({ env, loaded, client, eventType, eventId: payload.id, data });
+    return handleQqGroupLifecycle({ env, loaded, client, eventType, eventId: payload.id, data, waitUntil: options.waitUntil });
   }
   if (QQ_C2C_LIFECYCLE_EVENTS.has(eventType)) {
     return handleQqC2cLifecycle({ env, loaded, client, eventType, eventId: payload.id, data });

@@ -203,6 +203,7 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("tasks.list") }),
   z.object({ action: z.literal("tasks.retry"), taskId: z.string().min(1).max(128) }),
   z.object({ action: z.literal("maintenance.set"), enabled: z.boolean() }),
+  z.object({ action: z.literal("log.read") }),
   z.object({ action: z.literal("update.check") }),
   z.object({
     action: z.literal("update.apply"),

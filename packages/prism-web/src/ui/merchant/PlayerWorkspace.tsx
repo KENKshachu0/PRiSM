@@ -15,6 +15,7 @@ import { ledgerWhy, type LedgerWhy } from "./ledger-reason";
 import {
   ActionForm,
   button,
+  buttonDanger,
   buttonQuiet,
   date,
   Field,
@@ -522,6 +523,22 @@ export function PlayerWorkspace({
     onSite.reload();
     onMutated?.();
   };
+  const handlePlayerDeleted = (deletedId: string, deletedName: string) => {
+    setSelectedId((prev) => (prev === deletedId ? undefined : prev));
+    setPicked((prev) => {
+      if (!prev.has(deletedId)) return prev;
+      const next = new Set(prev);
+      next.delete(deletedId);
+      return next;
+    });
+    if (params.get("player") === deletedId) {
+      const next = new URLSearchParams(params);
+      next.delete("player");
+      setParams(next, { replace: true });
+    }
+    setNotice(t("已删除玩家档案「{name}」", { name: deletedName }));
+    refresh();
+  };
 
   const togglePick = (id: string) => {
     const next = new Set(picked);
@@ -920,6 +937,7 @@ export function PlayerWorkspace({
               expectLive={!onSite.error && Boolean(selected.activeSessionId || selected.hasUnpaidSession)}
               panelRef={panel}
               onChanged={refresh}
+              onDeleted={() => handlePlayerDeleted(selected.id, selected.displayName)}
             />
           ) : (
             <div className="grid min-h-[14rem] place-items-center p-8 text-center text-sm text-ink/50 xl:h-full">
@@ -1052,12 +1070,14 @@ function PlayerPanel({
   expectLive,
   panelRef,
   onChanged,
+  onDeleted,
 }: {
   player: Row;
   livePlayer: LivePlayer | null;
   expectLive: boolean;
   panelRef: React.RefObject<HTMLElement | null>;
   onChanged: () => void;
+  onDeleted: () => void;
 }) {
   const { t } = useI18n();
   const { can, shopCode, cashierEnabled, timeZone, privacyModeEnabled } = useMerchant();
@@ -1093,6 +1113,8 @@ function PlayerPanel({
   const [removingIdentity, setRemovingIdentity] = useState<
     { provider: string; subject: string; label: string } | null
   >(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [clearAssetsOnDelete, setClearAssetsOnDelete] = useState(false);
   const [error, setError] = useState("");
   async function updatePlayerOption(patch: { excludeFromReports?: boolean; privacyMode?: boolean }) {
     setOptionSaving(true);
@@ -1133,6 +1155,7 @@ function PlayerPanel({
     (identity) => identity.provider !== "web-account",
   );
   const holdings = assets.data?.holdings ?? [];
+  const nonZeroHoldings = holdings.filter((holding) => holding.quantity !== 0);
   const ledgerEntries = assets.data?.ledgerEntries ?? [];
   const safeLedgerOffset =
     ledgerEntries.length === 0
@@ -2095,6 +2118,101 @@ function PlayerPanel({
                     </Field>
                   </ActionForm>
                 </div>
+                <div className="bill-entry !mb-0 grid gap-3 border-coral/25 p-4">
+                  <div className="grid gap-1">
+                    <h4 className="text-sm font-medium text-coral">{t("删除档案")}</h4>
+                    <p className="text-xs leading-relaxed text-ink/60">
+                      {t("仅可删除无入场、结账、兑换与设备操作记录的档案；删除后会解除该档案在本店绑定的全部身份，且不可恢复。")}
+                    </p>
+                    {billing && (
+                      <p className="text-xs text-coral">
+                        {t("正在计费或有未结账单时无法删除档案。")}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap justify-end">
+                    <button
+                      type="button"
+                      className={buttonDanger}
+                      disabled={billing}
+                      onClick={() => {
+                        setClearAssetsOnDelete(false);
+                        setConfirmDelete(true);
+                      }}
+                    >
+                      {t("删除档案")}
+                    </button>
+                  </div>
+                </div>
+                {confirmDelete && (
+                  <Modal title="删除玩家档案" close={() => setConfirmDelete(false)}>
+                    <ActionForm
+                      label="确认删除"
+                      submitDisabled={
+                        billing ||
+                        (nonZeroHoldings.length > 0 && (!canAdjustBalance || !clearAssetsOnDelete))
+                      }
+                      done={() => {
+                        setConfirmDelete(false);
+                        onDeleted();
+                      }}
+                      submit={() =>
+                        request(
+                          base,
+                          "DELETE",
+                          nonZeroHoldings.length > 0 ? { clearAssets: true } : {},
+                        )
+                      }
+                    >
+                      <p className="text-sm leading-relaxed text-ink">
+                        {t("确认删除玩家档案「{name}」({id})？删除后不可恢复。", {
+                          name: player.displayName,
+                          id: player.id,
+                        })}
+                      </p>
+                      {identities.length > 0 && (
+                        <div className="grid gap-1.5 rounded-xl border border-ink/10 bg-panel p-3 text-xs text-ink/75">
+                          <p className="font-medium text-ink/85">{t("将同时解除以下在本店绑定的身份：")}</p>
+                          <ul className="grid gap-1">
+                            {identities.map((identity) => (
+                              <li key={`${identity.provider}:${identity.subject}`} className="break-all">
+                                {formatIdentityText(identity, t)}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {nonZeroHoldings.length > 0 && (
+                        <div className="grid gap-2.5 rounded-xl border border-coral/25 bg-coral/[0.06] p-3 text-xs">
+                          <p className="font-medium text-coral">{t("该档案仍持有余额或资产：")}</p>
+                          <ul className="grid gap-1 text-ink/80">
+                            {nonZeroHoldings.map((holding) => (
+                              <li key={holding.id} className="flex items-center justify-between gap-2 tabular-nums">
+                                <span>{holding.assetName || holding.assetCode || t("资产")}</span>
+                                <strong>{formatHoldingQuantity(holding)}</strong>
+                              </li>
+                            ))}
+                          </ul>
+                          {canAdjustBalance ? (
+                            <label className="flex cursor-pointer items-center gap-2 pt-1 text-ink">
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 rounded border-ink/30"
+                                checked={clearAssetsOnDelete}
+                                onChange={(e) => setClearAssetsOnDelete(e.target.checked)}
+                              />
+                              <span>{t("确认同时清空以上余额与资产（不可恢复）")}</span>
+                            </label>
+                          ) : (
+                            <p role="alert" className="text-coral">
+                              {t("该档案仍有余额或资产，需要余额调整权限才能一并清空并删除。")}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </ActionForm>
+                  </Modal>
+                )}
               </div>
             )}
           </div>

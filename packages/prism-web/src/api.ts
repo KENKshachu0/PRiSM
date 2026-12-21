@@ -107,6 +107,7 @@ export type Shop = {
   publicId: string;
   name: string;
   timeZone?: string;
+  timeZoneOverride?: string | null;
   heroUrl?: string | null;
   latitude: number;
   longitude: number;
@@ -259,18 +260,6 @@ export type Resource = {
   relayOnline?: boolean | null;
   /** The connected IO still encrypts payloads, which embedded mode cannot read. */
   relayE2ee?: boolean | null;
-  /** A shop bot's settings; null for a resource that is not a bot. Its token is only shown when issued. */
-  bot?: BotSettings | null;
-  /** Whether the bot has an active credential, as a device has a relay token. */
-  hasBotToken?: boolean;
-  /** First authenticated use of the current bot credential, not its live connection status. */
-  botLastUsedAt?: string | null;
-  /** A current authenticated Bot WebSocket; null when the hub cannot be queried. */
-  botOnline?: boolean | null;
-  /** Whether a QQ Official Bot Webhook secret is stored for this bot resource. */
-  hasQqOfficialSecret?: boolean;
-  /** The HTTPS Webhook callback URL to paste into QQ Open Platform when `bot.qqOfficial` is set. */
-  qqOfficialWebhookUrl?: string | null;
   /** The group whose default plan this resource bills; "default" for the shop's default group. */
   resourceGroupId?: string;
   /** A plan of its own that replaces the group's; null to follow the group. */
@@ -561,6 +550,7 @@ export type HostCommandInput =
   | { action: "tasks.list" }
   | { action: "tasks.retry"; taskId: string }
   | { action: "maintenance.set"; enabled: boolean }
+  | { action: "log.read" }
   | { action: "update.check" }
   | { action: "update.apply"; path?: string; url?: string; sha256?: string; signature?: string; force?: boolean }
   | { action: "screenshot"; monitor?: number }
@@ -606,6 +596,24 @@ export type HostCommandInput =
   | { action: "archive.status"; taskId?: string }
   | { action: "archive.cancel"; taskId?: string };
 
+export type MerchantBot = {
+  id: string;
+  publicId: string;
+  shopId: string;
+  name: string;
+  enabled: boolean;
+  adapter: import("@prism/core").BotAdapterId;
+  config: import("@prism/core").BotConfigV2;
+  hasBotToken: boolean;
+  botLastUsedAt: string | null;
+  botOnline: boolean | null;
+  hasQqOfficialSecret: boolean;
+  qqOfficialWebhookUrl: string;
+  qqOfficialLastWebhookAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 /** What a shop bot offers players and staff; everything else it is told comes from the platform. */
 export type QqOfficialBotSettings = {
   appId: string;
@@ -624,10 +632,60 @@ export type QqOfficialBotSettings = {
   }>;
 };
 
+export type ShopBotChatConfig = {
+  channel: string;
+  name?: string;
+};
+
+export type ShopBotChat = {
+  channel: string;
+  provider: string;
+  kind: "group" | "private";
+  targetId: string;
+  fetchedName?: string;
+  remark?: string;
+  displayName: string;
+  botIds: string[];
+  lastSeenAt?: string;
+  rejectProactive: boolean;
+  manual: boolean;
+  isStaff?: boolean;
+  playerId?: string;
+};
+
+export type ShopBotPrivateCandidate = {
+  channel: string;
+  provider: string;
+  targetId: string;
+  displayName: string;
+  playerId: string;
+  isStaff: boolean;
+};
+
+export type ShopBotChatDirectory = {
+  settings: { chats: ShopBotChatConfig[] };
+  chats: ShopBotChat[];
+  bots: Array<{
+    id: string;
+    publicId: string;
+    name: string;
+    adapter: import("@prism/core").BotAdapterId;
+    enabled: boolean;
+  }>;
+  privateCandidates?: ShopBotPrivateCandidate[];
+};
+
+export type BotChatRole = import("@prism/core").BotChatRole;
+export type BotChatCommandMode = import("@prism/core").BotChatCommandMode;
+export type BotChatAnnouncementConfig = import("@prism/core").BotChatAnnouncementConfig;
+export type BotChatRule = import("@prism/core").BotChatRule;
+
 export type BotSettings = {
+  adapter?: import("@prism/core").BotAdapterId;
   replyTemplates?: Record<string, string>;
   replyButtons?: Record<string, import("@prism/core").BotSceneButtonConfig>;
   replyGroups?: import("@prism/core").BotReplyGroup[];
+  chatRules?: import("@prism/core").BotChatRule[];
   commandAliases?: import("@prism/core").BotCommandAliasMap;
   playerCommands: "all" | "readonly";
   readOnlyNotice: string;
@@ -964,6 +1022,7 @@ export const Api = {
       heroData?: string | null;
       latitude?: number;
       longitude?: number;
+      timeZoneOverride?: string | null;
       radiusMeters?: number;
     },
   ) =>
@@ -1062,6 +1121,83 @@ export const Api = {
     ),
   beacons: (shopId: string) =>
     api<{ beacons: ShopBeacon[] }>(`/api/v1/merchant/beacons?shopId=${encodeURIComponent(shopId)}`),
+  bots: (shopId: string) =>
+    api<{ bots: MerchantBot[] }>(`/api/v1/merchant/bots?shopId=${encodeURIComponent(shopId)}`),
+  createBot: (input: {
+    shopId: string;
+    name: string;
+    enabled?: boolean;
+    adapter?: import("@prism/core").BotAdapterId;
+    config?: import("@prism/core").BotConfigV2;
+    issueToken?: boolean;
+    qqOfficialSecret?: string;
+  }) =>
+    api<{ bot: MerchantBot; botToken?: string }>("/api/v1/merchant/bots", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateBot: (
+    botId: string,
+    input: {
+      name?: string;
+      enabled?: boolean;
+      adapter?: import("@prism/core").BotAdapterId;
+      config?: import("@prism/core").BotConfigV2;
+      rotateToken?: boolean;
+      qqOfficialSecret?: string;
+      clearQqOfficialSecret?: boolean;
+    },
+  ) =>
+    api<{ bot: MerchantBot; botToken?: string }>(
+      `/api/v1/merchant/bots/${encodeURIComponent(botId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+  deleteBot: (botId: string) =>
+    api<{ ok: true }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}`, {
+      method: "DELETE",
+    }),
+  syncBotQqCommands: (botId: string) =>
+    api<{
+      panels: Array<{
+        scope: "c2c" | "group";
+        targetType: "all" | "specific";
+        tier: string;
+        panelId: string;
+        action: "created" | "updated" | "deleted";
+        targetCount?: number;
+      }>;
+    }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/qq-bot/sync-commands`, {
+      method: "POST",
+    }),
+  testBotQqConnection: (botId: string) =>
+    api<{
+      ok: true;
+      appId: string;
+      sandbox: boolean;
+      latencyMs: number;
+    }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/qq-bot/test`, {
+      method: "POST",
+    }),
+  exportBot: (botId: string, includeChats = false) =>
+    api<import("@prism/core").BotConfigTransferV2>(
+      `/api/v1/merchant/bots/${encodeURIComponent(botId)}/export${includeChats ? "?includeChats=1" : ""}`,
+    ),
+  importBot: (botId: string, rawJson: string) =>
+    api<{
+      bot: MerchantBot;
+      summary: { profiles: number; aliases: number; templates: number; chats: number };
+      warnings: Array<{ code: string; message: string }>;
+    }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/import`, {
+      method: "POST",
+      body: rawJson,
+    }),
+  botChatsForBot: (botId: string) =>
+    api<ShopBotChatDirectory>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/chats`),
+  saveBotChatsForBot: (shopId: string, botId: string, chats: ShopBotChatConfig[]) =>
+    api<ShopBotChatDirectory>(
+      `/api/v1/merchant/bot-chats?shopId=${encodeURIComponent(shopId)}&botId=${encodeURIComponent(botId)}`,
+      { method: "PUT", body: JSON.stringify({ shopId, botId, chats }) },
+    ),
   hostStatus: (machineId: string) =>
     api<HostStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host`),
   hostConfigUpdate: (

@@ -16,6 +16,7 @@
  */
 import { z } from "zod";
 import {
+  MAX_BOT_CHAT_RULES,
   botReplyTemplateError,
   botReplyTemplates,
   botSceneButtonConfigError,
@@ -23,6 +24,8 @@ import {
   isBotCommandId,
   isBotQuickActionId,
   isShopAnnouncementSource,
+  normalizeBotChatRuleChannel,
+  type BotCommandId,
   type BotQuickActionId,
   type BotSceneButtonConfig,
 } from "@prism/core";
@@ -129,6 +132,7 @@ export type ActionName =
   | "host.tasks.remove"
   | "host.tasks.retry"
   | "host.maintenance.set"
+  | "host.log.read"
   | "host.update.check"
   | "host.update.apply"
   | "host.screenshot"
@@ -174,6 +178,8 @@ export type ActionSpec = {
   awaits?: { signal: string; timeoutMs: number };
   /** Do not persist the action's result payload (e.g. a temporary door code). */
   sensitiveResult?: boolean;
+  /** Non-sensitive request payload keys copied onto the result event so listeners hearing the result alone (announcements, logs) have them. */
+  carryToResult?: readonly string[];
 };
 
 export type SignalSpec = {
@@ -405,9 +411,9 @@ export const climate: CapabilitySpec<HaEntityConfig> = {
   actions: {
     "climate.on": climateAction,
     "climate.off": climateAction,
-    "climate.set_mode": climateAction,
-    "climate.set_temperature": climateAction,
-    "climate.set_fan_mode": climateAction,
+    "climate.set_mode": { ...climateAction, carryToResult: ["mode"] },
+    "climate.set_temperature": { ...climateAction, carryToResult: ["temperature"] },
+    "climate.set_fan_mode": { ...climateAction, carryToResult: ["fanMode"] },
   },
   signals: {},
   state: { climate: { authority: "external" } },
@@ -502,7 +508,7 @@ export const keys: CapabilitySpec<KeysConfig> = {
   actions: {
     // Staff pressing any named button on the cabinet (keyboard or GPIO): not a
     // coin, so no cooldown or limit, no coin event and no play.
-    "key.press": { countsAsPlay: false, staffOnly: true },
+    "key.press": { countsAsPlay: false, staffOnly: true, carryToResult: ["keyName", "label", "keyId", "key"] },
   },
   signals: {},
   state: {},
@@ -522,7 +528,7 @@ export const coin: CapabilitySpec<CoinConfig> = {
   config: coinConfig,
   secrets: [],
   actions: {
-    coin: { countsAsPlay: true, requiresBilling: true },
+    coin: { countsAsPlay: true, requiresBilling: true, carryToResult: ["count", "coins"] },
   },
   signals: {
     "cabinet.coin": { activity: true, store: true },
@@ -556,6 +562,7 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.tasks.remove": { countsAsPlay: false, staffOnly: true },
     "host.tasks.retry": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.maintenance.set": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.log.read": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.update.check": { countsAsPlay: false, staffOnly: true },
     "host.update.apply": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.screenshot": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
@@ -629,8 +636,8 @@ export const door: CapabilitySpec<DoorConfig> = {
     "door.open": { countsAsPlay: false, sensitiveResult: true },
     "door.unlock": { countsAsPlay: false, staffOnly: true },
     "door.lock": { countsAsPlay: false, staffOnly: true },
-    "door.passage_mode": { countsAsPlay: false, staffOnly: true },
-    "door.manage": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "door.passage_mode": { countsAsPlay: false, staffOnly: true, carryToResult: ["enabled", "isAllDay", "startMinutes", "endMinutes"] },
+    "door.manage": { countsAsPlay: false, staffOnly: true, sensitiveResult: true, carryToResult: ["label", "command"] },
   },
   signals: {
     "door.record": { activity: false, store: true },
@@ -658,32 +665,70 @@ export const table: CapabilitySpec<TableConfig> = {
 
 const announcementTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
+const announcementSchedulesSchema = z
+  .array(
+    z
+      .object({
+        id: z.string().min(1).max(40),
+        enabled: z.boolean(),
+        time: announcementTime,
+        additionalTimes: z.array(announcementTime).max(1439).optional(),
+        text: z.string().trim().min(1).max(2000),
+        date: z.string().date().optional(),
+        weekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(),
+      })
+      .refine((rule) => new Set([rule.time, ...(rule.additionalTimes ?? [])]).size === 1 + (rule.additionalTimes?.length ?? 0), "发送时间不能重复")
+      .refine((rule) => !(rule.date && rule.weekdays), "单次日期和每周重复不能同时设置"),
+  )
+  .max(20)
+  .refine((rules) => new Set(rules.map((rule) => rule.id)).size === rules.length, "定时播报 ID 不能重复");
+
+const announcementEventsSchema = z.record(
+  z.string().refine(isAnnouncementKey, "未知的事件"),
+  z.object({
+    on: z.boolean().default(true),
+    sources: z.array(z.string().refine(isShopAnnouncementSource, "未知的来源")).max(10).default([]),
+  }),
+);
+
+const announcementTemplatesSchema = botReplyTemplatesSchema.refine(
+  (templates) => Object.keys(templates).every((key) => key.startsWith("announce.")),
+  "播报组只能保存播报文案",
+);
+
+const replyTemplatesOnlySchema = botReplyTemplatesSchema.refine(
+  (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
+  "播报文案在播报组里设置",
+);
+
+export const botChatAnnouncementSchema = z.object({
+  events: announcementEventsSchema.default({}),
+  templates: announcementTemplatesSchema.default({}),
+  buttons: botAnnouncementButtonsSchema.optional(),
+  schedules: announcementSchedulesSchema.optional(),
+});
+
+export const botChatRuleSchema = z.object({
+  channel: z.string().trim().min(1).max(120),
+  role: z.enum(["player", "admin", "disabled"]).default("player"),
+  commandMode: z.enum(["inherit", "all", "readonly"]).optional(),
+  disabledCommands: z
+    .array(z.string().refine((v): v is BotCommandId => isBotCommandId(v), "未知的命令 ID"))
+    .max(50)
+    .optional(),
+  ignorePrivacyMode: z.boolean().optional(),
+  replyTemplates: replyTemplatesOnlySchema.optional(),
+  replyButtons: botSceneButtonsSchema.optional(),
+  announcements: botChatAnnouncementSchema.optional(),
+});
+
 export const announceGroupSchema = z.object({
-  schedules: z.array(z.object({
-    id: z.string().min(1).max(40),
-    enabled: z.boolean(),
-    time: announcementTime,
-    additionalTimes: z.array(announcementTime).max(1439).optional(),
-    text: z.string().trim().min(1).max(2000),
-    date: z.string().date().optional(),
-    weekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(),
-  }).refine(rule => new Set([rule.time, ...rule.additionalTimes ?? []]).size === 1 + (rule.additionalTimes?.length ?? 0), "发送时间不能重复")
-    .refine(rule => !(rule.date && rule.weekdays), "单次日期和每周重复不能同时设置"))
-    .max(20).refine(rules => new Set(rules.map(rule => rule.id)).size === rules.length, "定时播报 ID 不能重复").optional(),
+  schedules: announcementSchedulesSchema.optional(),
   id: z.string().trim().min(1).max(40),
   name: z.string().trim().min(1).max(40),
   to: z.array(z.string().trim().min(1).max(120)).max(20).default([]),
-  events: z.record(
-    z.string().refine(isAnnouncementKey, "未知的事件"),
-    z.object({
-      on: z.boolean().default(true),
-      sources: z.array(z.string().refine(isShopAnnouncementSource, "未知的来源")).max(10).default([]),
-    }),
-  ).default({}),
-  templates: botReplyTemplatesSchema.refine(
-    (templates) => Object.keys(templates).every((key) => key.startsWith("announce.")),
-    "播报组只能保存播报文案",
-  ).default({}),
+  events: announcementEventsSchema.default({}),
+  templates: announcementTemplatesSchema.default({}),
   /** Optional per-event custom button configs keyed by announcement event key. */
   buttons: botAnnouncementButtonsSchema.optional(),
   /** When true, player privacy mode does not hide names in broadcasts to this group. */
@@ -694,13 +739,12 @@ export const announceGroupSchema = z.object({
 export const replyGroupSchema = z.object({
   id: z.string().trim().min(1).max(40),
   name: z.string().trim().min(1).max(40),
+  /** Optional chat role tier: player (default), admin (unrestricted / bypasses privacy), or disabled. */
+  role: z.enum(["player", "admin", "disabled"]).optional(),
   /** Target groups/chats (`onebot:42`, `onebot:private:10001`). Use `["*"]` to match any chat not matched specifically. */
   to: z.array(z.string().trim().min(1).max(120)).max(20).default([]),
   /** Per-group command reply templates, overriding bot-level `replyTemplates`. */
-  templates: botReplyTemplatesSchema.refine(
-    (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
-    "播报文案在播报组里设置",
-  ).default({}),
+  templates: replyTemplatesOnlySchema.default({}),
   /** Optional per-scene custom button configs overriding bot-level `replyButtons`. */
   buttons: botSceneButtonsSchema.optional(),
   /** When true, commands in these chats ignore player privacy mode (e.g. `/list`). */
@@ -743,6 +787,8 @@ export const botCommandAliasesSchema = z.record(
 );
 
 const botConfig = z.object({
+  /** Explicit active adapter (`koishi` | `qq_official`). Allows switching without wiping the other adapter's credentials. */
+  adapter: z.enum(["koishi", "qq_official"]).optional(),
   replyTemplates: botReplyTemplatesSchema.refine(
     (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
     "播报文案在播报组里设置",
@@ -751,6 +797,23 @@ const botConfig = z.object({
   replyButtons: botSceneButtonsSchema.default({}),
   /** Optional command reply groups for target chat filtering, custom per-group replies, and privacy overrides. */
   replyGroups: z.array(replyGroupSchema).max(10).default([]),
+  /** Unified chat-first per-channel configuration (`role`, permissions, broadcasts, and reply overrides). */
+  chatRules: z
+    .array(botChatRuleSchema)
+    .max(MAX_BOT_CHAT_RULES)
+    .refine(
+      (rules) => {
+        const seen = new Set<string>();
+        for (const r of rules) {
+          const ch = normalizeBotChatRuleChannel(r.channel) || r.channel.trim();
+          if (!ch || seen.has(ch)) return false;
+          seen.add(ch);
+        }
+        return true;
+      },
+      "不能重复配置同一个群聊或私聊",
+    )
+    .optional(),
   /** Optional shop-level command display labels & aliases keyed by canonical English command ID. */
   commandAliases: botCommandAliasesSchema.default({}),
   /** Present for Koishi / WebSocket integration bots; omitted for stateless QQ Official Bots. */
@@ -799,9 +862,16 @@ function currentBotConfig(config: Record<string, unknown>): Record<string, unkno
     );
     return next;
   };
+  const chatRule = (item: Record<string, unknown>) => {
+    let next = present(item, "replyTemplates", wordings);
+    next = present(next, "disabledCommands", (cmds) => (Array.isArray(cmds) ? cmds.filter((id) => isBotCommandId(String(id))) : cmds));
+    next = present(next, "announcements", (ann) => (isRecord(ann) ? group(ann) : ann));
+    return next;
+  };
   let next = present(config, "replyTemplates", wordings);
   next = present(next, "replyGroups", (groups) => eachRecord(groups, (item) => present(item, "templates", wordings)));
   next = present(next, "announceGroups", (groups) => eachRecord(groups, group));
+  next = present(next, "chatRules", (rules) => eachRecord(rules, chatRule));
   next = present(next, "commandAliases", (aliases) => entriesWhere(aliases, (key) => isBotCommandId(key)));
   next = present(next, "qqOfficial", qqOfficial);
   return next;
@@ -822,6 +892,7 @@ export const bot: CapabilitySpec<BotConfig> = {
   state: {
     qq_groups: { authority: "external" },
     qq_status: { authority: "external" },
+    observed_chats: { authority: "external" },
   },
   available: () => false,
 };

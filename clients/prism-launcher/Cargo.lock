@@ -701,7 +701,6 @@ dependencies = [
 [[package]]
 name = "exfat-fs"
 version = "0.1.3"
-source = "git+https://github.com/jujuforce/exfat-fs.git?rev=dc50d0539246a91f08ad01b565e408f7f94136b6#dc50d0539246a91f08ad01b565e408f7f94136b6"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -1463,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "prism-launcher"
-version = "0.3.8"
+version = "0.3.10"
 dependencies = [
  "aes 0.8.4",
  "anyhow",

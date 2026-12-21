@@ -177,6 +177,35 @@ function createTestContext(): { db: D1DatabaseLike; sqlite: Database; env: Env }
       updated_at TEXT,
       PRIMARY KEY (shop_id, id)
     );
+    CREATE TABLE IF NOT EXISTS shop_bots (
+      shop_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      public_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      adapter TEXT NOT NULL DEFAULT 'koishi',
+      token_id TEXT,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      secret_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (shop_id, id),
+      UNIQUE (public_id)
+    );
+    CREATE TABLE IF NOT EXISTS shop_bot_state (
+      shop_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (shop_id, bot_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+      bot_id TEXT NOT NULL,
+      event_key TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      PRIMARY KEY (bot_id, event_key)
+    );
   `);
 
   const db = new InMemoryD1Database(sqlite);
@@ -1420,10 +1449,12 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
         [shopId, entryPlanId!],
       );
 
-      // The bot resource someone added for the fixture's credential.
-      sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,enabled) VALUES (?,'bot-1','bot-1-pub','bot',1)", [shopId]);
-      sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-        VALUES (?,'bot-1','bot','{"tokenId":"tok_1"}','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, [shopId]);
+      // The standalone bot added for the fixture's credential.
+      sqlite.run(
+        `INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+         VALUES (?,'bot-1','bot-1-pub','bot',1,'koishi','tok_1','{"version":2,"entryPricing":{"mode":"resource_group","targetId":null}}','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+        [shopId],
+      );
       const entry = await post("/players/by-identity/session/start", {
         identity,
       });
@@ -1436,11 +1467,11 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
         identity, label: "麻将 A 桌", pricingConfigIds: ["mahjong-table-a"],
       });
       expect(named.status).toBe(400);
-      // Only the bot resource's actual binding determines what login starts.
+      // Only the bot's actual entry pricing binding determines what login starts.
       sqlite.run(
-        `UPDATE machines SET pricing_config_override_id='mahjong-table-a'
-         WHERE shop_id=? AND id IN (SELECT device_id FROM device_capabilities WHERE shop_id=? AND capability='bot')`,
-        [shopId, shopId],
+        `UPDATE shop_bots SET config_json = json_set(config_json, '$.entryPricing', json('{"mode":"plan","targetId":"mahjong-table-a"}'))
+         WHERE shop_id=? AND id='bot-1'`,
+        [shopId],
       );
       const started = await post("/players/by-identity/session/start", { identity });
       expect(started.status).toBe(200);
@@ -2628,12 +2659,8 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
 
     // Populate discoverable providers: a QQ Official bot + an announce destination + existing player identity.
     sqlite.run(
-      "INSERT INTO machines(shop_id,id,public_id,name,kind,enabled) VALUES (?,'bot_1','bot_pub_1','官方Bot','machine',1)",
-      [shopId],
-    );
-    sqlite.run(
-      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-       VALUES (?,'bot_1','bot',?,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+      `INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+       VALUES (?,'bot_1','bot_pub_1','官方Bot',1,'qq_official',NULL,?,'{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
       [
         shopId,
         JSON.stringify({
@@ -2955,6 +2982,151 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
         )
       ).status,
     ).toBe(200);
+
+    sqlite.close();
+  });
+
+  it("DELETE /staff/players/:playerId deletes empty profiles safely, enforces permissions/blockers, and supports opt-in asset clearing", async () => {
+    const { db, sqlite, env } = createTestContext();
+    sqlite.run("PRAGMA foreign_keys = ON");
+    const { publicId, shopId, staffSessionToken } = await setupShopFixture(db, sqlite);
+    const app = createTestApp();
+    const staffHeaders = { Authorization: `Bearer ${staffSessionToken}`, "Content-Type": "application/json" };
+
+    // Create a viewer user and a manager-without-balance user for RBAC checks.
+    const createMember = async (userId: string, token: string, role: string, permissions: string[]) => {
+      sqlite.run("INSERT INTO users(id, role, created_at, updated_at) VALUES (?, 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)", [userId]);
+      sqlite.run(
+        "INSERT INTO auth_sessions(id, user_id, token_hash, expires_at) VALUES (?, ?, ?, datetime('now', '+7 days'))",
+        [`sess_${userId}`, userId, await sha256(token)],
+      );
+      sqlite.run(
+        "INSERT INTO staff_users(shop_id, id, username, display_name, password_hash, password_salt, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'h', 's', 'manager', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        [shopId, `st_${userId}`, userId, userId],
+      );
+      sqlite.run("INSERT INTO shop_staff_accounts(shop_id, user_id, staff_id) VALUES (?, ?, ?)", [shopId, userId, `st_${userId}`]);
+      sqlite.run(
+        "INSERT INTO shop_members(id, shop_id, user_id, role, permissions_json) VALUES (?, ?, ?, ?, ?)",
+        [`mem_${userId}`, shopId, userId, role, JSON.stringify(permissions)],
+      );
+      return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    };
+    const viewerHeaders = await createMember("u_viewer_del", "tok_viewer_del", "staff", ["players.read"]);
+    const noBalMgrHeaders = await createMember("u_nobal_del", "tok_nobal_del", "staff", ["players.read", "players.manage"]);
+
+    // 1. Empty profile with web-account + qqbot + zero-quantity holding -> deleted cleanly and frees identity.
+    sqlite.run("INSERT INTO users(id, role, created_at, updated_at) VALUES ('u_del_1', 'user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)");
+    sqlite.run("INSERT INTO players(shop_id, id, status, created_at) VALUES (?, 'p_del_empty', 'active', CURRENT_TIMESTAMP)", [shopId]);
+    sqlite.run("INSERT INTO players(shop_id, id, status, created_at) VALUES (?, 'p_keep_other', 'active', CURRENT_TIMESTAMP)", [shopId]);
+    sqlite.run("INSERT INTO player_identities(shop_id, player_id, provider, subject, created_at) VALUES (?, 'p_del_empty', 'web-account', 'u_del_1', CURRENT_TIMESTAMP)", [shopId]);
+    sqlite.run("INSERT INTO player_identities(shop_id, player_id, provider, subject, created_at) VALUES (?, 'p_del_empty', 'qqbot', 'OPENID_REUSE', CURRENT_TIMESTAMP)", [shopId]);
+    sqlite.run("INSERT INTO asset_holdings(shop_id, id, player_id, asset_type, asset_code, quantity) VALUES (?, 'h_zero', 'p_del_empty', 'currency', 'free', 0)", [shopId]);
+
+    expect(
+      (
+        await app.fetch(
+          new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players/p_del_empty`, {
+            method: "DELETE",
+            headers: viewerHeaders,
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    const delEmptyRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players/p_del_empty`, {
+        method: "DELETE",
+        headers: staffHeaders,
+      }),
+      env,
+    );
+    expect(delEmptyRes.status).toBe(200);
+    expect((await delEmptyRes.json()) as unknown).toEqual({
+      ok: true,
+      deleted: {
+        playerId: "p_del_empty",
+        displayName: "p_del_empty",
+        deletedIdentities: [
+          { provider: "qqbot", subject: "OPENID_REUSE" },
+          { provider: "web-account", subject: "u_del_1" },
+        ],
+        clearedHoldings: 0,
+      },
+    });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE shop_id=? AND id='p_del_empty'").get(shopId)).toEqual({ n: 0 });
+
+    // Freed qqbot identity can now be bound to p_keep_other.
+    const rebindRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players/p_keep_other/identities`, {
+        method: "POST",
+        headers: staffHeaders,
+        body: JSON.stringify({ provider: "qqbot", subject: "OPENID_REUSE" }),
+      }),
+      env,
+    );
+    expect(rebindRes.status).toBe(201);
+
+    // 2. Profile with non-zero holding refuses 409 without clearAssets, requires players.balance for clearAssets, and clears atomically.
+    sqlite.run("INSERT INTO players(shop_id, id, status, created_at) VALUES (?, 'p_del_funded', 'active', CURRENT_TIMESTAMP)", [shopId]);
+    sqlite.run("INSERT INTO asset_holdings(shop_id, id, player_id, asset_type, asset_code, quantity) VALUES (?, 'h_paid_del', 'p_del_funded', 'currency', 'paid', 2000)", [shopId]);
+
+    const needConfirmRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players/p_del_funded`, {
+        method: "DELETE",
+        headers: staffHeaders,
+      }),
+      env,
+    );
+    expect(needConfirmRes.status).toBe(409);
+    expect(await needConfirmRes.json()).toMatchObject({ error: { code: "PLAYER_HAS_ASSETS" } });
+
+    const forbiddenClearRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players/p_del_funded`, {
+        method: "DELETE",
+        headers: noBalMgrHeaders,
+        body: JSON.stringify({ clearAssets: true }),
+      }),
+      env,
+    );
+    expect(forbiddenClearRes.status).toBe(403);
+
+    const clearedRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players/p_del_funded`, {
+        method: "DELETE",
+        headers: staffHeaders,
+        body: JSON.stringify({ clearAssets: true }),
+      }),
+      env,
+    );
+    expect(clearedRes.status).toBe(200);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE shop_id=? AND id='p_del_funded'").get(shopId)).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM asset_holdings WHERE shop_id=? AND player_id='p_del_funded'").get(shopId)).toEqual({ n: 0 });
+
+    const delEvent = sqlite
+      .query("SELECT name, effects_json FROM shop_events WHERE shop_id=? AND player_id='p_del_funded' AND name='player.deleted'")
+      .get(shopId) as { name: string; effects_json: string };
+    expect(JSON.parse(delEvent.effects_json)).toMatchObject([
+      { kind: "asset", assetType: "currency", assetCode: "paid", delta: -2000, reason: "staff.player.delete" },
+      { kind: "player_delete", displayName: "p_del_funded", identityCount: 0 },
+    ]);
+
+    // 3. Profile with business records (session / checkout / claim / device operation) cannot be deleted (409 PLAYER_HAS_RECORDS).
+    sqlite.run("INSERT INTO players(shop_id, id, status, created_at) VALUES (?, 'p_with_sess', 'active', CURRENT_TIMESTAMP)", [shopId]);
+    sqlite.run(
+      "INSERT INTO sessions(shop_id, id, player_id, started_at, status, payment_status) VALUES (?, 'sess_keep_1', 'p_with_sess', CURRENT_TIMESTAMP, 'active', 'unpaid')",
+      [shopId],
+    );
+    const blockedRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players/p_with_sess`, {
+        method: "DELETE",
+        headers: staffHeaders,
+      }),
+      env,
+    );
+    expect(blockedRes.status).toBe(409);
+    expect(await blockedRes.json()).toMatchObject({ error: { code: "PLAYER_HAS_RECORDS" } });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM players WHERE shop_id=? AND id='p_with_sess'").get(shopId)).toEqual({ n: 1 });
 
     sqlite.close();
   });

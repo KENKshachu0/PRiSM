@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { isShopTimeZone, resolveLocationTimeZone } from "@prism/core";
 import { Link } from "react-router-dom";
 import { Save } from "lucide-react";
 import {
@@ -13,6 +14,7 @@ import { useI18n } from "../../i18n";
 import { shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { MapPicker } from "../MapPicker";
 import { CoordinateInput } from "./CoordinateInput";
+import { geofenceOf, geofencePatch, type GeofenceDraft } from "./geofence";
 import { State, buttonQuiet, input, primary, segment, useMerchant } from "./shared";
 
 const RSSI_PRESETS = [
@@ -48,21 +50,46 @@ export function LocationSettings({
   const [policyError, setPolicyError] = useState("");
   const [policySaved, setPolicySaved] = useState(false);
 
-  const [latitude, setLatitude] = useState<number | null>(shop.latitude);
-  const [longitude, setLongitude] = useState<number | null>(shop.longitude);
-  const [radiusMeters, setRadiusMeters] = useState(String(shop.radiusMeters ?? shop.radius_meters ?? 80));
-  const [geoBusy, setGeoBusy] = useState(false);
+  const savedGeo = geofenceOf(shop);
+  const [geoDraft, setGeoDraft] = useState<Partial<GeofenceDraft>>({});
+  const geofence = { ...savedGeo, ...geoDraft };
+  const { latitude, longitude, radiusMeters } = geofence;
+  const geoChange = geofencePatch(savedGeo, geofence);
+  const geoDirty = !geoChange.patch || Object.keys(geoChange.patch).length > 0;
+
+  // Undefined follows the saved setting. Null explicitly restores automatic mode.
+  const [zoneDraft, setZoneDraft] = useState<string | null>();
+  const timeZoneOverride = zoneDraft === undefined ? shop.timeZoneOverride ?? null : zoneDraft;
+  const zoneDirty = timeZoneOverride !== (shop.timeZoneOverride ?? null);
+  const locationZone = useMemo(() => {
+    try { return resolveLocationTimeZone(shop.latitude, shop.longitude); }
+    catch { return null; }
+  }, [shop.latitude, shop.longitude]);
+  const timeZones = useMemo(() => {
+    if (timeZoneOverride === null || !Intl.supportedValuesOf) return null;
+    // Some browsers list only the older alias for a region returned by tz-lookup.
+    return [...new Set([...Intl.supportedValuesOf("timeZone"), "UTC", timeZoneOverride])].sort();
+  }, [timeZoneOverride]);
+  const [saving, setSaving] = useState<"geo" | "zone" | null>(null);
+  const [zoneError, setZoneError] = useState("");
+  const [zoneSaved, setZoneSaved] = useState(false);
   const [geoError, setGeoError] = useState("");
   const [geoSaved, setGeoSaved] = useState(false);
 
   const [clearingId, setClearingId] = useState<string | null>(null);
   const [overrideError, setOverrideError] = useState("");
 
-  useEffect(() => {
-    setLatitude(shop.latitude);
-    setLongitude(shop.longitude);
-    setRadiusMeters(String(shop.radiusMeters ?? shop.radius_meters ?? 80));
-  }, [shop.id, shop.latitude, shop.longitude, shop.radiusMeters, shop.radius_meters]);
+  function changeGeofence(fields: Partial<GeofenceDraft>) {
+    setGeoDraft((draft) => ({ ...draft, ...fields }));
+    setGeoSaved(false);
+    setGeoError("");
+  }
+
+  function changeTimeZone(value: string | null) {
+    setZoneDraft(value);
+    setZoneSaved(false);
+    setZoneError("");
+  }
 
   const loadAll = useCallback(async () => {
     try {
@@ -119,33 +146,47 @@ export function LocationSettings({
 
   async function saveGeofence(e: FormEvent) {
     e.preventDefault();
-    if (geoBusy) return;
-    if (latitude === null || longitude === null) {
-      setGeoError("请在地图上选择或填写店铺位置");
+    if (saving || !geoDirty) return;
+    if (!geoChange.patch) {
+      setGeoError(geoChange.error);
       return;
     }
-    const radius = Number(radiusMeters);
-    if (!Number.isFinite(radius) || radius < 30 || radius > 1000) {
-      setGeoError("店铺定位范围必须在 30 到 1000 米之间");
-      return;
-    }
-    setGeoBusy(true);
+    setSaving("geo");
     setGeoError("");
     setGeoSaved(false);
     try {
-      await Api.updateShop(shop.id, {
-        name: shop.name,
-        latitude,
-        longitude,
-        radiusMeters: radius,
-      });
+      await Api.updateShop(shop.id, geoChange.patch);
+      await onShopSaved();
+      setGeoDraft({});
       setGeoSaved(true);
       window.dispatchEvent(new Event("prism-shop-settings"));
-      await onShopSaved();
     } catch (caught) {
       setGeoError(caught instanceof Error ? caught.message : "保存失败");
     } finally {
-      setGeoBusy(false);
+      setSaving(null);
+    }
+  }
+
+  async function saveTimeZone(e: FormEvent) {
+    e.preventDefault();
+    if (saving || !zoneDirty) return;
+    if (timeZoneOverride !== null && !isShopTimeZone(timeZoneOverride)) {
+      setZoneError("请选择有效的店铺时区");
+      return;
+    }
+    setSaving("zone");
+    setZoneError("");
+    setZoneSaved(false);
+    try {
+      await Api.updateShop(shop.id, { timeZoneOverride });
+      await onShopSaved();
+      setZoneDraft(undefined);
+      setZoneSaved(true);
+      window.dispatchEvent(new Event("prism-shop-settings"));
+    } catch (caught) {
+      setZoneError(caught instanceof Error ? caught.message : "保存失败");
+    } finally {
+      setSaving(null);
     }
   }
 
@@ -344,6 +385,7 @@ export function LocationSettings({
 
       <form
         onSubmit={saveGeofence}
+        inert={saving === "geo"}
         className="grid gap-4 rounded-xl border border-ink/10 bg-panel p-5"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -358,11 +400,7 @@ export function LocationSettings({
         <MapPicker
           latitude={latitude}
           longitude={longitude}
-          onChange={(lat, lng) => {
-            setLatitude(lat);
-            setLongitude(lng);
-            setGeoSaved(false);
-          }}
+          onChange={(lat, lng) => changeGeofence({ latitude: lat, longitude: lng })}
         />
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="grid gap-1 text-xs text-ink/70">
@@ -370,10 +408,7 @@ export function LocationSettings({
             <CoordinateInput
               className={`${input} font-mono`}
               value={latitude}
-              onValue={(value) => {
-                setLatitude(value);
-                setGeoSaved(false);
-              }}
+              onValue={(value) => changeGeofence({ latitude: value })}
               required
             />
           </label>
@@ -382,10 +417,7 @@ export function LocationSettings({
             <CoordinateInput
               className={`${input} font-mono`}
               value={longitude}
-              onValue={(value) => {
-                setLongitude(value);
-                setGeoSaved(false);
-              }}
+              onValue={(value) => changeGeofence({ longitude: value })}
               required
             />
           </label>
@@ -401,10 +433,7 @@ export function LocationSettings({
                 max={1000}
                 className={`${input} pr-9`}
                 value={radiusMeters}
-                onChange={(event) => {
-                  setRadiusMeters(event.target.value);
-                  setGeoSaved(false);
-                }}
+                onChange={(event) => changeGeofence({ radiusMeters: event.target.value })}
                 inputMode="numeric"
                 required
               />
@@ -418,11 +447,55 @@ export function LocationSettings({
           {t("以地图标记为中心；无在线蓝牙信标时，范围内允许入场和资源操作，离场结账须在范围外。")}
         </p>
         <div className="flex items-center gap-3">
-          <button className={primary} disabled={geoBusy}>
+          <button className={primary} disabled={!!saving || !geoDirty}>
             <Save size={16} />
-            {t(geoBusy ? "处理中…" : "保存地理围栏")}
+            {t(saving === "geo" ? "处理中…" : "保存地理围栏")}
           </button>
           {geoSaved && <span role="status" className="text-sm text-mint">{t("已保存")}</span>}
+        </div>
+      </form>
+
+      <form onSubmit={saveTimeZone} className="grid min-w-0 gap-4 rounded-xl border border-ink/10 bg-panel p-5">
+        <h4 className="font-semibold">{t("店铺时区")}</h4>
+        <fieldset disabled={saving === "zone"} className="grid min-w-0 gap-3 rounded-2xl bg-[var(--admin-bg)] p-4">
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
+            {t("手动设置时区")}
+            <input
+              type="checkbox"
+              role="switch"
+              className="admin-switch"
+              checked={timeZoneOverride !== null}
+              onChange={(event) => changeTimeZone(event.target.checked ? locationZone ?? shop.timeZone ?? "UTC" : null)}
+            />
+          </label>
+          {timeZoneOverride === null ? (
+            <p role="status" className="break-words text-sm">
+              {t("店铺时区（随位置自动设置）")}：{" "}
+              <span className="font-mono">{locationZone ?? t("选择位置后自动识别")}</span>
+            </p>
+          ) : (
+            <label className="grid min-w-0 gap-1 text-xs text-ink/70">
+              {t("店铺时区")}
+              {timeZones ? (
+                <select className={`${input} min-w-0`} value={timeZoneOverride} onChange={(e) => changeTimeZone(e.target.value)}>
+                  {timeZones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
+                </select>
+              ) : (
+                <input className={input} required placeholder="Asia/Shanghai" value={timeZoneOverride} onChange={(e) => changeTimeZone(e.target.value)} />
+              )}
+            </label>
+          )}
+          <p className="text-xs leading-relaxed text-ink/55">
+            {t("关闭时按已保存的店铺位置自动识别。开启后，修改位置会保留所选时区。计费统一使用 UTC。")}
+          </p>
+        </fieldset>
+        {zoneError && <p role="alert" className="text-sm text-coral">{errorText(zoneError)}</p>}
+        <div className="flex items-center gap-3">
+          <button className={primary} disabled={!!saving || !zoneDirty}>
+            <Save size={16} />
+            {t(saving === "zone" ? "处理中…" : "保存时区设置")}
+          </button>
+          {zoneSaved && <span role="status" className="text-sm text-mint">{t("已保存")}</span>}
         </div>
       </form>
 

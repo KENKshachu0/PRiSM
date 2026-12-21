@@ -63,17 +63,15 @@ export function tileView(
   const powered = caps.power ? state?.power === "on" : null;
   const lit = caps.power
     ? powered === true
-    : caps.bot
-      ? device.botOnline === true
-      : direct
-        ? device.relayOnline === true
-        : caps.host
-          ? device.hostOnline === true
-          : caps.iot
-            ? device.iotOnline === true
-            : caps.climate
-              ? climateRunning
-              : false;
+    : direct
+      ? device.relayOnline === true
+      : caps.host
+        ? device.hostOnline === true
+        : caps.iot
+          ? device.iotOnline === true
+          : caps.climate
+            ? climateRunning
+            : false;
   const credit = device.io?.credit;
   const coins = direct && typeof credit === "number"
     ? { value: credit, cap: device.coinCap ?? null, old: device.relayOnline !== true || powered === false }

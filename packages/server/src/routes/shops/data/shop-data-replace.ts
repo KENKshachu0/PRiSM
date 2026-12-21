@@ -16,9 +16,10 @@ export function replaceBusinessStatements(
   db: D1Database,
   shopId: string,
   userId: string,
-  full: boolean,
   version: FormatVersion,
+  tables: readonly FullTable[],
 ) {
+  const full = version >= 2;
   const statements: D1PreparedStatement[] = [];
   const remove = (table: string) =>
     statements.push(
@@ -36,6 +37,7 @@ export function replaceBusinessStatements(
     "shop_events",
     "device_operations",
     "device_state",
+    "shop_bot_state",
   ])
     remove(table);
   if (full) {
@@ -58,6 +60,7 @@ export function replaceBusinessStatements(
         .bind(shopId),
     );
     remove("device_capabilities");
+    if (tables.includes("shop_bots")) remove("shop_bots");
     remove("machines");
     remove("resource_groups");
     remove("api_tokens");

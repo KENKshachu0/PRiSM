@@ -14,6 +14,7 @@ import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js
 import { commitConfig, configEffect, configRemoval, configUpsert } from "../../events/config-events.js";
 import { billingAccessRevocation, syncDerivedStaffAccess } from "../../events/billing-access.js";
 import { accountName } from "../../resources/account-name.js";
+import { scheduleShopQqPanelSync } from "../../resources/qq-bot/index.js";
 
 export const merchantMembersRouter = new Hono<AppBindings>();
 
@@ -114,7 +115,10 @@ merchantMembersRouter.post("/shop-members", async (c) => {
       ? [await configUpsert(c.env.DB, body.shopId, "member", { id: existing.id }, name, row), staffSync]
       : [configEffect("member", { id: crypto.randomUUID() }, name, null, row), staffSync],
   });
-  if (changed) notifyBotsChangedAfter(c, body.shopId);
+  if (changed) {
+    notifyBotsChangedAfter(c, body.shopId);
+    scheduleShopQqPanelSync(c, body.shopId, { scopes: ["c2c"] });
+  }
   return c.json({ ok: true });
 });
 
@@ -155,7 +159,10 @@ merchantMembersRouter.put("/shop-members/:id/permissions", async (c) => {
       await syncDerivedStaffAccess(c.env.DB, member.shop_id, member.user_id, name, false, normalized),
     ],
   });
-  if (changed) notifyBotsChangedAfter(c, member.shop_id);
+  if (changed) {
+    notifyBotsChangedAfter(c, member.shop_id);
+    scheduleShopQqPanelSync(c, member.shop_id, { scopes: ["c2c"] });
+  }
   return c.json({ permissions: normalized });
 });
 
@@ -175,5 +182,6 @@ merchantMembersRouter.delete("/shop-members/:id", async (c) => {
     ],
   });
   notifyBotsChangedAfter(c, member.shop_id);
+  scheduleShopQqPanelSync(c, member.shop_id, { scopes: ["c2c"] });
   return c.json({ ok: true });
 });

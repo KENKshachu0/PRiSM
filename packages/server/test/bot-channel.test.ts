@@ -5,6 +5,7 @@ import type { Env } from "../src/bindings.js";
 import { createD1DatabaseFromSqlite, initializeLocalDatabase } from "../src/local-server.js";
 import type { BotResource } from "../src/resources/bot.js";
 import { capabilities } from "../src/resources/capabilities/catalog.js";
+import { createDefaultBotConfigV2 } from "@prism/core";
 import { dispatchBotCommand, type BotChannelReply } from "../src/resources/bot-channel.js";
 
 const SHOP = "shop-tg";
@@ -34,9 +35,16 @@ function createTestShop() {
   const env = { DB: db, APP_ORIGIN: "https://prism.example" } as unknown as Env;
   const bot: BotResource = {
     id: "bot-tg-1",
+    publicId: "bot-tg-1-pub",
+    shopId: SHOP,
     name: "Telegram Bot",
     enabled: true,
-    config: capabilities.bot.config.parse({}),
+    adapter: "koishi",
+    tokenId: null,
+    config: createDefaultBotConfigV2("koishi"),
+    hasQqOfficialSecret: false,
+    createdAt: now,
+    updatedAt: now,
   };
   return { sqlite, db, env, bot };
 }
@@ -116,6 +124,43 @@ describe("unified bot channel (dispatchBotCommand)", () => {
     if (result.kind !== "dispatched") throw new Error("expected dispatched");
     expect(result.outcome).toEqual({ status: "refused", code: "BOT_DISABLED" });
     expect(delivered).toHaveLength(1);
+    sqlite.close();
+  });
+
+  it("masks secret arguments when /bind or /redeem is invoked via a custom alias", async () => {
+    const { sqlite, env, bot } = createTestShop();
+    const aliasedBot: BotResource = {
+      ...bot,
+      config: {
+        ...bot.config,
+        commands: {
+          ...bot.config.commands,
+          aliases: {
+            bind: { label: "绑定", aliases: [] },
+            redeem: { label: "核销", aliases: [] },
+          },
+        },
+      },
+    };
+    await dispatchBotCommand(
+      { env, shopId: SHOP, bot: aliasedBot },
+      {
+        command: "核销",
+        args: ["GIFT_SECRET_XYZ"],
+        from: { provider: "telegram", subject: "tg_42", nickname: "Alice" },
+        channel: "telegram:-100123456",
+      },
+      { deliver: () => {} },
+    );
+
+    const audit = sqlite
+      .query("SELECT payload_json FROM shop_events WHERE shop_id = ? AND name = 'bot.command' ORDER BY rowid DESC LIMIT 1")
+      .get(SHOP) as { payload_json: string } | null;
+    expect(audit).not.toBeNull();
+    expect(JSON.parse(audit!.payload_json)).toMatchObject({
+      command: "核销",
+      args: ["***"],
+    });
     sqlite.close();
   });
 });

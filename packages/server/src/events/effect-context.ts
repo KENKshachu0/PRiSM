@@ -24,7 +24,7 @@ export async function resolveEffectLabelContext(
   const missingResourceIds = pointedAt("resource")
     .filter((id) => !existingResourceNames?.has(id));
 
-  const [assetRows, presentRows, planRows, resourceRows] = await Promise.all([
+  const [assetRows, presentRows, planRows, resourceRows, botRows] = await Promise.all([
     namesAssets
       ? db.prepare("SELECT type, code, name FROM asset_definitions WHERE shop_id=?")
           .bind(shopId)
@@ -49,12 +49,19 @@ export async function resolveEffectLabelContext(
           .all<{ id: string; name: string }>()
           .catch(() => ({ results: [] as { id: string; name: string }[] }))
       : Promise.resolve({ results: [] as { id: string; name: string }[] }),
+    missingResourceIds.length
+      ? db.prepare("SELECT id, name FROM shop_bots WHERE shop_id=? AND id IN (SELECT value FROM json_each(?))")
+          .bind(shopId, JSON.stringify(missingResourceIds))
+          .all<{ id: string; name: string }>()
+          .catch(() => ({ results: [] as { id: string; name: string }[] }))
+      : Promise.resolve({ results: [] as { id: string; name: string }[] }),
   ]);
 
   const assetNames = new Map(assetRows.results.map((row) => [`${row.type}:${row.code}`, row.name]));
   const presentNames = new Map(presentRows.results.map((row) => [row.id, row.name]));
   const planNames = new Map(planRows.results.map((row) => [row.id, row.name]));
   const resourceNames = new Map<string, string>(existingResourceNames ?? []);
+  for (const row of botRows.results) resourceNames.set(row.id, row.name);
   for (const row of resourceRows.results) resourceNames.set(row.id, row.name);
 
   return {

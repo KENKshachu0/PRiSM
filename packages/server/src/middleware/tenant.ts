@@ -504,6 +504,7 @@ export function createShopDependencies(input: {
   const staffSettingsCommands = createSettingsService({
     system: repos.system,
     events: repos.events,
+    managedStore: { name: input.shop.name, timeZone: input.shop.time_zone },
     now,
   });
 

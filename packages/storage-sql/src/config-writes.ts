@@ -58,12 +58,22 @@ export const pricingIdentityGroupRefusal: Refusal = {
   message: "计费档位引用的身份组不存在。",
 };
 
+/** Everything a bot keeps beside its own row, which goes when it does. */
+function botRemoval(shop: string, key: Readonly<Record<string, string>>): SqlStatement[] {
+  const id = key.id!;
+  return [
+    { sql: `DELETE FROM shop_bot_state WHERE shop_id = ${shop} AND bot_id = ?`, params: [id] },
+    { sql: `DELETE FROM bot_webhook_dedup WHERE bot_id = ?`, params: [id] },
+  ];
+}
+
 /** Where each thing a config effect changes is kept. */
 export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   resource: { table: "machines", keys: ["id"], updatedAt: "sql", remove: resourceRemoval },
   capability: { table: "device_capabilities", keys: ["device_id", "capability"], updatedAt: "iso", createdAt: "iso" },
   resource_group: { table: "resource_groups", keys: ["id"], updatedAt: "iso", createdAt: "iso" },
   node: { table: "shop_nodes", keys: ["id"], updatedAt: "iso", createdAt: "iso" },
+  shop_bot: { table: "shop_bots", keys: ["id"], updatedAt: "iso", createdAt: "iso", remove: botRemoval },
   api_token: { table: "api_tokens", keys: ["id"], createdAt: "iso" },
   ha_connection: settings,
   location_settings: settings,

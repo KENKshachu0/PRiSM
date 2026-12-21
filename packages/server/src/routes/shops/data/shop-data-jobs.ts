@@ -6,7 +6,7 @@ import type { LegacyD1Database } from "./compat.js";
 import { registerShopExportRoutes, sourceColumns, importAttemptStatement, shopExportError } from "./shop-data-export.js";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { validatePricingConfig, resolveLocationTimeZone } from "@prism/core";
+import { isShopTimeZone, validatePricingConfig, resolveLocationTimeZone } from "@prism/core";
 import { toPricingConfig, type PricingConfigRow } from "@prism/storage-sql";
 import { withOperationLease } from "@prism/application";
 import { requireUser } from "../../../middleware/auth.js";
@@ -14,7 +14,7 @@ import { type BillingShop } from "./compat.js";
 import { freeShopStatements } from "../../../resources/billed-sql.js";
 import { ensureDefaultGroupStatement } from "../../../resources/repository.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../../resources/billing.js";
-import { missingFrontDeskStatements } from "../../platform/shops.js";
+import { missingFrontDeskStatements, withShopProfileLease } from "../../platform/shops.js";
 import { notifyBotsChangedAfter } from "../../../durable-objects/shop-hub-client.js";
 import { encryptSecret, sha256 } from "../../../crypto.js";
 import { jsonError } from "../../../http.js";
@@ -22,6 +22,7 @@ import { owner, targetState, snapshotSql, snapshotBindings, snapshotKey } from "
 import {
   fullHeaderSchema,
   fullTables,
+  hasIdentityPricing,
   importColumns,
   importTarget,
   schemasFor,
@@ -143,7 +144,7 @@ async function stage(
         for (const plan of plans) {
           validatePricingConfig(plan);
           if (plan.kind === "time.priority" && plan.provider.identityTiers?.length) {
-            if (header.version < 14) errors.push("身份计费档位需要 v14 备份");
+            if (!hasIdentityPricing(header)) errors.push("身份计费档位需要 v15 备份");
             if (plan.provider.timeZone !== "UTC") errors.push("身份计费档位必须使用 UTC");
           }
         }
@@ -166,7 +167,7 @@ async function stage(
     for (const row of input.rows)
       for (const key of ["hinata_url", "hinata_password", "ha_binding_json"])
         if (row[key]) row[key] = await seal(row[key]);
-  if (table === "device_capabilities")
+  if (table === "device_capabilities" || table === "shop_bots")
     for (const row of input.rows) {
       const secrets = JSON.parse(String(row.secret_json)) as Record<string, unknown>;
       for (const [name, value] of Object.entries(secrets))
@@ -176,6 +177,13 @@ async function stage(
     }
   if (table === "app_settings")
     for (const row of input.rows) {
+      if (row.key === "store.profile") {
+        const profile = JSON.parse(String(row.value_json));
+        if (profile?.manualTimeZone !== undefined &&
+            (typeof profile.manualTimeZone !== "boolean" || (profile.manualTimeZone && !isShopTimeZone(profile.timeZone)))) {
+          jsonError(400, "请选择有效的店铺时区", "INVALID_BACKUP");
+        }
+      }
       if (!String(row.key).startsWith(HA_CONNECTION_PREFIX)) continue;
       const connection = JSON.parse(String(row.value_json)) as Record<string, unknown>;
       for (const name of HA_CONNECTION_SECRETS)
@@ -250,7 +258,7 @@ async function previewJob(
     ).bind(shop.id, job.id).all<{ name: string }>();
     for (const row of taken.results) errors.push(`目标店铺已有同名身份组「${row.name}」，请先改名或删除后再导入`);
   }
-  if (header.version >= 14) {
+  if (hasIdentityPricing(header)) {
     const missingGroup = await (c.env.DB as LegacyD1Database).prepare(`WITH plans(provider) AS (
       SELECT json_extract(r.payload_json,'$.provider_json') FROM shop_data_rows r
       WHERE r.job_id=?1 AND r.table_name='pricing_configs' AND json_extract(r.payload_json,'$.status')<>'archived'
@@ -316,7 +324,7 @@ async function previewJob(
     ]);
     if (result[0]!.results.length) errors.push("计费发布版本引用了不存在的规则版本");
     if (result[1]!.results.length) errors.push("未结会话缺少计费版本绑定");
-    if (header.version >= 14) {
+    if (hasIdentityPricing(header)) {
       // Keep the indexed lookups in dependency order, expanding only the session's bound release.
       const invalidTier = await (c.env.DB as LegacyD1Database).prepare(`WITH pinned AS (
         SELECT json_extract(s.payload_json,'$.id') id,
@@ -702,7 +710,7 @@ async function applyJob(
     jsonError(409, "计费数据库结构不完整，无法恢复历史版本", "IMPORT_SCHEMA_MISMATCH");
   statements.push(...triggers.map((t) => db.prepare(`DROP TRIGGER ${t.name}`)));
   if (header.scope === "business")
-    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2, header.version));
+    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version, tables));
   // Machines have global IDs. The preflight stores collision mappings in D1, not Worker memory.
   if (rowsCount.machines) {
     const cols = sourceColumns("machines"),
@@ -817,6 +825,14 @@ async function applyJob(
         `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.credential_hash=json_extract(payload_json,'$.credential_hash'))
         THEN NULL ELSE json_extract(payload_json,'$.credential_hash') END`;
     }
+    if (table === "shop_bots") {
+      // `public_id` is globally unique (used as the webhook path segment). Keep it when restoring into an
+      // empty/isolated database, and mint a fresh one if another shop in the same DB already owns it.
+      expressions[cols.indexOf("public_id")] =
+        `CASE WHEN EXISTS(SELECT 1 FROM shop_bots x WHERE x.shop_id!=? AND x.public_id=json_extract(payload_json,'$.public_id'))
+        THEN lower(hex(randomblob(12)))
+        ELSE json_extract(payload_json,'$.public_id') END`;
+    }
     // The relay link of a restored device is whatever it is now, not what it was.
     if (table === "device_state")
       expressions[cols.indexOf("value_json")] =
@@ -829,7 +845,8 @@ async function applyJob(
       conflict =
         " ON CONFLICT(shop_id) DO UPDATE SET " + cols.map((col) => `${col}=excluded.${col}`).join(",");
     // The inserted row's shop, then one for each other-shop check in the expressions above.
-    const otherShopChecks = table === "device_capabilities" ? 2 : table === "shop_nodes" ? 3 : 0;
+    const otherShopChecks =
+      table === "device_capabilities" ? 2 : table === "shop_nodes" ? 3 : table === "shop_bots" ? 1 : 0;
     const params: (string | number)[] = [shop.id, ...Array<string>(otherShopChecks).fill(shop.id), job.id, table];
     if (table === "staff_users") params.push(shop.id);
     statements.push(
@@ -915,7 +932,11 @@ async function applyJob(
     db
       .prepare(
         `INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,'store.profile',?,?)
-    ON CONFLICT(shop_id,key) DO UPDATE SET value_json=json_set(app_settings.value_json,'$.name',json_extract(excluded.value_json,'$.name'),'$.timeZone',json_extract(excluded.value_json,'$.timeZone')),updated_at=excluded.updated_at`,
+    ON CONFLICT(shop_id,key) DO UPDATE SET value_json=json_set(app_settings.value_json,
+      '$.name',json_extract(excluded.value_json,'$.name'),
+      '$.timeZone',CASE WHEN json_extract(app_settings.value_json,'$.manualTimeZone')=1
+        THEN json_extract(app_settings.value_json,'$.timeZone') ELSE json_extract(excluded.value_json,'$.timeZone') END),
+      updated_at=excluded.updated_at`,
       )
       .bind(shop.id, JSON.stringify({ name: profile?.name ?? shop.name, timeZone }), now),
   );
@@ -1068,7 +1089,9 @@ export function registerShopDataJobRoutes(app: Hono<AppBindings>) {
     });
     return withOperationLease(
       { repository: repos.operationLocks, scope: "shop.cashier", resourceId: shop.id, now: () => new Date() },
-      async () => c.json(await applyJob(c, shop, job, header, input.fingerprint, input.operationId, input.overwrite ?? false)),
+      () => withShopProfileLease(repos.operationLocks, shop.id, async () =>
+        c.json(await applyJob(c, shop, job, header, input.fingerprint, input.operationId, input.overwrite ?? false)),
+      ),
     );
   });
 }

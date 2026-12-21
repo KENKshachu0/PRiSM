@@ -52,12 +52,14 @@ describe("resolveBotReplyTarget", () => {
   it("allows all channels with default flags when no reply groups exist", () => {
     expect(resolveBotReplyTarget({}, "onebot:42")).toEqual({
       allowed: true,
+      role: "player",
       group: null,
       ignorePrivacyMode: false,
       templates: {},
     });
     expect(resolveBotReplyTarget({ replyGroups: [] }, "private:10001", "onebot")).toEqual({
       allowed: true,
+      role: "player",
       group: null,
       ignorePrivacyMode: false,
       templates: {},
@@ -83,24 +85,28 @@ describe("resolveBotReplyTarget", () => {
 
     expect(resolveBotReplyTarget({ replyGroups: groups }, "onebot:100")).toEqual({
       allowed: true,
+      role: "player",
       group: staffGroup,
       ignorePrivacyMode: true,
       templates: { "list.empty": "没有人" },
     });
     expect(resolveBotReplyTarget({ replyGroups: groups }, "private:9001", "onebot")).toEqual({
       allowed: true,
+      role: "player",
       group: staffGroup,
       ignorePrivacyMode: true,
       templates: { "list.empty": "没有人" },
     });
     expect(resolveBotReplyTarget({ replyGroups: groups }, "onebot:200")).toEqual({
       allowed: true,
+      role: "player",
       group: playerGroup,
       ignorePrivacyMode: false,
       templates: { "wallet.success": "余额 {balance}" },
     });
     expect(resolveBotReplyTarget({ replyGroups: groups }, "onebot:999")).toEqual({
       allowed: false,
+      role: "disabled",
       group: null,
       ignorePrivacyMode: false,
       templates: {},
@@ -120,6 +126,7 @@ describe("resolveBotReplyTarget", () => {
       ),
     ).toEqual({
       allowed: true,
+      role: "player",
       group: wildcardGroup,
       ignorePrivacyMode: false,
       templates: { "wallet.success": "默认", "bind.success": "ok" },

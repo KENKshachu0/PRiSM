@@ -7,7 +7,7 @@ import type { EventEffect } from "../shop-event-effects";
 import { bill, pricing_schedule, seat, visit } from "./billing";
 import type { EffectKind, EffectLabelContext, Ref, Saying, ConfigIdentity, CustomWrite, RowWrite } from "./declare";
 import { staff_access } from "./members";
-import { binding_code, cashier_card, identity_conversion, player, player_card, player_identity, player_update } from "./players";
+import { binding_code, cashier_card, identity_conversion, player, player_card, player_delete, player_identity, player_update } from "./players";
 import { kiosk_cart, occupancy, receipt_closed, stock } from "./resources";
 import {
   app_setting, asset_definition, config, configRecord, present, pricing_effect, pricing_plan, redeem_code, type ConfigRecordBody,
@@ -21,7 +21,7 @@ export { maskedRedeemCode } from "./setup";
 
 export const effectDeclarations = {
   asset, claim, payment, proofs, redeem_codes,
-  player, player_update, player_identity, identity_conversion, binding_code, player_card, cashier_card,
+  player, player_update, player_delete, player_identity, identity_conversion, binding_code, player_card, cashier_card,
   visit, seat, bill, pricing_schedule,
   stock, receipt_closed, kiosk_cart, occupancy,
   staff_access,

@@ -20,6 +20,7 @@ import { claimCoin } from "../../resources/capabilities/cabinet.js";
 import { logger } from "../../log.js";
 import { programNameSchema } from "../../hardware/node-protocol.js";
 import { activePlayerId, playerLauncherOf, readGames } from "../../resources/games.js";
+import { accountPlayerId } from "../../resources/account-profiles.js";
 
 const log = logger("devices");
 
@@ -169,13 +170,20 @@ export async function executeResourceAction(
     const error = ((await read().catch(() => null)) as { error?: { code?: unknown; message?: unknown } } | null)?.error;
     const code = typeof error?.code === "string" ? error.code : null;
     if (!code || NOT_A_REFUSAL.has(code)) return;
+    const playerId = staff
+      ? null
+      : (seen.playerId ?? await accountPlayerId(c.env.DB, machine.shop_id, user.id).catch(() => null));
     await createRuntimeBus({
       db: c.env.DB, env: c.env, shopId: machine.shop_id,
       via: { channel: staff ? "merchant" : "page", resourceId: null },
     }).refuse({
       device: { id: machine.id },
       action: deviceActionOf(body.action),
-      actor: staff ? { type: "staff", staffId: `user:${user.id}` } : seen.playerId ? { type: "player", playerId: seen.playerId } : { type: "system" },
+      actor: staff
+        ? { type: "staff", staffId: `user:${user.id}` }
+        : playerId
+          ? { type: "player", playerId }
+          : { type: "system" },
       code,
       ...(typeof error?.message === "string" && error.message ? { message: error.message } : {}),
     }).catch((failure) => log.error(`could not record that ${body.action} on ${machine.id} was refused (${code})`, { shopId: machine.shop_id, deviceId: machine.id, action: body.action, code, error: failure }));
@@ -265,7 +273,9 @@ async function performResourceAction(
     if (device.capabilities.has("power") && (await readPower({ db: c.env.DB, env: c.env, shopId: shop.id }, device)) === "off")
       jsonError(409, "请先开机", "DEVICE_POWER_OFF");
   }
-  const actingPlayerId = player?.id ?? gamePlayerId;
+  const actingPlayerId = staff
+    ? null
+    : (player?.id ?? gamePlayerId ?? await accountPlayerId(c.env.DB, shop.id, user.id));
   if (actingPlayerId) seen.playerId = actingPlayerId;
   // Opening a door may start its plan: that is an entry made here, on this page or board.
   const deps = shopServices(c, shop, requestOrigin(c, staff ? "merchant" : "page"));
@@ -337,7 +347,11 @@ async function performResourceAction(
       const done = await bus.perform({
         device,
         action,
-        actor: actingPlayerId ? { type: "player", playerId: actingPlayerId } : { type: "staff", staffId: `user:${user.id}` },
+        actor: staff
+          ? { type: "staff", staffId: `user:${user.id}` }
+          : actingPlayerId
+            ? { type: "player", playerId: actingPlayerId }
+            : { type: "system" },
         operationId: body.operationId,
         // Which button staff pressed is kept with the event; a card number is not.
         payload: {

@@ -114,6 +114,10 @@ function services(calls: string[], commit: Commit = async () => {}) {
       async deletePlayerIdentity(input: { playerId: string }) {
         await commit("player.changed", input.playerId, {});
       },
+      async deletePlayer(input: { playerId: string }) {
+        await commit("player.deleted", input.playerId, {});
+        return { playerId: input.playerId, displayName: input.playerId, deletedIdentities: [], clearedHoldings: 0 };
+      },
       async resolvePlayerIdentity() { return null; },
     },
     staffAssetDefinitionCommands: {
@@ -435,7 +439,7 @@ describe("shop facts", () => {
       ["wallet.adjusted", "bot", "", "bot-1", "💰 <小明> 余额调整 -5（后台调整）"],
       ["coin.refused", "page", "舞萌", null, "⛔ <小明> 在扫码页投币被拒绝：达到机台投币上限"],
       // A reason the platform has no word for is told in the refusal's own.
-      ["power.on.refused", "page", "舞萌", null, "⛔ 店员 在扫码页开机被拒绝：请先开机"],
+      ["power.on.refused", "page", "舞萌", null, "⛔ 玩家 在扫码页开机被拒绝：请先开机"],
     ]);
     sqlite.close();
   });

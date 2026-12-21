@@ -2,7 +2,6 @@ import { keyTextFromVk } from "@prism/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AirVent,
-  Bot,
   Coins,
   Cpu,
   CreditCard,
@@ -172,8 +171,7 @@ const capabilityMeta: Record<
   iot: { icon: Cpu, title: "IoT 控制器" },
   door: { icon: DoorOpen, title: "门锁" },
   table: { icon: Ungroup, title: "桌游" },
-  bot: { icon: Bot, title: "Bot" },
-  shop: { icon: Bot, title: "小卖铺" },
+  shop: { icon: Coins, title: "小卖铺" },
 };
 
 /**

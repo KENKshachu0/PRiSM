@@ -47,6 +47,8 @@ export type IncomingBotCommand = {
   target?: ChatIdentity;
   /** Channel address where the command was sent (e.g. `qqbot:<group>`, `onebot:<group>`, `telegram:<chat>`, or `<provider>:private:<user>`). */
   channel: string;
+  /** Explicit direct-message (private chat) flag supplied by the transport/adapter. */
+  isDirect?: boolean;
   /** Human-readable group/channel name (e.g. `"音游主群"` or `"私聊"`) for audit logs and broadcasts. */
   channelName?: string | null;
 };
@@ -89,8 +91,8 @@ export type BotChannelAdapter = {
   /** Deliver the command's replies back to the platform. */
   deliver(reply: BotChannelReply): Promise<void> | void;
   /**
-   * Optional platform-specific pre-execution hook (e.g. QQ C2C query-only guard
-   * or platform-specific `/group.name`). Return `null` to run standard `judgeBotCommand`.
+   * Optional platform-specific pre-execution hook (e.g. QQ C2C query-only guard).
+   * Return `null` to run standard `judgeBotCommand`.
    */
   beforeExecute?(ctx: BotChannelHookContext): Promise<{ says: Say[]; outcome: BotCommandOutcome } | null>;
   /** Optional hook run after `judgeBotCommand` returns (e.g. refreshing QQ panels after `/bind`). */
@@ -175,6 +177,7 @@ export async function dispatchBotCommand(
           incoming.from,
           incoming.target,
           defer,
+          incoming.isDirect,
         );
       } else {
         const result = await fromOrigin(origin, () =>
@@ -191,6 +194,7 @@ export async function dispatchBotCommand(
             view,
             from: incoming.from,
             channel: incoming.channel,
+            ...(incoming.isDirect !== undefined ? { isDirect: incoming.isDirect } : {}),
             name: incoming.command,
             args: incoming.args,
             ...(incoming.target ? { target: incoming.target } : {}),
@@ -239,6 +243,7 @@ export async function dispatchBotCommand(
           ...(incoming.channelName ? { groupName: incoming.channelName } : {}),
         },
         outcome,
+        { aliases: view.settings.commandAliases },
       ),
     })
     .catch((error) =>

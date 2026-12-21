@@ -1,4 +1,4 @@
-import type { Resource, ResourceOccupancyView } from "../../api";
+import type { MerchantBot, Resource, ResourceOccupancyView } from "../../api";
 import type { BoardState, BoardStates } from "./board-state";
 import {
   deviceActions,
@@ -142,6 +142,7 @@ export function summarizeDashboardDevices(
   occupancy: Readonly<Record<string, ResourceOccupancyView>>,
   powerOffAt: Readonly<Record<string, string>>,
   stateFailed: boolean,
+  bots?: readonly MerchantBot[],
 ): DashboardDeviceSummary {
   const enabled = devices.filter((device) => !!device.enabled);
   const disabledCount = devices.length - enabled.length;
@@ -161,21 +162,6 @@ export function summarizeDashboardDevices(
 
   enabled.forEach((device, order) => {
     const caps = resourceCapabilities(device);
-    if (caps.bot) {
-      botTotal += 1;
-      if (device.botOnline === true || (!!device.bot?.qqOfficial && !!device.hasQqOfficialSecret)) {
-        botOnline += 1;
-      }
-    }
-    const isBotOnly =
-      caps.bot &&
-      !caps.power &&
-      !caps.climate &&
-      !caps.hinata_io &&
-      !caps.coin &&
-      !caps.door &&
-      !caps.table;
-    if (isBotOnly) return;
 
     const view = tileView(
       device,
@@ -190,7 +176,6 @@ export function summarizeDashboardDevices(
     const alert =
       view.tone === "bad" ||
       (directIo && device.relayOnline === false && view.power?.tone === "on") ||
-      (caps.bot && !device.bot?.qqOfficial && !!device.hasBotToken && device.botOnline === false) ||
       !!view.door?.lowBattery;
     const isRunning = view.power?.tone === "on" || view.climate?.tone === "on";
 
@@ -231,6 +216,18 @@ export function summarizeDashboardDevices(
       },
     });
   });
+
+  if (bots) {
+    for (const bot of bots) {
+      if (!bot.enabled) continue;
+      botTotal += 1;
+      const online =
+        bot.adapter === "qq_official"
+          ? Boolean(bot.config.connection.qqOfficial?.appId && bot.hasQqOfficialSecret)
+          : bot.botOnline === true;
+      if (online) botOnline += 1;
+    }
+  }
 
   ranked.sort((a, b) => a.priority - b.priority || a.order - b.order);
 

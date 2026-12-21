@@ -345,3 +345,24 @@ test("old v2 business backups omit only the new archive table; other missing tab
     expect(requests.filter(r => r.method === "DELETE")).toHaveLength(3);
   } finally { globalThis.fetch = original; }
 });
+
+test("only v14 without a shop_bots table uses the early identity pricing import", async () => {
+  const original = globalThis.fetch;
+  const headers: unknown[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    if (init?.method === "DELETE") return Response.json({ data: { deleted: true } });
+    const header = JSON.parse(String(init?.body));
+    headers.push(header);
+    return Response.json({ data: { jobId: "job", tables: header.legacyIdentityPricing ? ["players"] : ["players", "shop_bots"] } });
+  }) as typeof fetch;
+  try {
+    const upload = async (version: number, tables: object) => {
+      const file = new Blob([JSON.stringify({ version, tables })]);
+      return uploadShopBackup("/api/data", await verifyShopBackup(file, () => {}), () => {});
+    };
+    await upload(14, { players: [] });
+    await upload(14, { players: [], shop_bots: [] });
+    await expect(upload(15, { players: [] })).rejects.toThrow("请选择有效的 JSON 备份文件");
+    expect(headers).toEqual([{ version: 14, legacyIdentityPricing: true }, { version: 14 }, { version: 15 }]);
+  } finally { globalThis.fetch = original; }
+});
