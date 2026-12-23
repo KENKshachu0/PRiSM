@@ -16,9 +16,9 @@ export function replaceBusinessStatements(
   db: D1Database,
   shopId: string,
   userId: string,
+  full: boolean,
   version: FormatVersion,
 ) {
-  const full = version >= 2;
   const statements: D1PreparedStatement[] = [];
   const remove = (table: string) =>
     statements.push(

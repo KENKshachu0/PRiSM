@@ -1,4 +1,3 @@
-import { parseTarget } from "../../../pricing-changes.js";
 import { shopReads } from "../../../events/shop-repositories.js";
 import { HA_CONNECTION_PREFIX, HA_CONNECTION_SECRETS } from "../../../resources/capabilities/ha-connections.js";
 import type { LegacyD1Database as D1Database, LegacyD1PreparedStatement as D1PreparedStatement } from "./compat.js";
@@ -137,18 +136,18 @@ async function stage(
     for (const row of input.rows) {
       if (table === "pricing_changes" && row.status !== "pending") continue;
       try {
-        const plans = table === "pricing_changes"
-          ? parseTarget({ target_json: String(row.target_json) }).configs
-          : [toPricingConfig({ ...row, id: row.id ?? row.config_id } as unknown as PricingConfigRow)];
+        const plans: PricingConfigRow[] = table === "pricing_changes"
+          ? JSON.parse(String(row.target_json)).configs
+          : [{ ...row, id: row.id ?? row.config_id } as unknown as PricingConfigRow];
         for (const plan of plans) {
-          validatePricingConfig(plan);
-          if (plan.kind === "time.priority" && plan.provider.identityTiers?.length) {
-            if (header.version < 15) errors.push("身份计费档位需要 v15 备份");
-            if (plan.provider.timeZone !== "UTC") errors.push("身份计费档位必须使用 UTC");
-          }
+          if (table === "pricing_changes" && header.version < 15 && JSON.parse(plan.provider_json).identityTiers === undefined) continue;
+          const config = toPricingConfig(plan);
+          validatePricingConfig(config);
+          const tiered = config.kind === "time.priority" && config.provider.identityTiers?.length;
+          if (tiered && header.version < 15) errors.push("身份计费档位需要 v15 备份");
+          if ((table === "pricing_configs" || tiered) && config.kind !== "charge.fixed" && config.provider.timeZone !== "UTC")
+            errors.push("计费方案必须使用 UTC");
         }
-        if (table === "pricing_configs" && row.kind !== "charge.fixed" && JSON.parse(String(row.provider_json)).timeZone !== "UTC")
-          errors.push("计费方案必须使用 UTC");
       } catch {
         errors.push("计费方案内容无效");
       }
@@ -709,7 +708,7 @@ async function applyJob(
     jsonError(409, "计费数据库结构不完整，无法恢复历史版本", "IMPORT_SCHEMA_MISMATCH");
   statements.push(...triggers.map((t) => db.prepare(`DROP TRIGGER ${t.name}`)));
   if (header.scope === "business")
-    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version));
+    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2, header.version));
   // Machines have global IDs. The preflight stores collision mappings in D1, not Worker memory.
   if (rowsCount.machines) {
     const cols = sourceColumns("machines"),

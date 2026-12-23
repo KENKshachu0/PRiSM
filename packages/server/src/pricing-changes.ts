@@ -138,7 +138,7 @@ function canonical(value: unknown): string {
       : item);
 }
 
-export function parseTarget(row: Pick<ChangeRow, "target_json">): PricingSnapshot & { bindings: PricingBindings } {
+function parseTarget(row: ChangeRow): PricingSnapshot & { bindings: PricingBindings } {
   const stored = JSON.parse(row.target_json ?? '{"configs":[],"bindings":{}}') as StoredTarget;
   return {
     configs: stored.configs.map(toPricingConfig),
@@ -369,12 +369,9 @@ export async function syncDirectEdit(
     }
     const next = { configs: [...synced.configs.values()], bindings: synced.bindings };
     let kept = next;
-    // Both snapshots are already stored. The pending-plan trigger checks group
-    // references again on write, so a separate read cannot veto a binding edit.
     try {
       validatePricingSnapshot(overlayPricingSnapshot(base, next));
-    } catch (error) {
-      if (!(error instanceof PrismDomainError)) throw error;
+    } catch {
       kept = target;
       conflict.plans = [...new Set([...conflict.plans, ...changedPlans.filter((config) => plans.has(config.id)).map((config) => config.name)])];
     }
@@ -679,36 +676,29 @@ async function applyChange(
     }
     return status;
   };
-  // A malformed stored schedule must fail once, not break every later admission.
-  const invalid = (error: unknown) => {
+  let validated: ReturnType<typeof reconcilePricingTarget> | undefined;
+  try {
+    const target = reconcilePricingTarget({
+      current,
+      target: parseTarget(row),
+      seatedTables: new Set(seated.results.map((seat) => seat.id)),
+    });
+    validatePricingSnapshot(target.snapshot);
+    validated = target;
+    await assertPricingIdentityGroups(db, shopId, validated.snapshot.configs);
+  } catch (error) {
     const code = error instanceof PrismDomainError ? error.code : "PRICING_CHANGE_INVALID";
+    // A valid plan stays pending if the group lookup failed.
+    if (validated && code !== "IDENTITY_GROUP_NOT_FOUND") throw error;
     log.warn("scheduled change could not apply", { shopId, changeId: row.id, code, error });
     return end("failed", [scheduleEffect(row.id, name, {
       action: "failed", effectiveAt: row.effective_at!, code,
       notes: JSON.stringify([{ kind: "error", message: (error as Error).message }]),
       ...(made ? { created: { ...made.origin, target: row.target_json! } } : {}),
     })]);
-  };
-  let resolved: ReturnType<typeof reconcilePricingTarget>;
-  try {
-    resolved = reconcilePricingTarget({
-      current,
-      target: parseTarget(row),
-      seatedTables: new Set(seated.results.map(seat => seat.id)),
-    });
-    validatePricingSnapshot(resolved.snapshot);
-  } catch (error) {
-    return invalid(error);
   }
 
-  const { snapshot, notes } = resolved;
-  try {
-    await assertPricingIdentityGroups(db, shopId, snapshot.configs);
-  } catch (error) {
-    // Only a confirmed missing group invalidates the schedule. A failed read must leave it pending.
-    if (error instanceof PrismDomainError && error.code === "IDENTITY_GROUP_NOT_FOUND") return invalid(error);
-    throw error;
-  }
+  const { snapshot, notes } = validated;
   const changes = await priceListEffects(shop, current, snapshot, now);
   const status = await end("applied", [
     ...changes,

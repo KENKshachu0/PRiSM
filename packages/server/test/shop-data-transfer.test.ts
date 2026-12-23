@@ -669,26 +669,20 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     }
   });
 
-  it("rejects a v14 business backup missing the shop_bots table", async () => {
+  it.each(["missing", "empty"])("checks a v14 business backup with a %s shop_bots table", async (bots) => {
     const { sqlite, app, env, headers } = await transferFixture();
     try {
-      const backup = await exportBackup(app, env, headers);
-      const { preview } = await previewBackup(app, env, headers, "destination", {
-        ...backup, version: 14, tables: v13Tables(backup.tables),
-      });
-      expect(preview.canImport).toBe(false);
-      expect(preview.errors).toContain("备份文件未完整上传或数据表不完整");
-    } finally { sqlite.close(); }
-  });
-
-  it("restores an explicitly empty shop_bots table from a v14 business backup", async () => {
-    const { sqlite, app, env, headers } = await transferFixture();
-    try {
-      const backup = await exportBackup(app, env, headers);
+      const backup = { ...await exportBackup(app, env, headers), version: 14 };
+      if (bots === "missing") {
+        const { preview } = await previewBackup(app, env, headers, "destination", { ...backup, tables: v13Tables(backup.tables) });
+        expect(preview.canImport).toBe(false);
+        expect(preview.errors).toContain("备份文件未完整上传或数据表不完整");
+        return;
+      }
       const now = new Date().toISOString();
       sqlite.run(`INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
         VALUES ('destination','keep','pub-keep','Bot',1,'koishi',NULL,'{}','{}',?,?)`, [now, now]);
-      await restore(app, env, headers, "destination", { ...backup, version: 14 });
+      await restore(app, env, headers, "destination", backup);
       expect(rowsOf(sqlite, "shop_bots", "destination")).toEqual([]);
     } finally { sqlite.close(); }
   });
