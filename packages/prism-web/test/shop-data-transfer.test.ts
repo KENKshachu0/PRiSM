@@ -346,23 +346,23 @@ test("old v2 business backups omit only the new archive table; other missing tab
   } finally { globalThis.fetch = original; }
 });
 
-test("only v14 without a shop_bots table uses the early identity pricing import", async () => {
+test("v14 and v15 require shop_bots even when the table is empty", async () => {
   const original = globalThis.fetch;
   const headers: unknown[] = [];
   globalThis.fetch = (async (_url, init) => {
     if (init?.method === "DELETE") return Response.json({ data: { deleted: true } });
-    const header = JSON.parse(String(init?.body));
-    headers.push(header);
-    return Response.json({ data: { jobId: "job", tables: header.legacyIdentityPricing ? ["players"] : ["players", "shop_bots"] } });
+    headers.push(JSON.parse(String(init?.body)));
+    return Response.json({ data: { jobId: "job", tables: ["players", "shop_bots"] } });
   }) as typeof fetch;
   try {
     const upload = async (version: number, tables: object) => {
       const file = new Blob([JSON.stringify({ version, tables })]);
       return uploadShopBackup("/api/data", await verifyShopBackup(file, () => {}), () => {});
     };
-    await upload(14, { players: [] });
-    await upload(14, { players: [], shop_bots: [] });
-    await expect(upload(15, { players: [] })).rejects.toThrow("请选择有效的 JSON 备份文件");
-    expect(headers).toEqual([{ version: 14, legacyIdentityPricing: true }, { version: 14 }, { version: 15 }]);
+    for (const version of [14, 15]) {
+      await expect(upload(version, { players: [] })).rejects.toThrow("请选择有效的 JSON 备份文件");
+      await upload(version, { players: [], shop_bots: [] });
+    }
+    expect(headers).toEqual([{ version: 14 }, { version: 14 }, { version: 15 }, { version: 15 }]);
   } finally { globalThis.fetch = original; }
 });

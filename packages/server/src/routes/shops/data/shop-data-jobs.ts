@@ -22,7 +22,6 @@ import { owner, targetState, snapshotSql, snapshotBindings, snapshotKey } from "
 import {
   fullHeaderSchema,
   fullTables,
-  hasIdentityPricing,
   importColumns,
   importTarget,
   schemasFor,
@@ -144,7 +143,7 @@ async function stage(
         for (const plan of plans) {
           validatePricingConfig(plan);
           if (plan.kind === "time.priority" && plan.provider.identityTiers?.length) {
-            if (!hasIdentityPricing(header)) errors.push("身份计费档位需要 v15 备份");
+            if (header.version < 15) errors.push("身份计费档位需要 v15 备份");
             if (plan.provider.timeZone !== "UTC") errors.push("身份计费档位必须使用 UTC");
           }
         }
@@ -258,7 +257,7 @@ async function previewJob(
     ).bind(shop.id, job.id).all<{ name: string }>();
     for (const row of taken.results) errors.push(`目标店铺已有同名身份组「${row.name}」，请先改名或删除后再导入`);
   }
-  if (hasIdentityPricing(header)) {
+  if (header.version >= 15) {
     const missingGroup = await (c.env.DB as LegacyD1Database).prepare(`WITH plans(provider) AS (
       SELECT json_extract(r.payload_json,'$.provider_json') FROM shop_data_rows r
       WHERE r.job_id=?1 AND r.table_name='pricing_configs' AND json_extract(r.payload_json,'$.status')<>'archived'
@@ -324,7 +323,7 @@ async function previewJob(
     ]);
     if (result[0]!.results.length) errors.push("计费发布版本引用了不存在的规则版本");
     if (result[1]!.results.length) errors.push("未结会话缺少计费版本绑定");
-    if (hasIdentityPricing(header)) {
+    if (header.version >= 15) {
       // Keep the indexed lookups in dependency order, expanding only the session's bound release.
       const invalidTier = await (c.env.DB as LegacyD1Database).prepare(`WITH pinned AS (
         SELECT json_extract(s.payload_json,'$.id') id,
@@ -710,7 +709,7 @@ async function applyJob(
     jsonError(409, "计费数据库结构不完整，无法恢复历史版本", "IMPORT_SCHEMA_MISMATCH");
   statements.push(...triggers.map((t) => db.prepare(`DROP TRIGGER ${t.name}`)));
   if (header.scope === "business")
-    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version, tables));
+    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version));
   // Machines have global IDs. The preflight stores collision mappings in D1, not Worker memory.
   if (rowsCount.machines) {
     const cols = sourceColumns("machines"),

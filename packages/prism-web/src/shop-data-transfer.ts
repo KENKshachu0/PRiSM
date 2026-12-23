@@ -228,12 +228,9 @@ export async function uploadShopBackup(
   digest: ShopBackupDigest,
   progress: (count: number) => void,
 ): Promise<{ jobId: string; counts: Record<string, number>; parts: number }> {
-  // An early v14 exported identity pricing without bots. A missing table must
-  // preserve the destination's bots, while an explicitly empty table replaces them.
-  const legacy = digest.header.version === 14 && !Object.hasOwn(digest.counts, "shop_bots");
   const job = await api<{ jobId: string; tables: string[]; ignoredTables?: string[] }>(`${path}/imports`, {
     method: "POST",
-    body: JSON.stringify(legacy ? { ...digest.header, legacyIdentityPricing: true } : digest.header),
+    body: JSON.stringify(digest.header),
   });
   const jobId = job.jobId;
   const tables = job.tables;

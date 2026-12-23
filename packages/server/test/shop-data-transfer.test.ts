@@ -669,31 +669,36 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
     }
   });
 
-  it.each(["identity", "standard"])("restores only the tables carried by the %s v14 backup", async (variant) => {
-    const fixture = await transferFixture();
-    const { sqlite, app, env, headers } = fixture;
+  it("rejects a v14 business backup missing the shop_bots table", async () => {
+    const { sqlite, app, env, headers } = await transferFixture();
     try {
-      const legacy = variant === "identity";
-      const backup = legacy ? (await exportTieredBackup(fixture)).backup : await exportBackup(app, env, headers);
-      const now = new Date().toISOString();
-      sqlite.run(`INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
-        VALUES ('destination','keep','pub-keep','Bot',1,'koishi',NULL,'{}','{}',?,?)`, [now, now]);
-      await restore(app, env, headers, "destination", {
-        ...backup, version: 14,
-        ...(legacy && { legacyIdentityPricing: true, tables: v13Tables(backup.tables) }),
+      const backup = await exportBackup(app, env, headers);
+      const { preview } = await previewBackup(app, env, headers, "destination", {
+        ...backup, version: 14, tables: v13Tables(backup.tables),
       });
-      expect(rowsOf(sqlite, "shop_bots", "destination").map(row => row.id)).toEqual(legacy ? ["keep"] : []);
-      expect(rowsOf(sqlite, "sessions", "destination")).toEqual(rowsOf(sqlite, "sessions", "source"));
+      expect(preview.canImport).toBe(false);
+      expect(preview.errors).toContain("备份文件未完整上传或数据表不完整");
     } finally { sqlite.close(); }
   });
 
-  it("requires v15 for tiered pricing in standard backups and rejects the legacy flag on v15", async () => {
+  it("restores an explicitly empty shop_bots table from a v14 business backup", async () => {
+    const { sqlite, app, env, headers } = await transferFixture();
+    try {
+      const backup = await exportBackup(app, env, headers);
+      const now = new Date().toISOString();
+      sqlite.run(`INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+        VALUES ('destination','keep','pub-keep','Bot',1,'koishi',NULL,'{}','{}',?,?)`, [now, now]);
+      await restore(app, env, headers, "destination", { ...backup, version: 14 });
+      expect(rowsOf(sqlite, "shop_bots", "destination")).toEqual([]);
+    } finally { sqlite.close(); }
+  });
+
+  it("requires v15 for tiered pricing", async () => {
     const fixture = await transferFixture();
     try {
       const { backup } = await exportTieredBackup(fixture);
       const { tables, ...header } = backup;
       const post = backupPost(fixture.app, fixture.env, fixture.headers, "destination");
-      expect((await post("/imports", { ...header, legacyIdentityPricing: true })).status).toBe(400);
       const { data } = await (await post("/imports", { ...header, version: 14 })).json() as { data: { jobId: string } };
       const upload = await post(`/imports/${data.jobId}/parts`, { table: "pricing_configs", part: 0, rows: tables.pricing_configs });
       expect(upload.status).toBe(400);

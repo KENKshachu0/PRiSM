@@ -17,7 +17,6 @@ export function replaceBusinessStatements(
   shopId: string,
   userId: string,
   version: FormatVersion,
-  tables: readonly FullTable[],
 ) {
   const full = version >= 2;
   const statements: D1PreparedStatement[] = [];
@@ -60,7 +59,7 @@ export function replaceBusinessStatements(
         .bind(shopId),
     );
     remove("device_capabilities");
-    if (tables.includes("shop_bots")) remove("shop_bots");
+    if (version >= 14) remove("shop_bots");
     remove("machines");
     remove("resource_groups");
     remove("api_tokens");

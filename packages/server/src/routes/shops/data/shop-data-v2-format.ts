@@ -461,8 +461,6 @@ export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
     version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13), z.literal(14), z.literal(15)]),
-    // Import only. The early identity-pricing branch used v14 before shop_bots landed.
-    legacyIdentityPricing: z.literal(true).optional(),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -475,10 +473,8 @@ export const fullHeaderSchema = backupSchema
       .optional(),
   })
   .strict()
-  .refine((value) => !value.legacyIdentityPricing || value.version === 14, "legacy identity pricing is only valid for v14")
   .refine((value) => value.version === 1 || !!value.shopProfile, "v2 and later require shopProfile");
 export type FullHeader = z.infer<typeof fullHeaderSchema>;
-export const hasIdentityPricing = (header: FullHeader) => header.version >= 15 || header.legacyIdentityPricing === true;
 export const uploadBytes = 2 * 1024 * 1024 - 8192;
 function baseTables(header: FullHeader): readonly FullTable[] {
   return header.version === 1
@@ -502,7 +498,7 @@ export function fullTables(header: FullHeader): readonly FullTable[] {
     .filter(
       (table) =>
         (header.version >= 13 || table !== "resource_shop_stock") &&
-        (table !== "shop_bots" || (header.version >= 14 && !header.legacyIdentityPricing)),
+        (header.version >= 14 || table !== "shop_bots"),
     )
     .map((table) =>
     header.version < 10 && table === "present_claims"
