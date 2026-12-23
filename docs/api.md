@@ -291,6 +291,8 @@ curl -X POST http://localhost:8787/api/v1/shops/:shopCode/player/redeem \
 
 身份计费档位和默认价共用同一方案编号。直接编辑按时方案时，PATCH 省略 `provider.identityTiers` 会保留已有档位，传 `[]` 清空。通过 `/changes` 发布普通价或保存调价计划时，省略档位会沿用该计划基准价目中的档位。带 `restoredFrom` 创建恢复计划时，以提交的历史方案为准。开场预览返回所选档位。携带 `expectedRevision` 确认时，新开方案（包括普通价依赖方案）的版本或档位变化，或新开计时方案适用的跨方案封顶版本集合变化，都会返回 `409 PRICING_STATE_REVISION_MISMATCH`。请重新预览并确认。
 
+身份档位规则中的 `timeRange.start` 和 `timeRange.end` 必须是 `HH:mm` 格式的字符串（`00:00` 到 `23:59`）。直接编辑方案或保存调价计划时，任一字段类型或格式错误都会返回 `400 INVALID_PRICING_TIER_RULES`。
+
 员工计费时间轴预览使用与已保存计费配置相同的时间轴分段引擎。`time.priority` 草稿返回带 `pricing` 的收费时段，`time.cap` 草稿返回带 `priceCap` 的封顶时段；Staff Web 在保存前调用它来绘制草稿日时间轴，以便可视化预览与结账行为保持一致。预览圆环以接口返回的 `startMinute` / `endMinute` 为准，不在前端重新猜测跨日时段。未覆盖的时间轴段是非营业时间：玩家无法在其中启动计费场次，如果现有场次跨越这些分钟，结算将跳过这些分钟；全局封顶则只在覆盖到的分钟内限制选中方案合计。在可视化编辑器中，未保存的草稿规则可以直接移除；已保存规则会写回 `status: "archived"`，不再参与结算和时间轴，但保留规则 ID 供历史账单和计费封顶记录回查。迁移来的 `specificDates` 与 `dateTimeRange` 会随草稿预览和保存原样保留，避免节假日规则落到普通营业日；`dateTimeRange` 只能原样保留，新增或改动返回 `PRICING_RULE_DATE_TIME_RANGE_RETIRED`；当需要停用整个方案而不破坏历史数据时，已保存的计费方案应使用归档/还原逻辑。
 
 `time.priority` 规则允许负数 `unitPrice`，用于“在另一条 active session 上叠加抵扣”的场景。例如麻将 B 桌可用独立计时 session 按每小时 `-2` 生成负费用项，最终和玩家的标准入场计时一起统一结算。每个 session 的 `subtotal` / `total` 保留其真实正负计费贡献；后端只在汇总本次统一结账覆盖的全部 session、session 调整、全局封顶和整单调整后，将玩家级最终 `total` 限制为不低于 `0`。统一结账会持久化一条 `player_checkouts` 记录，并通过 `settlements.checkout_id` 关联各 session；营业汇总直接使用该批次的最终金额，不会提前把负数 session 单独归零，也不再依赖玩家和结账时间推断批次。

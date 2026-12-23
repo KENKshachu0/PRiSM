@@ -206,7 +206,8 @@ function validTierRule(rule: PriorityTimePricingRule): boolean {
     || !Number.isSafeInteger(pricing.roundGraceMinutes) || pricing.roundGraceMinutes < 0) return false;
   if (!timeRange && !dateTimeRange) return false;
   const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-  if (timeRange && (!clock.test(timeRange.start) || !clock.test(timeRange.end))) return false;
+  if (timeRange && (typeof timeRange.start !== "string" || typeof timeRange.end !== "string"
+    || !clock.test(timeRange.start) || !clock.test(timeRange.end))) return false;
   if (dateTimeRange && !(new Date(dateTimeRange.start) < new Date(dateTimeRange.end))) return false;
   if (weekdays !== undefined && (!Array.isArray(weekdays) || weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6))) return false;
   return specificDates === undefined || (Array.isArray(specificDates) && specificDates.every(day =>

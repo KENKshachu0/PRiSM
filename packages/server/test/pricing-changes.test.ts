@@ -156,6 +156,19 @@ describe("price list history", () => {
     } finally { sqlite.close(); }
   });
 
+  it.each(["start", "end"] as const)("rejects an array in tier timeRange.%s on edit and schedule", async (field) => {
+    const { sqlite, call, editable } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      const config = withMonthlyTier(await editable("base"), 6);
+      config.provider.identityTiers[0].rules[0].timeRange[field] = ["00:00"];
+      const invalid = { status: 400, body: { error: { code: "INVALID_PRICING_TIER_RULES" } } };
+      expect(await call("PATCH", `${BASE}/base`, config)).toMatchObject(invalid);
+      expect(await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [config] })).toMatchObject(invalid);
+      expect((await editable("base")).provider.identityTiers).toBeUndefined();
+    } finally { sqlite.close(); }
+  });
+
   it.each(["entry", "sweep"] as const)("retries a due tier change after an identity group read times out during %s", async (trigger) => {
     const { sqlite, env, call, enter, activePlan, editable, timePasses, told } = await fixture();
     try {
